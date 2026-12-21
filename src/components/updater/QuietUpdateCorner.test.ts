@@ -94,4 +94,76 @@ describe('QuietUpdateCorner structured diagnostics', () => {
     expect(checkEcosystemUpdatesNow).toHaveBeenCalledOnce();
     expect(useProactiveAgentStore.getState().ecosystemComponents).toEqual([]);
   });
+
+  it('keeps the retry failure diagnostic when a failed native check publishes a clean snapshot', async () => {
+    // The initial failing component makes the diagnostic + retry button visible.
+    act(() => {
+      view = create(createElement(QuietUpdateCorner, { expanded: true }));
+    });
+    const trigger = view!.root.findByProps({ 'data-testid': 'quiet-update-corner-action' });
+    act(() => { trigger.props.onClick(); });
+
+    const cleanComponents = [{
+      id: 'cuemesh', name: 'CueMesh', role_desc: 'Scheduler', repo: 'dcc-mcp/cuemesh',
+      installed_version: '0.13.0', latest_version: null, status: 'installed',
+      update_available: false, auto_upgrade: true, upgrade_method: 'swap',
+      managed_by: 'CueMesh', check_error: null,
+    }];
+    let rejectCheck!: (reason: Error) => void;
+    vi.mocked(checkEcosystemUpdatesNow).mockImplementationOnce(() => {
+      // checkNative publishes a snapshot with empty errors before it throws
+      // (Tauri generation mismatch / missing empty), so ecosystemFailed=false
+      // at the moment the retry error is recorded.
+      useProactiveAgentStore.setState({ ecosystemComponents: cleanComponents });
+      return new Promise((_resolve, reject) => { rejectCheck = reject; });
+    });
+
+    const retryBtn = view!.root.findByProps({ 'data-testid': 'ecosystem-retry-check-btn' });
+    await act(async () => {
+      retryBtn.props.onClick();
+      rejectCheck(new Error('network refused'));
+    });
+
+    // The failure was recorded against the current clean snapshot: the
+    // diagnostic must stay until a genuinely newer snapshot replaces it.
+    const container = view!.root.findByProps({ 'data-testid': 'quiet-update-corner' });
+    expect(container.props['data-update-state']).toBe('check-failed');
+    expect(view!.root.findByProps({ 'data-testid': 'ecosystem-error-diagnostic' })).toBeTruthy();
+    expect(JSON.stringify(view!.toJSON())).toContain('network refused');
+  });
+
+  it('clears a retry failure once a later clean snapshot replaces the failing one', async () => {
+    const failingComponents = [
+      {
+        id: 'cuemesh', name: 'CueMesh', role_desc: 'Scheduler', repo: 'dcc-mcp/cuemesh',
+        installed_version: '0.13.0', latest_version: null, status: 'check_failed',
+        update_available: false, auto_upgrade: true, upgrade_method: 'swap',
+        managed_by: 'CueMesh', check_error: 'HTTP 503 from runtime',
+      },
+    ];
+    useProactiveAgentStore.setState({ ecosystemComponents: failingComponents });
+
+    act(() => {
+      view = create(createElement(QuietUpdateCorner, { expanded: true }));
+    });
+    const trigger = view!.root.findByProps({ 'data-testid': 'quiet-update-corner-action' });
+    act(() => { trigger.props.onClick(); });
+
+    vi.mocked(checkEcosystemUpdatesNow).mockRejectedValueOnce(new Error('network refused'));
+    const retryBtn = view!.root.findByProps({ 'data-testid': 'ecosystem-retry-check-btn' });
+    await act(async () => { retryBtn.props.onClick(); });
+    expect(view!.root.findByProps({ 'data-testid': 'ecosystem-error-diagnostic' })).toBeTruthy();
+
+    // A real background refresh publishes a brand-new clean snapshot; the
+    // pinned failure snapshot reference no longer matches, so the local error
+    // is cleared and the corner leaves the failed state.
+    act(() => {
+      useProactiveAgentStore.setState({
+        ecosystemComponents: [failingComponents[0] ? { ...failingComponents[0], check_error: null, status: 'up_to_date' } : failingComponents[0]],
+      });
+    });
+
+    const container = view!.root.findByProps({ 'data-testid': 'quiet-update-corner' });
+    expect(container.props['data-update-state']).not.toBe('check-failed');
+  });
 });

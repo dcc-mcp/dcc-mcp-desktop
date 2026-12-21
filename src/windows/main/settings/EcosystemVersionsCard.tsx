@@ -10,8 +10,8 @@ import {
 } from 'lucide-react';
 import {
   checkEcosystemUpdatesNow,
+  EcosystemRefreshError,
   refreshEcosystemIfDue,
-  resolveRefreshEcosystemOperation,
   subscribeEcosystemUpdates,
   updateEcosystemPolicy,
   upgradeEcosystemComponent,
@@ -102,17 +102,18 @@ export function EcosystemVersionsCard() {
       setComponents(snapshot.components);
     });
     setChecking(true);
-    // Capture the operation before the request: `refreshEcosystemIfDue` may
-    // fall back to a plain components fetch in browser mode or when background
-    // auto-upgrade is disabled, regardless of the `autoCheck` UI toggle.
-    const refreshOperation = resolveRefreshEcosystemOperation(autoCheck);
+    // `refreshEcosystemIfDue` reports the operation it actually executed on
+    // failure; do not guess from default policy before the bridge is read.
     void refreshEcosystemIfDue(autoCheck)
-      .catch((cause) => {
+      .catch((cause: unknown) => {
         if (!cancelled) {
+          const operation = cause instanceof EcosystemRefreshError
+            ? cause.operation
+            : 'fetch_components';
           showToast(formatEcosystemDiagnosticToast(buildEcosystemRefreshDiagnostic({
-            operation: refreshOperation,
+            operation,
             isTauri: isTauriRuntime(),
-            cause,
+            cause: cause instanceof EcosystemRefreshError ? cause.cause : cause,
             fallbackSummary: t('desktopUpdate.ecosystemError'),
             recoveryAction: t('desktopUpdate.ecosystemCheckRecovery'),
           })));

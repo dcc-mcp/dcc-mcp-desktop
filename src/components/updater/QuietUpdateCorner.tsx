@@ -43,11 +43,14 @@ export function QuietUpdateCorner({ expanded = false }: { expanded?: boolean }) 
   const desktopBusy = phase === 'downloading' || phase === 'installing' || phase === 'ready';
   const busy = hotRunning || desktopBusy || retrying;
   const ecosystemFailed = ecosystemComponents.some((component) => Boolean(component.check_error?.trim()));
-  // A background check may replace the component snapshot with a clean one
-  // after a retry failed. Drop the now-stale local retry error so the corner
-  // stops reporting a failure that was already resolved externally.
+  // Remember the snapshot observed when a manual retry failed. Only a later
+  // replacement of that snapshot may clear the local error; clearing on the
+  // failing check's own publish would make the diagnostic vanish immediately.
+  const retryErrorSnapshot = useRef<typeof ecosystemComponents | null>(null);
   useEffect(() => {
-    if (retryError && !ecosystemFailed) setRetryError(null);
+    if (retryError && !ecosystemFailed && ecosystemComponents !== retryErrorSnapshot.current) {
+      setRetryError(null);
+    }
   }, [ecosystemComponents, ecosystemFailed, retryError]);
   const failed = phase === 'error' || ecosystemFailed || Boolean(retryError);
   const pending = ecosystemComponents.filter(component => component.restart_required);
@@ -87,6 +90,10 @@ export function QuietUpdateCorner({ expanded = false }: { expanded?: boolean }) 
         ecosystemPolicy: snapshot.policy,
       });
     } catch (cause) {
+      // Pin the snapshot observed at failure so the effect below cannot wipe
+      // this error on the very render that set it. Read from the store because
+      // this async closure may hold a snapshot from before a mid-check publish.
+      retryErrorSnapshot.current = useProactiveAgentStore.getState().ecosystemComponents;
       setRetryError(cause instanceof Error ? cause.message : String(cause));
     } finally {
       setRetrying(false);

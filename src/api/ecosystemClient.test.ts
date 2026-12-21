@@ -1,25 +1,12 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
+  EcosystemRefreshError,
   isNewerSemver,
   normalizeEcosystemComponentId,
   normalizeSemver,
   reconcileEcosystemSnapshot,
-  resolveRefreshEcosystemOperation,
 } from './ecosystemClient';
 import type { EcosystemComponentsSnapshot } from '../types/ecosystem';
-
-vi.mock('./workbenchCommands', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('./workbenchCommands')>();
-  return {
-    ...actual,
-    isTauriRuntime: vi.fn(() => true),
-  };
-});
-import { isTauriRuntime } from './workbenchCommands';
-
-afterEach(() => {
-  vi.mocked(isTauriRuntime).mockReturnValue(true);
-});
 
 describe('ecosystemClient semver and snapshot reconciliation', () => {
   it('extracts clean semver from raw CLI --version strings', () => {
@@ -190,15 +177,20 @@ describe('ecosystemClient semver and snapshot reconciliation', () => {
   });
 });
 
-describe('resolveRefreshEcosystemOperation', () => {
-  it('reports fetch_components in browser mode even when the UI autoCheck is on', () => {
-    vi.mocked(isTauriRuntime).mockReturnValue(false);
-    expect(resolveRefreshEcosystemOperation(true)).toBe('fetch_components');
-    expect(resolveRefreshEcosystemOperation(false)).toBe('fetch_components');
+describe('EcosystemRefreshError', () => {
+  it('carries the original cause and the operation for structured diagnostics', () => {
+    const cause = new Error('bridge offline');
+    const error = new EcosystemRefreshError(cause, 'fetch_components');
+    expect(error).toBeInstanceOf(Error);
+    expect(error.name).toBe('EcosystemRefreshError');
+    expect(error.message).toBe('bridge offline');
+    expect(error.cause).toBe(cause);
+    expect(error.operation).toBe('fetch_components');
   });
 
-  it('reports check_updates in Tauri mode when background auto-upgrade is enabled', () => {
-    vi.mocked(isTauriRuntime).mockReturnValue(true);
-    expect(resolveRefreshEcosystemOperation(true)).toBe('check_updates');
+  it('stringifies non-Error causes and tags check_updates', () => {
+    const error = new EcosystemRefreshError('timeout', 'check_updates');
+    expect(error.message).toBe('timeout');
+    expect(error.operation).toBe('check_updates');
   });
 });
