@@ -8,8 +8,8 @@
  */
 
 export type RealtimeUiEvent =
-  | { kind: 'userCaption'; delta: string }
-  | { kind: 'userFinal'; text: string }
+  | { kind: 'userCaption'; delta: string; itemKey?: string }
+  | { kind: 'userFinal'; text: string; itemKey?: string; eventId?: string }
   | { kind: 'agentCaption'; delta: string }
   | { kind: 'closed'; reason: string | null }
   | { kind: 'error'; message: string };
@@ -29,6 +29,13 @@ function stringField(value: unknown): string | null {
   return typeof value === 'string' && value.length > 0 ? value : null;
 }
 
+function transcriptItem(event: Record<string, unknown>) {
+  const item = stringField(event.item_id) ?? stringField(event.itemId);
+  if (!item) return undefined;
+  const index = event.content_index;
+  return `${item}:${typeof index === 'number' && Number.isSafeInteger(index) && index >= 0 ? index : 0}`;
+}
+
 /**
  * Translate one data-channel frame into something the composer can render.
  * Unknown frames return null so new server events never break the UI.
@@ -39,15 +46,24 @@ export function mapRealtimeEvent(raw: unknown): RealtimeUiEvent | null {
   const type = typeof event.type === 'string' ? event.type : '';
 
   switch (type) {
-    case REALTIME_EVENT_NAMES.userTranscript: {
+    case REALTIME_EVENT_NAMES.userTranscript:
+    case 'conversation.item.input_audio_transcription.delta': {
       const delta = stringField(event.delta);
-      return delta ? { kind: 'userCaption', delta } : null;
+      if (!delta) return null;
+      const itemKey = transcriptItem(event);
+      return itemKey ? { kind: 'userCaption', delta, itemKey } : { kind: 'userCaption', delta };
     }
 
     case REALTIME_EVENT_NAMES.userTranscriptDone:
     case 'conversation.item.input_audio_transcription.completed': {
-      const text = stringField(event.text) ?? stringField(event.transcript);
-      return text ? { kind: 'userFinal', text } : null;
+      const text = (type === REALTIME_EVENT_NAMES.userTranscriptDone
+        ? stringField(event.text) ?? stringField(event.transcript)
+        : stringField(event.transcript) ?? stringField(event.text))?.trim();
+      if (!text || (event.final !== undefined && event.final !== true)) return null;
+      const itemKey = transcriptItem(event);
+      if (itemKey) return { kind: 'userFinal', text, itemKey };
+      const eventId = stringField(event.event_id) ?? stringField(event.eventId);
+      return eventId ? { kind: 'userFinal', text, eventId } : { kind: 'userFinal', text };
     }
 
     case REALTIME_EVENT_NAMES.agentTranscript: {

@@ -1,0 +1,174 @@
+import { createElement as h } from 'react';
+import { act, create, type ReactTestRenderer } from 'react-test-renderer';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { DISPLAY_TTL_MS, type DisplayFrame, type DisplayInfo, type DisplayScope } from '../../api/privateDisplay';
+
+const { listMock, frameMock, controlMock } = vi.hoisted(() => ({
+  listMock: vi.fn(),
+  frameMock: vi.fn(),
+  controlMock: vi.fn(),
+}));
+
+vi.mock('../../api/privateDisplay', async () => {
+  const actual = await vi.importActual<typeof import('../../api/privateDisplay')>('../../api/privateDisplay');
+  return {
+    ...actual,
+    privateDisplay: {
+      ...actual.privateDisplay,
+      list: listMock,
+      frame: frameMock,
+      control: controlMock,
+    },
+  };
+});
+
+vi.mock('react-i18next', () => ({
+  useTranslation: () => ({ t: (key: string) => key }),
+}));
+
+import { PrivateDisplayMonitor } from './PrivateDisplayMonitor';
+
+const SCOPE: DisplayScope = {
+  account: JSON.stringify(['http://127.0.0.1:7474', 'local']),
+  workspace: '/workspace/demo',
+  session: 'session-1',
+};
+
+const INSTANCE = '0123456789abcdef0123456789abcdef';
+
+function makeInfo(overrides: Partial<DisplayInfo> = {}): DisplayInfo {
+  return {
+    version: 1,
+    provider: 'dcc-cua',
+    application: 'Blender',
+    runtime: '1.33.0',
+    instance: INSTANCE,
+    pid: 123,
+    hwnd: 456,
+    display: ':0',
+    owner: 'agent',
+    recording: true,
+    seq: 1,
+    epoch: 1,
+    sentMs: Date.now(),
+    width: 8,
+    height: 6,
+    stage: 'building',
+    progress: 50,
+    ack: null,
+    controls: true,
+    ...overrides,
+  };
+}
+
+function makeFrame(overrides: Partial<DisplayFrame> = {}): DisplayFrame {
+  return {
+    ...makeInfo(),
+    jpeg: '/9j/4AAQSkZJRg==',
+    ...overrides,
+  };
+}
+
+let ui: ReactTestRenderer | undefined;
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date('2026-12-20T12:00:00Z'));
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const events = new EventTarget();
+  vi.stubGlobal('document', {
+    hidden: false,
+    addEventListener: events.addEventListener.bind(events),
+    removeEventListener: events.removeEventListener.bind(events),
+  });
+});
+
+afterEach(async () => {
+  if (ui) {
+    await act(async () => {
+      ui?.unmount();
+    });
+    ui = undefined;
+  }
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  vi.clearAllMocks();
+});
+
+async function flush() {
+  await act(async () => {
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+}
+
+describe('PrivateDisplayMonitor control acknowledgement safety', () => {
+  it('keeps buttons disabled with rejected status after ack timeout until matching ack arrives', async () => {
+    const info = makeInfo();
+    let currentFrame = makeFrame({ seq: 1, ack: null });
+    listMock.mockResolvedValue([info]);
+    frameMock.mockImplementation(async () => ({ ...currentFrame, sentMs: Date.now() }));
+    controlMock.mockResolvedValue('req-1');
+
+    await act(async () => {
+      ui = create(h(PrivateDisplayMonitor, { scope: SCOPE }));
+    });
+    await flush();
+
+    const pauseBtn = () => ui!.root.findByType('button');
+    expect(pauseBtn().props.disabled).toBe(false);
+
+    await act(async () => {
+      pauseBtn().props.onClick();
+    });
+    await flush();
+
+    expect(controlMock).toHaveBeenCalledTimes(1);
+    expect(pauseBtn().props.disabled).toBe(true);
+    expect(ui!.root.findAllByProps({ role: 'status' }).some((n) => n.children.includes('displayMonitor.pending'))).toBe(true);
+
+    // An unrelated ack arrives halfway through timeout — it must not reset or unlock.
+    currentFrame = makeFrame({ seq: 2, ack: 'other-req' });
+    await act(async () => {
+      vi.advanceTimersByTime(DISPLAY_TTL_MS - 500);
+    });
+    await flush();
+    expect(pauseBtn().props.disabled).toBe(true);
+
+    // After the original timeout expires, buttons stay locked to avoid duplicate clicks.
+    await act(async () => {
+      vi.advanceTimersByTime(600);
+    });
+    await flush();
+    expect(pauseBtn().props.disabled).toBe(true);
+    expect(ui!.root.findAllByProps({ role: 'status' }).some((n) => n.children.includes('displayMonitor.rejected'))).toBe(true);
+
+    // When the matching signed ack finally arrives, buttons converge and unlock.
+    currentFrame = makeFrame({ seq: 3, ack: 'req-1' });
+    await act(async () => {
+      vi.advanceTimersByTime(100);
+    });
+    await flush();
+    expect(pauseBtn().props.disabled).toBe(false);
+  });
+
+  it('unlocks buttons immediately when control publication itself is rejected', async () => {
+    listMock.mockResolvedValue([makeInfo()]);
+    frameMock.mockImplementation(async () => makeFrame({ sentMs: Date.now() }));
+    controlMock.mockRejectedValue(new Error('unavailable'));
+
+    await act(async () => {
+      ui = create(h(PrivateDisplayMonitor, { scope: SCOPE }));
+    });
+    await flush();
+
+    const pauseBtn = () => ui!.root.findByType('button');
+    await act(async () => {
+      pauseBtn().props.onClick();
+    });
+    await flush();
+
+    expect(pauseBtn().props.disabled).toBe(false);
+    expect(ui!.root.findAllByProps({ role: 'status' }).some((n) => n.children.includes('displayMonitor.rejected'))).toBe(true);
+  });
+});

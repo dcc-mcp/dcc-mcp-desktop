@@ -35,6 +35,46 @@ test('the composer toolbar must not clip its popovers', () => {
   assert.ok(region.includes('overflow-visible'), 'toolbar row should opt into overflow-visible');
 });
 
+test('the conversation start spacer belongs inside the scroll region', () => {
+  const layout = readFileSync(join(root, 'src/windows/main/chatLayout.css'), 'utf8');
+  assert.match(
+    layout,
+    /\.dcc-chat-pane\[data-conversation-start\] \.dcc-chat-scroll::after/,
+    'welcome spacing must be part of the scrollable transcript',
+  );
+  assert.doesNotMatch(
+    layout,
+    /\.dcc-chat-pane\[data-conversation-start\]::after/,
+    'a root pseudo element would push the composer away from the bottom',
+  );
+});
+
+test('the composer keeps editable links as one visible representation', () => {
+  assert.ok(
+    composer.includes('extractStandaloneComposerHyperlink'),
+    'standalone URL preview should be derived by the shared link helper',
+  );
+  assert.ok(
+    composer.includes('showFriendlyComposerLink'),
+    'the friendly link preview must be explicit in the composer',
+  );
+  assert.ok(
+    !composer.includes('detectedComposerLinks.map'),
+    'mixed drafts must not render a second generated link list above the textarea',
+  );
+});
+
+test('native clipboard file fallback is explicit and thread-scoped', () => {
+  assert.ok(composer.includes("readNativeClipboardFiles"));
+  assert.ok(composer.includes('attachNativeFilePaths'));
+  assert.ok(store.includes('attachNativeFilePaths: async'));
+  assert.match(
+    store.slice(store.indexOf('attachNativeFilePaths: async')),
+    /get\(\)\.activeThreadId !== threadId/,
+    'delayed native clipboard results must not attach to a newly selected thread',
+  );
+});
+
 test('system patrols are filtered out of the chat queue', () => {
   assert.ok(
     composer.includes("from '../../lib/autonomy'"),

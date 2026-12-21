@@ -41,6 +41,21 @@ describe('mapRealtimeEvent', () => {
     ).toEqual({ kind: 'agentCaption', delta: '好的，已打开。' });
   });
 
+  it('treats raw transcription deltas as captions and keeps their item identity', () => {
+    const base = { item_id: 'sample', content_index: 1 };
+    expect(mapRealtimeEvent({
+      ...base, type: 'conversation.item.input_audio_transcription.delta', delta: 'stop',
+    })).toEqual({ kind: 'userCaption', delta: 'stop', itemKey: 'sample:1' });
+    expect(mapRealtimeEvent({
+      ...base, type: 'conversation.item.input_audio_transcription.completed',
+      text: 'stop', transcript: '  do not stop  ',
+    })).toEqual({ kind: 'userFinal', text: 'do not stop', itemKey: 'sample:1' });
+  });
+
+  it.each([false, 'false', 0, null])('does not commit a conflicting completion flag %p', final => {
+    expect(mapRealtimeEvent({ type: 'session.input_transcript.done', text: 'stop', final })).toBeNull();
+  });
+
   it('reports the call closing and keeps the reason', () => {
     expect(mapRealtimeEvent({ type: 'session.closed' })).toEqual({
       kind: 'closed',
