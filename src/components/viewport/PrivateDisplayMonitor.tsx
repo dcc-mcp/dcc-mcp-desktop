@@ -148,7 +148,12 @@ function BoundView({ scope, binding }: { scope: DisplayScope; binding: DisplayIn
 
   useEffect(() => {
     if (!frame?.jpeg) return;
-    const pending = pendingImageRef.current ?? frame;
+    // Only apply frames deferred by showImage while the <img> was unmounted.
+    // Falling back to the closure `frame` makes this effect a stale writer: a
+    // throttled setFrame commit can run after poll already painted a newer seq
+    // directly onto the mounted <img>, rolling the preview back to an older JPEG.
+    const pending = pendingImageRef.current;
+    if (!pending) return;
     pendingImageRef.current = null;
     showImage(pending);
   }, [frame]);

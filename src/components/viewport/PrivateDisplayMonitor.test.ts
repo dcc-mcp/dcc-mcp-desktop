@@ -112,6 +112,15 @@ async function flush() {
   });
 }
 
+async function advancePoll(ms = 25) {
+  await act(async () => {
+    vi.advanceTimersByTime(ms);
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  await flush();
+}
+
 describe('PrivateDisplayMonitor control acknowledgement safety', () => {
   it('keeps buttons disabled with rejected status after ack timeout until matching ack arrives', async () => {
     const info = makeInfo();
@@ -191,19 +200,28 @@ describe('PrivateDisplayMonitor fail-closed frame lifecycle', () => {
     // A single frame per poll; each response carries a fresh sequence and timestamp.
     frameMock.mockImplementation(async () => makeFrame({ seq: ++seq, sentMs: Date.now() }));
 
+    // Provide a real DOM-like node for the <img> so showImage can assign src.
+    // Without this, imageRef.current stays null and the src assignment is never
+    // exercised, letting a regression that removes it pass both image-count checks.
+    const preview = { src: '', removeAttribute: () => { preview.src = ''; } } as unknown as HTMLImageElement;
     await act(async () => {
-      ui = create(h(PrivateDisplayMonitor, { scope: SCOPE }));
+      ui = create(h(PrivateDisplayMonitor, { scope: SCOPE }), {
+        createNodeMock: (element) => element.type === 'img' ? preview : null,
+      });
     });
     await flush();
     expect(ui!.root.findAllByType('img').length).toBe(1);
+    expect(preview.src).toMatch(/^data:image\/jpeg;base64,/);
 
     // Hide, then restore almost immediately. The discard() in onVisibility must
     // reset the throttle clock so the next frame is not swallowed.
     await setHidden(true);
     expect(ui!.root.findAllByType('img').length).toBe(0);
+    preview.src = '';
     await setHidden(false);
     await flush();
     expect(ui!.root.findAllByType('img').length).toBe(1);
+    expect(preview.src).toMatch(/^data:image\/jpeg;base64,/);
   });
 
   it('fails closed and clears the rendered frame after consecutive poll failures', async () => {
@@ -221,17 +239,31 @@ describe('PrivateDisplayMonitor fail-closed frame lifecycle', () => {
     await flush();
     expect(ui!.root.findAllByType('img').length).toBe(1);
 
-    // Start failing: the stale image must be discarded within the bounded
-    // consecutive-failure threshold, not left until the 3.5s TTL expires.
+    // Two consecutive transient failures must be tolerated: the image stays.
+    // A discard after the first or second failure would clear it early and
+    // still leave the final count at 0, so assert after each step here.
     fail = true;
-    await act(async () => {
-      for (let i = 0; i < 3; i += 1) {
-        vi.advanceTimersByTime(25);
-        await Promise.resolve();
-        await Promise.resolve();
-      }
-    });
-    await flush();
+    await advancePoll();
+    expect(ui!.root.findAllByType('img').length).toBe(1);
+    await advancePoll();
+    expect(ui!.root.findAllByType('img').length).toBe(1);
+
+    // The third consecutive failure crosses the threshold and fails closed.
+    await advancePoll();
+    expect(ui!.root.findAllByType('img').length).toBe(0);
+
+    // A successful poll in between resets the running failure count: after a
+    // fresh image, two more failures must once again be tolerated. After the
+    // discard the next poll is scheduled at the idle cadence (380ms).
+    fail = false;
+    await advancePoll(380);
+    expect(ui!.root.findAllByType('img').length).toBe(1);
+    fail = true;
+    await advancePoll();
+    expect(ui!.root.findAllByType('img').length).toBe(1);
+    await advancePoll();
+    expect(ui!.root.findAllByType('img').length).toBe(1);
+    await advancePoll();
     expect(ui!.root.findAllByType('img').length).toBe(0);
   });
 });

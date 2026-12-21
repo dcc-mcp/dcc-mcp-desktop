@@ -34,15 +34,21 @@ animation_started = False
 animation_built = False
 animation_attempts = 0
 last_published_frame = -1
+animation_complete = False
 MAX_ANIMATION_ATTEMPTS = 3
 
 
 def publish_animation_frame(scene):
-    global last_published_frame
+    global last_published_frame, animation_complete
     frame = int(scene.frame_current)
     if frame == last_published_frame or (ROOT / "result.json").exists():
         return
     last_published_frame = frame
+    # Latch completion from the frame-change callback. Native playback loops by
+    # default and tick() samples every 50ms, so polling frame_current alone can
+    # miss the ~40ms final-frame window and wait a whole extra loop (~4s).
+    if frame >= int(scene.frame_end):
+        animation_complete = True
     publish("building", min(99, 10 + int(frame * 1.1)), f"Blender frame {frame:02d}")
 
 
@@ -102,7 +108,7 @@ def advance_manually():
 
 
 def begin_build():
-    global started_at, cube, animation_started, animation_built, animation_attempts, last_published_frame
+    global started_at, cube, animation_started, animation_built, animation_attempts, last_published_frame, animation_complete
     publish("building", 10, "Creating an isolated cube")
     for obj in list(bpy.data.objects):
         bpy.data.objects.remove(obj, do_unlink=True)
@@ -118,22 +124,36 @@ def begin_build():
     animation_built = False
     animation_attempts = 0
     last_published_frame = -1
+    animation_complete = False
 
 
 def tick():
-    global started_at, cube
+    global started_at, cube, animation_complete
     trigger = ROOT / "trigger"
     if trigger.exists() and started_at is None:
         begin_build()
 
     if cube is not None and not (ROOT / "result.json").exists():
+        scene = bpy.context.scene
         if not animation_started:
             start_animation()
             # Playback exhausted its bounded retries: step frames ourselves so
             # the showcase still reaches the final frame and saves the result.
             if not animation_started:
                 advance_manually()
-        if bpy.context.scene.frame_current >= bpy.context.scene.frame_end:
+        # The frame-change callback latches completion so tick() cannot miss the
+        # short final-frame window during looped native playback. Stop playback
+        # and pin the final frame before saving, otherwise a wrapped loop could
+        # overwrite it with a frame from the next pass.
+        if animation_complete or scene.frame_current >= scene.frame_end:
+            if animation_started:
+                try:
+                    bpy.ops.screen.animation_cancel(restore_frame=False)
+                except Exception:
+                    pass
+                animation_started = False
+            scene.frame_set(scene.frame_end)
+            animation_complete = True
             bpy.context.view_layer.update()
             bpy.ops.wm.save_as_mainfile(filepath=str(ROOT / "result.blend"))
             result = {

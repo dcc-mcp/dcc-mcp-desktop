@@ -448,6 +448,36 @@ class X11BlenderShowcaseTests(unittest.TestCase):
             self.assertEqual(len(handlers.frame_change_post), 1)
             self.assertEqual(cube.insert_calls, 300)
 
+    def test_final_frame_callback_latches_completion_and_build_resets_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            module, scene, handlers, cube, play = self._load_blender_script(tmp, None)
+            self.assertFalse(module.animation_complete)
+
+            # The frame-change callback latches the final frame so tick() cannot
+            # miss the ~40ms window during looped playback.
+            scene.frame_set(scene.frame_end)
+            module.publish_animation_frame(scene)
+            self.assertTrue(module.animation_complete)
+
+            # A fresh build resets the latch for the next showcase run.
+            module.begin_build()
+            self.assertFalse(module.animation_complete)
+
+    def test_manual_advance_latches_completion_when_playback_fails(self):
+        def always_fail():
+            raise RuntimeError("playback unavailable")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            module, scene, handlers, cube, play = self._load_blender_script(tmp, always_fail)
+            for _ in range(module.MAX_ANIMATION_ATTEMPTS):
+                module.start_animation()
+            for _ in range(scene.frame_end + 1):
+                if not module.animation_started:
+                    module.advance_manually()
+
+            self.assertEqual(scene.frame_current, scene.frame_end)
+            self.assertTrue(module.animation_complete)
+
 
 if __name__ == "__main__":
     unittest.main()
