@@ -324,10 +324,7 @@ impl<R: Runtime> MagpieManager<R> {
 async fn magpie_web_is_alive(url: &str) -> bool {
     const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 
-    let client = match reqwest::Client::builder()
-        .timeout(PROBE_TIMEOUT)
-        .build()
-    {
+    let client = match reqwest::Client::builder().timeout(PROBE_TIMEOUT).build() {
         Ok(client) => client,
         Err(_) => return false,
     };
