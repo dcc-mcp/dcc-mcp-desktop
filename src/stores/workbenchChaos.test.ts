@@ -295,14 +295,14 @@ const cases = {
     expect(sent).toEqual([{ session: 'a', model: 'default-a' }]);
   },
   async 'agent-save-failure'() {
-    actions.push('accept session selection', 'reject agent save', 'check restored session and selected model');
+    actions.push('accept session selection', 'skip optional agent save', 'check confirmed session model');
     store.setState({ modelCatalog: { ...catalog('default-a'), source: 'acp_options', modelConfigId: 'model' } });
     const session = vi.spyOn(client, 'setSessionAcpOption').mockResolvedValue(undefined);
-    faults.push('model:rejected');
-    vi.spyOn(client, 'setAgentModel').mockRejectedValue(new Error('offline'));
+    const agent = vi.spyOn(client, 'setAgentModel').mockRejectedValue(new Error('offline'));
     await get().selectModelOption('other');
-    expect(session.mock.calls).toEqual([['a', 'model', 'other'], ['a', 'model', 'default-a']]);
-    expect(get().modelCatalog.currentModel).toBe('default-a');
+    expect(session.mock.calls).toEqual([['a', 'model', 'other']]);
+    expect(agent).not.toHaveBeenCalled();
+    expect(get().modelCatalog.currentModel).toBe('other');
     assertRetained();
   },
   async 'missing-runtime-route'(variant: number) {
@@ -353,15 +353,21 @@ const cases = {
     expect(sent).toEqual([{ session: 'b', model: 'default-b' }]);
   },
   async 'rollback-unconfirmed'() {
-    actions.push('accept session model', 'reject profile and rollback', 'try submitting unconfirmed model');
+    actions.push('accept session model', 'fail post-switch persistence and rollback', 'try submitting unconfirmed model');
     store.setState({ modelCatalog: { ...catalog('default-a'), source: 'acp_options', modelConfigId: 'model' } });
     const session = vi.spyOn(client, 'setSessionAcpOption')
       .mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('offline'));
-    vi.spyOn(client, 'setAgentModel').mockRejectedValue(new Error('rejected'));
-    faults.push('model:rejected', 'session recovery:unconfirmed');
+    const agent = vi.spyOn(client, 'setAgentModel').mockRejectedValue(new Error('rejected'));
+    vi.spyOn(client, 'rememberModelSelection').mockImplementationOnce(() => {
+      throw new Error('storage unavailable');
+    });
+    faults.push('persistence:rejected', 'session recovery:unconfirmed');
     await get().selectModelOption('other');
     await get().sendPrompt();
+    expect(agent).not.toHaveBeenCalled();
     expect(session).toHaveBeenCalledTimes(2);
+    expect(get().modelCatalog.currentModel).toBe('');
+    expect(get().modelCatalog.models).toEqual([]);
     assertRetained();
   },
   async 'session-ledger'(variant: number) {
