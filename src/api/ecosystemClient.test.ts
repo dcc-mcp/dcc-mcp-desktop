@@ -1,11 +1,25 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   isNewerSemver,
   normalizeEcosystemComponentId,
   normalizeSemver,
   reconcileEcosystemSnapshot,
+  resolveRefreshEcosystemOperation,
 } from './ecosystemClient';
 import type { EcosystemComponentsSnapshot } from '../types/ecosystem';
+
+vi.mock('./workbenchCommands', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./workbenchCommands')>();
+  return {
+    ...actual,
+    isTauriRuntime: vi.fn(() => true),
+  };
+});
+import { isTauriRuntime } from './workbenchCommands';
+
+afterEach(() => {
+  vi.mocked(isTauriRuntime).mockReturnValue(true);
+});
 
 describe('ecosystemClient semver and snapshot reconciliation', () => {
   it('extracts clean semver from raw CLI --version strings', () => {
@@ -173,5 +187,18 @@ describe('ecosystemClient semver and snapshot reconciliation', () => {
     const buddy = reconciled.components.find((c) => c.id === 'agent-buddy')!;
     expect(buddy.installed_version).toBe('0.3.7');
     expect(buddy.latest_version).toBeNull();
+  });
+});
+
+describe('resolveRefreshEcosystemOperation', () => {
+  it('reports fetch_components in browser mode even when the UI autoCheck is on', () => {
+    vi.mocked(isTauriRuntime).mockReturnValue(false);
+    expect(resolveRefreshEcosystemOperation(true)).toBe('fetch_components');
+    expect(resolveRefreshEcosystemOperation(false)).toBe('fetch_components');
+  });
+
+  it('reports check_updates in Tauri mode when background auto-upgrade is enabled', () => {
+    vi.mocked(isTauriRuntime).mockReturnValue(true);
+    expect(resolveRefreshEcosystemOperation(true)).toBe('check_updates');
   });
 });

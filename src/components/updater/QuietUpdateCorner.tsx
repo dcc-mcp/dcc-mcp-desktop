@@ -1,4 +1,4 @@
-import { useId, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { AlertCircle, ArrowUpCircle, Loader2, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { checkEcosystemUpdatesNow } from '../../api/ecosystemClient';
@@ -43,6 +43,12 @@ export function QuietUpdateCorner({ expanded = false }: { expanded?: boolean }) 
   const desktopBusy = phase === 'downloading' || phase === 'installing' || phase === 'ready';
   const busy = hotRunning || desktopBusy || retrying;
   const ecosystemFailed = ecosystemComponents.some((component) => Boolean(component.check_error?.trim()));
+  // A background check may replace the component snapshot with a clean one
+  // after a retry failed. Drop the now-stale local retry error so the corner
+  // stops reporting a failure that was already resolved externally.
+  useEffect(() => {
+    if (retryError && !ecosystemFailed) setRetryError(null);
+  }, [ecosystemComponents, ecosystemFailed, retryError]);
   const failed = phase === 'error' || ecosystemFailed || Boolean(retryError);
   const pending = ecosystemComponents.filter(component => component.restart_required);
   const count = (notice?.items.length ?? (desktopVisible ? 1 : 0)) + pending.length;

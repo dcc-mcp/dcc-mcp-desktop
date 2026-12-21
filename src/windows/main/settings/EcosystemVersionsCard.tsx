@@ -11,6 +11,7 @@ import {
 import {
   checkEcosystemUpdatesNow,
   refreshEcosystemIfDue,
+  resolveRefreshEcosystemOperation,
   subscribeEcosystemUpdates,
   updateEcosystemPolicy,
   upgradeEcosystemComponent,
@@ -101,11 +102,15 @@ export function EcosystemVersionsCard() {
       setComponents(snapshot.components);
     });
     setChecking(true);
+    // Capture the operation before the request: `refreshEcosystemIfDue` may
+    // fall back to a plain components fetch in browser mode or when background
+    // auto-upgrade is disabled, regardless of the `autoCheck` UI toggle.
+    const refreshOperation = resolveRefreshEcosystemOperation(autoCheck);
     void refreshEcosystemIfDue(autoCheck)
       .catch((cause) => {
         if (!cancelled) {
           showToast(formatEcosystemDiagnosticToast(buildEcosystemRefreshDiagnostic({
-            operation: autoCheck ? 'check_updates' : 'fetch_components',
+            operation: refreshOperation,
             isTauri: isTauriRuntime(),
             cause,
             fallbackSummary: t('desktopUpdate.ecosystemError'),
@@ -132,15 +137,19 @@ export function EcosystemVersionsCard() {
   };
 
   const handleChannelChange = async (channel: 'stable' | 'nightly') => {
+    let policyUpdated = false;
     try {
       const snap = await updateEcosystemPolicy({ channel });
+      policyUpdated = true;
       setPolicy(snap.policy);
       setComponents(snap.components);
       setComponentNotes({});
       if (autoCheck) await checkEcosystemUpdatesNow(channel);
       showToast(`已切换更新通道至 ${channel === 'stable' ? 'Stable 正式版' : 'Nightly 预览版'}`);
     } catch (cause) {
-      reportDiagnostic('update_policy', cause);
+      // A policy PUT that succeeded followed by a failed update check is a
+      // check_updates failure, not a policy failure.
+      reportDiagnostic(policyUpdated && autoCheck ? 'check_updates' : 'update_policy', cause);
     }
   };
 
@@ -335,7 +344,7 @@ export function EcosystemVersionsCard() {
             className="inline-flex h-[30px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-3 text-[11.5px] font-medium text-[var(--dcc-text)] hover:border-[var(--dcc-border-strong)] disabled:opacity-50"
           >
             <RefreshCw size={12} className={checking ? 'animate-spin' : ''} />
-            <span>{checking ? '正在检查…' : '检查更新'}</span>
+            <span>{checking ? '正在检查…' : t('desktopUpdate.ecosystemRetry')}</span>
           </button>
         </div>
       </div>

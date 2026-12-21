@@ -52,5 +52,3 @@ This repository ships a public-safe `assay.toml` (`loonghao/assaykit`) defining 
 - Run host validations in sequence by default. Keep two hosts only for a case that needs both, such as Maya A/B or a cross-host handoff. Use an explicit fresh-instance launch only for a test that requires a fresh process.
 - A failed launch receipt or observation timeout is a reason to check process state before any retry. Record the owned fixture path, process start time, PID, HWND, and instance UUID when known.
 - Close owned fixtures and previews on success, failure, or cancellation. Verify that their owned sidecars exit. Preserve pre-existing user windows and scenes.
-
-

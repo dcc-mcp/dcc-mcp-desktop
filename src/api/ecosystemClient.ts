@@ -731,6 +731,21 @@ function desktopBase(snapshot: EcosystemComponentsSnapshot): EcosystemComponents
 }
 
 let refreshing: Promise<EcosystemComponentsSnapshot> | undefined;
+
+/**
+ * Report which operation `refreshEcosystemIfDue` will actually perform so UI
+ * diagnostics never claim a check-updates route when the request is really a
+ * components fetch (browser mode or background auto-upgrade disabled).
+ */
+export function resolveRefreshEcosystemOperation(
+  autoCheck: boolean,
+): 'check_updates' | 'fetch_components' {
+  if (!autoCheck || !isTauriRuntime()) return 'fetch_components';
+  const policy = latestSnapshot?.policy ?? DEFAULT_POLICY;
+  if (!policy.auto_upgrade_enabled) return 'fetch_components';
+  return 'check_updates';
+}
+
 export function refreshEcosystemIfDue(autoCheck: boolean): Promise<EcosystemComponentsSnapshot> {
   if (!autoCheck || !isTauriRuntime()) return fetchEcosystemComponents();
   if (checking) return checking.promise;

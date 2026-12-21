@@ -32,6 +32,21 @@ export function resolveExternalRefDraftKey(threadId?: string | null): string {
   return clean || DEFAULT_EXTERNAL_REF_DRAFT_KEY;
 }
 
+/**
+ * Follow draft-key aliases so refs survive a draft being materialized into a
+ * real session. An alias redirects both reads and (more importantly) late
+ * digest/error writes that captured the old draft key while in flight.
+ */
+function effectiveRefKey(key: string, aliases: Record<string, string>): string {
+  let current = key;
+  const seen = new Set<string>();
+  while (aliases[current] && !seen.has(current)) {
+    seen.add(current);
+    current = aliases[current];
+  }
+  return current;
+}
+
 interface ExternalSessionsState {
   providers: ExternalProviderDescriptor[];
   sessions: LiveExternalSessionSummary[];
@@ -47,6 +62,7 @@ interface ExternalSessionsState {
   localContinuations: Record<string, LocalContinuationTurn[]>;
   customSpaces: Record<string, { spaceName: string; projectDir: string; gitBranch?: string }>;
   pendingExternalRefsByDraft: Record<string, PendingExternalSessionRef[]>;
+  draftKeyAliases: Record<string, string>;
 
   refreshProviders: () => Promise<void>;
   refreshSessions: () => Promise<void>;
@@ -60,6 +76,7 @@ interface ExternalSessionsState {
     patch: { spaceName: string; projectDir: string; gitBranch?: string },
   ) => void;
   getExternalRefsForDraft: (draftKey?: string | null) => PendingExternalSessionRef[];
+  migrateExternalRefDraftKey: (fromDraftKey?: string | null, toDraftKey?: string | null) => void;
   attachExternalRef: (session: LiveExternalSessionSummary, draftKey?: string | null) => Promise<void>;
   retryExternalRef: (key: string, draftKey?: string | null) => Promise<void>;
   removeExternalRef: (key: string, draftKey?: string | null) => void;
@@ -87,6 +104,7 @@ export const useExternalSessionsStore = create<ExternalSessionsState>((set, get)
   localContinuations: {},
   customSpaces: {},
   pendingExternalRefsByDraft: {},
+  draftKeyAliases: {},
 
   refreshProviders: async () => {
     try {
@@ -211,12 +229,45 @@ export const useExternalSessionsStore = create<ExternalSessionsState>((set, get)
     })),
 
   getExternalRefsForDraft: (draftKey) => {
-    const scopeKey = resolveExternalRefDraftKey(draftKey);
+    const scopeKey = effectiveRefKey(
+      resolveExternalRefDraftKey(draftKey),
+      get().draftKeyAliases,
+    );
     return get().pendingExternalRefsByDraft[scopeKey] ?? [];
   },
 
+  migrateExternalRefDraftKey: (fromDraftKey, toDraftKey) => {
+    const from = resolveExternalRefDraftKey(fromDraftKey);
+    const to = resolveExternalRefDraftKey(toDraftKey);
+    if (from === to) return;
+    set((s) => {
+      const originalAliases = s.draftKeyAliases;
+      const target = effectiveRefKey(to, originalAliases);
+      if (from === target) return s;
+      const aliases = { ...originalAliases };
+      // Redirect any alias that resolves to the old draft so late in-flight
+      // digest/error writes follow the migration to the real session key.
+      for (const key of Object.keys(aliases)) {
+        if (effectiveRefKey(key, originalAliases) === from) aliases[key] = target;
+      }
+      aliases[from] = target;
+      const refs = s.pendingExternalRefsByDraft[from] ?? [];
+      const nextMap = { ...s.pendingExternalRefsByDraft };
+      if (refs.length) {
+        const existing = nextMap[target] ?? [];
+        const existingKeys = new Set(existing.map((r) => r.key));
+        nextMap[target] = [...existing, ...refs.filter((r) => !existingKeys.has(r.key))];
+      }
+      delete nextMap[from];
+      return { pendingExternalRefsByDraft: nextMap, draftKeyAliases: aliases };
+    });
+  },
+
   attachExternalRef: async (session, draftKey) => {
-    const scopeKey = resolveExternalRefDraftKey(draftKey);
+    const scopeKey = effectiveRefKey(
+      resolveExternalRefDraftKey(draftKey),
+      get().draftKeyAliases,
+    );
     const key = `${normalizeExternalSourceId(session.source)}:${session.external_id}`;
     const existingList = get().pendingExternalRefsByDraft[scopeKey] ?? [];
     const existing = existingList.find((r) => r.key === key);
@@ -254,63 +305,56 @@ export const useExternalSessionsStore = create<ExternalSessionsState>((set, get)
       };
     });
 
+    // Resolve the alias again at write time: the draft may have been
+    // materialized into a real session while the digest was in flight.
+    const applyDigestResult = (patch: (ref: PendingExternalSessionRef) => PendingExternalSessionRef) => {
+      set((s) => {
+        const writeKey = effectiveRefKey(scopeKey, s.draftKeyAliases);
+        const curList = s.pendingExternalRefsByDraft[writeKey];
+        if (!curList) return s;
+        return {
+          pendingExternalRefsByDraft: {
+            ...s.pendingExternalRefsByDraft,
+            [writeKey]: curList.map((r) =>
+              r.key === key && r.requestId === requestId ? patch(r) : r,
+            ),
+          },
+        };
+      });
+    };
+
     try {
       const digest = await fetchExternalSessionDigest(session, 4200);
-      set((s) => {
-        const curList = s.pendingExternalRefsByDraft[scopeKey];
-        if (!curList) return s;
-        return {
-          pendingExternalRefsByDraft: {
-            ...s.pendingExternalRefsByDraft,
-            [scopeKey]: curList.map((r) =>
-              r.key === key && r.requestId === requestId
-                ? {
-                    ...r,
-                    summary: digest.summary,
-                    promptContext: digest.prompt_context,
-                    estimatedTokens: digest.estimated_tokens,
-                    loading: false,
-                    failed: false,
-                    error: undefined,
-                  }
-                : r,
-            ),
-          },
-        };
-      });
+      applyDigestResult((r) => ({
+        ...r,
+        summary: digest.summary,
+        promptContext: digest.prompt_context,
+        estimatedTokens: digest.estimated_tokens,
+        loading: false,
+        failed: false,
+        error: undefined,
+      }));
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err);
-      set((s) => {
-        const curList = s.pendingExternalRefsByDraft[scopeKey];
-        if (!curList) return s;
-        return {
-          pendingExternalRefsByDraft: {
-            ...s.pendingExternalRefsByDraft,
-            [scopeKey]: curList.map((r) =>
-              r.key === key && r.requestId === requestId
-                ? {
-                    ...r,
-                    loading: false,
-                    failed: true,
-                    error: errMsg,
-                  }
-                : r,
-            ),
-          },
-        };
-      });
+      applyDigestResult((r) => ({ ...r, loading: false, failed: true, error: errMsg }));
     }
   },
 
   retryExternalRef: async (key, draftKey) => {
-    const scopeKey = resolveExternalRefDraftKey(draftKey);
+    const scopeKey = effectiveRefKey(
+      resolveExternalRefDraftKey(draftKey),
+      get().draftKeyAliases,
+    );
     const existing = (get().pendingExternalRefsByDraft[scopeKey] ?? []).find((r) => r.key === key);
     if (!existing?.sourceSession) return;
     await get().attachExternalRef(existing.sourceSession, scopeKey);
   },
 
   removeExternalRef: (key, draftKey) => {
-    const scopeKey = resolveExternalRefDraftKey(draftKey);
+    const scopeKey = effectiveRefKey(
+      resolveExternalRefDraftKey(draftKey),
+      get().draftKeyAliases,
+    );
     set((s) => {
       const curList = s.pendingExternalRefsByDraft[scopeKey];
       if (!curList) return s;
@@ -324,7 +368,10 @@ export const useExternalSessionsStore = create<ExternalSessionsState>((set, get)
 
   restoreExternalRefs: (refs, draftKey) => {
     if (!refs.length) return;
-    const scopeKey = resolveExternalRefDraftKey(draftKey);
+    const scopeKey = effectiveRefKey(
+      resolveExternalRefDraftKey(draftKey),
+      get().draftKeyAliases,
+    );
     set((s) => {
       const existing = s.pendingExternalRefsByDraft[scopeKey] ?? [];
       const existingKeys = new Set(existing.map((r) => r.key));
@@ -339,7 +386,10 @@ export const useExternalSessionsStore = create<ExternalSessionsState>((set, get)
   },
 
   clearExternalRefs: (draftKey) => {
-    const scopeKey = resolveExternalRefDraftKey(draftKey);
+    const scopeKey = effectiveRefKey(
+      resolveExternalRefDraftKey(draftKey),
+      get().draftKeyAliases,
+    );
     set((s) => {
       if (!(scopeKey in s.pendingExternalRefsByDraft)) return s;
       const nextMap = { ...s.pendingExternalRefsByDraft };

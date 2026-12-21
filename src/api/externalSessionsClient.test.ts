@@ -32,7 +32,7 @@ function makeExternalSummary(id: string, title: string): LiveExternalSessionSumm
 afterEach(() => {
   vi.restoreAllMocks();
   useExternalSessionsStore.getState().closeExternalSession();
-  useExternalSessionsStore.setState({ pendingExternalRefsByDraft: {} });
+  useExternalSessionsStore.setState({ pendingExternalRefsByDraft: {}, draftKeyAliases: {} });
 });
 
 describe('externalSessions federation client & store', () => {
@@ -283,6 +283,53 @@ describe('externalSessions federation client & store', () => {
     expect(refsB[0]?.loading).toBe(false);
     expect(refsB[0]?.failed).toBe(true);
     expect(refsB[0]?.error).toBeTruthy();
+  });
+
+  it('follows a draft-key migration when an in-flight digest resolves after materialization', async () => {
+    const sess = makeExternalSummary('migrate-1', 'Migrating session');
+    const draftKey = resolveExternalRefDraftKey('draft-before-materialize');
+    const realKey = resolveExternalRefDraftKey('ses-after-materialize');
+
+    let resolveDigest!: (value: Response) => void;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(
+      () => new Promise<Response>((resolve) => { resolveDigest = resolve; }),
+    );
+
+    const pending = useExternalSessionsStore.getState().attachExternalRef(sess, draftKey);
+    await vi.waitFor(() => expect(resolveDigest).toBeTypeOf('function'));
+
+    // Draft materializes into a real session while the digest is still in flight.
+    useExternalSessionsStore.getState().migrateExternalRefDraftKey(draftKey, realKey);
+
+    resolveDigest(
+      new Response(
+        JSON.stringify({
+          digest: {
+            source: 'codex',
+            icon_id: 'Codex',
+            external_id: 'migrate-1',
+            title: 'Migrating session',
+            space_name: null,
+            project_dir: null,
+            git_branch: null,
+            summary: 'Migrated digest',
+            recent_turns: [],
+            prompt_context: 'Migrated digest context',
+            message_count: 1,
+            estimated_tokens: 42,
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
+    await pending;
+
+    const migratedRefs = useExternalSessionsStore.getState().getExternalRefsForDraft(realKey);
+    expect(migratedRefs).toHaveLength(1);
+    expect(migratedRefs[0]?.loading).toBe(false);
+    expect(migratedRefs[0]?.failed).toBe(false);
+    expect(migratedRefs[0]?.promptContext).toBe('Migrated digest context');
+    expect(useExternalSessionsStore.getState().getExternalRefsForDraft(draftKey)).toHaveLength(1);
   });
 
   it('builds CueMesh external continuation run context with valid kind "other"', () => {
