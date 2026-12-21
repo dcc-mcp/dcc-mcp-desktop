@@ -47,6 +47,7 @@ import {
   openPathInOs,
   revealPathInExplorer,
 } from '../api/workbenchCommands';
+import { normalizeWorkspaceMediaUrl } from '../platform/platformAdapter';
 import { cuemeshClient } from '../api/cuemeshClient';
 import {
   AgentActionLinkChip,
@@ -214,25 +215,25 @@ export function resolvePreviewableMediaUrl(
     return { url: rawTrimmed, kind: 'image' };
   }
   if (/^https?:\/\/.+\.(mp4|webm|mov|m4v)(\?.*)?$/i.test(rawTrimmed)) {
-    return { url: rawTrimmed, kind: 'video' };
+    return { url: normalizeWorkspaceMediaUrl(rawTrimmed), kind: 'video' };
   }
   if (/^https?:\/\/.+\.(png|jpe?g|webp|gif|svg|bmp|avif)(\?.*)?$/i.test(rawTrimmed)) {
-    return { url: rawTrimmed, kind: 'image' };
+    return { url: normalizeWorkspaceMediaUrl(rawTrimmed), kind: 'image' };
   }
-  if (/^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?\/api\/(?:media|image-preview)(?:\?|$)/i.test(rawTrimmed)) {
+  if (/^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?\/api\/(?:media|image-preview)(?:[/?#]|$)/i.test(rawTrimmed)) {
     const parsedUrl = new URL(rawTrimmed);
     const isVid = /\.(mp4|webm|mov|m4v)(?:$|&)/i.test(parsedUrl.searchParams.get('path') || rawTrimmed);
-    return { url: rawTrimmed, kind: isVid ? 'video' : 'image' };
+    return { url: normalizeWorkspaceMediaUrl(rawTrimmed), kind: isVid ? 'video' : 'image' };
   }
   if (/^\/api\/(?:media|image-preview)\?/i.test(rawTrimmed)) {
     const isVid = /\.(mp4|webm|mov|m4v)(?:$|&)/i.test(rawTrimmed);
-    return { url: `${LIVE_BRIDGE_HTTP}${rawTrimmed}`, kind: isVid ? 'video' : 'image' };
+    return { url: normalizeWorkspaceMediaUrl(`${LIVE_BRIDGE_HTTP}${rawTrimmed}`), kind: isVid ? 'video' : 'image' };
   }
   if (/^\/artifacts\/.+\.(mp4|webm|mov|m4v)(\?.*)?$/i.test(rawTrimmed)) {
-    return { url: `${LIVE_BRIDGE_HTTP}${rawTrimmed}`, kind: 'video' };
+    return { url: normalizeWorkspaceMediaUrl(`${LIVE_BRIDGE_HTTP}${rawTrimmed}`), kind: 'video' };
   }
   if (/^\/artifacts\/.+\.(png|jpe?g|webp|gif|svg|bmp|avif)(\?.*)?$/i.test(rawTrimmed)) {
-    return { url: `${LIVE_BRIDGE_HTTP}${rawTrimmed}`, kind: 'image' };
+    return { url: normalizeWorkspaceMediaUrl(`${LIVE_BRIDGE_HTTP}${rawTrimmed}`), kind: 'image' };
   }
 
   // Handle `file://`, `vscode://file/`, Windows `C:\...`, POSIX `/Users/...`, and trailing `:line`
@@ -242,12 +243,12 @@ export function resolvePreviewableMediaUrl(
     if (normalized.toLowerCase().startsWith('p:/tmp/dcc_buddy_e2e/')) {
       const base = normalized.split('/').pop()!;
       return {
-        url: `${LIVE_BRIDGE_HTTP}/artifacts/${encodeURIComponent(base)}`,
+        url: normalizeWorkspaceMediaUrl(`${LIVE_BRIDGE_HTTP}/artifacts/${encodeURIComponent(base)}`),
         kind: parsed.mediaKind,
       };
     }
     return {
-      url: `${LIVE_BRIDGE_HTTP}/api/media?path=${encodeURIComponent(normalized)}`,
+      url: normalizeWorkspaceMediaUrl(`${LIVE_BRIDGE_HTTP}/api/media?path=${encodeURIComponent(normalized)}`),
       kind: parsed.mediaKind,
     };
   }

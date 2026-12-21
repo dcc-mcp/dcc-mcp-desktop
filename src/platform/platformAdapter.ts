@@ -137,6 +137,12 @@ export function resolveCueMeshOrigin(): string {
  * route exclusively through CueMesh's single-port HTTP endpoints (`/api/v1/...`).
  */
 export function resolveLocalStudioBridgeOrigin(): string | null {
+  // The packaged desktop now owns the single authenticated CueMesh origin.
+  // The historical 17475 bridge is optional and may be absent after a restart.
+  // Keeping it as the default made workspace previews route into a dead port.
+  if (isTauriShell()) {
+    return resolveCueMeshOrigin();
+  }
   if (typeof window !== 'undefined' && !isTauriShell()) {
     if (!isLoopbackHostname(window.location.hostname)) {
       return null;
@@ -158,6 +164,27 @@ export function resolveLocalStudioBridgeOrigin(): string | null {
     }
   }
   return 'http://127.0.0.1:17475';
+}
+
+/**
+ * Rebase legacy local media URLs onto CueMesh's authenticated Range endpoint.
+ * HTML image/video elements cannot use the native Tauri loopback fetch shim,
+ * so they must receive a URL served by the active single-port runtime.
+ */
+export function normalizeWorkspaceMediaUrl(rawUrl: string): string {
+  const clean = rawUrl.trim();
+  if (!clean) return clean;
+  try {
+    const parsed = new URL(clean, resolveCueMeshOrigin());
+    const isLoopback = isLoopbackHostname(parsed.hostname);
+    if (isLoopback && /^\/api\/(?:media|image-preview)\/?$/i.test(parsed.pathname)) {
+      const path = parsed.searchParams.get('path');
+      if (path) return resolveWorkspaceStreamUrl(path);
+    }
+  } catch {
+    // Keep the original URL when it is not a valid local media reference.
+  }
+  return clean;
 }
 
 /**

@@ -500,6 +500,16 @@ impl<R: Runtime> BuddySidecarManager<R> {
     }
 
     pub fn start_or_adopt(&self) -> Result<BuddySidecarStatus, String> {
+        self.start_or_adopt_inner(false)
+    }
+
+    /// Start the preferred daemon and explicitly replace an adopted older
+    /// daemon when the user has authorized an ecosystem update.
+    pub fn restart_for_upgrade(&self) -> Result<BuddySidecarStatus, String> {
+        self.start_or_adopt_inner(true)
+    }
+
+    fn start_or_adopt_inner(&self, force_takeover: bool) -> Result<BuddySidecarStatus, String> {
         let _guard = lock(&self.lifecycle_lock);
         if self.shutting_down.load(Ordering::Acquire) {
             return Err("Desktop is shutting down".to_string());
@@ -536,7 +546,7 @@ impl<R: Runtime> BuddySidecarManager<R> {
             if should_upgrade_live_buddy(
                 preferred_ver.as_deref(),
                 info.version.as_deref(),
-                takeover_requested(),
+                force_takeover || takeover_requested(),
             ) {
                 replacing_pid = info.pid;
                 self.push_log(
@@ -595,6 +605,11 @@ impl<R: Runtime> BuddySidecarManager<R> {
             .args(&args)
             .set_process_group(true)
             .kill_on_drop(true);
+        if replacing_pid.is_some() {
+            // Newer Agent Buddy releases use this inherited flag to evict the
+            // old single-instance owner instead of being silently adopted by it.
+            command = command.env("AGENT_BUDDY_TAKEOVER", "1");
+        }
         let (receiver, child) = command
             .spawn()
             .map_err(|error| format!("failed to start agent-buddy-daemon sidecar: {error}"))?;

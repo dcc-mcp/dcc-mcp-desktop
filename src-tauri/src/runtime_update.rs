@@ -651,7 +651,7 @@ pub async fn component_versions<R: Runtime>(app: &AppHandle<R>) -> Vec<Component
         },
         ComponentVersionStatus {
             id: "agent-buddy-daemon".to_string(),
-            label: "DCC Buddy Daemon".to_string(),
+            label: "Agent Buddy".to_string(),
             repo: Some("dcc-mcp/agent-buddy".to_string()),
             version: buddy.version,
             path: buddy.path.map(|p| p.to_string_lossy().into_owned()),
@@ -1622,7 +1622,7 @@ pub async fn upgrade_ecosystem_component<R: Runtime>(
                         if let Some(mgr) = buddy_mgr.as_ref() {
                             let mgr_ref = Arc::clone(mgr.inner());
                             match tauri::async_runtime::spawn_blocking(move || {
-                                mgr_ref.start_or_adopt()
+                                mgr_ref.restart_for_upgrade()
                             })
                             .await
                             {

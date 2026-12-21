@@ -3,6 +3,7 @@ import {
   isLoopbackOriginForPort,
   parseLoopbackOriginPort,
   resolveCueMeshOrigin,
+  normalizeWorkspaceMediaUrl,
   setDesktopCueMeshOrigin,
   usesManagedCueMeshOrigin,
 } from './platformAdapter';
@@ -47,5 +48,16 @@ describe('managed CueMesh loopback origins', () => {
     expect(resolveCueMeshOrigin()).toBe('http://[::1]:19787');
     expect(usesManagedCueMeshOrigin('http://[::1]:19787')).toBe(true);
     expect(usesManagedCueMeshOrigin('http://127.0.0.1:19787')).toBe(false);
+  });
+
+  it('rebases legacy media bridge URLs to the authenticated Range endpoint', () => {
+    vi.stubGlobal('window', {
+      __TAURI_INTERNALS__: {},
+      location: { search: '', protocol: 'http:', hostname: '127.0.0.1', port: '1420', origin: 'http://127.0.0.1:1420' },
+      localStorage: { getItem: () => null },
+    });
+    expect(normalizeWorkspaceMediaUrl(
+      'http://127.0.0.1:17475/api/media?path=C%3A%2Fexports%2Fclip.mp4&v=2',
+    )).toBe('http://127.0.0.1:7474/api/v1/files/stream?path=C%3A%2Fexports%2Fclip.mp4');
   });
 });

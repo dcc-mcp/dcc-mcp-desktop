@@ -34,7 +34,7 @@ import type {
  */
 function componentName({ id, name }: EcosystemComponentCard) {
   if (id === 'dcc-mcp-desktop' || id === 'desktop') return 'DCC Buddy';
-  if (id === 'agent-buddy' || id === 'dcc-buddy') return 'DCC Buddy Daemon';
+  if (id === 'agent-buddy' || id === 'dcc-buddy') return 'Agent Buddy';
   if (id === 'stagecut-skills') return 'StageCut & Skills';
   return name;
 }
@@ -84,7 +84,11 @@ export function EcosystemVersionsCard() {
     });
     setChecking(true);
     void refreshEcosystemIfDue(autoCheck)
-      .catch(() => { if (!cancelled) showToast(t('desktopUpdate.ecosystemError')); })
+      .catch((cause) => {
+        if (!cancelled) {
+          showToast(cause instanceof Error ? cause.message : t('desktopUpdate.ecosystemError'));
+        }
+      })
       .finally(() => { if (!cancelled) setChecking(false); });
     return () => {
       cancelled = true;
