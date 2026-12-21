@@ -30,6 +30,8 @@ import './LiveCallBar.css';
 export interface LiveCallBarProps {
   phase: LiveCallPhase;
   interruptStatus: LiveInterruptStatus;
+  playback?: { responseId: string | null; active: boolean; skipped: boolean };
+  onSkipPlayback?: (responseId: string) => void;
   onInterrupt: () => Promise<unknown>;
   muted: boolean;
   speakerMuted: boolean;
@@ -227,6 +229,8 @@ export const LiveCallBar = memo(function LiveCallBar({
   onInterrupt,
   muted,
   speakerMuted,
+  playback,
+  onSkipPlayback,
   expanded,
   provider,
   voiceModelLabel,
@@ -349,6 +353,19 @@ export const LiveCallBar = memo(function LiveCallBar({
               >
                 <Music size={12} />
                 <span className="hidden sm:inline">{t(`ringtone.${ringbackStyle}`)}</span>
+              </button>
+            )}
+
+            {active && !speakerMuted && playback?.active && !playback.skipped && playback.responseId && onSkipPlayback && (
+              <button
+                type="button"
+                aria-label={t('liveCall.skipPlayback')}
+                title={t('liveCall.skipPlayback')}
+                onClick={() => { if (playback.responseId) onSkipPlayback(playback.responseId); }}
+                className="inline-flex h-[26px] shrink-0 items-center gap-1 rounded-full px-2 text-[11px] text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)]"
+              >
+                <VolumeX size={12.5} />
+                <span className="hidden sm:inline">{t('liveCall.skipPlayback')}</span>
               </button>
             )}
 

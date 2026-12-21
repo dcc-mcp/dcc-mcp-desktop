@@ -355,6 +355,9 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
     phase: livePhase,
     interruptStatus: liveInterruptStatus,
     interruptTurn: interruptLiveTurn,
+    playback,
+    playbackReady,
+    skipPlayback,
     muted: liveMuted,
     speakerMuted: liveSpeakerMuted,
     expanded: liveExpanded,
@@ -1586,6 +1589,8 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
           phase={livePhase}
           interruptStatus={liveInterruptStatus}
           onInterrupt={interruptLiveTurn}
+          playback={playbackReady ? playback : undefined}
+          onSkipPlayback={skipPlayback}
           muted={liveMuted}
           speakerMuted={liveSpeakerMuted}
           expanded={liveExpanded}

@@ -84,6 +84,55 @@ describe('Live call environment switching, automated voice loop & thread schedul
     configureLiveCallTransportForTest(null);
   });
 
+  it('skips only current direct voice playback without network stop and resumes at the next audio start', async () => {
+    const voice = createFakeVoiceDeps();
+    const audio = { muted: false, paused: false, srcObject: null, setAttribute: vi.fn(), play: vi.fn().mockResolvedValue(undefined) };
+    vi.stubGlobal('document', { createElement: () => audio });
+    vi.stubGlobal('MediaStream', class { addTrack() {} });
+    const interruptLiveSession = vi.fn();
+    const deleteLiveSession = vi.fn().mockResolvedValue(undefined);
+    configureLiveCallTransportForTest({
+      voiceDeps: voice.voiceDeps,
+      getLiveConfig: async () => null,
+      startLiveSession: async () => ({ callId: 'playback', sessionId: 's', agentId: 'a', provider: 'openai', voice: 'alloy', sdp: 'v=0', eventsUrl: '/events' }),
+      subscribeLiveEvents: () => () => {},
+      interruptLiveSession,
+      deleteLiveSession,
+    });
+    try {
+      await useLiveCallStore.getState().toggleCall({ sessionId: 's' });
+      voice.fakePc.ontrack?.({ track: voice.fakeTrack });
+      await Promise.resolve();
+      const snapshot = useLiveCallStore.getState;
+      expect(snapshot().playbackReady).toBe(true);
+      voice.emitRealtime({ type: 'output_audio_buffer.started', response_id: 'voice-a' });
+      snapshot().skipPlayback('stale');
+      expect(audio.muted).toBe(false);
+      snapshot().skipPlayback('voice-a');
+      expect(audio.muted).toBe(true);
+      expect(snapshot().speakerMuted).toBe(false);
+      voice.emitRealtime({ type: 'output_audio_buffer.stopped', response_id: 'voice-a' });
+      voice.emitRealtime({ type: 'output_audio_buffer.started', response_id: 'voice-a' });
+      expect(audio.muted).toBe(true);
+      expect(snapshot().playback.active).toBe(false);
+      voice.emitRealtime({ type: 'output_audio_buffer.started', response_id: 'voice-b' });
+      voice.emitRealtime({ type: 'output_audio_buffer.cleared', response_id: 'voice-a' });
+      expect(audio.muted).toBe(false);
+      expect(snapshot().playback).toMatchObject({ responseId: 'voice-b', active: true, skipped: false });
+      snapshot().toggleSpeakerMute();
+      voice.emitRealtime({ type: 'output_audio_buffer.started', response_id: 'voice-c' });
+      expect(audio.muted).toBe(true);
+      expect(snapshot().phase).toBe('live');
+      expect(interruptLiveSession).not.toHaveBeenCalled();
+      expect(deleteLiveSession).not.toHaveBeenCalled();
+      expect(voice.sentEvents).toEqual([]);
+      expect(voice.fakeTrack.stop).not.toHaveBeenCalled();
+    } finally {
+      await useLiveCallStore.getState().hangUp();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('allows switching environments during an active call without dropping call phase', async () => {
     useLiveCallStore.setState({
       phase: 'live',

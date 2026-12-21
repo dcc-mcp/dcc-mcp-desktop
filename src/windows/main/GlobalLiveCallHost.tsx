@@ -39,6 +39,9 @@ export function GlobalLiveCallHost({ embedded = false }: { embedded?: boolean })
     phase,
     interruptStatus,
     interruptTurn,
+    playback,
+    playbackReady,
+    skipPlayback,
     activeSessionId,
     activeEnvironmentLabel,
     muted,
@@ -159,6 +162,8 @@ export function GlobalLiveCallHost({ embedded = false }: { embedded?: boolean })
           phase={phase}
           interruptStatus={interruptStatus}
           onInterrupt={interruptTurn}
+          playback={playbackReady ? playback : undefined}
+          onSkipPlayback={skipPlayback}
           muted={muted}
           speakerMuted={speakerMuted}
           expanded={expanded}

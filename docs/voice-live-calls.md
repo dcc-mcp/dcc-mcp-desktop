@@ -94,3 +94,17 @@ comes back.
 - Only the Codex provider exists; Gemini Live and OpenAI Realtime are next.
 - Keys live only in the child environment today. Per-agent binding and the OS
   keychain arrive with V4.
+
+### Skip current playback
+
+The control appears only in calls that negotiate direct realtime playback,
+successfully start the remote media element and deliver a valid
+`output_audio_buffer.started` response identity. The action silences the local
+output until a different response begins. A matching stop or clear does not
+restore output early. The existing speaker preference still applies.
+
+This is not a provider cancellation or hands-free interruption. It does not
+stop the task, hang up, change the microphone or send an audio-buffer command.
+Providers without these events do not show the control. The shared media
+track does not identify individual packets, so it cannot guarantee a precise
+sample boundary between responses on every device.
