@@ -112,7 +112,8 @@
     "snow": "入力欄に雪を表示",
     "disableSnow": "雪を非表示にする",
     "more": "ほかの提案",
-    "less": "閉じる"
+    "less": "閉じる",
+    "sessionUnavailable": "選択したセッションは現在の一覧に存在しません。更新して再試行してください。"
   },
   "memoryPage": {
     "title": "共有メモリ",
@@ -654,6 +655,10 @@
     "ecosystemScope": "ツールとランタイムの更新を管理します。デスクトップアプリの更新は専用の設定で管理します。",
     "manageDesktop": "デスクトップの更新を確認",
     "ecosystemError": "コンポーネントの更新リクエストに失敗しました。ランタイムへの接続を確認してから、もう一度お試しください。",
+    "ecosystemRouteLabel": "ルート",
+    "ecosystemRecoveryLabel": "復旧手順",
+    "ecosystemRetry": "再確認",
+    "ecosystemCheckRecovery": "ランタイム接続または CueMesh への到達を確認し、「再確認」を実行してください。",
     "ecosystemUnchecked": "未確認",
     "ecosystemVerified": "インストール済みのバージョンを確認しました",
     "ecosystemUpToDate": "最新",

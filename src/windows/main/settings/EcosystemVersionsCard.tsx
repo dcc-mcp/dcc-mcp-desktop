@@ -15,6 +15,12 @@ import {
   updateEcosystemPolicy,
   upgradeEcosystemComponent,
 } from '../../../api/ecosystemClient';
+import { isTauriRuntime } from '../../../api/workbenchCommands';
+import {
+  buildEcosystemRefreshDiagnostic,
+  formatEcosystemDiagnosticToast,
+  type EcosystemDiagnosticOperation,
+} from '../../../lib/ecosystemDiagnostics';
 import { useDesktopUpdaterStore } from '../../../services/desktopUpdater';
 import { useWorkbenchStore } from '../../../stores/useWorkbenchStore';
 import type {
@@ -76,6 +82,18 @@ export function EcosystemVersionsCard() {
     [components],
   );
 
+  const reportDiagnostic = (operation: EcosystemDiagnosticOperation, cause?: unknown) => {
+    const diagnostic = buildEcosystemRefreshDiagnostic({
+      operation,
+      isTauri: isTauriRuntime(),
+      components,
+      cause,
+      fallbackSummary: t('desktopUpdate.ecosystemError'),
+      recoveryAction: t('desktopUpdate.ecosystemCheckRecovery'),
+    });
+    showToast(formatEcosystemDiagnosticToast(diagnostic));
+  };
+
   useEffect(() => {
     let cancelled = false;
     const unsubscribe = subscribeEcosystemUpdates((snapshot) => {
@@ -84,7 +102,17 @@ export function EcosystemVersionsCard() {
     });
     setChecking(true);
     void refreshEcosystemIfDue(autoCheck)
-      .catch(() => { if (!cancelled) showToast(t('desktopUpdate.ecosystemError')); })
+      .catch((cause) => {
+        if (!cancelled) {
+          showToast(formatEcosystemDiagnosticToast(buildEcosystemRefreshDiagnostic({
+            operation: autoCheck ? 'check_updates' : 'fetch_components',
+            isTauri: isTauriRuntime(),
+            cause,
+            fallbackSummary: t('desktopUpdate.ecosystemError'),
+            recoveryAction: t('desktopUpdate.ecosystemCheckRecovery'),
+          })));
+        }
+      })
       .finally(() => { if (!cancelled) setChecking(false); });
     return () => {
       cancelled = true;
@@ -98,8 +126,8 @@ export function EcosystemVersionsCard() {
       setPolicy(snap.policy);
       setComponents(snap.components);
       showToast(enabled ? '已开启全生态组件后台自动静默升级' : '已关闭后台自动升级（仅手动触发）');
-    } catch {
-      showToast(t('desktopUpdate.ecosystemError'));
+    } catch (cause) {
+      reportDiagnostic('update_policy', cause);
     }
   };
 
@@ -111,8 +139,8 @@ export function EcosystemVersionsCard() {
       setComponentNotes({});
       if (autoCheck) await checkEcosystemUpdatesNow(channel);
       showToast(`已切换更新通道至 ${channel === 'stable' ? 'Stable 正式版' : 'Nightly 预览版'}`);
-    } catch {
-      showToast(t('desktopUpdate.ecosystemError'));
+    } catch (cause) {
+      reportDiagnostic('update_policy', cause);
     }
   };
 
@@ -124,8 +152,8 @@ export function EcosystemVersionsCard() {
       });
       setPolicy(snap.policy);
       setComponents(snap.components);
-    } catch {
-      showToast(t('desktopUpdate.ecosystemError'));
+    } catch (cause) {
+      reportDiagnostic('update_policy', cause);
     }
   };
 
@@ -142,12 +170,19 @@ export function EcosystemVersionsCard() {
       if (count > 0) {
         showToast(`检测到 ${count} 个组件有新版本可升级`);
       } else if (errCount > 0) {
-        showToast(`检查完成，但有 ${errCount} 个组件未能读取最新版本`);
+        const diagnostic = buildEcosystemRefreshDiagnostic({
+          operation: 'check_updates',
+          isTauri: isTauriRuntime(),
+          components: snap.components,
+          fallbackSummary: t('desktopUpdate.ecosystemError'),
+          recoveryAction: t('desktopUpdate.ecosystemCheckRecovery'),
+        });
+        showToast(formatEcosystemDiagnosticToast(diagnostic));
       } else {
         showToast('已检查的组件没有可用更新');
       }
     } catch (cause) {
-      showToast(cause instanceof Error ? cause.message : t('desktopUpdate.ecosystemError'));
+      reportDiagnostic('check_updates', cause);
     } finally {
       setChecking(false);
     }

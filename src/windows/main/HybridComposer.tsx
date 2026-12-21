@@ -921,12 +921,15 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
   };
 
   const chatUnsupported = cuemeshAgents.find(agent => agent.id === (activeThread?.agentId || leadAgentId))?.can_chat === false;
+  const lastFocusSeqRef = useRef(composerFocusSeq);
 
-  // A Muse "New Chat" starts as an in-memory draft. Focus the real textarea
-  // after the draft becomes active so the first-use shell is immediately
-  // editable and native accessibility exposes the composer control.
+  // Focus the real textarea when a draft becomes active or when an explicit
+  // New Chat / session-selection action increments composerFocusSeq, so the
+  // composer is immediately editable and exposed to native accessibility.
   useEffect(() => {
-    if (!activeThread?.isDraft || chatUnsupported) return;
+    const focusRequested = composerFocusSeq !== lastFocusSeqRef.current;
+    lastFocusSeqRef.current = composerFocusSeq;
+    if ((!activeThread?.isDraft && !focusRequested) || chatUnsupported) return;
     const focusTimer = setTimeout(() => {
       const el = textareaRef.current;
       if (!el) return;
@@ -2218,6 +2221,9 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
             <p role="status" className="text-xs text-[var(--dcc-secondary)]">{t('composer.chatUnsupported')}</p>
           )}
           <textarea
+            data-testid="composer-input"
+            data-session-id={activeThread?.cuemeshSessionId || undefined}
+            data-session-draft={activeThread?.isDraft ? 'true' : 'false'}
             readOnly={chatUnsupported}
             ref={textareaRef}
             aria-label={t('composer.messageTo', { agent: agentDisplayName })}

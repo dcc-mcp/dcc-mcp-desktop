@@ -112,7 +112,8 @@
     "snow": "Snow along the composer",
     "disableSnow": "Turn off snow",
     "more": "More ideas",
-    "less": "Show fewer ideas"
+    "less": "Show fewer ideas",
+    "sessionUnavailable": "The selected session is no longer available in the live roster."
   },
   "memoryPage": {
     "title": "Shared memory",
@@ -655,6 +656,10 @@
     "ecosystemScope": "Manage tool and runtime updates here. The desktop app uses its own update settings.",
     "manageDesktop": "Review desktop updates",
     "ecosystemError": "The component update request failed. Check the connection to your runtime and try again.",
+    "ecosystemRouteLabel": "Route",
+    "ecosystemRecoveryLabel": "Recovery",
+    "ecosystemRetry": "Retry check",
+    "ecosystemCheckRecovery": "Confirm the runtime connection or CueMesh endpoint is reachable, then retry the update check.",
     "ecosystemUnchecked": "Not checked",
     "ecosystemUpToDate": "Up to date",
     "ecosystemUpdateAll": "Upgrade all ({{count}})",

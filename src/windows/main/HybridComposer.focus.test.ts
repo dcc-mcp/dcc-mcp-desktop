@@ -171,4 +171,28 @@ describe('Muse draft composer focus', () => {
     await act(async () => { vi.runOnlyPendingTimers(); });
     expect(useWorkbenchStore.getState().composerFocusSeq).toBe(0);
   });
+
+  it('focuses a real selected session when composerFocusSeq increments and exposes session attributes', async () => {
+    useWorkbenchStore.setState({
+      activeThreadId: 'ses_verified_42',
+      threads: [makeThread('ses_verified_42', false)],
+      composerFocusSeq: 0,
+    });
+    const focus = vi.fn();
+    mountComposer(focus);
+
+    const textarea = view!.root.findByProps({ 'data-testid': 'composer-input' });
+    expect(textarea.props['data-session-id']).toBe('ses_verified_42');
+    expect(textarea.props['data-session-draft']).toBe('false');
+
+    await act(async () => { vi.runOnlyPendingTimers(); });
+    expect(focus).not.toHaveBeenCalled();
+
+    act(() => {
+      useWorkbenchStore.setState((s) => ({ composerFocusSeq: s.composerFocusSeq + 1 }));
+    });
+    await act(async () => { vi.runOnlyPendingTimers(); });
+    expect(focus).toHaveBeenCalledTimes(1);
+    expect(focus).toHaveBeenLastCalledWith({ preventScroll: true });
+  });
 });

@@ -1,6 +1,9 @@
 import { useId, useMemo, useRef, useState } from 'react';
 import { AlertCircle, ArrowUpCircle, Loader2, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { checkEcosystemUpdatesNow } from '../../api/ecosystemClient';
+import { isTauriRuntime } from '../../api/workbenchCommands';
+import { buildEcosystemRefreshDiagnostic } from '../../lib/ecosystemDiagnostics';
 import { evaluateUpdateNotice } from '../../lib/proactiveNudges';
 import { isDesktopUpdateIndicatorVisible, useDesktopUpdaterStore } from '../../services/desktopUpdater';
 import { useGuidanceStore } from '../../stores/useGuidanceStore';
@@ -14,6 +17,8 @@ const actionClass = 'inline-flex min-h-8 shrink-0 items-center whitespace-nowrap
 export function QuietUpdateCorner({ expanded = false }: { expanded?: boolean }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
+  const [retrying, setRetrying] = useState(false);
+  const [retryError, setRetryError] = useState<string | null>(null);
   const anchor = useRef<HTMLButtonElement>(null);
   const id = useId();
   const desktop = useDesktopUpdaterStore();
@@ -36,22 +41,51 @@ export function QuietUpdateCorner({ expanded = false }: { expanded?: boolean }) 
     desktopVisible, availableVersion, skippedVersion, bannerDismissedVersion]);
 
   const desktopBusy = phase === 'downloading' || phase === 'installing' || phase === 'ready';
-  const busy = hotRunning || desktopBusy;
-  const failed = phase === 'error' || ecosystemComponents.some((component) => component.check_error);
+  const busy = hotRunning || desktopBusy || retrying;
+  const ecosystemFailed = ecosystemComponents.some((component) => Boolean(component.check_error?.trim()));
+  const failed = phase === 'error' || ecosystemFailed || Boolean(retryError);
   const pending = ecosystemComponents.filter(component => component.restart_required);
   const count = (notice?.items.length ?? (desktopVisible ? 1 : 0)) + pending.length;
   const showDesktop = desktopVisible && (!preferences.enableEcosystemUpdatePrompt || desktopBusy);
   if (!open && !busy && !failed && !showDesktop && !pending.length && (!notice || dismissed === notice.signature)) return null;
 
+  const diagnostic = failed && (ecosystemFailed || retryError)
+    ? buildEcosystemRefreshDiagnostic({
+        operation: 'check_updates',
+        isTauri: isTauriRuntime(),
+        components: ecosystemComponents,
+        cause: retryError ?? undefined,
+        fallbackSummary: t('desktopUpdate.ecosystemError'),
+        recoveryAction: t('desktopUpdate.ecosystemCheckRecovery'),
+      })
+    : null;
   const percent = Number.isFinite(desktop.percent) ? Math.max(0, Math.min(100, Math.round(desktop.percent))) : 0;
   const status = phase === 'downloading' ? t('desktopUpdate.pillDownloading', { percent })
     : phase === 'installing' ? t('desktopUpdate.pillInstalling')
     : phase === 'ready' ? t('desktopUpdate.pillReady')
     : hotRunning ? hotLabel || t('proactive.updateCorner.updating')
+    : retrying ? t('proactive.updateCorner.updating')
     : phase === 'error' ? t('desktopUpdate.status.error')
+    : diagnostic ? diagnostic.summary
     : failed ? t('desktopUpdate.ecosystemError')
     : pending.length ? t('desktopUpdate.ecosystemRestartHint')
     : count ? t('proactive.updateCorner.available', { count }) : t('proactive.updateCorner.settings');
+  const retryCheck = async () => {
+    if (retrying) return;
+    setRetrying(true);
+    setRetryError(null);
+    try {
+      const snapshot = await checkEcosystemUpdatesNow();
+      useProactiveAgentStore.setState({
+        ecosystemComponents: snapshot.components,
+        ecosystemPolicy: snapshot.policy,
+      });
+    } catch (cause) {
+      setRetryError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setRetrying(false);
+    }
+  };
   const desktopOnly = desktopVisible && count === 1 && !busy && !failed && (notice?.hasDesktopClientUpdate || showDesktop);
   const label = busy || failed || pending.length || !count ? status : desktopOnly ? t('cards.newVersion') : t('cards.updates');
   const close = () => {
@@ -72,6 +106,8 @@ export function QuietUpdateCorner({ expanded = false }: { expanded?: boolean }) 
 
   return (
     <div data-testid="quiet-update-corner" className={expanded ? "min-w-0 shrink-0 px-2" : "shrink-0"}
+      data-error-route={diagnostic?.route || undefined}
+      data-error-recovery={diagnostic?.recoveryKey || undefined}
       data-update-state={hotRunning ? 'hot-updating' : desktopBusy ? phase : failed ? 'check-failed' : 'awaiting-confirmation'}>
       <button
         ref={anchor}
@@ -107,7 +143,28 @@ export function QuietUpdateCorner({ expanded = false }: { expanded?: boolean }) 
               <X size={14} />
             </button>
           </div>
-          {(busy || failed) && <p role="status">{status}</p>}
+          {diagnostic ? (
+            <div data-testid="ecosystem-error-diagnostic" role="status"
+              className="space-y-1.5 rounded-lg border border-[var(--dcc-border-strong)] bg-[var(--dcc-canvas)] p-2.5">
+              <p className="font-medium text-[var(--dcc-failed)]">{diagnostic.summary}</p>
+              <p className="text-[var(--dcc-secondary)]">
+                {t('desktopUpdate.ecosystemRouteLabel')}:{' '}
+                <code className="font-mono-tabular text-[var(--dcc-text)]">{diagnostic.route}</code>
+              </p>
+              {diagnostic.failedComponents.length > 0 && (
+                <ul className="space-y-0.5 text-[var(--dcc-secondary)]">
+                  {diagnostic.failedComponents.map((item) => (
+                    <li key={item.id}>
+                      <span className="font-medium text-[var(--dcc-text)]">{item.name}</span>: {item.error}
+                    </li>
+                  ))}
+                </ul>
+              )}
+              <p className="text-[var(--dcc-secondary)]">
+                {t('desktopUpdate.ecosystemRecoveryLabel')}: {diagnostic.recoveryAction}
+              </p>
+            </div>
+          ) : (busy || failed) && <p role="status">{status}</p>}
           {pending.length > 0 && <p role="status" className="text-[var(--dcc-warning)]">
             {pending.map(item => item.name).join(', ')} · {t('desktopUpdate.ecosystemRestartHint')}
           </p>}
@@ -141,6 +198,12 @@ export function QuietUpdateCorner({ expanded = false }: { expanded?: boolean }) 
             )}
             {(notice?.hasDesktopClientUpdate || showDesktop) && (
               <button type="button" onClick={reviewDesktop} className={actionClass}>{t('desktopUpdate.manageDesktop')}</button>
+            )}
+            {diagnostic && (
+              <button type="button" data-testid="ecosystem-retry-check-btn" disabled={retrying}
+                onClick={() => void retryCheck()} className={actionClass}>
+                {t('desktopUpdate.ecosystemRetry')}
+              </button>
             )}
             <button type="button" onClick={settings} className={actionClass}>{t('proactive.updateCorner.settings')}</button>
             {notice && !busy && (

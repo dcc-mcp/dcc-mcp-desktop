@@ -1363,6 +1363,8 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
 
   return (
     <main data-conversation-start={showWelcome && !embedded && !bottomDock ? true : undefined}
+      data-session-id={activeSessionId || undefined}
+      data-session-draft={activeThread?.isDraft ? 'true' : 'false'}
       className="dcc-chat-pane flex min-w-0 flex-1 flex-col overflow-hidden bg-[var(--dcc-canvas)]">
       {/* Mode-Aware Top Header: Muse Minimal | Grok Bots Identity | Engineering Thread Bar */}
       {embedded || mobile ? null : effectiveLayout.minimalPersonalHeader ? (
