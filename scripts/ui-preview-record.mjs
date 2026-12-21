@@ -128,7 +128,9 @@ async function main() {
     await cdp.send('Page.startScreencast', { format: 'png', everyNthFrame: 1 });
     await sleep(800);
     await clickSelector(cdp, '[data-testid="sidebar-nav-plugins"]', recordEvent);
-    await clickSelector(cdp, '[data-testid="sidebar-main-chat"]', recordEvent);
+    // Entering the plugins canvas unmounts the chat sidebar, so return to the
+    // main conversation through the button rendered inside the plugins view.
+    await clickSelector(cdp, '[data-testid="plugins-back-to-chat"]', recordEvent);
     await sleep(Math.max(1500, args.durationMs - 2600));
     await cdp.send('Page.stopScreencast').catch(() => {});
     recording = false;

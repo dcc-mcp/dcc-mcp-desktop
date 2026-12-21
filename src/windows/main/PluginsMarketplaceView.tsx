@@ -1,6 +1,7 @@
 import { BUDDY_NAME } from '../../lib/buddyIdentity';
 import { useEffect, useMemo, useState } from 'react';
 import {
+  ArrowLeft,
   ArrowRight,
   Check,
   ChevronRight,
@@ -1059,9 +1060,21 @@ export function PluginsMarketplaceView() {
         {/* Header Bar */}
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
-            <h1 className="text-[24px] font-semibold tracking-[-0.02em] text-[var(--dcc-text)]">
-              插件
-            </h1>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                data-testid="plugins-back-to-chat"
+                aria-label="返回主对话"
+                title="返回主对话"
+                onClick={() => setRailView('home')}
+                className="grid h-[28px] w-[28px] place-items-center rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] text-[var(--dcc-muted)] transition-colors hover:text-[var(--dcc-text)]"
+              >
+                <ArrowLeft size={14} />
+              </button>
+              <h1 className="text-[24px] font-semibold tracking-[-0.02em] text-[var(--dcc-text)]">
+                插件
+              </h1>
+            </div>
             <p className="mt-1 text-[13px] text-[var(--dcc-muted)]">
               连接插件，让 {runtimeConfig?.agentName || BUDDY_NAME} 在你的各类 DCC 与研发工具中协同工作
             </p>
