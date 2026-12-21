@@ -12,8 +12,8 @@ test('UI Preview workflow builds screenshots and encodes a StageCut ordinary rec
   assert.match(workflow, /pull_request:/);
   assert.match(workflow, /ai-ui-audit\.mjs/);
   assert.match(workflow, /ui-preview-record\.mjs/);
-  assert.match(workflow, /stagecut encode-capture/);
-  assert.match(workflow, /stagecut audit/);
+  assert.match(workflow, /"\$STAGECUT_BIN" encode-capture/);
+  assert.match(workflow, /"\$STAGECUT_BIN" audit/);
   assert.match(workflow, /upload-artifact@v4/);
   assert.match(recorder, /Page\.startScreencast/);
   assert.match(recorder, /version: 1/);
