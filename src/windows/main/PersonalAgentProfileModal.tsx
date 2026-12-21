@@ -47,6 +47,7 @@ import {
 import { resolveMuseMicroStatus } from '../../components/VoxyMascot';
 import { WorkbenchAvatar, useWorkbenchAppearance } from '../../components/WorkbenchAvatar';
 import { BotGeometricAvatar } from '../../components/BotGeometricAvatar';
+import { AgentModelSelector } from '../../components/guidance/AgentModelSelector';
 import { resolveBotEmblemStyle } from '../../config/workspaceModes';
 import { resolveLocalStudioBridgeOrigin } from '../../platform/platformAdapter';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
@@ -207,7 +208,6 @@ export function PersonalAgentProfileModal() {
     { id: 'speaking', label: '通话' },
     { id: 'success', label: '完成' },
   ];
-  const [modelFilter, setModelFilter] = useState('');
   const [logQuery, setLogQuery] = useState('');
   const [expandedLogId, setExpandedLogId] = useState<string | null>(null);
   const [schedExpanded, setSchedExpanded] = useState(true);
@@ -337,16 +337,6 @@ export function PersonalAgentProfileModal() {
     }
     return Array.from(grouped.entries());
   }, [personalThread?.turns, traceLogs]);
-
-  const filteredModels = useMemo(() => {
-    const q = modelFilter.trim().toLowerCase();
-    if (!q) return modelCatalog.models;
-    return modelCatalog.models.filter(
-      (m) =>
-        String(m?.label ?? '').toLowerCase().includes(q) ||
-        String(m?.value ?? '').toLowerCase().includes(q),
-    );
-  }, [modelCatalog.models, modelFilter]);
 
   const appearance = useWorkbenchAppearance();
   const museStatus = resolveMuseMicroStatus(appearance.state, activeLanes.length);
@@ -1251,57 +1241,13 @@ export function PersonalAgentProfileModal() {
               )}
             </div>
 
-            {/* Full Searchable Model Selector */}
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between text-[11.5px]">
-                <span className="font-semibold text-[var(--dcc-secondary)]">
-                  可用模型列表 ({modelCatalog.models.length})
-                </span>
-                <span className="font-mono-tabular text-[10.5px] text-[var(--dcc-muted)]">
-                  当前: {modelCatalog.currentModel}
-                </span>
-              </div>
-
-              <div className="relative">
-                <Search
-                  size={12.5}
-                  className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--dcc-muted)]"
-                />
-                <input
-                  value={modelFilter}
-                  onChange={(e) => setModelFilter(e.target.value)}
-                  placeholder={`搜索 ${modelCatalog.models.length} 个已发现模型…`}
-                  className="h-[30px] w-full rounded-[9px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] pl-7 pr-2.5 text-[12px] text-[var(--dcc-text)]"
-                />
-              </div>
-
-              <div className="max-h-[176px] space-y-0.5 overflow-y-auto rounded-[11px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] p-1">
-                {filteredModels.map((m) => {
-                  const selected = m.value === modelCatalog.currentModel;
-                  return (
-                    <button
-                      key={m.value}
-                      type="button"
-                      onClick={() => void selectModelOption(m.value)}
-                      className={`flex w-full items-center justify-between gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[12px] ${
-                        selected
-                          ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
-                          : 'text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)]'
-                      }`}
-                    >
-                      <div className="min-w-0">
-                        <div className="truncate">{m.label}</div>
-                        {m.label !== m.value && (
-                          <div className="truncate font-mono-tabular text-[10px] text-[var(--dcc-muted)]">
-                            {m.value}
-                          </div>
-                        )}
-                      </div>
-                      {selected && <Check size={12.5} className="shrink-0 text-[#22c55e]" />}
-                    </button>
-                  );
-                })}
-              </div>
+            <AgentModelSelector
+              models={modelCatalog.models}
+              value={modelCatalog.currentModel}
+              onChange={selectModelOption}
+              label="可用模型"
+              emptyLabel="暂无可用模型"
+            />
 
               {/* Reasoning Effort */}
               <div className="flex flex-wrap gap-1 pt-1">
@@ -1323,7 +1269,6 @@ export function PersonalAgentProfileModal() {
                   );
                 })}
               </div>
-            </div>
 
             {/* Global & Per-Agent Reply Language Policy */}
             <div className="space-y-2 rounded-[12px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] p-3">

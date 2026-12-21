@@ -35,6 +35,9 @@ const fixtures = {
     builder.onResolve({ filter: /^lucide-react$/ }, () => ({ path: 'icons', namespace: 'fixture' }));
     builder.onResolve({ filter: /^@lobehub\/ui$/ }, () => ({ path: 'ui', namespace: 'fixture' }));
     builder.onResolve({ filter: /^\.\.\/\.\.\/api\/tauriCommands$/ }, () => ({ path: 'api', namespace: 'fixture' }));
+    builder.onResolve({ filter: /^\.\.\/\.\.\/components\/guidance\/AgentInstallPanelHost$/ }, () => ({ path: 'agent-install', namespace: 'fixture' }));
+    builder.onResolve({ filter: /^\.\.\/\.\.\/components\/guidance\/AgentModelSelector$/ }, () => ({ path: 'model-selector', namespace: 'fixture' }));
+    builder.onResolve({ filter: /^\.\.\/\.\.\/stores\/useWorkbenchStore$/ }, () => ({ path: 'workbench-store', namespace: 'fixture' }));
     builder.onResolve({ filter: /^\.\.\/\.\.\/components\/(IntegrationIcon|DccMcpBrand)$/ }, () => ({ path: 'empty', namespace: 'fixture' }));
     builder.onResolve({ filter: /^\.\/CueMeshView$/ }, () => ({ path: 'cue', namespace: 'fixture' }));
     builder.onLoad({ filter: /.*/, namespace: 'fixture' }, ({ path }) => ({ loader: 'js', contents: {
@@ -47,6 +50,9 @@ const fixtures = {
           Icon as SquareTerminal, Icon as Wrench, Icon as Square, Icon as Volume2 };`,
       ui: `import React from 'react'; export const Button = ({children, ...props}) => React.createElement('button', props, children);
         export const Segmented = (props) => React.createElement('test-segmented', props);`,
+      'agent-install': `import React from 'react'; export const AgentInstallPanelHost = (props) => React.createElement('test-agent-install-panel', props);`,
+      'model-selector': `import React from 'react'; export const AgentModelSelector = (props) => React.createElement('test-model-selector', props);`,
+      'workbench-store': `const state = { modelCatalog: { models: [], currentModel: '' }, selectModelOption: async () => {} }; export const useWorkbenchStore = (selector) => selector(state);`,
       api: `const call = (name) => (...args) => globalThis.__discoveryApi[name](...args);
         export const deleteAgentProfile=call('deleteAgentProfile'), listAgentProfiles=call('listAgentProfiles'),
           listAgentSkills=call('listAgentSkills'), provisionAgent=call('provisionAgent'), resetAgentSession=call('resetAgentSession'),

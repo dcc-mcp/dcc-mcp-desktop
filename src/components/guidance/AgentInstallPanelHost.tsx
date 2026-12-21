@@ -1,11 +1,10 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   AgentInstallPanel,
   type AgentInstallAction,
   type AgentInstallTool,
 } from '../../vendor/agent-install-panel/agent-install-panel';
-import '../../vendor/agent-install-panel/agent-install-panel.css';
 import { listAgentInstallPlans, installAgentViaVx, type AgentInstallPlan, type AgentInstallResult } from '../../api/agentInstall';
 import { scanLocalAgents, openExternalUrl } from '../../api/workbenchCommands';
 import {
@@ -20,17 +19,27 @@ function findDetectedAgent(agents: DetectedAgent[], toolId: string): DetectedAge
   return agents.find((agent) => agent.id === toolId);
 }
 
-export function AgentInstallPanelHost() {
+export interface AgentInstallPanelHostProps {
+  onAgentsChanged?: (agents: DetectedAgent[]) => void;
+}
+
+export function AgentInstallPanelHost({ onAgentsChanged }: AgentInstallPanelHostProps) {
   const { t } = useTranslation();
   const [plans, setPlans] = useState<AgentInstallPlan[]>([]);
   const [agents, setAgents] = useState<DetectedAgent[]>([]);
   const [results, setResults] = useState<Record<string, AgentInstallResult>>({});
   const [busy, setBusy] = useState<Set<string>>(new Set());
+  const onAgentsChangedRef = useRef(onAgentsChanged);
+
+  useEffect(() => {
+    onAgentsChangedRef.current = onAgentsChanged;
+  }, [onAgentsChanged]);
 
   const refresh = useCallback(async (clearToolId?: string) => {
     const [nextPlans, nextAgents] = await Promise.all([listAgentInstallPlans(), scanLocalAgents()]);
     setPlans(nextPlans);
     setAgents(nextAgents);
+    onAgentsChangedRef.current?.(nextAgents);
     setResults((current) => reconcileAgentInstallResults(current, nextAgents, nextPlans, clearToolId));
   }, []);
 
