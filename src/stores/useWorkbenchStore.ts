@@ -78,6 +78,7 @@ import { ThreadPrefetchManager } from '../lib/threadPrefetch';
 import {
   resolveCueMeshOrigin,
   resolveLocalStudioBridgeOrigin,
+  normalizeWorkspaceMediaUrl,
   resolveWorkspaceStreamUrl,
 } from '../platform/platformAdapter';
 
@@ -890,13 +891,10 @@ async function watchWorkbenchRun(
         const info = ownedBuddyToolIds.get(toolId);
         if (!info) continue;
         ownedBuddyToolIds.delete(toolId);
-        const failed = ev.event_type === 'prompt.tool.failed' || raw.status === 'failed';
         const cancelled = ev.event_type === 'prompt.tool.cancelled';
-        const outcome: 'done' | 'failed' | 'cancelled' = failed
-          ? 'failed'
-          : cancelled
-            ? 'cancelled'
-            : 'done';
+        // A tool failure is an intermediate event. The run-level receipt is
+        // the source of truth for whether the user-facing task failed.
+        const outcome: 'done' | 'failed' | 'cancelled' = cancelled ? 'cancelled' : 'done';
         const detail = typeof raw.title === 'string' ? raw.title : undefined;
         emitBuddyToolEnd(info.sessionKey, outcome, detail, info.dccApp);
         if (cancelled) {
@@ -917,8 +915,8 @@ async function watchWorkbenchRun(
                 [toolId]: {
                   ...existing,
                   label: detail || existing.label,
-                  status: failed ? 'failed' : 'done',
-                  progress: failed ? existing.progress : 1,
+                  status: 'done',
+                  progress: 1,
                   updatedAt: settledAt,
                 },
               },
@@ -932,7 +930,7 @@ async function watchWorkbenchRun(
               delete next[toolId];
               return { activeBuddyDispatches: next };
             });
-          }, failed ? 3600 : 2400);
+          }, 2400);
         }
       }
     }
@@ -1746,14 +1744,14 @@ function applyLiveCueMeshEventsToTurn(
                 ? { targetDcc: String(directImg?.targetDcc ?? directImg?.target_dcc) }
                 : {}),
               progressPct: failedStep ? step.generatedImage?.progressPct ?? 0 : 100,
-              status: (failedStep ? 'failed' : 'done') as 'generating' | 'done' | 'failed',
+              status: (failedStep ? 'generating' : 'done') as 'generating' | 'done' | 'failed',
             }
           : undefined;
       steps[index] = {
         ...step,
         file: completedFile,
         generatedImage: completedImage,
-        status: failedStep ? 'failed' : 'done',
+        status: failedStep ? 'running' : 'done',
         durationMs: elapsedSec ? `${elapsedSec}s` : step.durationMs,
       };
     } else if (ev.event_type === 'prompt.options.accepted') {
@@ -2095,8 +2093,8 @@ function dispatchCatalog(state: WorkbenchState, thread?: WorkbenchThread): Sessi
 }
 
 export const PRESENTATION_EXT_RE = /\.(?:pptx?|potx|odp)$/i;
-const LOCAL_API_MEDIA_RE = /^(?:https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?)?\/api\/(?:media|image-preview)(?:\?|$)/i;
-const RELATIVE_DIRECT_RESOURCE_RE = /^\/(?:api\/(?:media|image-preview)(?:\?|$)|artifacts\/)/i;
+const LOCAL_API_MEDIA_RE = /^(?:https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?)?\/api\/(?:media|image-preview)(?:[/?#]|$)/i;
+const RELATIVE_DIRECT_RESOURCE_RE = /^\/(?:api\/(?:media|image-preview)(?:[/?#]|$)|artifacts\/)/i;
 const VIDEO_EXT_RE = /\.(?:mp4|webm|mov|m4v)(?:$|[?#])/i;
 
 function resolveDirectResourcePathTarget(url: string): string {
@@ -5171,12 +5169,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
             completedReplyText = resolvedReply;
             const finishedSteps = tr.steps.map((st) => ({
               ...st,
-              status:
-                st.status === 'failed'
-                  ? ('failed' as const)
-                  : finalRun.status === 'failed' && st.status === 'running'
-                    ? ('failed' as const)
-                    : ('done' as const),
+              status: finalRun.status === 'failed' ? ('failed' as const) : ('done' as const),
               durationMs: st.durationMs || `${totalSec}s`,
             }));
             persistRunTrace(run.id, {
@@ -6021,7 +6014,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   },
 
   openMediaInRightPane: (url, title, mediaKind) => {
-    const rawUrl = url.trim();
+    const rawUrl = normalizeWorkspaceMediaUrl(url.trim());
     const { targetPath, resolvedUrl } = resolveDirectResourceUrl(rawUrl);
     const inferredKind: 'image' | 'video' =
       mediaKind || (VIDEO_EXT_RE.test(targetPath) ? 'video' : 'image');

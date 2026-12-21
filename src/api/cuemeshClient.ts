@@ -9,6 +9,7 @@ import { assertRunOwner, belongsToRun, withLiveExecution, type LiveRunOptions, t
 import {
   resolveCueMeshOrigin,
   resolveLocalStudioBridgeOrigin,
+  normalizeWorkspaceMediaUrl,
 } from '../platform/platformAdapter';
 import { loopbackAwareFetch as fetch } from './tauriLoopbackFetch';
 import { cueMeshRunOptions, RunInputError } from './runAdmission';
@@ -1817,7 +1818,18 @@ export class CueMeshClient {
     if (!resp.ok) {
       throw new Error(`Read file HTTP ${resp.status}`);
     }
-    return (await resp.json()) as LoadedWorkspaceFile;
+    const loaded = (await resp.json()) as LoadedWorkspaceFile;
+    const normalizeEntry = <T extends { mediaUrl?: string | null }>(entry: T): T =>
+      entry.mediaUrl ? { ...entry, mediaUrl: normalizeWorkspaceMediaUrl(entry.mediaUrl) } : entry;
+    return {
+      ...loaded,
+      mediaUrl: loaded.mediaUrl ? normalizeWorkspaceMediaUrl(loaded.mediaUrl) : loaded.mediaUrl,
+      companionMtlUrl: loaded.companionMtlUrl
+        ? normalizeWorkspaceMediaUrl(loaded.companionMtlUrl)
+        : loaded.companionMtlUrl,
+      directoryEntries: loaded.directoryEntries?.map(normalizeEntry),
+      relatedFiles: loaded.relatedFiles?.map(normalizeEntry),
+    };
   }
 
   async saveWorkspaceFile(filePath: string, content: string): Promise<LoadedWorkspaceFile> {
