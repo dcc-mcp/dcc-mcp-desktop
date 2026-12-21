@@ -9,7 +9,7 @@ import {
 const commandIcon = { pause: Pause, take: Hand, resume: Play, front: Scan, side: Scan, perspective: Rotate3D };
 const stages = new Set(['connecting', 'ready', 'opening', 'listening', 'upload', 'whisper', 'planning',
   'preview', 'dispatch', 'building', 'verified', 'cancelled', 'failed', 'clarify', 'running']);
-const ACTIVE_DISPLAY_POLL_MS = 35;
+const ACTIVE_DISPLAY_POLL_MS = 25;
 
 function recordX11Frame(seq: number) {
   if (typeof window === 'undefined' || new URLSearchParams(window.location.search).get('dcc_buddy_x11') !== '1') return;
@@ -43,6 +43,16 @@ function BoundView({ scope, binding }: { scope: DisplayScope; binding: DisplayIn
   const visible = useRef(true);
   const imageRef = useRef<HTMLImageElement | null>(null);
   const latestFrameRef = useRef<DisplayFrame | null>(null);
+  const pendingImageRef = useRef<DisplayFrame | null>(null);
+
+  function showImage(frameToShow: DisplayFrame) {
+    if (!frameToShow.jpeg) return;
+    if (!imageRef.current) {
+      pendingImageRef.current = frameToShow;
+      return;
+    }
+    imageRef.current.src = 'data:image/jpeg;base64,' + frameToShow.jpeg;
+  }
 
   useEffect(() => {
     let disposed = false;
@@ -54,9 +64,11 @@ function BoundView({ scope, binding }: { scope: DisplayScope; binding: DisplayIn
     let nextDue = 0;
     let displayedFrame: DisplayFrame | null = null;
     let displayedAt = 0;
+    let consecutiveFailures = 0;
     const discard = () => {
       last = null;
       latestFrameRef.current = null;
+      pendingImageRef.current = null;
       setFrame(null);
       imageRef.current?.removeAttribute('src');
       clearTimeout(expiry);
@@ -70,11 +82,10 @@ function BoundView({ scope, binding }: { scope: DisplayScope; binding: DisplayIn
         if (disposed || !visible.current || request !== generation) return;
         const previousSeq = last?.seq;
         last = advanceDisplay(binding, last, next);
+        consecutiveFailures = 0;
         latestFrameRef.current = last;
         recordX11Frame(last.seq);
-        if (last.jpeg && last.seq !== previousSeq && imageRef.current) {
-          imageRef.current.src = 'data:image/jpeg;base64,' + last.jpeg;
-        }
+        if (last.jpeg && last.seq !== previousSeq) showImage(last);
         const now = performance.now();
         const metadataChanged = !displayedFrame || displayedFrame.stage !== last.stage ||
           displayedFrame.progress !== last.progress || displayedFrame.owner !== last.owner ||
@@ -87,7 +98,8 @@ function BoundView({ scope, binding }: { scope: DisplayScope; binding: DisplayIn
         clearTimeout(expiry);
         expiry = setTimeout(discard, Math.max(0, last.sentMs + DISPLAY_TTL_MS - Date.now()));
       } catch {
-        if (!disposed) discard();
+        consecutiveFailures += 1;
+        if (!disposed && !last) discard();
       } finally {
         active = false;
         if (!disposed && visible.current) {
@@ -120,6 +132,13 @@ function BoundView({ scope, binding }: { scope: DisplayScope; binding: DisplayIn
       document.removeEventListener('visibilitychange', onVisibility);
     };
   }, [scope, binding]);
+
+  useEffect(() => {
+    if (!frame?.jpeg) return;
+    const pending = pendingImageRef.current ?? frame;
+    pendingImageRef.current = null;
+    showImage(pending);
+  }, [frame]);
 
   useEffect(() => {
     if (!pending || pending === 'sending') return;
@@ -172,7 +191,7 @@ function BoundView({ scope, binding }: { scope: DisplayScope; binding: DisplayIn
       </div>
       <div className="relative grid min-h-0 flex-1 place-items-center overflow-hidden bg-[var(--dcc-viewport-bg)]">
         <img ref={imageRef} className="absolute inset-0 h-full w-full object-contain" draggable={false}
-          src={'data:image/jpeg;base64,' + frame.jpeg} alt={t('displayMonitor.preview', { app: frame.application })} />
+          alt={t('displayMonitor.preview', { app: frame.application })} />
       </div>
       {(frame.stage === 'building' || (frame.stage === 'running' && frame.progress > 0)) && (
         <div className="h-1 shrink-0 bg-[var(--dcc-hover)]" role="progressbar" aria-label={t('displayMonitor.states.' + stage)} aria-valuenow={frame.progress}>
