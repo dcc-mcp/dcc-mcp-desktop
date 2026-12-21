@@ -2182,6 +2182,18 @@ export function classifyDirectResourceUrl(rawInput: string): 'presentation' | 'm
   return null;
 }
 
+// The canonical lazy launcher tab. Kept as a factory so a closed Magpie tab
+// can be rebuilt with the exact same shape on reopen.
+function magpieLauncherTab(): RightTab {
+  return {
+    id: 'tab-magpie',
+    fav: '✦',
+    favBg: '#27231e',
+    title: 'Magpie',
+    kind: 'newtab',
+  };
+}
+
 export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   railView: 'home',
   navHistory: initialNav.entries,
@@ -2314,15 +2326,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       title: 'Changes',
       kind: 'diff',
     },
-    {
-      id: 'tab-magpie',
-      fav: '✦',
-      favBg: '#27231e',
-      title: 'Magpie',
-      kind: 'newtab',
-      // This is a lazy launcher placeholder. Opening the tab resolves an
-      // existing Magpie page or starts the bundled Magpie CLI first.
-    },
+    magpieLauncherTab(),
     {
       id: 'tab-newtab',
       fav: '+',
@@ -6231,21 +6235,48 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     // appear to do nothing, so switch to a view that shows the pane first.
     const supportsRightPane = (view: string) =>
       view === 'home' || view === 'feed' || view === 'memory';
-    const launcher = get().rightTabs.find((tab) => tab.id === 'tab-magpie');
-    if (launcher) {
+    const browserTab = (url: string): RightTab => ({
+      ...magpieLauncherTab(),
+      kind: 'browser',
+      url,
+      title: 'Magpie',
+    });
+
+    // The launcher tab can be closed with closeRightTab. Rebuild it on demand
+    // so reopening always has a tab to mount instead of silently doing nothing.
+    if (get().rightTabs.some((tab) => tab.id === 'tab-magpie')) {
       set((s) => ({
-        activeRightTabId: launcher.id,
+        activeRightTabId: 'tab-magpie',
+        rightPaneCollapsed: false,
+        railView: supportsRightPane(s.railView) ? s.railView : 'home',
+      }));
+    } else {
+      set((s) => ({
+        rightTabs: [...s.rightTabs, magpieLauncherTab()],
+        activeRightTabId: 'tab-magpie',
         rightPaneCollapsed: false,
         railView: supportsRightPane(s.railView) ? s.railView : 'home',
       }));
     }
+
     void ensureMagpieWeb().then((status) => {
       if (!status.url || status.state !== 'running') {
         get().showToast(status.last_error || 'Magpie 管理页暂不可用');
         return;
       }
       const current = get().rightTabs.find((tab) => tab.id === 'tab-magpie');
-      if (!current) return;
+      if (!current) {
+        // Closed again while the sidecar was starting: rebuild so the resolved
+        // page still has a tab to mount.
+        set((s) => ({
+          rightTabs: [...s.rightTabs, browserTab(status.url)],
+          activeRightTabId: 'tab-magpie',
+          browserAddressInput: status.url,
+          rightPaneCollapsed: false,
+          railView: supportsRightPane(s.railView) ? s.railView : 'home',
+        }));
+        return;
+      }
       set((s) => ({
         rightTabs: s.rightTabs.map((tab) =>
           tab.id === 'tab-magpie'
