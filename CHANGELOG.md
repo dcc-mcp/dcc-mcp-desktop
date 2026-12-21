@@ -2,6 +2,39 @@
 
 All notable changes to `dcc-mcp-desktop` (**DCC Buddy**) are documented in this file.
 
+## [0.1.16](https://github.com/dcc-mcp/dcc-mcp-desktop/compare/v0.1.15...v0.1.16) (2026-12-21)
+
+
+### Features
+
+* **acp:** handle session/request_permission and session/cancel ([ed007e3](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/ed007e311adc293e10ea73f5d6934f86bbab716b))
+* **acp:** handle session/request_permission and session/cancel ([a3f3a63](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/a3f3a635ce134515d60e8748d231909695c9f029))
+* add canonical task receipt adapter ([#191](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/191)) ([16d168d](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/16d168dd3ed015ab0008228acbbb111a0c2c2f0e))
+* add DCC Buddy demo gates and media workflows ([#194](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/194)) ([d005f0a](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/d005f0a8f4dc89c467e5e193c47ae04a8f91cbba))
+* add isolated first-use agent installation ([#172](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/172)) ([faa92c6](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/faa92c68e7f7f8e691e1492400f08a868bc148dc))
+* add private X11 showcase capture ([dd9265e](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/dd9265eb69242cff8f69b23a781305b552c1e4af))
+* unify screen workspace sources ([e272338](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/e2723382f91b3f17dbfbffd1a99af1e1dde57acf))
+
+
+### Bug Fixes
+
+* **acp:** gate test-only run_prompt and tighten cancel/permission ordering ([6679c4f](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/6679c4fd3018d168e09a3093d75009366fb7a052))
+* address private display isolation, routing, and monitor review findings ([7d3dc5b](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/7d3dc5b6260a431ce6c1ed72b1bfe0541c352256))
+* bind Buddy viewport activity to exact DCC hosts ([750293a](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/750293ad7d75fe93c669c4d8b748eaf5e1f7b6c4))
+* block incompatible model backend dispatch ([0ba76d8](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/0ba76d8722eb6a82498576b4f49af371eac42bd1))
+* **ci:** use current VX toolchain workflow ([#179](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/179)) ([f32fb80](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/f32fb80fd6b0774478a378d713d27d4c602837ad))
+* embed Magpie and remove AI entry points ([#187](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/187)) ([9cdab49](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/9cdab499905826fa670548ca591fee5cc64a43f0))
+* focus Muse composer for new drafts ([477d8bd](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/477d8bde12cb58348dfbed207623e42eabf74a65))
+* harden light theme chaos coverage ([5a5ed8e](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/5a5ed8ea5ed3f3633b397a5547e610475ee81df1))
+* harden X11 showcase bridge, ctypes signatures, and workspace fallback ([cb47f4f](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/cb47f4ffb07e9f0f5c07789169116902b5855523))
+* pin Windows desktop toolchain to MSVC ([1e59d80](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/1e59d80bfd6547205c03f0da62e87e4a8c08a33b))
+* preserve Windows npm command resolution ([#195](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/195)) ([e21c6e4](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/e21c6e49da1e2ab9ad123dcde1989cbb420160c7))
+* route Blender scene actions through typed tools ([2b360fd](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/2b360fd365dc5be1d02b6225c4d97bbb6f44ee1b))
+* route Blender scene actions through typed tools ([#177](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/177)) ([2b360fd](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/2b360fd365dc5be1d02b6225c4d97bbb6f44ee1b))
+* stabilize media previews and component updates ([23a50e0](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/23a50e00037efe4f493727e238d82a45bcdcad33))
+* stabilize media previews and component updates ([#205](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/205)) ([23a50e0](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/23a50e00037efe4f493727e238d82a45bcdcad33))
+* stream component checks and verify updates against published artifacts ([fc6e727](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/fc6e727045b351e74b7168b363590283167786fd))
+
 ## [0.1.15](https://github.com/dcc-mcp/dcc-mcp-desktop/compare/v0.1.14...v0.1.15) (2026-12-20)
 
 
