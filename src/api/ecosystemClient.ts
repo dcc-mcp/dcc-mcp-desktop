@@ -519,7 +519,7 @@ const CANONICAL_COMPONENTS: CanonicalComponentMeta[] = [
   },
   {
     id: 'agent-buddy',
-    name: 'DCC Buddy Daemon',
+    name: 'Agent Buddy',
     role_desc: 'Cross-host companion overlay daemon and viewport IPC service',
     repo: 'dcc-mcp/agent-buddy',
     upgrade_method: 'verified agent-buddy release swap + live restart',

@@ -98,13 +98,13 @@ describe('right pane direct media and presentation routing actions', () => {
       kind: 'media',
       mediaKind: 'image',
       title: 'render.png',
-      url: 'http://127.0.0.1:17475/api/media?path=%2Fexports%2Fppt%2Frender.png&v=3',
+      url: 'http://127.0.0.1:7474/api/v1/files/stream?path=%2Fexports%2Fppt%2Frender.png',
     });
     expect(rightTabs[1]).toMatchObject({
       kind: 'media',
       mediaKind: 'video',
       title: 'demo.mp4',
-      url: 'http://127.0.0.1:17475/api/media?path=%2Fexports%2Fdemo.mp4&v=2',
+      url: 'http://127.0.0.1:7474/api/v1/files/stream?path=%2Fexports%2Fdemo.mp4',
     });
     expect(rightTabs[2]).toMatchObject({
       kind: 'media',
@@ -123,7 +123,7 @@ describe('right pane direct media and presentation routing actions', () => {
       kind: 'media',
       mediaKind: 'video',
       title: 'clip.webm',
-      url,
+      url: 'http://127.0.0.1:7474/api/v1/files/stream?path=%2Fexports%2Fclip.webm',
     });
   });
 

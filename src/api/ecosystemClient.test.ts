@@ -44,7 +44,7 @@ describe('ecosystemClient semver and snapshot reconciliation', () => {
       components: [
         {
           id: 'dcc-buddy',
-          name: 'DCC Buddy Daemon',
+          name: 'Agent Buddy',
           role_desc: 'Overlay daemon',
           repo: 'dcc-mcp/dcc-buddy',
           installed_version: '0.3.0',
@@ -62,7 +62,7 @@ describe('ecosystemClient semver and snapshot reconciliation', () => {
     const unchecked = reconcileEcosystemSnapshot(legacySnapshot, [
       {
         id: 'agent-buddy-daemon',
-        label: 'DCC Buddy Daemon',
+        label: 'Agent Buddy',
         version: 'agent-buddy-daemon 0.3.0',
         path: 'C:\\Users\\demo\\AppData\\Local\\dcc-mcp\\bin\\agent-buddy-daemon.exe',
         status: 'installed',
@@ -158,7 +158,7 @@ describe('ecosystemClient semver and snapshot reconciliation', () => {
       [
         {
           id: 'agent-buddy-daemon',
-          label: 'DCC Buddy Daemon',
+          label: 'Agent Buddy',
           version: '0.3.7',
           path: 'C:\\Users\\demo\\AppData\\Local\\dcc-mcp\\bin\\agent-buddy-daemon.exe',
           status: 'installed',
