@@ -130,3 +130,25 @@ export function openAiResponseCreateEvent(instructions?: string) {
 }
 
 export const closeCallEvent = () => ({ type: REALTIME_EVENT_NAMES.closeRequest });
+
+/** The ordered realtime channel identifies responses, not individual audio packets. */
+export interface PlaybackState {
+  responseId: string | null;
+  active: boolean;
+  skipped: boolean;
+}
+
+export const initialPlayback: PlaybackState = { responseId: null, active: false, skipped: false };
+
+export function updatePlayback(state: PlaybackState, event: Record<string, unknown>): PlaybackState {
+  const id = event.response_id;
+  if (typeof id !== 'string' || !id.trim()) return state;
+  if (event.type === 'output_audio_buffer.started') {
+    return id === state.responseId ? state : { responseId: id, active: true, skipped: false };
+  }
+  if (id === state.responseId && state.active &&
+      (event.type === 'output_audio_buffer.stopped' || event.type === 'output_audio_buffer.cleared')) {
+    return { ...state, active: false };
+  }
+  return state;
+}

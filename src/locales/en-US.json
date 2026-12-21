@@ -702,6 +702,7 @@
     "listeningPrompt": "Listening. Ask anything.",
     "expandCard": "Expand voice card",
     "collapseCard": "Collapse voice card",
+    "skipPlayback": "Skip current playback",
     "muteSpeaker": "Mute speaker",
     "unmuteSpeaker": "Unmute speaker",
     "speakerMuted": "Speaker off",

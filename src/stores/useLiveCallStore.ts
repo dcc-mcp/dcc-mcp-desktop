@@ -27,9 +27,11 @@ import {
 import {
   appendCaption,
   closeCallEvent,
+  initialPlayback,
   mapRealtimeEvent,
   openAiConversationItemEvent,
   openAiResponseCreateEvent,
+  updatePlayback,
   type RealtimeUiEvent,
 } from '@dcc-mcp/live-call/events';
 import {
@@ -41,7 +43,7 @@ import {
   type RingbackStyle,
 } from '@dcc-mcp/live-call/ringback';
 import { describeLiveCallError } from '@dcc-mcp/live-call';
-import type { LiveCallPhase } from '@dcc-mcp/live-call/types';
+import { isLiveCallActive, type LiveCallPhase } from '@dcc-mcp/live-call/types';
 import i18n from '../i18n';
 import { playUiSound } from '../lib/uiSounds';
 import { classifyTurnFailure, isDraftThreadId } from '../lib/threadLifecycle';
@@ -273,6 +275,9 @@ function interruptFailure(cause: unknown): LiveInterruptStatus {
 interface LiveCallStoreState {
   phase: LiveCallPhase;
   interruptStatus: LiveInterruptStatus;
+  playbackReady: boolean;
+  playback: ReturnType<typeof updatePlayback>;
+  skipPlayback: (responseId: string) => void;
   activeSessionId: string | null;
   activeEnvironmentLabel: string | null;
   activeProjectDir: string | null;
@@ -656,6 +661,8 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
   activeRailView: null,
   muted: false,
   speakerMuted: false,
+  playbackReady: false,
+  playback: initialPlayback,
   expanded: false,
   provider: null,
   voice: null,
@@ -961,6 +968,9 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
     stopElapsedTimer();
     set({
       phase: 'connecting',
+      provider: null,
+      playback: initialPlayback,
+      playbackReady: false,
       activeSessionId: null,
       activeEnvironmentLabel: null,
       activeProjectDir: null,
@@ -985,17 +995,28 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
     try {
       const dialed = await dialVoiceCall(resolveVoiceDeps(), {
         onRemoteTrack: (track) => {
+          if (cancelled()) return;
           const el = ensureAudioElement();
           if (!el) return;
           const stream = new MediaStream();
           stream.addTrack(track as MediaStreamTrack);
           el.srcObject = stream;
-          el.muted = get().speakerMuted;
-          void el.play().catch(() => undefined);
+          el.muted = get().speakerMuted || get().playback.skipped;
+          void el.play().then(() => {
+            if (!cancelled() && el.srcObject === stream) set({ playbackReady: true });
+          }).catch(() => undefined);
         },
         onRealtimeEvent: (event) => {
           if (cancelled() || (activeCallId && !activeTurns)) return;
           console.debug('[live-call] frame', event);
+          if (get().provider === 'openai') {
+            const previous = get().playback;
+            const playback = updatePlayback(previous, event);
+            if (playback !== previous) {
+              if (persistentAudio) persistentAudio.muted = get().speakerMuted || playback.skipped;
+              set({ playback });
+            }
+          }
           const mapped = mapRealtimeEvent(event);
           if (!mapped) return;
           if (mapped.kind === 'userCaption') {
@@ -1119,6 +1140,7 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
       optionsSyncInFlight = false;
       set({
         provider: started.provider,
+        playback: initialPlayback,
         voice: started.voice ?? null,
         voiceModel: started.voiceModel ?? null,
         activeSessionId: started.sessionId || options.sessionId || null,
@@ -1348,10 +1370,19 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
     set({ muted: next });
   },
 
+  skipPlayback: (responseId) => {
+    const { playback, playbackReady, provider, speakerMuted, phase } = get();
+    if (!isLiveCallActive(phase) || !playbackReady || provider !== 'openai' || !activeDial || !persistentAudio?.srcObject ||
+        persistentAudio.paused || speakerMuted || !playback.active || playback.skipped ||
+        playback.responseId !== responseId) return;
+    persistentAudio.muted = true;
+    set({ playback: { ...playback, skipped: true } });
+  },
+
   toggleSpeakerMute: () => {
     const next = !get().speakerMuted;
     if (persistentAudio) {
-      persistentAudio.muted = next;
+      persistentAudio.muted = next || get().playback.skipped;
     }
     playUiSound(next ? 'speaker-off' : 'speaker-on');
     set({ speakerMuted: next });

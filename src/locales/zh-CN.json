@@ -702,6 +702,7 @@
     "listeningPrompt": "正在聆听，请随时提问。",
     "expandCard": "展开语音卡片",
     "collapseCard": "收起语音卡片",
+    "skipPlayback": "跳过本轮播报",
     "muteSpeaker": "将扬声器静音",
     "unmuteSpeaker": "取消扬声器静音",
     "speakerMuted": "已静音播放",

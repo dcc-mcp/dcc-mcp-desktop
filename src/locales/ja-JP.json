@@ -702,6 +702,7 @@
     "listeningPrompt": "聞いています。何でもどうぞ。",
     "expandCard": "音声カードを展開",
     "collapseCard": "音声カードを折りたたむ",
+    "skipPlayback": "現在の読み上げをスキップ",
     "muteSpeaker": "スピーカーをミュート",
     "unmuteSpeaker": "スピーカーのミュート解除",
     "speakerMuted": "スピーカーオフ",

@@ -94,6 +94,25 @@ describe('Live Call task control', () => {
     }
   });
 
+  it.each(['inline', 'floating'] as const)('exposes response-scoped playback control only with confirmed audio in %s', (host) => {
+    const skipPlayback = vi.fn();
+    const interruptTurn = vi.fn();
+    useWorkbenchStore.setState({ railView: host === 'inline' ? 'home' : 'plugins' });
+    useLiveCallStore.setState({
+      phase: 'live', playbackReady: false, skipPlayback, interruptTurn,
+      playback: { responseId: 'reply-a', active: true, skipped: false },
+    });
+    const show = () => render(host === 'inline' ? h(HybridComposer) : h(GlobalLiveCallHost));
+    expect(show()).not.toContain(zh.liveCall.skipPlayback);
+    useLiveCallStore.setState({ playbackReady: true });
+    expect(show()).toContain(`aria-label="${zh.liveCall.skipPlayback}"`);
+    capture.mock.lastCall![0].onSkipPlayback?.('reply-a');
+    expect(skipPlayback).toHaveBeenCalledExactlyOnceWith('reply-a');
+    expect(interruptTurn).not.toHaveBeenCalled();
+    useLiveCallStore.setState({ playback: { responseId: 'reply-a', active: true, skipped: true } });
+    expect(show()).not.toContain(zh.liveCall.skipPlayback);
+  });
+
   it('shows the same pending request and result after switching from chat to the floating dock', async () => {
     const interruptTurn = vi.fn().mockResolvedValue(null);
     useWorkbenchStore.setState({ railView: 'home' });
