@@ -1,0 +1,435 @@
+.av-agent-install-panel {
+  container-type: inline-size;
+  display: grid;
+  gap: var(--dcc-space-16, 1rem);
+  width: 100%;
+  min-width: 0;
+  padding: var(--dcc-space-24, 1.5rem);
+  border: 1px solid var(--dcc-line, var(--av-agent-border-strong, rgb(255 255 255 / 14%)));
+  border-radius: var(--dcc-radius-16, 1rem);
+  background: var(--dcc-panel, var(--av-agent-surface-elevated, #171f2d));
+  color: var(--dcc-text, var(--av-agent-text, #f1f7fc));
+  font-family: var(--av-agent-font-sans, system-ui, sans-serif);
+  font-size: var(--dcc-type-14, 0.875rem);
+  line-height: var(--dcc-leading-14, 1.45);
+}
+
+.av-agent-install-panel *,
+.av-agent-install-panel *::before,
+.av-agent-install-panel *::after {
+  box-sizing: border-box;
+}
+
+.av-agent-install-panel-head,
+.av-agent-install-tool-head,
+.av-agent-install-section-head,
+.av-agent-install-progress-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--dcc-space-12, 0.75rem);
+}
+
+.av-agent-install-panel-head {
+  align-items: center;
+  padding-bottom: var(--dcc-space-8, 0.5rem);
+}
+
+.av-agent-install-panel-head h2,
+.av-agent-install-tool-head h3,
+.av-agent-install-section-head h4,
+.av-agent-install-dependencies h4 {
+  margin: 0;
+  color: var(--dcc-text, var(--av-agent-text, #f1f7fc));
+}
+
+.av-agent-install-panel-head h2 {
+  font-size: var(--dcc-type-20, 1.25rem);
+  line-height: var(--dcc-leading-20, 1.75rem);
+  letter-spacing: -0.02em;
+}
+
+.av-agent-install-panel-head p,
+.av-agent-install-tool-head p {
+  margin: var(--dcc-space-4, 0.25rem) 0 0;
+  color: var(--dcc-secondary, var(--av-agent-muted, #b2c4d9));
+}
+
+.av-agent-install-panel-count,
+.av-agent-install-status,
+.av-agent-install-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--dcc-space-4, 0.25rem);
+  min-height: 28px;
+  padding: 0 var(--dcc-space-8, 0.5rem);
+  border: 1px solid var(--dcc-line, var(--av-agent-border, rgb(255 255 255 / 12%)));
+  border-radius: 999px;
+  background: var(--dcc-inset, var(--av-agent-pane, #20344d));
+  color: var(--dcc-secondary, var(--av-agent-muted, #b2c4d9));
+  font-size: var(--dcc-type-12, 0.75rem);
+  white-space: nowrap;
+}
+
+.av-agent-install-panel-count {
+  min-width: 44px;
+  color: var(--dcc-text, var(--av-agent-text, #f1f7fc));
+  font-weight: 600;
+}
+
+.av-agent-install-list {
+  display: grid;
+  gap: var(--dcc-space-12, 0.75rem);
+  min-width: 0;
+}
+
+.av-agent-install-tool {
+  display: grid;
+  gap: var(--dcc-space-12, 0.75rem);
+  min-width: 0;
+  padding: var(--dcc-space-16, 1rem);
+  border: 1px solid var(--dcc-line, var(--av-agent-border, rgb(255 255 255 / 12%)));
+  border-radius: var(--dcc-radius-12, 0.75rem);
+  background: var(--dcc-canvas, var(--av-agent-canvas, #0d1728));
+}
+
+.av-agent-install-tool-title {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--dcc-space-8, 0.5rem);
+  min-width: 0;
+}
+
+.av-agent-install-tool-icon {
+  display: inline-flex;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--dcc-radius-8, 0.5rem);
+  background: var(--dcc-inset, #20344d);
+}
+
+.av-agent-install-tool-head h3 {
+  font-size: var(--dcc-type-16, 1rem);
+  line-height: var(--dcc-leading-16, 1.5rem);
+}
+
+.av-agent-install-status {
+  flex: none;
+  color: var(--dcc-secondary, #b2c4d9);
+}
+
+.av-agent-install-status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.av-agent-install-status[data-status="installed"],
+.av-agent-install-status[data-status="installing"] {
+  border-color: color-mix(in srgb, var(--dcc-success, #59ddb1) 45%, transparent);
+  color: var(--dcc-success, #59ddb1);
+}
+
+.av-agent-install-status[data-status="checking"],
+.av-agent-install-status[data-status="installable"],
+.av-agent-install-status[data-status="not-installed"] {
+  border-color: color-mix(in srgb, var(--dcc-action, #57d4f3) 45%, transparent);
+  color: var(--dcc-action, #57d4f3);
+}
+
+.av-agent-install-status[data-status="missing-dependency"],
+.av-agent-install-status[data-status="login-required"] {
+  border-color: color-mix(in srgb, var(--dcc-warning, #ffc373) 48%, transparent);
+  color: var(--dcc-warning, #ffc373);
+}
+
+.av-agent-install-status[data-status="install-failed"],
+.av-agent-install-status[data-status="invalid-config"],
+.av-agent-install-status[data-status="conflict"],
+.av-agent-install-status[data-status="unavailable"] {
+  border-color: color-mix(in srgb, var(--dcc-danger, #ff94a0) 48%, transparent);
+  color: var(--dcc-danger, #ff94a0);
+}
+
+.av-agent-install-message,
+.av-agent-install-notice {
+  display: grid;
+  gap: var(--dcc-space-4, 0.25rem);
+  padding: var(--dcc-space-8, 0.5rem) var(--dcc-space-12, 0.75rem);
+  border: 1px solid var(--dcc-line, rgb(255 255 255 / 12%));
+  border-radius: var(--dcc-radius-8, 0.5rem);
+  background: var(--dcc-inset, rgb(255 255 255 / 4%));
+  color: var(--dcc-secondary, #b2c4d9);
+}
+
+.av-agent-install-message-error {
+  border-color: color-mix(in srgb, var(--dcc-danger, #ff94a0) 50%, transparent);
+  color: var(--dcc-danger, #ff94a0);
+}
+
+.av-agent-install-section-head {
+  align-items: center;
+}
+
+.av-agent-install-section-head h4,
+.av-agent-install-dependencies h4 {
+  font-size: var(--dcc-type-14, 0.875rem);
+  line-height: var(--dcc-leading-14, 1.25rem);
+}
+
+.av-agent-install-runtime-options {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--dcc-space-8, 0.5rem);
+}
+
+.av-agent-install-runtime-option {
+  display: grid;
+  gap: var(--dcc-space-4, 0.25rem);
+  min-width: 0;
+  min-height: 96px;
+  padding: var(--dcc-space-12, 0.75rem);
+  border: 1px solid var(--dcc-line, rgb(255 255 255 / 14%));
+  border-radius: var(--dcc-radius-8, 0.5rem);
+  background: var(--dcc-panel, rgb(255 255 255 / 3%));
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.av-agent-install-runtime-option[data-selected="true"] {
+  border-color: var(--dcc-focus, #78e2fe);
+  box-shadow: 0 0 0 1px var(--dcc-focus, #78e2fe);
+}
+
+.av-agent-install-runtime-option:disabled {
+  cursor: default;
+  opacity: 0.56;
+}
+
+.av-agent-install-runtime-option-head,
+.av-agent-install-meta,
+.av-agent-install-dependency-main {
+  display: flex;
+  align-items: center;
+  gap: var(--dcc-space-8, 0.5rem);
+  min-width: 0;
+}
+
+.av-agent-install-runtime-option-head {
+  justify-content: space-between;
+}
+
+.av-agent-install-runtime-option-head strong,
+.av-agent-install-dependency-main strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.av-agent-install-muted {
+  color: var(--dcc-secondary, var(--av-agent-muted, #b2c4d9));
+  font-size: var(--dcc-type-12, 0.75rem);
+}
+
+.av-agent-install-meta {
+  flex-wrap: wrap;
+  color: var(--dcc-secondary, #b2c4d9);
+  font-size: var(--dcc-type-12, 0.75rem);
+}
+
+.av-agent-install-meta > span + span::before {
+  content: "·";
+  margin-inline-end: var(--dcc-space-8, 0.5rem);
+  color: var(--dcc-line, #6b819c);
+}
+
+.av-agent-install-badge[data-tone="detected"],
+.av-agent-install-badge[data-tone="installed"],
+.av-agent-install-badge[data-tone="available"] {
+  color: var(--dcc-success, #59ddb1);
+}
+
+.av-agent-install-badge[data-tone="invalid"],
+.av-agent-install-badge[data-tone="conflict"],
+.av-agent-install-badge[data-tone="unavailable"] {
+  color: var(--dcc-warning, #ffc373);
+}
+
+.av-agent-install-dependencies > ul {
+  display: grid;
+  gap: var(--dcc-space-8, 0.5rem);
+  margin: var(--dcc-space-8, 0.5rem) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.av-agent-install-dependencies li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--dcc-space-8, 0.5rem);
+  min-height: 44px;
+  padding: var(--dcc-space-8, 0.5rem) var(--dcc-space-12, 0.75rem);
+  border: 1px solid var(--dcc-line, rgb(255 255 255 / 10%));
+  border-radius: var(--dcc-radius-8, 0.5rem);
+  background: var(--dcc-inset, rgb(255 255 255 / 3%));
+}
+
+.av-agent-install-dependency-main {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0;
+  min-width: 0;
+}
+
+.av-agent-install-command-frame {
+  display: flex;
+  align-items: stretch;
+  gap: var(--dcc-space-8, 0.5rem);
+  min-width: 0;
+  margin-top: var(--dcc-space-8, 0.5rem);
+}
+
+.av-agent-install-command-frame code {
+  flex: 1;
+  min-width: 0;
+  min-height: 44px;
+  padding: var(--dcc-space-12, 0.75rem);
+  overflow-x: auto;
+  border: 1px solid var(--dcc-line, rgb(255 255 255 / 12%));
+  border-radius: var(--dcc-radius-8, 0.5rem);
+  background: var(--dcc-canvas, #0d1728);
+  color: var(--dcc-text, #f1f7fc);
+  font-family: var(--av-agent-font-mono, ui-monospace, monospace);
+  font-size: var(--dcc-type-12, 0.75rem);
+  line-height: var(--dcc-leading-12, 1rem);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.av-agent-install-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 var(--dcc-space-12, 0.75rem);
+  border: 1px solid var(--dcc-line, rgb(255 255 255 / 14%));
+  border-radius: var(--dcc-radius-8, 0.5rem);
+  background: var(--dcc-panel, #142338);
+  color: var(--dcc-text, #f1f7fc);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.av-agent-install-action[data-primary="true"] {
+  border-color: var(--dcc-action, #57d4f3);
+  background: var(--dcc-action, #57d4f3);
+  color: var(--dcc-on-action, #102544);
+}
+
+.av-agent-install-action:hover {
+  border-color: var(--dcc-hover, #83e2f9);
+  background: var(--dcc-hover, #83e2f9);
+  color: var(--dcc-on-action, #102544);
+}
+
+.av-agent-install-action:focus-visible,
+.av-agent-install-runtime-option:focus-visible {
+  outline: var(--dcc-focus-width, 2px) solid var(--dcc-focus, #78e2fe);
+  outline-offset: var(--dcc-focus-offset, 2px);
+}
+
+.av-agent-install-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--dcc-space-8, 0.5rem);
+  padding-top: var(--dcc-space-4, 0.25rem);
+}
+
+.av-agent-install-progress {
+  display: grid;
+  gap: var(--dcc-space-8, 0.5rem);
+}
+
+.av-agent-install-progress-head {
+  color: var(--dcc-secondary, #b2c4d9);
+  font-size: var(--dcc-type-12, 0.75rem);
+}
+
+.av-agent-install-progress-track {
+  height: 8px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--dcc-inset, #20344d);
+}
+
+.av-agent-install-progress-fill {
+  height: 100%;
+  border-radius: inherit;
+  background: var(--dcc-action, #57d4f3);
+  transition: width var(--dcc-enter, 180ms) var(--dcc-ease, cubic-bezier(.23,1,.32,1));
+}
+
+.av-agent-install-empty {
+  margin: 0;
+  padding: var(--dcc-space-24, 1.5rem);
+  border: 1px dashed var(--dcc-line, rgb(255 255 255 / 18%));
+  border-radius: var(--dcc-radius-8, 0.5rem);
+  color: var(--dcc-secondary, #b2c4d9);
+  text-align: center;
+}
+
+@container (max-width: 720px) {
+  .av-agent-install-runtime-options {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@container (max-width: 480px) {
+  .av-agent-install-panel {
+    padding: var(--dcc-space-16, 1rem);
+  }
+
+  .av-agent-install-tool-head,
+  .av-agent-install-dependencies li {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .av-agent-install-status {
+    align-self: flex-start;
+  }
+
+  .av-agent-install-command-frame {
+    flex-direction: column;
+  }
+
+  .av-agent-install-command-frame .av-agent-install-action {
+    width: 100%;
+  }
+
+  .av-agent-install-actions {
+    justify-content: stretch;
+  }
+
+  .av-agent-install-actions .av-agent-install-action {
+    flex: 1 1 140px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .av-agent-install-progress-fill {
+    transition: none;
+  }
+}

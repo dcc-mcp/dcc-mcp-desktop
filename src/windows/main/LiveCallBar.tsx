@@ -1,16 +1,20 @@
-import { memo, useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
+  AlertCircle,
   ChevronDown,
   ChevronUp,
+  CheckCircle2,
   MessageSquareText,
   Mic,
   MicOff,
   Music,
   PhoneOff,
   ShieldAlert,
+  Square,
   Volume2,
   VolumeX,
+  X,
 } from 'lucide-react';
 import { hintFor } from '@dcc-mcp/live-call/shortcuts';
 import {
@@ -19,19 +23,25 @@ import {
   type LiveCallPhase,
 } from '@dcc-mcp/live-call/types';
 import type { RingbackStyle } from '@dcc-mcp/live-call/ringback';
-import type { LiveCallTranscriptTurn } from '../../stores/useLiveCallStore';
+import type { LiveCallHangupSummary, LiveCallTranscriptTurn, LiveInterruptStatus } from '../../stores/useLiveCallStore';
 import { RichMarkdown } from '../../components/RichMarkdown';
+import './LiveCallBar.css';
 
-interface LiveCallBarProps {
+export interface LiveCallBarProps {
   phase: LiveCallPhase;
+  interruptStatus: LiveInterruptStatus;
+  onInterrupt: () => Promise<unknown>;
   muted: boolean;
   speakerMuted: boolean;
   expanded: boolean;
   provider: string | null;
   voiceModelLabel?: string | null;
   brainModelLabel?: string | null;
+  environmentLabel?: string | null;
+  floating?: boolean;
   pendingApprovalCount?: number;
   onFocusApprovals?: () => void;
+  onReturnToChat?: () => void;
   agentName: string;
   heard: string;
   caption: string;
@@ -48,6 +58,42 @@ interface LiveCallBarProps {
   onOpenWebLink?: (url: string, label?: string) => void;
 }
 
+export function LiveCallSummaryCard({ summary, onDismiss }: { summary: LiveCallHangupSummary; onDismiss: () => void }) {
+  const failed = summary.outcome === 'failed';
+  const cancelled = summary.outcome === 'cancelled';
+  const heading = failed
+    ? '语音通话已结束，执行出现问题'
+    : cancelled
+      ? '语音通话已取消'
+      : '语音通话已结束';
+  return (
+    <section
+      className="mb-2 rounded-[12px] border border-[var(--dcc-card-border)] bg-[var(--dcc-pane)] px-3 py-2.5 text-[11.5px]"
+      data-testid="live-call-hangup-summary"
+      data-outcome={summary.outcome}
+    >
+      <div className="flex items-start gap-2">
+        {failed ? (
+          <AlertCircle size={15} className="mt-0.5 shrink-0 text-[var(--dcc-failed)]" />
+        ) : cancelled ? (
+          <PhoneOff size={15} className="mt-0.5 shrink-0 text-[var(--dcc-muted)]" />
+        ) : (
+          <CheckCircle2 size={15} className="mt-0.5 shrink-0 text-[var(--dcc-connected)]" />
+        )}
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-1.5 font-medium text-[var(--dcc-text)]">
+            <span>{heading}</span>
+            <span className="font-mono-tabular text-[10px] text-[var(--dcc-muted)]">{Math.floor(summary.elapsedSec / 60)}:{String(summary.elapsedSec % 60).padStart(2, '0')} · {summary.userTurns} 轮指令</span>
+          </div>
+          {summary.lastAssistantText && <p className="mt-1 line-clamp-2 text-[var(--dcc-secondary)]">{summary.lastAssistantText}</p>}
+          {summary.lastUserText && <p className="mt-1 line-clamp-1 text-[10.5px] text-[var(--dcc-muted)]">最后请求：{summary.lastUserText}</p>}
+        </div>
+        <button type="button" onClick={onDismiss} aria-label="收起通话总结" title="收起通话总结" className="grid h-6 w-6 shrink-0 place-items-center rounded-md text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"><X size={13} /></button>
+      </div>
+    </section>
+  );
+}
+
 const PHASE_I18N_KEY: Record<LiveCallPhase, string> = {
   idle: 'liveCall.phaseIdle',
   connecting: 'liveCall.phaseConnecting',
@@ -56,6 +102,20 @@ const PHASE_I18N_KEY: Record<LiveCallPhase, string> = {
   ended: 'liveCall.phaseEnded',
   error: 'liveCall.phaseError',
 };
+
+export function interruptButtonProps({ interruptStatus, onInterrupt }: Pick<LiveCallBarProps, 'interruptStatus' | 'onInterrupt'>) {
+  const disabled = interruptStatus === 'pending' || interruptStatus === 'stopped' ||
+    interruptStatus === 'unsupported' || interruptStatus === 'expired';
+  return {
+    'aria-disabled': disabled,
+    'aria-busy': interruptStatus === 'pending',
+    onClick: async () => {
+      if (disabled) return;
+      // The store reports errors through the same status region in both hosts.
+      await onInterrupt().catch(() => undefined);
+    },
+  };
+}
 
 function formatDuration(seconds: number): string {
   const mins = Math.floor(seconds / 60);
@@ -163,14 +223,19 @@ const LiveVoiceWave = memo(function LiveVoiceWave({
 
 export const LiveCallBar = memo(function LiveCallBar({
   phase,
+  interruptStatus,
+  onInterrupt,
   muted,
   speakerMuted,
   expanded,
   provider,
   voiceModelLabel,
   brainModelLabel,
+  environmentLabel,
+  floating = false,
   pendingApprovalCount = 0,
   onFocusApprovals,
+  onReturnToChat,
   agentName,
   heard,
   caption,
@@ -188,8 +253,11 @@ export const LiveCallBar = memo(function LiveCallBar({
 }: LiveCallBarProps) {
   const { t } = useTranslation();
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const interruptHintId = useId();
+  const interruptStatusId = useId();
 
   const active = isLiveCallActive(phase);
+  const connected = phase === 'live' || phase === 'thinking';
   const isError = phase === 'error';
   // Automatically reveal live streaming text output whenever speaker is muted (silent mode)
   // or when the user explicitly expands the voice transcript panel.
@@ -204,16 +272,18 @@ export const LiveCallBar = memo(function LiveCallBar({
 
   return (
     <div
-      role="status"
-      aria-live="polite"
-      className={`mb-2 overflow-hidden rounded-[14px] border transition-colors ${
+      role="group"
+      aria-label={t('liveCall.phaseIdle')}
+      data-testid="live-call-bar"
+      data-live-call-phase={phase}
+      className={`dcc-live-call ${floating ? 'shadow-[var(--dcc-shadow-pop)]' : 'mb-2'} overflow-hidden rounded-[14px] border transition-colors ${
         isError
           ? 'border-[#ef4444]/35 bg-[#ef4444]/[0.06] text-[#ef4444]'
           : 'border-[var(--dcc-card-border)] bg-[var(--dcc-pane)] text-[var(--dcc-secondary)]'
       }`}
     >
-      {/* Sleek single-row matte voice control bar */}
-      <div className="flex items-center gap-2 px-3 py-1.5 text-[11.5px]">
+      {/* Two-tier responsive matte voice bar: Row 1 keeps primary status + actions strictly non-overlapping even in narrow split panes; Row 2 wraps metadata chips cleanly */}
+      <div className="dcc-live-heading flex items-center gap-2 px-3 py-1.5 text-[11.5px]">
         <span
           className={`h-2 w-2 shrink-0 rounded-full ${
             phase === 'live'
@@ -230,65 +300,23 @@ export const LiveCallBar = memo(function LiveCallBar({
 
         {active && <LiveVoiceWave phase={phase} muted={muted} stream={audioStream} />}
 
-        <div className="flex min-w-0 flex-1 items-center gap-1.5">
+        <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
           <span
-            className={`truncate font-medium ${
+            className={`max-w-[108px] shrink-0 truncate font-medium ${
               isError ? 'text-[#ef4444]' : 'text-[var(--dcc-text)]'
             }`}
           >
             {agentName}
           </span>
           <span className="shrink-0 text-[var(--dcc-muted)]">·</span>
-          <span className="truncate text-[11px] text-[var(--dcc-muted)]">
+          <span role="status" className="min-w-0 truncate text-[11px] text-[var(--dcc-muted)]">
             {muted && phase === 'live'
               ? t('liveCall.muted')
               : phase === 'thinking' && progressLabel
                 ? progressLabel
                 : t(PHASE_I18N_KEY[phase])}
           </span>
-          {brainModelLabel && active && (
-            <span
-              data-testid="live-call-brain-model"
-              title={t('liveCall.brainModelTooltip', {
-                model: brainModelLabel,
-                provider: (provider || 'realtime').toUpperCase(),
-                defaultValue: `Execution brain model: ${brainModelLabel} · Realtime voice transport: ${(provider || 'realtime').toUpperCase()}`,
-              })}
-              className="hidden max-w-[140px] shrink-0 truncate rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 py-[1px] text-[10px] font-medium text-[var(--dcc-text)] sm:inline-block"
-            >
-              {brainModelLabel}
-            </span>
-          )}
-          {(voiceModelLabel || provider) && active && (
-            <span
-              title={t('liveCall.brainModelTooltip', {
-                model: brainModelLabel || 'default',
-                provider: voiceModelLabel || (provider || 'realtime').toUpperCase(),
-                defaultValue: `Execution brain model: ${brainModelLabel || 'default'} · Realtime voice model: ${voiceModelLabel || (provider || 'realtime').toUpperCase()}`,
-              })}
-              className="hidden max-w-[160px] shrink-0 truncate whitespace-nowrap font-mono-tabular text-[10px] tracking-wide text-[var(--dcc-subtle)] md:inline"
-            >
-              {t('liveCall.voiceTransport', {
-                provider: voiceModelLabel || (provider || 'realtime').toUpperCase(),
-                defaultValue: `Voice: ${voiceModelLabel || (provider || 'realtime').toUpperCase()}`,
-              })}
-            </span>
-          )}
-          {pendingApprovalCount > 0 && active && (
-            <button
-              type="button"
-              onClick={onFocusApprovals}
-              data-testid="live-call-pending-approval-badge"
-              className="inline-flex h-[20px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] px-2 text-[10px] font-medium text-[var(--dcc-text)] transition-opacity hover:opacity-90"
-            >
-              <ShieldAlert size={11} className="shrink-0" />
-              <span>
-                {t('approval.pendingBadge', 'Needs approval')}
-                {pendingApprovalCount > 1 ? ` (${pendingApprovalCount})` : ''}
-              </span>
-            </button>
-          )}
-          {(phase === 'live' || phase === 'thinking') && (
+          {connected && (
             <span className="shrink-0 font-mono-tabular text-[10.5px] text-[var(--dcc-muted)]">
               {formatDuration(elapsedSec)}
             </span>
@@ -296,7 +324,22 @@ export const LiveCallBar = memo(function LiveCallBar({
         </div>
 
         {active && (
-          <div className="ml-auto flex shrink-0 items-center gap-1">
+          <div className="dcc-live-actions ml-auto flex shrink-0 items-center gap-1">
+            {connected && (
+              <button
+                type="button"
+                data-testid="live-call-interrupt"
+                aria-label={t('liveCall.stopTask')}
+                aria-describedby={`${interruptHintId} ${interruptStatusId}`}
+                {...interruptButtonProps({ interruptStatus, onInterrupt })}
+                title={t('liveCall.stopTaskHint')}
+                className="dcc-live-stop mr-1 inline-flex h-8 shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-full border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] px-2 text-xs font-medium text-[var(--dcc-text)] aria-disabled:cursor-default aria-disabled:text-[var(--dcc-secondary)]"
+              >
+                <Square size={12} fill="currentColor" aria-hidden="true" />
+                <span>{t('liveCall.stopTask')}</span>
+                <span className="dcc-live-stop-short">{t('liveCall.stopShort')}</span>
+              </button>
+            )}
             {phase === 'connecting' && (
               <button
                 type="button"
@@ -313,6 +356,7 @@ export const LiveCallBar = memo(function LiveCallBar({
             <button
               type="button"
               onClick={onToggleSpeakerMute}
+              aria-label={speakerMuted ? t('liveCall.unmuteSpeaker') : t('liveCall.muteSpeaker')}
               aria-pressed={speakerMuted}
               title={
                 speakerMuted
@@ -336,6 +380,7 @@ export const LiveCallBar = memo(function LiveCallBar({
             <button
               type="button"
               onClick={onToggleMute}
+              aria-label={muted ? t('liveCall.unmute') : t('liveCall.mute')}
               aria-pressed={muted}
               aria-keyshortcuts={hintFor('mute').aria}
               title={`${muted ? t('liveCall.unmute') : t('liveCall.mute')} (${hintFor('mute').text})`}
@@ -353,6 +398,8 @@ export const LiveCallBar = memo(function LiveCallBar({
               <button
                 type="button"
                 onClick={onToggleExpanded}
+                aria-label={expanded ? t('liveCall.collapseCard') : t('liveCall.expandCard')}
+                aria-expanded={expanded}
                 title={
                   expanded
                     ? t('liveCall.collapseCard', 'Collapse transcript')
@@ -367,6 +414,7 @@ export const LiveCallBar = memo(function LiveCallBar({
             <button
               type="button"
               onClick={onHangUp}
+              aria-label={t('liveCall.hangUp')}
               aria-keyshortcuts={hintFor('hangUp').aria}
               title={`${t('liveCall.hangUp')} (${hintFor('hangUp').text})`}
               className="inline-flex h-[26px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-[#ef4444]/12 px-2.5 text-[11px] font-medium text-[#ef4444] transition-colors hover:bg-[#ef4444]/20"
@@ -377,6 +425,85 @@ export const LiveCallBar = memo(function LiveCallBar({
           </div>
         )}
       </div>
+
+      {connected && (
+        <>
+          <span className="sr-only" id={interruptHintId}>{t('liveCall.stopTaskHint')}</span>
+          <div
+            id={interruptStatusId}
+            data-testid="live-call-interrupt-status"
+            role="status"
+            aria-live="polite"
+            aria-atomic="true"
+            className="px-3 pb-2 text-xs leading-4 text-[var(--dcc-text)] empty:pb-0"
+          >
+            {interruptStatus !== 'ready' && t(`liveCall.interrupt.${interruptStatus}`)}
+          </div>
+        </>
+      )}
+
+      {/* Wrapped Metadata Strip (Model / Voice Transport / Environment / Approvals — never overlaps Row 1 controls) */}
+      {active &&
+        (brainModelLabel || environmentLabel || voiceModelLabel || provider || pendingApprovalCount > 0) && (
+          <div
+            data-testid="live-call-meta-strip"
+            className="flex flex-wrap items-center gap-1.5 border-t border-[var(--dcc-divider)]/50 px-3 py-1 text-[10.5px]"
+          >
+            {brainModelLabel && (
+              <span
+                data-testid="live-call-brain-model"
+                title={t('liveCall.brainModelTooltip', {
+                  model: brainModelLabel,
+                  provider: (provider || 'realtime').toUpperCase(),
+                  defaultValue: `Execution brain model: ${brainModelLabel} · Realtime voice transport: ${(provider || 'realtime').toUpperCase()}`,
+                })}
+                className="max-w-[180px] truncate rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 py-[1px] text-[10px] font-medium text-[var(--dcc-text)]"
+              >
+                {brainModelLabel}
+              </span>
+            )}
+            {(voiceModelLabel || provider) && (
+              <span
+                title={t('liveCall.brainModelTooltip', {
+                  model: brainModelLabel || 'default',
+                  provider: voiceModelLabel || (provider || 'realtime').toUpperCase(),
+                  defaultValue: `Execution brain model: ${brainModelLabel || 'default'} · Realtime voice model: ${voiceModelLabel || (provider || 'realtime').toUpperCase()}`,
+                })}
+                className="max-w-[180px] truncate font-mono-tabular text-[10px] tracking-wide text-[var(--dcc-muted)]"
+              >
+                {t('liveCall.voiceTransport', {
+                  provider: voiceModelLabel || (provider || 'realtime').toUpperCase(),
+                  defaultValue: `Voice: ${voiceModelLabel || (provider || 'realtime').toUpperCase()}`,
+                })}
+              </span>
+            )}
+            {environmentLabel && (
+              <button
+                type="button"
+                onClick={onReturnToChat}
+                data-testid="live-call-env-badge"
+                title={environmentLabel}
+                className="max-w-[180px] truncate rounded-full border border-[var(--dcc-divider)] bg-[var(--dcc-canvas)] px-2 py-[1px] text-[10px] text-[var(--dcc-secondary)] transition-colors hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]"
+              >
+                {environmentLabel}
+              </button>
+            )}
+            {pendingApprovalCount > 0 && (
+              <button
+                type="button"
+                onClick={onFocusApprovals}
+                data-testid="live-call-pending-approval-badge"
+                className="inline-flex h-[20px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] px-2 text-[10px] font-medium text-[var(--dcc-text)] transition-opacity hover:opacity-90"
+              >
+                <ShieldAlert size={11} className="shrink-0" />
+                <span>
+                  {t('approval.pendingBadge', 'Needs approval')}
+                  {pendingApprovalCount > 1 ? ` (${pendingApprovalCount})` : ''}
+                </span>
+              </button>
+            )}
+          </div>
+        )}
 
       {/* Live Streaming Text Output Drawer (auto-opened when speaker is muted or expanded) */}
       {showTextDrawer && (

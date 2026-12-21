@@ -13,6 +13,7 @@ test('external sidecars are declared in the Tauri bundle', async () => {
     'binaries/dccmcp',
     'binaries/agent-buddy-daemon',
     'binaries/dcc-cua',
+    'binaries/dcc-voice-bridge',
   ]);
   assert.match(config.app.security.csp, /ws:\/\/127\.0\.0\.1:\*/);
   assert.match(config.app.security.csp, /ws:\/\/localhost:\*/);

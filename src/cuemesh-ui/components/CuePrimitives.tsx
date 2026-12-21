@@ -13,6 +13,10 @@ import {
   Terminal,
   X,
 } from 'lucide-react';
+import {
+  describePanelCapabilityScope,
+  evaluatePanelToolCall,
+} from '../sdk/panelCapabilities';
 import type {
   AgentSleepState,
   CueActionProposal,
@@ -266,9 +270,12 @@ export function McpAppSandboxHost({
 }) {
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const [bridgeStatus, setBridgeStatus] = useState<
-    'mounting' | 'ready' | 'calling' | 'called' | 'preview_only' | 'failed'
+    'mounting' | 'ready' | 'calling' | 'called' | 'preview_only' | 'denied' | 'failed'
   >('mounting');
   const [lastCallTool, setLastCallTool] = useState<string | null>(null);
+  const [denialMessage, setDenialMessage] = useState<string | null>(null);
+
+  const capabilityScopeLabel = describePanelCapabilityScope(app);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -290,13 +297,35 @@ export function McpAppSandboxHost({
           '*',
         );
       } else if (payload?.method === 'tools/call') {
-        const toolName = payload.params?.name ?? 'app_tool';
+        const toolName = payload.params?.name ?? '';
         const args = payload.params?.arguments ?? {};
-        setLastCallTool(toolName);
-        if (!onCallTool) {
-          setBridgeStatus('preview_only');
+        setLastCallTool(toolName || '(unnamed)');
+
+        const auth = evaluatePanelToolCall(app, toolName);
+        if (!auth.allowed) {
+          const reasonMsg = auth.message ?? `Tool "${toolName}" is not permitted.`;
+          setBridgeStatus('denied');
+          setDenialMessage(reasonMsg);
+          iframeRef.current?.contentWindow?.postMessage(
+            {
+              jsonrpc: '2.0',
+              id: payload.id ?? null,
+              error: {
+                code: -32003,
+                message: reasonMsg,
+              },
+            },
+            '*',
+          );
           return;
         }
+
+        if (!onCallTool) {
+          setBridgeStatus('preview_only');
+          setDenialMessage(null);
+          return;
+        }
+        setDenialMessage(null);
         setBridgeStatus('calling');
         void onCallTool(toolName, args)
           .then((result) => {
@@ -308,6 +337,7 @@ export function McpAppSandboxHost({
           })
           .catch((err: unknown) => {
             setBridgeStatus('failed');
+            setDenialMessage(err instanceof Error ? err.message : 'App tool call failed');
             iframeRef.current?.contentWindow?.postMessage(
               {
                 jsonrpc: '2.0',
@@ -324,7 +354,7 @@ export function McpAppSandboxHost({
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [app.resource_uri, onCallTool]);
+  }, [app, onCallTool]);
 
   const cspWrappedHtml = enforceMcpAppCsp(app.html_source);
 
@@ -333,25 +363,27 @@ export function McpAppSandboxHost({
       ? `AppBridge RPC: ${lastCallTool} ✓`
       : bridgeStatus === 'calling'
         ? `Relaying ${lastCallTool}…`
-        : bridgeStatus === 'preview_only'
-          ? `Preview Sandbox (offline): ${lastCallTool}`
-          : bridgeStatus === 'failed'
-            ? `RPC Failed: ${lastCallTool}`
-            : bridgeStatus === 'ready'
-              ? 'Sandbox Isolated · Ready'
-              : 'Initializing…';
+        : bridgeStatus === 'denied'
+          ? `Capability Denied: ${lastCallTool}`
+          : bridgeStatus === 'preview_only'
+            ? `Preview Sandbox (offline): ${lastCallTool}`
+            : bridgeStatus === 'failed'
+              ? `RPC Failed: ${lastCallTool}`
+              : bridgeStatus === 'ready'
+                ? `Sandbox Isolated · ${capabilityScopeLabel}`
+                : 'Initializing…';
 
   return (
     <div className="overflow-hidden rounded-[6px] border border-[#282830] bg-[#101013]">
-      <div className="flex items-center justify-between border-b border-[#202026] bg-[#16161a] px-2.5 py-1 font-mono text-[10px] text-[#8e8e93]">
-        <span className="flex items-center gap-1.5">
-          <Sparkles size={10} className="text-[#a1a1aa]" />
-          <span>{app.title}</span>
-          <span className="text-[#5c5c62]">({app.resource_uri})</span>
+      <div className="flex items-center justify-between gap-2 border-b border-[#202026] bg-[#16161a] px-2.5 py-1 font-mono text-[10px] text-[#8e8e93]">
+        <span className="flex min-w-0 items-center gap-1.5">
+          <Sparkles size={10} className="shrink-0 text-[#a1a1aa]" />
+          <span className="truncate">{app.title}</span>
+          <span className="truncate text-[#5c5c62]">({app.resource_uri})</span>
         </span>
         <span
-          className={`text-[9px] ${
-            bridgeStatus === 'failed'
+          className={`shrink-0 text-[9px] ${
+            bridgeStatus === 'failed' || bridgeStatus === 'denied'
               ? 'text-[#fca5a5]'
               : bridgeStatus === 'preview_only'
                 ? 'text-[#fbbf24]'
@@ -361,6 +393,15 @@ export function McpAppSandboxHost({
           {statusText}
         </span>
       </div>
+      {denialMessage && (
+        <div
+          role="alert"
+          data-testid="mcp-app-capability-denied"
+          className="border-b border-[var(--dcc-pr-error-border)] bg-[var(--dcc-pr-error-bg)] px-2.5 py-1.5 font-mono text-[10px] text-[var(--dcc-pr-error-fg)]"
+        >
+          {denialMessage}
+        </div>
+      )}
       <iframe
         ref={iframeRef}
         title={app.title}
@@ -470,13 +511,8 @@ export function ActionProposalCard({
                 title: 'MCP Apps Opaque Preview',
                 resource_uri: proposal.mcp_app_uri,
                 html_source: proposal.mcp_app_html,
+                read_only: true,
               }}
-              onCallTool={
-                onCallMcpTool
-                  ? (toolName, args) =>
-                      onCallMcpTool(`app_${proposal.proposal_id}`, toolName, args)
-                  : undefined
-              }
             />
           )}
 

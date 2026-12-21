@@ -45,7 +45,7 @@ jobs:
       - uses: googleapis/release-please-action@v4
         id: rp
         with:
-          token: ${{ secrets.RELEASE_PLEASE_TOKEN || secrets.PERSONAL_ACCESS_TOKEN || github.token }}
+          token: ${{ secrets.PERSONAL_ACCESS_TOKEN || github.token }}
           target-branch: main
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
@@ -71,7 +71,6 @@ jobs:
         env:
           CUSTOM_TAG: ${{ inputs.tag }}
           REQUESTED_CHANNEL: ${{ inputs.channel }}
-          RELEASE_PLEASE_TAG: ${{ needs.release-please.outputs.tag_name }}
         run: |
           set -euo pipefail
           pkg_ver="$(node -p "require('./package.json').version")"
@@ -89,12 +88,6 @@ jobs:
             channel="stable"
             tag="${GITHUB_REF_NAME}"
             checkout_ref="${GITHUB_SHA}" # Pin the tag-push payload, not a later tag lookup.
-          elif [[ "${{ needs.release-please.outputs.release_created }}" == "true" ]]; then
-            should_build="true"
-            should_publish="true"
-            channel="stable"
-            tag="${RELEASE_PLEASE_TAG}"
-            checkout_ref="refs/tags/${tag}"
           elif [[ "${GITHUB_EVENT_NAME}" == "schedule" ]]; then
             should_build="true"
             should_publish="true"
@@ -142,7 +135,7 @@ jobs:
   prepare-notes:
     name: Prepare release notes from the release checkout
     needs: plan
-    if: needs.plan.outputs.should_build == 'true'
+    if: always() && needs.plan.result == 'success' && needs.plan.outputs.should_build == 'true'
     runs-on: ubuntu-latest
     outputs:
       commit: ${{ steps.prepare.outputs.commit }}
@@ -170,7 +163,7 @@ jobs:
   build:
     name: Build (${{ matrix.platform }})
     needs: [plan, prepare-notes]
-    if: needs.plan.outputs.should_build == 'true'
+    if: always() && needs.plan.result == 'success' && needs.prepare-notes.result == 'success' && needs.plan.outputs.should_build == 'true'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -196,10 +189,10 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.prepare-notes.outputs.commit }}
-      - uses: loonghao/vx@v0.9.39
+      - uses: vx-org/vx@b642d13c7df30fba2f90bb4b3a71b880553e9dab
         with:
-          version: "0.9.34"
-          cache-key-prefix: "vx-tools-v0.9.34"
+          version: "0.9.40"
+          cache-key-prefix: "vx-tools-v0.9.40"
           setup: "true"
       - name: Ensure target Rust toolchain on macOS cross-arch
         if: matrix.platform == 'x86_64-apple-darwin'
@@ -213,6 +206,29 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file \
             libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev xdg-utils
+      - name: Import Apple Developer ID certificate
+        if: runner.os == 'macOS'
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${APPLE_CERTIFICATE:-}" ]]; then
+            echo "No Apple certificate configured; this build will be ad-hoc signed."
+            exit 0
+          fi
+          certificate_path="$RUNNER_TEMP/developer-id.p12"
+          keychain_path="$RUNNER_TEMP/dcc-buddy-signing.keychain-db"
+          printf '%s' "$APPLE_CERTIFICATE" | base64 --decode > "$certificate_path"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$keychain_path"
+          security set-keychain-settings -lut 21600 "$keychain_path"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$keychain_path"
+          security import "$certificate_path" -k "$keychain_path" -P "$APPLE_CERTIFICATE_PASSWORD" \
+            -T /usr/bin/codesign -T /usr/bin/security
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$keychain_path"
+          security list-keychains -d user -s "$keychain_path" $(security list-keychains -d user | tr -d '"')
+          rm -f "$certificate_path"
       - name: Check version contract
         shell: bash
         run: |
@@ -222,17 +238,40 @@ jobs:
             vx node scripts/ci/check-version.mjs "${{ needs.plan.outputs.tag }}"
           fi
       - name: Build signed Tauri bundles
+        shell: bash
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           NO_STRIP: "true"
           APPIMAGE_EXTRACT_AND_RUN: "1"
-        run: vx just desktop-bundle ${{ matrix.platform }} ${{ matrix.bundles }}
+        run: |
+          # GitHub injects unset secrets as empty strings. Tauri reads an empty
+          # APPLE_SIGNING_IDENTITY as an explicit identity and runs codesign -s "",
+          # which fails. Unset all Apple variables so credential-free builds stay
+          # ad-hoc; keep them when a Developer ID identity is configured.
+          if [[ -z "${APPLE_SIGNING_IDENTITY:-}" ]]; then
+            unset APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID
+          fi
+          vx just desktop-bundle ${{ matrix.platform }} ${{ matrix.bundles }}
       - name: Start all pinned sidecars on the target OS
         if: matrix.platform != 'x86_64-apple-darwin'
         run: vx node scripts/ci/smoke-sidecars.mjs ${{ matrix.platform }}
       - name: Verify bundle outputs & updater signatures
         run: vx just verify-bundle ${{ matrix.validation }} ${{ matrix.platform }}
+      - name: Verify macOS Developer ID signature and Gatekeeper acceptance
+        if: runner.os == 'macOS'
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+        run: |
+          if [[ "${APPLE_SIGNING_IDENTITY:-}" == "Developer ID Application"* ]]; then
+            vx just verify-macos-gatekeeper "src-tauri/target/${{ matrix.platform }}/release/bundle" dev.dcc-mcp.desktop
+          else
+            echo "No Developer ID identity configured; skipping Gatekeeper gate (ad-hoc build)."
+          fi
       - name: Stage normalized platform release artifacts & SHA-256 sums
         run: vx node scripts/ci/stage-platform-artifacts.mjs ${{ matrix.platform }} staged-release
       - name: Upload platform artifacts
@@ -247,7 +286,7 @@ jobs:
     outputs:
       manifest_sha256: ${{ steps.readback.outputs.manifest_sha256 }}
     needs: [plan, prepare-notes, build]
-    if: needs.plan.outputs.should_build == 'true'
+    if: always() && needs.plan.result == 'success' && needs.prepare-notes.result == 'success' && needs.build.result == 'success' && needs.plan.outputs.should_build == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -288,6 +327,8 @@ jobs:
         run: |
           node scripts/ci/create-updater-manifest.mjs release-artifacts "$TAG" "$GITHUB_REPOSITORY" --prepared release-inputs/prepared-notes.json --output "$MANIFEST"
           node scripts/ci/prepared-release-notes.mjs verify "$CHANNEL" "$TAG" release-inputs/prepared-notes.json "release-artifacts/$MANIFEST" "$GITHUB_REPOSITORY"
+          test -s "release-artifacts/$MANIFEST"
+          test "$(find release-artifacts -type f \( -iname '*.msi' -o -iname '*.dmg' -o -iname '*.AppImage' -o -iname '*.deb' \) | wc -l)" -ge 1
       - name: Upload updater manifest workflow artifact
         uses: actions/upload-artifact@v4
         with:
@@ -308,14 +349,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release delete "${{ needs.plan.outputs.tag }}" --yes --cleanup-tag || true
-      - name: Upload GitHub Release draft
+      - name: Upload GitHub Release assets
         if: needs.plan.outputs.should_publish == 'true'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.plan.outputs.tag }}
           target_commitish: ${{ needs.prepare-notes.outputs.commit }}
           name: ${{ needs.plan.outputs.channel == 'nightly' && 'DCC Buddy Nightly Preview' || format('DCC Buddy {0}', needs.plan.outputs.tag) }}
-          draft: true
+          draft: false
           prerelease: ${{ needs.plan.outputs.prerelease == 'true' }}
           # With no body input this preserves the existing release-please/manual body.
           # Regenerate technical notes only for a new, empty release below, not on retries.
@@ -354,7 +395,7 @@ jobs:
   public-feed:
     name: Check the public Desktop update channel (read only)
     needs: [plan, prepare-notes, publish]
-    if: needs.publish.result == 'success' && needs.plan.outputs.should_publish == 'true'
+    if: always() && needs.plan.result == 'success' && needs.prepare-notes.result == 'success' && needs.publish.result == 'success' && needs.plan.outputs.should_publish == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 3
     permissions:
