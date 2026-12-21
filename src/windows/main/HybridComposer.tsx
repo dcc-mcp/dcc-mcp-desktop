@@ -75,6 +75,7 @@ import {
 import type { PendingExternalSessionRef } from '../../types/externalSessions';
 import { resolveProjectContextBarMode } from '../../lib/workbenchNavigation';
 import { ModelProviderLogo } from '../../components/ModelProviderLogo';
+import { AssistantAvatar } from '../../components/AssistantAvatar';
 import { ContextBudgetPopover } from '../../components/ContextBudgetPopover';
 import { AnchoredPopover } from '../../components/ui/AnchoredPopover';
 import { ComposerStatusTray } from '../../components/ComposerStatusTray';
@@ -266,6 +267,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
     togglePendingDccRef,
     togglePendingSkill,
     selectModelOption,
+    selectAgent,
     selectEffortOption,
     selectTierOption,
     openBrowserTab,
@@ -1342,6 +1344,25 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
     const routing = base.filter((m) => isRoutingEntry(m));
     return { primary, routing, total: base.length };
   }, [modelCatalog.models, modelCatalog.currentModel, modelSearchQuery, activeBackend]);
+
+  const modelPickerAgents = useMemo(() => {
+    const seen = new Set<string>();
+    return [leadAgentId, ...cuemeshAgents.map((agent) => agent.id)]
+      .filter((id): id is string => {
+        if (!id || seen.has(id)) return false;
+        seen.add(id);
+        return true;
+      })
+      .map((id) => {
+        const agent = cuemeshAgents.find((item) => item.id === id);
+        return {
+          id,
+          name: id === leadAgentId ? agentDisplayName : agent?.name || id,
+          avatar: agent?.avatar,
+        };
+      })
+      .slice(0, 8);
+  }, [cuemeshAgents, leadAgentId, agentDisplayName]);
 
   const currentEffortObj =
     modelCatalog.efforts.find((ef) => ef.value === modelCatalog.currentEffort) ??
@@ -2809,9 +2830,9 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
                   anchorRef={modelBtnRef}
                   side="top"
                   align="start"
-                  estimatedWidth={312}
+                   estimatedWidth={500}
                   estimatedHeight={340}
-                  className="dcc-composer-popover w-[min(312px,calc(100vw-16px))] overflow-y-auto rounded-[13px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-2 text-[12px]"
+                   className="dcc-composer-popover w-[min(500px,calc(100vw-16px))] overflow-y-auto rounded-[13px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-2 text-[12px]"
                 >
                     <button
                       type="button"
@@ -2825,6 +2846,32 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
                       <span className="font-mono-tabular text-[10px] text-[var(--dcc-muted)]">内嵌 WebView2</span>
                     </button>
 
+                    <div className="grid min-w-0 grid-cols-[58px_minmax(0,1fr)_150px] gap-2">
+                    <div className="dcc-scroll-thin flex max-h-[300px] min-w-0 flex-col items-center gap-1 overflow-y-auto border-r border-[var(--dcc-divider)] pr-2">
+                      <div className="px-1 pb-1 text-[10px] font-medium text-[var(--dcc-muted)]">Agent</div>
+                      {modelPickerAgents.map((agent) => {
+                        const selected = agent.id === (activeThread?.agentId || activeAgentId || leadAgentId);
+                        return (
+                          <button
+                            key={agent.id}
+                            type="button"
+                            title={agent.name}
+                            aria-label={`选择 Agent ${agent.name}`}
+                            aria-pressed={selected}
+                            onClick={() => { if (!selected) void selectAgent(agent.id); }}
+                            className={`grid w-full place-items-center gap-0.5 rounded-[8px] px-1 py-1 transition-colors ${
+                              selected
+                                ? 'bg-[var(--dcc-active)] text-[var(--dcc-text)] ring-1 ring-[var(--dcc-border-strong)]'
+                                : 'text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
+                            }`}
+                          >
+                            <AssistantAvatar avatar={agent.avatar} size={24} history />
+                            <span className="w-full truncate text-center text-[9px]">{agent.name}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <div className="min-w-0">
                     <div className="mb-1.5 px-0.5">
                       <div className="relative">
                         <Search
@@ -2841,7 +2888,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
                       </div>
                     </div>
 
-                    <div className="max-h-[256px] space-y-1.5 overflow-y-auto pr-0.5">
+                    <div className="max-h-[300px] space-y-1.5 overflow-y-auto pr-0.5">
                       {groupedModels.primary.length > 0 && (
                         <div className="space-y-0.5">
                           <div className="flex items-center justify-between px-2 py-0.5 text-[10.5px] font-medium text-[var(--dcc-muted)]">
@@ -2933,6 +2980,56 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
                           未匹配到模型
                         </div>
                       )}
+                    </div>
+                    </div>
+
+                    <div className="min-w-0 border-l border-[var(--dcc-divider)] pl-2">
+                      <div className="flex items-center justify-between px-1 pb-1.5 text-[10.5px] font-medium text-[var(--dcc-muted)]">
+                        <span>思考强度</span>
+                        <span className="font-mono-tabular text-[var(--dcc-text)]">
+                          {Math.min(100, activeEffortMeta.level * 20)}%
+                        </span>
+                      </div>
+                      <div className="mb-2 grid grid-cols-5 gap-1 px-1">
+                        {[1, 2, 3, 4, 5].map((seg) => {
+                          const lit = activeEffortMeta.level >= seg;
+                          const tone =
+                            activeEffortMeta.level >= 5
+                              ? 'bg-[var(--dcc-deferred)]'
+                              : activeEffortMeta.level >= 4
+                                ? 'bg-[var(--dcc-running)]'
+                                : activeEffortMeta.level >= 3
+                                  ? 'bg-[var(--dcc-brand-cyan)]'
+                                  : 'bg-[var(--dcc-text)]';
+                          return <span key={seg} className={`h-[5px] rounded-full ${lit ? tone : 'bg-[var(--dcc-divider)]'}`} />;
+                        })}
+                      </div>
+                      <div className="space-y-0.5">
+                        {modelCatalog.efforts.map((ef) => {
+                          const selected = ef.value === modelCatalog.currentEffort;
+                          const meta = getEffortMeta(ef.value);
+                          return (
+                            <button
+                              key={ef.value}
+                              type="button"
+                              aria-pressed={selected}
+                              onClick={() => void selectEffortOption(ef.value)}
+                              className={`flex w-full items-center justify-between gap-1 rounded-[8px] px-2 py-1.5 text-left transition-colors ${
+                                selected
+                                  ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
+                                  : 'text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
+                              }`}
+                            >
+                              <span className="flex min-w-0 items-center gap-1.5">
+                                <EffortSignalBars level={meta.level} />
+                                <span className="truncate">{ef.label}</span>
+                              </span>
+                              {selected && <Check size={12} className="shrink-0 text-[var(--dcc-connected)]" />}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
                     </div>
                 </AnchoredPopover>
               </div>

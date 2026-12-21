@@ -129,6 +129,7 @@ import {
   startEcosystemService,
   togglePetWindow,
   triggerP0CaptureGate,
+  ensureMagpieWeb,
 } from '../api/workbenchCommands';
 import {
   DEFAULT_FEED_TOPIC_TAGS,
@@ -2181,6 +2182,18 @@ export function classifyDirectResourceUrl(rawInput: string): 'presentation' | 'm
   return null;
 }
 
+// The canonical lazy launcher tab. Kept as a factory so a closed Magpie tab
+// can be rebuilt with the exact same shape on reopen.
+function magpieLauncherTab(): RightTab {
+  return {
+    id: 'tab-magpie',
+    fav: '✦',
+    favBg: '#27231e',
+    title: 'Magpie',
+    kind: 'newtab',
+  };
+}
+
 export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   railView: 'home',
   navHistory: initialNav.entries,
@@ -2313,22 +2326,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       title: 'Changes',
       kind: 'diff',
     },
-    {
-      id: 'tab-magpie',
-      fav: '✦',
-      favBg: '#27231e',
-      title: 'Magpie',
-      kind: 'browser',
-      url: `${resolveCueMeshOrigin()}/a/`,
-    },
-    {
-      id: 'tab-browser-1',
-      fav: '🌐',
-      favBg: '#1e293b',
-      title: 'CueMesh Console',
-      kind: 'browser',
-      url: `${resolveCueMeshOrigin()}/api/v1/runtime`,
-    },
+    magpieLauncherTab(),
     {
       id: 'tab-newtab',
       fav: '+',
@@ -2339,7 +2337,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   ],
   activeRightTabId: 'tab-diff',
   autoFollowDccViewport: true,
-  browserAddressInput: `${resolveCueMeshOrigin()}/api/v1/runtime`,
+  browserAddressInput: resolveCueMeshOrigin(),
   lightboxImageUrl: null,
 
   agentAffinities: initialPrefs.agentAffinities ?? {
@@ -3133,7 +3131,13 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         if (!current()) return;
         sessionChanged = true;
       }
-      await cuemeshClient.setAgentModel(agentId, modelValue);
+      // ACP options are session-scoped and authoritative for the current
+      // conversation. Some ACP providers reject the agent-profile PATCH even
+      // after accepting the session option. Treat that profile write as an
+      // optional persistence step instead of rolling back a successful switch.
+      if (modelCatalog.source !== 'acp_options') {
+        await cuemeshClient.setAgentModel(agentId, modelValue);
+      }
       if (!current()) return;
       const updated = { ...modelCatalog, currentModel: modelValue };
       cuemeshClient.rememberModelSelection(updated, agentId, sessionId);
@@ -5778,6 +5782,10 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   selectRightTab: (tabId) => {
     const state = get();
     const tab = state.rightTabs.find((t) => t.id === tabId);
+    if (tab?.id === 'tab-magpie') {
+      get().openMagpieTab();
+      return;
+    }
     const canonicalId = isScreenTabId(tabId) ? 'tab-screen' : tabId;
     set({
       rightTabs: tab && canonicalId !== tabId ? canonicalizeScreenTabs(state.rightTabs, { ...tab, id: canonicalId }) : state.rightTabs,
@@ -6180,8 +6188,15 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     }
   },
 
-  openBrowserTab: (url = `${resolveCueMeshOrigin()}/api/v1/runtime`, title = 'Browser') => {
+  openBrowserTab: (url = resolveCueMeshOrigin(), title = 'Browser') => {
     const normalized = /^https?:\/\//i.test(url) ? url : `https://${url}`;
+    // CueMesh API endpoints require the Desktop fetch transport and should
+    // never be opened as unauthenticated HTML browser tabs. Route the known
+    // runtime entry to the embedded Gateway Center instead.
+    if (/^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?\/api\/v1\/runtime\/?$/i.test(normalized)) {
+      set({ railView: 'plugins', customizeSection: 'mcp', activePluginDetailId: null });
+      return;
+    }
     recordBrowsedPageInAgentMemory(
       normalized,
       title,
@@ -6215,14 +6230,64 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   },
 
   openMagpieTab: () => {
-    get().openBrowserTab(`${resolveCueMeshOrigin()}/a/`, 'Magpie');
+    // The right pane is only mounted on views that support the split. From
+    // settings/plugins the launcher would otherwise select a hidden tab and
+    // appear to do nothing, so switch to a view that shows the pane first.
+    const supportsRightPane = (view: string) =>
+      view === 'home' || view === 'feed' || view === 'memory';
+
+    // The launcher tab can be closed with closeRightTab. Rebuild it on demand
+    // so reopening always has a tab to mount instead of silently doing nothing.
+    if (get().rightTabs.some((tab) => tab.id === 'tab-magpie')) {
+      set((s) => ({
+        activeRightTabId: 'tab-magpie',
+        rightPaneCollapsed: false,
+        railView: supportsRightPane(s.railView) ? s.railView : 'home',
+      }));
+    } else {
+      set((s) => ({
+        rightTabs: [...s.rightTabs, magpieLauncherTab()],
+        activeRightTabId: 'tab-magpie',
+        rightPaneCollapsed: false,
+        railView: supportsRightPane(s.railView) ? s.railView : 'home',
+      }));
+    }
+
+    void ensureMagpieWeb().then((status) => {
+      // This callback lands after an async sidecar start. By then the user may
+      // have closed the tab, focused another tab, or navigated elsewhere. A
+      // background resolution must never resurrect a closed tab or steal the
+      // current view — only an explicit openMagpieTab() call may do that.
+      const ownsFocus = get().activeRightTabId === 'tab-magpie';
+      if (!status.url || status.state !== 'running') {
+        if (ownsFocus) get().showToast(status.last_error || 'Magpie 管理页暂不可用');
+        return;
+      }
+      const current = get().rightTabs.find((tab) => tab.id === 'tab-magpie');
+      if (!current) {
+        // Closed while the sidecar was starting: leave it closed.
+        return;
+      }
+      set((s) => ({
+        rightTabs: s.rightTabs.map((tab) =>
+          tab.id === 'tab-magpie'
+            ? { ...tab, kind: 'browser', url: status.url, title: 'Magpie' }
+            : tab,
+        ),
+        // Fill in the resolved URL on our tab, but only keep focus / address
+        // bar when this launch still owns them. Never rewrite railView or
+        // rightPaneCollapsed here: that would override user navigation.
+        activeRightTabId: ownsFocus ? 'tab-magpie' : s.activeRightTabId,
+        browserAddressInput: ownsFocus ? status.url : s.browserAddressInput,
+      }));
+    }).catch((error) => {
+      if (get().activeRightTabId === 'tab-magpie') {
+        get().showToast(`Magpie 管理页启动失败: ${String(error)}`);
+      }
+    });
   },
 
   openArtifactTab: (options) => {
-    if (!options?.artifactId && !options?.gatewayReviewId) {
-      get().openMagpieTab();
-      return;
-    }
     const existing = get().rightTabs.find((t) => t.kind === 'artifact');
     if (existing) {
       set((s) => ({

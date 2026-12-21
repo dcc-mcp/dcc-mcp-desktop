@@ -93,4 +93,34 @@ describe('model selections across a real store write and new CueMesh client', ()
     vi.mocked(discoverHostModelsNative).mockResolvedValue({...runtime,models:[runtime.models[0]]});
     expect((await freshClient().discoverModelCatalog('dcc-main','s1','claude-code')).currentModel).toEqual('sonnet');
   });
+
+  it('keeps a successful ACP session switch when profile persistence is unsupported', async () => {
+    const sessionPatch = vi.spyOn(cuemeshClient, 'setSessionAcpOption').mockResolvedValue(undefined);
+    const profilePatch = vi.spyOn(cuemeshClient, 'setAgentModel').mockRejectedValue(new Error('HTTP 405'));
+    vi.spyOn(cuemeshClient, 'isCurrentModelCatalog').mockReturnValue(true);
+    const baseThread = useWorkbenchStore.getState().threads[0];
+    const catalog = {
+      source: 'acp_options' as const,
+      models: [{ value: 'sonnet', label: 'Sonnet' }, { value: hy, label: 'HY Eval' }],
+      currentModel: 'sonnet',
+      efforts: [{ value: 'medium', label: 'Medium' }],
+      currentEffort: 'medium',
+      tiers: ['standard'],
+      currentTier: 'standard',
+      modelConfigId: 'model',
+      effortConfigId: 'reasoning_effort',
+    };
+    useWorkbenchStore.setState({
+      activeAgentId: 'dcc-main',
+      activeThreadId: 's1',
+      threads: [{ ...baseThread, id: 's1', cuemeshSessionId: 's1', agentId: 'dcc-main' }],
+      modelCatalog: catalog,
+    });
+
+    await useWorkbenchStore.getState().selectModelOption(hy);
+
+    expect(sessionPatch).toHaveBeenCalledWith('s1', 'model', hy);
+    expect(profilePatch).not.toHaveBeenCalled();
+    expect(useWorkbenchStore.getState().modelCatalog.currentModel).toBe(hy);
+  });
 });

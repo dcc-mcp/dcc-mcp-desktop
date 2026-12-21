@@ -897,7 +897,14 @@ export function WorkTrackersAndInboxView({ collaboration = false }: { collaborat
             setSearchQuery('');
             changeView('board', 'all');
           }}
-          onView={changeView} onReturn={() => setRailView('home')} onSettings={() => setRailView('settings')}
+          onView={changeView}
+          onReturn={() => setRailView('home')}
+          onSettings={() => {
+            // Collaboration settings must open the DCC-MCP/plugin section,
+            // regardless of the last unrelated settings tab the user visited.
+            useGuidanceStore.getState().requestSettingsTab('mcp');
+            setRailView('settings');
+          }}
           onConnect={openSources} onReview={() => setRailView('assay')} />
       )}
       <div className="flex min-h-0 min-w-0 flex-1 flex-col" aria-busy={loading}>

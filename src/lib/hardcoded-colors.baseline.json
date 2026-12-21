@@ -2,7 +2,7 @@
   "components/AgUiWidgets.tsx": 1,
   "components/ContextBudgetPopover.tsx": 4,
   "components/IntegrationIcon.tsx": 2,
-  "components/RichMarkdown.tsx": 3,
+  "components/RichMarkdown.tsx": 1,
   "components/ThreadContextMenu.tsx": 2,
   "components/UniversalAssetViewport.tsx": 17,
   "components/artifacts/MagpieArtifactSurface.tsx": 2,

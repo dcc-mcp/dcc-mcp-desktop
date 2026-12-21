@@ -99,6 +99,29 @@
           "sha256": "7edb11d15f93f7fe00a8664b01abb0de14dbf636fb15833784a4f0aff4d46e8c"
         }
       }
+    },
+    {
+      "name": "magpie-cli",
+      "repository": "yetone/magpie-releases",
+      "releaseTag": "v0.1.6829",
+      "targets": {
+        "x86_64-pc-windows-msvc": {
+          "asset": "magpie-cli-windows-amd64.exe",
+          "sha256": "619db5062eab1ba0325c6ca7b4c328849ed2b47df2b4fd6526c2b88c31042274"
+        },
+        "aarch64-apple-darwin": {
+          "asset": "magpie-cli-darwin-arm64",
+          "sha256": "665785cb106c3df7c7d034361e1d877997ef2dabd975943de241338d2a537143"
+        },
+        "x86_64-apple-darwin": {
+          "asset": "magpie-cli-darwin-amd64",
+          "sha256": "ee274d2ce726fd9788b0dd3cebfdf0b83471039602936813375afe01e341bb9f"
+        },
+        "x86_64-unknown-linux-gnu": {
+          "asset": "magpie-cli-linux-amd64",
+          "sha256": "8a51500b0efbd0c524daba6437f01b4a40b49c3a7752807c7fc428a4cc96feec"
+        }
+      }
     }
   ]
 }

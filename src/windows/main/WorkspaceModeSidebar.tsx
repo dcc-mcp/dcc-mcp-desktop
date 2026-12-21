@@ -115,6 +115,7 @@ import {
   type ProjectAliasMap,
 } from '../../lib/projectAliases';
 import { openExternalUrl } from '../../api/workbenchCommands';
+import { resolveExternalProjectName } from '../../lib/externalSessionProject';
 import { DESKTOP_OFFICIAL_DOWNLOAD_URL } from '../../config/platformDownloads';
 import { executeGuidanceAction } from '../../lib/guidanceActions';
 import { getBundledAppVersion } from '../../services/showcaseRegistry';
@@ -125,6 +126,8 @@ import {
   useDerivedChecklistMilestones,
 } from '../../components/guidance/OnboardingChecklistCard';
 import type { CueMeshAgentProfile, RailViewId, WorkbenchThread } from '../../types/workbench';
+
+type BotRosterCandidate = Parameters<typeof isUserBotRosterAgent>[0];
 
 export function isUserBotRosterAgent(
   agent: {
@@ -147,6 +150,20 @@ export function isUserBotRosterAgent(
       agent.type === 'specialist' ||
       agent.templateId ||
       agent.tags?.some((tag) => /user[-_ ]?created|specialist|custom/i.test(tag)),
+  );
+}
+
+// Bot mode starts empty until a specialist is created: exclude every
+// lead-marked agent, not just the currently selected lead id.
+export function filterBotRosterAgents<T extends BotRosterCandidate>(
+  agents: T[],
+  leadAgentId: string,
+  workspaceMode: string,
+): T[] {
+  const users = agents.filter((agent) => isUserBotRosterAgent(agent, leadAgentId));
+  if (workspaceMode !== 'grok-bots') return users;
+  return users.filter(
+    (agent) => agent.id !== leadAgentId && !agent.isLead && agent.role !== 'lead',
   );
 }
 
@@ -632,7 +649,7 @@ function UnifiedExternalTimeline({
         title: sess.title,
         provider: normalizeExternalSourceId(sess.source),
         projectDir: sess.project_dir,
-        projectName: sess.space_name,
+        projectName: resolveExternalProjectName(sess.space_name, sess.project_dir),
         branch,
         parentId: sess.parent_session_id,
         agentNickname: sess.agent_nickname,
@@ -1834,6 +1851,7 @@ function GrokBotsSidebar({
     cuemeshAgents,
     leadAgentId,
     activeAgentId,
+    workspaceMode,
     runtimeConfig,
     personalMemory,
     threads,
@@ -1871,13 +1889,16 @@ function GrokBotsSidebar({
     leadAgentId,
   });
 
-  // Always guarantee at least the primary lead bot is represented even if CueMesh is starting up
+  // Bot mode starts with an empty roster. The personal lead belongs to Muse and
+  // should enter this shelf only after a specialist Bot is created.
   const roster = useMemo<CueMeshAgentProfile[]>(() => {
     if (cuemeshAgents.length > 0) {
-      return cuemeshAgents.filter((agent) => isUserBotRosterAgent(agent, leadAgentId)).map((a) =>
+      const users = filterBotRosterAgents(cuemeshAgents, leadAgentId, workspaceMode);
+      return users.map((a) =>
         a.id === leadAgentId ? { ...a, name: leadName || a.name } : a,
       );
     }
+    if (workspaceMode === 'grok-bots') return [];
     return [
       {
         id: leadAgentId || 'voxy-lead',
@@ -1891,7 +1912,7 @@ function GrokBotsSidebar({
         model: '',
       },
     ];
-  }, [cuemeshAgents, leadAgentId, leadName, skin, cuemeshOnline, runtimeConfig?.backend]);
+  }, [cuemeshAgents, leadAgentId, leadName, skin, cuemeshOnline, runtimeConfig?.backend, workspaceMode]);
 
   const hiddenSet = useMemo(() => new Set(hiddenBotIds), [hiddenBotIds]);
   const pinnedSet = useMemo(() => new Set(pinnedBotIds), [pinnedBotIds]);
