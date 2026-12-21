@@ -63,7 +63,10 @@ jobs:
           mkdir -p "$RUNNER_TEMP/stagecut"
           curl --fail --location --retry 3 "$base/$asset" -o "$RUNNER_TEMP/$asset"
           curl --fail --location --retry 3 "$base/SHA256SUMS.txt" -o "$RUNNER_TEMP/SHA256SUMS.txt"
-          grep "  $asset$" "$RUNNER_TEMP/SHA256SUMS.txt" | sha256sum --check --status
+          (
+            cd "$RUNNER_TEMP"
+            grep "  $asset$" SHA256SUMS.txt | sha256sum --check --status
+          )
           tar -xzf "$RUNNER_TEMP/$asset" -C "$RUNNER_TEMP/stagecut"
           stagecut_bin="$(find "$RUNNER_TEMP/stagecut" -type f -name stagecut -perm -111 | head -n 1)"
           test -n "$stagecut_bin"
