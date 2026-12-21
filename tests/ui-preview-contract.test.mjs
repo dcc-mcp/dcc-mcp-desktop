@@ -19,4 +19,10 @@ test('UI Preview workflow builds screenshots and encodes a StageCut ordinary rec
   assert.match(recorder, /version: 1/);
   assert.match(recorder, /ordinary-ci-ui-preview/);
   assert.match(recorder, /dccCuaEvidence: false/);
+  // Clicks must target stable, localized-label-independent selectors and fail
+  // loudly when a required UI element is missing or hidden.
+  assert.match(recorder, /clickSelector\(cdp, '\[data-testid="sidebar-nav-plugins"\]'/);
+  assert.match(recorder, /clickSelector\(cdp, '\[data-testid="sidebar-main-chat"\]'/);
+  assert.match(recorder, /Required UI element not found or not visible/);
+  assert.doesNotMatch(recorder, /插件与网关/);
 });

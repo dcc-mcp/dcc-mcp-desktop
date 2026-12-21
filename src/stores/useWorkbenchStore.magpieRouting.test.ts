@@ -82,9 +82,9 @@ describe('openMagpieTab routes into a visible right pane', () => {
   });
 
   it('rebuilds a closed tab-magpie and expands the right pane on reopen', async () => {
-    // Close the launcher tab, then reopen from settings: the tab must be
-    // recreated, activated and a right-pane-capable view selected. Add a
-    // second tab because closeRightTab keeps the last remaining tab.
+    // Close the launcher tab, then reopen from settings: the synchronous part
+    // of openMagpieTab must recreate, activate and reveal the tab before the
+    // sidecar resolves. Add a second tab because closeRightTab keeps the last.
     useWorkbenchStore.setState({
       rightTabs: [{ ...launcherTab }, { id: 'tab-diff', kind: 'diff', title: 'Changes', fav: '±', favBg: '#1c2c24' }],
       activeRightTabId: 'tab-magpie',
@@ -107,5 +107,58 @@ describe('openMagpieTab routes into a visible right pane', () => {
       expect(tab?.url).toBe(MAGPIE_URL);
       expect(s.rightTabs.filter((t) => t.id === 'tab-magpie')).toHaveLength(1);
     });
+  });
+
+  it('does not resurrect a tab the user closed while the sidecar was starting', async () => {
+    let resolveStart: (status: MagpieWebStatus) => void = () => {};
+    vi.mocked(ensureMagpieWeb).mockImplementation(
+      () => new Promise<MagpieWebStatus>((resolve) => { resolveStart = resolve; }),
+    );
+    useWorkbenchStore.setState({
+      rightTabs: [{ ...launcherTab }, { id: 'tab-diff', kind: 'diff', title: 'Changes', fav: '±', favBg: '#1c2c24' }],
+    });
+    useWorkbenchStore.getState().openMagpieTab();
+    // Close it again before the sidecar resolves and focus something else.
+    useWorkbenchStore.getState().closeRightTab('tab-magpie');
+    useWorkbenchStore.setState({ activeRightTabId: 'tab-diff', railView: 'settings', rightPaneCollapsed: true });
+    resolveStart(running(MAGPIE_URL));
+
+    await vi.waitFor(() => {
+      expect(vi.mocked(ensureMagpieWeb).mock.results.length).toBeGreaterThan(0);
+    });
+    await Promise.resolve();
+    const s = useWorkbenchStore.getState();
+    expect(s.rightTabs.some((t) => t.id === 'tab-magpie')).toBe(false);
+    expect(s.activeRightTabId).toBe('tab-diff');
+    expect(s.railView).toBe('settings');
+    expect(s.rightPaneCollapsed).toBe(true);
+  });
+
+  it('does not steal a different view when the sidecar resolves in the background', async () => {
+    let resolveStart: (status: MagpieWebStatus) => void = () => {};
+    vi.mocked(ensureMagpieWeb).mockImplementation(
+      () => new Promise<MagpieWebStatus>((resolve) => { resolveStart = resolve; }),
+    );
+    useWorkbenchStore.setState({ railView: 'home' });
+    useWorkbenchStore.getState().openMagpieTab();
+    // User navigates to a different tab and view while Magpie boots.
+    useWorkbenchStore.setState({
+      activeRightTabId: 'tab-diff',
+      rightTabs: [{ ...launcherTab }, { id: 'tab-diff', kind: 'diff', title: 'Changes', fav: '±', favBg: '#1c2c24' }],
+      railView: 'feed',
+      rightPaneCollapsed: true,
+      browserAddressInput: 'user-typed',
+    });
+    resolveStart(running(MAGPIE_URL));
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const s = useWorkbenchStore.getState();
+    expect(s.activeRightTabId).toBe('tab-diff');
+    expect(s.railView).toBe('feed');
+    expect(s.rightPaneCollapsed).toBe(true);
+    expect(s.browserAddressInput).toBe('user-typed');
+    // The resolved URL is still applied to the (now inactive) Magpie tab.
+    expect(s.rightTabs.find((t) => t.id === 'tab-magpie')?.url).toBe(MAGPIE_URL);
   });
 });

@@ -87,20 +87,42 @@ impl<R: Runtime> MagpieManager<R> {
         }
 
         if let Some(url) = self.running_url() {
-            let mut state = lock(&self.state);
-            state.status = MagpieWebStatus {
-                state: MagpieWebState::Running,
-                source: if state.child.is_some() {
-                    "bundled".to_string()
-                } else {
-                    "existing".to_string()
-                },
-                url: Some(url),
-                pid: state.status.pid,
-                last_error: None,
-            };
-            emit_status(&self.app, &state.status);
-            return state.status.clone();
+            // A cached URL can outlive the process that served it (for example
+            // after CommandEvent::Terminated). Probe before advertising it as
+            // Running; a dead address must not be handed to the UI indefinitely.
+            if magpie_web_is_alive(&url).await {
+                let mut state = lock(&self.state);
+                // Nothing else may have cleared the URL while we were probing.
+                if state.status.url.as_deref() == Some(url.as_str()) {
+                    state.status = MagpieWebStatus {
+                        state: MagpieWebState::Running,
+                        source: if state.child.is_some() {
+                            "bundled".to_string()
+                        } else {
+                            "existing".to_string()
+                        },
+                        url: Some(url),
+                        pid: state.status.pid,
+                        last_error: None,
+                    };
+                    emit_status(&self.app, &state.status);
+                }
+                return state.status.clone();
+            }
+            // The cached management page is unreachable. Drop it and any stale
+            // child so the next launch can bind the port and start cleanly.
+            {
+                let mut state = lock(&self.state);
+                if state.status.url.as_deref() == Some(url.as_str()) {
+                    if let Some(child) = state.child.take() {
+                        let _ = child.kill();
+                    }
+                    state.status = MagpieWebStatus::stopped();
+                    state.status.last_error =
+                        Some("Cached Magpie management page is no longer reachable".to_string());
+                    emit_status(&self.app, &state.status);
+                }
+            }
         }
 
         let (receiver, child) = match self
@@ -129,6 +151,16 @@ impl<R: Runtime> MagpieManager<R> {
         let pid = child.pid();
         let generation = {
             let mut state = lock(&self.state);
+            // shutdown() may have flipped the flag after the earlier guard but
+            // before the child was spawned. Re-check while holding the state
+            // lock: shutdown() takes this same lock after setting the flag, so
+            // a child published here is still killed during teardown, and a
+            // flag already set here means we kill it ourselves and stay Stopped.
+            if self.shutting_down.load(Ordering::Acquire) {
+                drop(state);
+                let _ = child.kill();
+                return MagpieWebStatus::stopped();
+            }
             state.generation = state.generation.wrapping_add(1);
             state.child = Some(child);
             state.status = MagpieWebStatus {
@@ -178,6 +210,9 @@ impl<R: Runtime> MagpieManager<R> {
     }
 
     pub fn shutdown(&self) {
+        // ensure_web() re-checks this flag under the state lock right before it
+        // publishes a spawned child, so a start racing teardown kills its child
+        // and returns Stopped instead of flipping back to Starting.
         self.shutting_down.store(true, Ordering::Release);
         let child = {
             let mut state = lock(&self.state);
@@ -225,19 +260,44 @@ impl<R: Runtime> MagpieManager<R> {
                         }
                     }
                     CommandEvent::Terminated(payload) => {
-                        let mut state = lock(&state);
-                        if state.generation == generation {
-                            state.child = None;
-                            if state.status.url.is_some() {
-                                state.status.state = MagpieWebState::Running;
-                                state.status.source = "existing".to_string();
-                            } else {
-                                state.status.state = MagpieWebState::Failed;
-                                state.status.last_error = Some(format!(
+                        // Our wrapper process exited. A URL it printed may still
+                        // be served by another process (an "existing" server),
+                        // but only a probe can prove that — otherwise we would
+                        // advertise a dead address until the next desktop start.
+                        let url = {
+                            let mut guard = lock(&state);
+                            if guard.generation != generation {
+                                break;
+                            }
+                            guard.child = None;
+                            guard.status.url.clone()
+                        };
+                        if let Some(url) = url {
+                            let alive = magpie_web_is_alive(&url).await;
+                            let mut guard = lock(&state);
+                            if guard.generation == generation
+                                && guard.status.url.as_deref() == Some(url.as_str())
+                            {
+                                if alive {
+                                    guard.status.state = MagpieWebState::Running;
+                                    guard.status.source = "existing".to_string();
+                                } else {
+                                    guard.status = MagpieWebStatus::stopped();
+                                    guard.status.last_error = Some(format!(
+                                        "Magpie management page is unreachable after exit: {payload:?}"
+                                    ));
+                                }
+                                emit_status(&app, &guard.status);
+                            }
+                        } else {
+                            let mut guard = lock(&state);
+                            if guard.generation == generation {
+                                guard.status.state = MagpieWebState::Failed;
+                                guard.status.last_error = Some(format!(
                                     "Magpie CLI exited before exposing its page: {payload:?}"
                                 ));
+                                emit_status(&app, &guard.status);
                             }
-                            emit_status(&app, &state.status);
                         }
                         break;
                     }
@@ -256,6 +316,31 @@ impl<R: Runtime> MagpieManager<R> {
             }
         });
     }
+}
+
+/// A cached management URL is only trustworthy while the loopback server still
+/// answers. Use a short timeout so a dead address is detected without hanging
+/// the UI, and accept any non-5xx response as proof the server is alive.
+async fn magpie_web_is_alive(url: &str) -> bool {
+    const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
+
+    let client = match reqwest::Client::builder()
+        .timeout(PROBE_TIMEOUT)
+        .build()
+    {
+        Ok(client) => client,
+        Err(_) => return false,
+    };
+    match client.get(url).send().await {
+        Ok(response) => probe_status_is_alive(response.status().as_u16()),
+        Err(_) => false,
+    }
+}
+
+/// A live Magpie management page responds with a non-error status. 5xx means
+/// the listener is up but broken; anything below 500 proves it is serving.
+fn probe_status_is_alive(status: u16) -> bool {
+    (200..500).contains(&status)
 }
 
 fn extract_management_url(output: &str) -> Option<String> {
@@ -278,7 +363,7 @@ fn lock<T>(state: &Mutex<T>) -> MutexGuard<'_, T> {
 
 #[cfg(test)]
 mod tests {
-    use super::extract_management_url;
+    use super::{extract_management_url, probe_status_is_alive};
 
     #[test]
     fn extracts_keyed_management_link_from_cli_output() {
@@ -291,5 +376,18 @@ mod tests {
     #[test]
     fn rejects_unrelated_local_links() {
         assert_eq!(extract_management_url("http://127.0.0.1:7474/a/"), None);
+    }
+
+    #[test]
+    fn probe_accepts_success_and_redirect_statuses() {
+        assert!(probe_status_is_alive(200));
+        assert!(probe_status_is_alive(302));
+        assert!(probe_status_is_alive(404));
+    }
+
+    #[test]
+    fn probe_rejects_server_errors() {
+        assert!(!probe_status_is_alive(500));
+        assert!(!probe_status_is_alive(503));
     }
 }

@@ -134,4 +134,15 @@ describe('chat attachments and identity', () => {
     expect(html).not.toContain('<video');
     expect(html).not.toContain('点击播放');
   });
+
+  it('renders video image embeds as plain navigable links without a media-pane callback', () => {
+    // Sub-agent/user messages do not pass onPinImageToBrowser. The img video
+    // branch must keep the href usable instead of swallowing the click.
+    const html = renderToStaticMarkup(createElement(RichMarkdown, {
+      content: '![clip](http://127.0.0.1:17475/artifacts/clip.mp4)',
+    }));
+    expect(html).toContain('href="http://127.0.0.1:17475/artifacts/clip.mp4"');
+    expect(html).toContain('clip');
+    expect(html).not.toContain('<video');
+  });
 });

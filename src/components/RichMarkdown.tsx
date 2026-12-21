@@ -1086,12 +1086,17 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
             return (
               <button
                 type="button"
-                onClick={() =>
-                  cbRef.current.onPinImageToBrowser?.(
-                    media.url,
-                    textLabel || parsedLinkFile.basename,
-                  )
-                }
+                onClick={() => {
+                  const title = textLabel || parsedLinkFile.basename;
+                  if (cbRef.current.onPinImageToBrowser) {
+                    cbRef.current.onPinImageToBrowser(media.url, title);
+                  } else {
+                    // Not every host publishes the media-container callback
+                    // (user messages only pass onOpenFile). Fall back to the
+                    // file opener so the link still does something useful.
+                    cbRef.current.onOpenFile?.(parsedLinkFile.path);
+                  }
+                }}
                 title={`${parsedLinkFile.path}\n点击在右侧内置媒体容器中预览`}
                 className="mx-0.5 inline-flex max-w-full items-center gap-1 rounded-[6px] border border-[var(--dcc-divider)] bg-[var(--dcc-code-pill)] px-2 py-0.5 font-mono-tabular text-[12.2px] text-[var(--dcc-link)] transition-colors hover:border-[var(--dcc-border-strong)] hover:bg-[var(--dcc-active)]"
               >
@@ -1289,8 +1294,13 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
             <a
               href={media.url}
               onClick={(e) => {
+                // Only intercept the default navigation when a host handler can
+                // actually open the media. Otherwise let the link navigate so
+                // clicking it in user/sub-agent messages is not a dead end.
+                const pin = cbRef.current.onPinImageToBrowser;
+                if (!pin) return;
                 e.preventDefault();
-                cbRef.current.onPinImageToBrowser?.(media.url, alt || media.url.split('/').pop());
+                pin(media.url, alt || media.url.split('/').pop());
               }}
               className="inline-flex items-center gap-1 text-[var(--dcc-link)] underline decoration-current/30 underline-offset-[3px] hover:decoration-current"
             >

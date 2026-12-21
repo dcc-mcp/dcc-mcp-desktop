@@ -6235,12 +6235,6 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     // appear to do nothing, so switch to a view that shows the pane first.
     const supportsRightPane = (view: string) =>
       view === 'home' || view === 'feed' || view === 'memory';
-    const browserTab = (url: string): RightTab => ({
-      ...magpieLauncherTab(),
-      kind: 'browser',
-      url,
-      title: 'Magpie',
-    });
 
     // The launcher tab can be closed with closeRightTab. Rebuild it on demand
     // so reopening always has a tab to mount instead of silently doing nothing.
@@ -6260,21 +6254,18 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     }
 
     void ensureMagpieWeb().then((status) => {
+      // This callback lands after an async sidecar start. By then the user may
+      // have closed the tab, focused another tab, or navigated elsewhere. A
+      // background resolution must never resurrect a closed tab or steal the
+      // current view — only an explicit openMagpieTab() call may do that.
+      const ownsFocus = get().activeRightTabId === 'tab-magpie';
       if (!status.url || status.state !== 'running') {
-        get().showToast(status.last_error || 'Magpie 管理页暂不可用');
+        if (ownsFocus) get().showToast(status.last_error || 'Magpie 管理页暂不可用');
         return;
       }
       const current = get().rightTabs.find((tab) => tab.id === 'tab-magpie');
       if (!current) {
-        // Closed again while the sidecar was starting: rebuild so the resolved
-        // page still has a tab to mount.
-        set((s) => ({
-          rightTabs: [...s.rightTabs, browserTab(status.url)],
-          activeRightTabId: 'tab-magpie',
-          browserAddressInput: status.url,
-          rightPaneCollapsed: false,
-          railView: supportsRightPane(s.railView) ? s.railView : 'home',
-        }));
+        // Closed while the sidecar was starting: leave it closed.
         return;
       }
       set((s) => ({
@@ -6283,13 +6274,16 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
             ? { ...tab, kind: 'browser', url: status.url, title: 'Magpie' }
             : tab,
         ),
-        activeRightTabId: 'tab-magpie',
-        browserAddressInput: status.url || s.browserAddressInput,
-        rightPaneCollapsed: false,
-        railView: supportsRightPane(s.railView) ? s.railView : 'home',
+        // Fill in the resolved URL on our tab, but only keep focus / address
+        // bar when this launch still owns them. Never rewrite railView or
+        // rightPaneCollapsed here: that would override user navigation.
+        activeRightTabId: ownsFocus ? 'tab-magpie' : s.activeRightTabId,
+        browserAddressInput: ownsFocus ? status.url : s.browserAddressInput,
       }));
     }).catch((error) => {
-      get().showToast(`Magpie 管理页启动失败: ${String(error)}`);
+      if (get().activeRightTabId === 'tab-magpie') {
+        get().showToast(`Magpie 管理页启动失败: ${String(error)}`);
+      }
     });
   },
 

@@ -41,7 +41,11 @@ test('Magpie opens in the embedded artifact surface and AI provider entries stay
   assert.match(action, /kind: 'browser'/);
   assert.match(action, /tab-magpie/);
   assert.match(action, /rightPaneCollapsed: false/);
-  assert.match(action, /browserAddressInput: status\.url/);
+  // The async resolution may only write the address bar when this launch still
+  // owns the focused tab; it must not force focus or railView after a user
+  // action. Guard the address-bar write rather than doing it unconditionally.
+  assert.match(action, /browserAddressInput: ownsFocus \? status\.url/);
+  assert.match(action, /activeRightTabId: ownsFocus \? 'tab-magpie'/);
   assert.doesNotMatch(action, /window\.open|openExternal/);
 
   assert.match(store, /kind: 'artifact'/);

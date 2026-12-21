@@ -40,31 +40,28 @@ function parseArgs(argv) {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-async function clickText(cdp, text, recordEvent) {
+// Click a stable, test-owned selector. Visible label text is localized (the
+// plugin nav is 插件 / Plugins / プラグイン), so text matching is fragile here.
+// A required action that cannot be found must fail the recording instead of
+// silently producing a preview with no interaction.
+async function clickSelector(cdp, selector, recordEvent) {
   const target = await cdp.evalJs(`(() => {
-    const needle = ${JSON.stringify(text)};
-    const elements = Array.from(document.querySelectorAll('button, a, [role="button"]'));
-    const el = elements.find((item) =>
-      (item.textContent || '').trim().includes(needle) || (item.getAttribute('title') || '').includes(needle)
-    );
+    const el = document.querySelector(${JSON.stringify(selector)});
     if (!el) return null;
     const rect = el.getBoundingClientRect();
+    if (!rect.width || !rect.height) return null;
     return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
   })()`);
-  if (!target) return false;
+  if (!target) throw new Error(`Required UI element not found or not visible: ${selector}`);
   recordEvent('pointerdown', target.x, target.y, 0);
   await cdp.evalJs(`(() => {
-    const needle = ${JSON.stringify(text)};
-    const elements = Array.from(document.querySelectorAll('button, a, [role="button"]'));
-    const el = elements.find((item) =>
-      (item.textContent || '').trim().includes(needle) || (item.getAttribute('title') || '').includes(needle)
-    );
-    if (el) el.click();
-    return Boolean(el);
+    const el = document.querySelector(${JSON.stringify(selector)});
+    if (!el) return false;
+    el.click();
+    return true;
   })()`);
   recordEvent('pointerup', target.x, target.y, 0);
   await sleep(550);
-  return true;
 }
 
 async function waitForWorkbench(cdp) {
@@ -130,8 +127,8 @@ async function main() {
     recording = true;
     await cdp.send('Page.startScreencast', { format: 'png', everyNthFrame: 1 });
     await sleep(800);
-    await clickText(cdp, '插件与网关', recordEvent);
-    await clickText(cdp, '返回主对话', recordEvent);
+    await clickSelector(cdp, '[data-testid="sidebar-nav-plugins"]', recordEvent);
+    await clickSelector(cdp, '[data-testid="sidebar-main-chat"]', recordEvent);
     await sleep(Math.max(1500, args.durationMs - 2600));
     await cdp.send('Page.stopScreencast').catch(() => {});
     recording = false;
