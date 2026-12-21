@@ -921,16 +921,27 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
   };
 
   const chatUnsupported = cuemeshAgents.find(agent => agent.id === (activeThread?.agentId || leadAgentId))?.can_chat === false;
-  const lastFocusSeqRef = useRef(composerFocusSeq);
 
   // Focus the real textarea when a draft becomes active or when an explicit
   // New Chat / session-selection action increments composerFocusSeq, so the
   // composer is immediately editable and exposed to native accessibility.
+  // Track the last consumed sequence in the store so cross-view mounts (e.g.,
+  // switching from Settings or ExternalSessionLiveView back to a Muse thread)
+  // still honor a pre-mount increment without re-focusing on later unrelated
+  // remounts.
   useEffect(() => {
-    const focusRequested = composerFocusSeq !== lastFocusSeqRef.current;
-    lastFocusSeqRef.current = composerFocusSeq;
-    if ((!activeThread?.isDraft && !focusRequested) || chatUnsupported) return;
+    const consumedSeq = useWorkbenchStore.getState().composerFocusConsumedSeq;
+    const focusRequested = composerFocusSeq > 0 && composerFocusSeq !== consumedSeq;
+    if ((!activeThread?.isDraft && !focusRequested) || chatUnsupported) {
+      if (focusRequested && chatUnsupported) {
+        useWorkbenchStore.setState({ composerFocusConsumedSeq: composerFocusSeq });
+      }
+      return;
+    }
     const focusTimer = setTimeout(() => {
+      if (focusRequested) {
+        useWorkbenchStore.setState({ composerFocusConsumedSeq: composerFocusSeq });
+      }
       const el = textareaRef.current;
       if (!el) return;
       el.focus({ preventScroll: true });

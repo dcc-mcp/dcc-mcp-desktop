@@ -1091,6 +1091,7 @@ export interface WorkbenchState {
   composerText: string;
   composerVoiceMeta: ComposerVoiceMeta | null;
   composerFocusSeq: number;
+  composerFocusConsumedSeq: number;
   draftsByThreadId: Record<string, string>;
   voiceDraftsByThreadId: Record<string, ComposerVoiceMeta>;
   // Images resolved asynchronously by a turn action (e.g. generated-image handoff)
@@ -2276,6 +2277,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   composerText: '',
   composerVoiceMeta: null,
   composerFocusSeq: 0,
+  composerFocusConsumedSeq: 0,
   draftsByThreadId: {},
   voiceDraftsByThreadId: {},
   stagedImageHandoffs: [],
@@ -3320,6 +3322,10 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     const existingActive = threads.find((t) => t.id === activeThreadId);
     if (existingActive?.isDraft && existingActive.agentId === agentId && existingActive.turns.length === 0) {
       set((s) => ({ railView: 'home', composerFocusSeq: s.composerFocusSeq + 1 }));
+      if (get().bootstrapPhase === 'ready' && get().cuemeshOnline) {
+        const materializedId = await get().materializeDraftThread(existingActive.id);
+        if (materializedId) return materializedId;
+      }
       return existingActive.id;
     }
     const draftId = createDraftThreadId(agentId);

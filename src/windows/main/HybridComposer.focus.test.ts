@@ -55,6 +55,7 @@ beforeEach(() => {
     composerText: '',
     composerVoiceMeta: null,
     composerFocusSeq: 0,
+    composerFocusConsumedSeq: 0,
   });
 });
 
@@ -177,6 +178,7 @@ describe('Muse draft composer focus', () => {
       activeThreadId: 'ses_verified_42',
       threads: [makeThread('ses_verified_42', false)],
       composerFocusSeq: 0,
+      composerFocusConsumedSeq: 0,
     });
     const focus = vi.fn();
     mountComposer(focus);
@@ -194,5 +196,59 @@ describe('Muse draft composer focus', () => {
     await act(async () => { vi.runOnlyPendingTimers(); });
     expect(focus).toHaveBeenCalledTimes(1);
     expect(focus).toHaveBeenLastCalledWith({ preventScroll: true });
+  });
+
+  it('focuses a non-draft session when composerFocusSeq increments before mount, without re-focusing on unrelated remounts', async () => {
+    useWorkbenchStore.setState({
+      activeThreadId: 'ses_from_other_view',
+      threads: [makeThread('ses_from_other_view', false)],
+      composerFocusSeq: 1,
+      composerFocusConsumedSeq: 0,
+    });
+    const focus = vi.fn();
+    mountComposer(focus);
+
+    await act(async () => { vi.runOnlyPendingTimers(); });
+    expect(focus).toHaveBeenCalledTimes(1);
+    expect(focus).toHaveBeenLastCalledWith({ preventScroll: true });
+    expect(useWorkbenchStore.getState().composerFocusConsumedSeq).toBe(1);
+
+    // Unmount and remount without a new focus request (e.g. Settings -> Home).
+    act(() => { view?.unmount(); });
+    view = undefined;
+    mountComposer(focus);
+    await act(async () => { vi.runOnlyPendingTimers(); });
+    expect(focus).toHaveBeenCalledTimes(1);
+
+    // Unmount, bump focus seq while unmounted, then remount (e.g. clicking history row from Settings).
+    act(() => { view?.unmount(); });
+    view = undefined;
+    act(() => {
+      useWorkbenchStore.setState((s) => ({ composerFocusSeq: s.composerFocusSeq + 1 }));
+    });
+    mountComposer(focus);
+    await act(async () => { vi.runOnlyPendingTimers(); });
+    expect(focus).toHaveBeenCalledTimes(2);
+    expect(useWorkbenchStore.getState().composerFocusConsumedSeq).toBe(2);
+  });
+
+  it('does not consume a pending focus request if unmounted before the focus timer runs', async () => {
+    useWorkbenchStore.setState({
+      activeThreadId: 'ses_strict_mode',
+      threads: [makeThread('ses_strict_mode', false)],
+      composerFocusSeq: 1,
+      composerFocusConsumedSeq: 0,
+    });
+    const focus = vi.fn();
+    mountComposer(focus);
+    // Simulate StrictMode cleanup / unmount before timer fires.
+    act(() => { view?.unmount(); });
+    view = undefined;
+    expect(useWorkbenchStore.getState().composerFocusConsumedSeq).toBe(0);
+
+    mountComposer(focus);
+    await act(async () => { vi.runOnlyPendingTimers(); });
+    expect(focus).toHaveBeenCalledTimes(1);
+    expect(useWorkbenchStore.getState().composerFocusConsumedSeq).toBe(1);
   });
 });
