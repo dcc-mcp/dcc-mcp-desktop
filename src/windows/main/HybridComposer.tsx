@@ -2809,9 +2809,9 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
                   anchorRef={modelBtnRef}
                   side="top"
                   align="start"
-                  estimatedWidth={312}
+                   estimatedWidth={500}
                   estimatedHeight={340}
-                  className="dcc-composer-popover w-[min(312px,calc(100vw-16px))] overflow-y-auto rounded-[13px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-2 text-[12px]"
+                   className="dcc-composer-popover w-[min(500px,calc(100vw-16px))] overflow-y-auto rounded-[13px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-2 text-[12px]"
                 >
                     <button
                       type="button"
@@ -2825,6 +2825,8 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
                       <span className="font-mono-tabular text-[10px] text-[var(--dcc-muted)]">内嵌 WebView2</span>
                     </button>
 
+                    <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_150px] gap-2">
+                    <div className="min-w-0">
                     <div className="mb-1.5 px-0.5">
                       <div className="relative">
                         <Search
@@ -2841,7 +2843,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
                       </div>
                     </div>
 
-                    <div className="max-h-[256px] space-y-1.5 overflow-y-auto pr-0.5">
+                    <div className="max-h-[300px] space-y-1.5 overflow-y-auto pr-0.5">
                       {groupedModels.primary.length > 0 && (
                         <div className="space-y-0.5">
                           <div className="flex items-center justify-between px-2 py-0.5 text-[10.5px] font-medium text-[var(--dcc-muted)]">
@@ -2933,6 +2935,55 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
                           未匹配到模型
                         </div>
                       )}
+                    </div>
+                    </div>
+
+                    <div className="min-w-0 border-l border-[var(--dcc-divider)] pl-2">
+                      <div className="flex items-center justify-between px-1 pb-1.5 text-[10.5px] font-medium text-[var(--dcc-muted)]">
+                        <span>思考强度</span>
+                        <span className="font-mono-tabular text-[var(--dcc-text)]">
+                          {Math.min(100, activeEffortMeta.level * 20)}%
+                        </span>
+                      </div>
+                      <div className="mb-2 grid grid-cols-5 gap-1 px-1">
+                        {[1, 2, 3, 4, 5].map((seg) => {
+                          const lit = activeEffortMeta.level >= seg;
+                          const tone =
+                            activeEffortMeta.level >= 5
+                              ? 'bg-[var(--dcc-deferred)]'
+                              : activeEffortMeta.level >= 4
+                                ? 'bg-[var(--dcc-running)]'
+                                : activeEffortMeta.level >= 3
+                                  ? 'bg-[var(--dcc-brand-cyan)]'
+                                  : 'bg-[var(--dcc-text)]';
+                          return <span key={seg} className={`h-[5px] rounded-full ${lit ? tone : 'bg-[var(--dcc-divider)]'}`} />;
+                        })}
+                      </div>
+                      <div className="space-y-0.5">
+                        {modelCatalog.efforts.map((ef) => {
+                          const selected = ef.value === modelCatalog.currentEffort;
+                          const meta = getEffortMeta(ef.value);
+                          return (
+                            <button
+                              key={ef.value}
+                              type="button"
+                              onClick={() => void selectEffortOption(ef.value)}
+                              className={`flex w-full items-center justify-between gap-1 rounded-[8px] px-2 py-1.5 text-left transition-colors ${
+                                selected
+                                  ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
+                                  : 'text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
+                              }`}
+                            >
+                              <span className="flex min-w-0 items-center gap-1.5">
+                                <EffortSignalBars level={meta.level} />
+                                <span className="truncate">{ef.label}</span>
+                              </span>
+                              {selected && <Check size={12} className="shrink-0 text-[var(--dcc-connected)]" />}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
                     </div>
                 </AnchoredPopover>
               </div>
