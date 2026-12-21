@@ -16,6 +16,7 @@ import {
   resolveLocalStudioBridgeOrigin,
 } from '../platform/platformAdapter';
 import { cuemeshClient } from './cuemeshClient';
+import { scanLocalAgents as scanLocalAgentsTauri } from './tauriCommands';
 import type { MarketplaceSource } from '../types/marketplace';
 import type {
   BotChannelBinding,
@@ -384,7 +385,7 @@ export async function searchNativeGatewayTools(
 }
 
 export async function scanLocalAgents(): Promise<DetectedAgent[]> {
-  if (isTauriRuntime()) return invoke<DetectedAgent[]>('scan_local_agents');
+  if (isTauriRuntime()) return scanLocalAgentsTauri();
   try {
     const resp = await fetch(`${LIVE_BRIDGE_HTTP}/api/local/cli-agents`, {
       headers: { Accept: 'application/json' },

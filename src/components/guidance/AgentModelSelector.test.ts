@@ -55,4 +55,17 @@ describe('AgentModelSelector', () => {
     expect(renderer.root.findAllByProps({ 'data-testid': 'agent-model-option-gpt-5' })).toHaveLength(1);
     expect(renderer.root.findAllByProps({ 'data-testid': 'agent-model-option-claude-sonnet' })).toHaveLength(0);
   });
+
+  it('disables option buttons when disabled is true', () => {
+    let renderer!: ReturnType<typeof create>;
+    act(() => {
+      renderer = create(createElement(AgentModelSelector, {
+        models: [{ value: 'one', label: 'Model One' }],
+        value: 'one',
+        onChange: () => undefined,
+        disabled: true,
+      }));
+    });
+    expect(renderer.root.findByProps({ 'data-testid': 'agent-model-option-one' }).props.disabled).toBe(true);
+  });
 });

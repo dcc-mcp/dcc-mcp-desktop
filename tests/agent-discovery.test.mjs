@@ -37,7 +37,6 @@ const fixtures = {
     builder.onResolve({ filter: /^\.\.\/\.\.\/api\/tauriCommands$/ }, () => ({ path: 'api', namespace: 'fixture' }));
     builder.onResolve({ filter: /^\.\.\/\.\.\/components\/guidance\/AgentInstallPanelHost$/ }, () => ({ path: 'agent-install', namespace: 'fixture' }));
     builder.onResolve({ filter: /^\.\.\/\.\.\/components\/guidance\/AgentModelSelector$/ }, () => ({ path: 'model-selector', namespace: 'fixture' }));
-    builder.onResolve({ filter: /^\.\.\/\.\.\/stores\/useWorkbenchStore$/ }, () => ({ path: 'workbench-store', namespace: 'fixture' }));
     builder.onResolve({ filter: /^\.\.\/\.\.\/components\/(IntegrationIcon|DccMcpBrand)$/ }, () => ({ path: 'empty', namespace: 'fixture' }));
     builder.onResolve({ filter: /^\.\/CueMeshView$/ }, () => ({ path: 'cue', namespace: 'fixture' }));
     builder.onLoad({ filter: /.*/, namespace: 'fixture' }, ({ path }) => ({ loader: 'js', contents: {
@@ -52,7 +51,6 @@ const fixtures = {
         export const Segmented = (props) => React.createElement('test-segmented', props);`,
       'agent-install': `import React from 'react'; export const AgentInstallPanelHost = (props) => React.createElement('test-agent-install-panel', props);`,
       'model-selector': `import React from 'react'; export const AgentModelSelector = (props) => React.createElement('test-model-selector', props);`,
-      'workbench-store': `const state = { modelCatalog: { models: [], currentModel: '' }, selectModelOption: async () => {} }; export const useWorkbenchStore = (selector) => selector(state);`,
       api: `const call = (name) => (...args) => globalThis.__discoveryApi[name](...args);
         export const deleteAgentProfile=call('deleteAgentProfile'), listAgentProfiles=call('listAgentProfiles'),
           listAgentSkills=call('listAgentSkills'), provisionAgent=call('provisionAgent'), resetAgentSession=call('resetAgentSession'),
@@ -145,6 +143,99 @@ test('local agent restoration keeps partial output copyable and drops empty pend
     assert.equal(renderer.root.findAllByProps({ 'aria-label': '复制回复' }).length, 1);
     assert.ok(renderer.root.findAll(node => node.children.includes('Partial result')).length);
     assert.deepEqual(renderer.root.findByProps({ className: 'dc-system' }).children, ['回复已中断']);
+  } finally {
+    if (renderer) await act(async () => renderer.unmount());
+    Object.assign(globalThis, { localStorage, IS_REACT_ACT_ENVIRONMENT, __discoveryApi });
+  }
+});
+
+test('Overview binds live CueMesh model state and Connectors refresh stays synchronized', async () => {
+  const { localStorage, IS_REACT_ACT_ENVIRONMENT, __discoveryApi } = globalThis;
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+  const savedProfile = { id: 'local-codex', name: 'Codex', transport: 'acp', skills: [] };
+  globalThis.__discoveryApi = {
+    listAgentProfiles: async () => [savedProfile],
+    listAgentSkills: async () => [],
+    scanLocalAgents: async () => [],
+  };
+  let renderer;
+  try {
+    const component = await loadAgentCanvas();
+    await act(async () => {
+      renderer = create(React.createElement(component, {
+        visible: true,
+        gatewayUrl: 'http://127.0.0.1:9765',
+        gatewayReachable: true,
+        gatewayVerified: true,
+      }));
+    });
+    const cuemesh = () => renderer.root.findByType('test-cuemesh');
+    await act(async () => {
+      renderer.root.findByType('test-segmented').props.onChange('overview');
+    });
+    assert.equal(renderer.root.findAllByType('test-model-selector').length, 0);
+
+    const selected = [];
+    await act(async () => {
+      cuemesh().props.onModelStateChange({
+        status: 'ready',
+        agentName: 'Codex',
+        models: [{ value: 'gpt-5.2', label: 'GPT-5.2' }],
+        value: 'gpt-5.2',
+        disabled: false,
+        detail: '选择会同步到当前 CueMesh 会话。',
+        onSelect: async (value) => {
+          selected.push(value);
+          if (value === 'bad-model') throw new Error('Model rejected');
+        },
+      });
+    });
+    const selector = renderer.root.findByType('test-model-selector');
+    assert.deepEqual(selector.props.models, [{ value: 'gpt-5.2', label: 'GPT-5.2' }]);
+    assert.equal(selector.props.value, 'gpt-5.2');
+    await act(async () => { await selector.props.onChange('gpt-5.2'); });
+    assert.deepEqual(selected, ['gpt-5.2']);
+    await act(async () => { await selector.props.onChange('bad-model'); });
+    assert.match(renderer.root.findByProps({ role: 'alert' }).children[0].children.join(''), /Model rejected/);
+
+    let retried = 0;
+    await act(async () => {
+      cuemesh().props.onModelStateChange({
+        status: 'error',
+        agentName: 'Codex',
+        models: [],
+        value: '',
+        disabled: true,
+        error: 'Catalog offline',
+        onSelect: async () => undefined,
+        onRetry: () => { retried += 1; },
+      });
+    });
+    const retryButton = renderer.root.findAllByType('button').find((btn) => btn.children.includes('重试'));
+    assert.ok(retryButton);
+    await act(async () => { retryButton.props.onClick(); });
+    assert.equal(retried, 1);
+
+    await act(async () => {
+      renderer.root.findByType('test-segmented').props.onChange('connectors');
+    });
+    const panel = () => renderer.root.findByType('test-agent-install-panel');
+    const initialToken = panel().props.refreshToken;
+    await act(async () => {
+      panel().props.onAgentsChanged([
+        { id: 'codex', display_name: 'Codex', version: '1.2.3', installed: true, connected: false, supported_transports: ['acp'], executable: 'codex.exe' },
+      ]);
+    });
+    const codexCard = renderer.root.findAllByType('button').find((btn) =>
+      btn.findAllByType('span').some((span) => span.children.includes('Codex')));
+    assert.ok(codexCard);
+    assert.ok(codexCard.findAllByType('span').some((span) => span.children.includes('已配置')));
+
+    const refreshButton = renderer.root.findAllByType('button').find((btn) => btn.children.includes('刷新'));
+    assert.ok(refreshButton);
+    await act(async () => { refreshButton.props.onClick(); });
+    assert.equal(panel().props.refreshToken, initialToken + 1);
   } finally {
     if (renderer) await act(async () => renderer.unmount());
     Object.assign(globalThis, { localStorage, IS_REACT_ACT_ENVIRONMENT, __discoveryApi });

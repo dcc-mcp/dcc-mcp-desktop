@@ -5,6 +5,7 @@ import {
   type AgentInstallAction,
   type AgentInstallTool,
 } from '../../vendor/agent-install-panel/agent-install-panel';
+import '../../vendor/agent-install-panel/agent-install-panel.css';
 import { listAgentInstallPlans, installAgentViaVx, type AgentInstallPlan, type AgentInstallResult } from '../../api/agentInstall';
 import { scanLocalAgents, openExternalUrl } from '../../api/workbenchCommands';
 import {
@@ -21,9 +22,10 @@ function findDetectedAgent(agents: DetectedAgent[], toolId: string): DetectedAge
 
 export interface AgentInstallPanelHostProps {
   onAgentsChanged?: (agents: DetectedAgent[]) => void;
+  refreshToken?: number;
 }
 
-export function AgentInstallPanelHost({ onAgentsChanged }: AgentInstallPanelHostProps) {
+export function AgentInstallPanelHost({ onAgentsChanged, refreshToken }: AgentInstallPanelHostProps) {
   const { t } = useTranslation();
   const [plans, setPlans] = useState<AgentInstallPlan[]>([]);
   const [agents, setAgents] = useState<DetectedAgent[]>([]);
@@ -43,7 +45,7 @@ export function AgentInstallPanelHost({ onAgentsChanged }: AgentInstallPanelHost
     setResults((current) => reconcileAgentInstallResults(current, nextAgents, nextPlans, clearToolId));
   }, []);
 
-  useEffect(() => { void refresh(); }, [refresh]);
+  useEffect(() => { void refresh(); }, [refresh, refreshToken]);
 
   const tools = useMemo(() => plans.map((plan) => {
     const lastResult = results[plan.id];

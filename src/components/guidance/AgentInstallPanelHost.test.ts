@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { act, createElement } from 'react';
 import { create } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -27,6 +29,8 @@ vi.mock('../../lib/useAssistantReadiness', () => ({
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (_key: string, fallback?: string) => fallback ?? _key }),
 }));
+
+vi.mock('../../vendor/agent-install-panel/agent-install-panel.css', () => ({}));
 
 vi.mock('../../vendor/agent-install-panel/agent-install-panel', () => ({
   AgentInstallPanel: ({ tools, onAction, testId }: {
@@ -120,5 +124,36 @@ describe('AgentInstallPanelHost', () => {
     expect(mocks.install).toHaveBeenCalledWith('codex');
     expect(mocks.invalidate).toHaveBeenCalledTimes(1);
     expect(onAgentsChanged).toHaveBeenLastCalledWith([refreshedAgent]);
+  });
+
+  it('re-scans plans and agents when refreshToken increments', async () => {
+    const onAgentsChanged = vi.fn();
+    const updatedAgent = { ...agent, version: '2.0.0' };
+    mocks.scanAgents
+      .mockResolvedValueOnce([agent])
+      .mockResolvedValueOnce([updatedAgent]);
+    let renderer!: ReturnType<typeof create>;
+    await act(async () => {
+      renderer = create(createElement(AgentInstallPanelHost, { onAgentsChanged, refreshToken: 0 }));
+      await Promise.resolve();
+    });
+    expect(mocks.listPlans).toHaveBeenCalledTimes(1);
+    expect(mocks.scanAgents).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      renderer.update(createElement(AgentInstallPanelHost, { onAgentsChanged, refreshToken: 1 }));
+      await Promise.resolve();
+    });
+
+    expect(mocks.listPlans).toHaveBeenCalledTimes(2);
+    expect(mocks.scanAgents).toHaveBeenCalledTimes(2);
+    expect(onAgentsChanged).toHaveBeenLastCalledWith([updatedAgent]);
+  });
+
+  it('keeps the vendored install panel stylesheet imported and populated', () => {
+    const hostSource = readFileSync(resolve('src/components/guidance/AgentInstallPanelHost.tsx'), 'utf8');
+    const cssSource = readFileSync(resolve('src/vendor/agent-install-panel/agent-install-panel.css'), 'utf8');
+    expect(hostSource).toContain("import '../../vendor/agent-install-panel/agent-install-panel.css';");
+    expect(cssSource).toContain('.av-agent-install-panel');
   });
 });

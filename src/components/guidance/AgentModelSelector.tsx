@@ -14,6 +14,7 @@ export interface AgentModelSelectorProps {
   label?: string;
   emptyLabel?: string;
   compact?: boolean;
+  disabled?: boolean;
 }
 
 /** Reusable controlled model selector for DCC Buddy Agent surfaces. */
@@ -24,6 +25,7 @@ export function AgentModelSelector({
   label = '模型',
   emptyLabel = '暂无可用模型',
   compact = false,
+  disabled = false,
 }: AgentModelSelectorProps) {
   const [query, setQuery] = useState('');
   const filtered = useMemo(() => {
@@ -55,10 +57,11 @@ export function AgentModelSelector({
             <button
               key={model.value}
               type="button"
+              disabled={disabled}
               data-testid={`agent-model-option-${model.value}`}
               aria-pressed={selected}
               onClick={() => void onChange(model.value)}
-              className={`flex min-h-[36px] w-full items-center justify-between gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[11.5px] transition-colors ${selected ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]' : 'text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'}`}
+              className={`flex min-h-[36px] w-full items-center justify-between gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[11.5px] transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${selected ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]' : 'text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'}`}
             >
               <span className="min-w-0 flex-1 truncate">{model.label || model.value}</span>
               {model.provider && <span className="shrink-0 font-mono-tabular text-[9.5px] text-[var(--dcc-muted)]">{model.provider}</span>}
