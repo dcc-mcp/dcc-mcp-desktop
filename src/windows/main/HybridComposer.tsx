@@ -75,6 +75,7 @@ import {
 import type { PendingExternalSessionRef } from '../../types/externalSessions';
 import { resolveProjectContextBarMode } from '../../lib/workbenchNavigation';
 import { ModelProviderLogo } from '../../components/ModelProviderLogo';
+import { AssistantAvatar } from '../../components/AssistantAvatar';
 import { ContextBudgetPopover } from '../../components/ContextBudgetPopover';
 import { AnchoredPopover } from '../../components/ui/AnchoredPopover';
 import { ComposerStatusTray } from '../../components/ComposerStatusTray';
@@ -266,6 +267,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
     togglePendingDccRef,
     togglePendingSkill,
     selectModelOption,
+    selectAgent,
     selectEffortOption,
     selectTierOption,
     openBrowserTab,
@@ -1342,6 +1344,25 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
     const routing = base.filter((m) => isRoutingEntry(m));
     return { primary, routing, total: base.length };
   }, [modelCatalog.models, modelCatalog.currentModel, modelSearchQuery, activeBackend]);
+
+  const modelPickerAgents = useMemo(() => {
+    const seen = new Set<string>();
+    return [leadAgentId, ...cuemeshAgents.map((agent) => agent.id)]
+      .filter((id): id is string => {
+        if (!id || seen.has(id)) return false;
+        seen.add(id);
+        return true;
+      })
+      .map((id) => {
+        const agent = cuemeshAgents.find((item) => item.id === id);
+        return {
+          id,
+          name: id === leadAgentId ? agentDisplayName : agent?.name || id,
+          avatar: agent?.avatar,
+        };
+      })
+      .slice(0, 8);
+  }, [cuemeshAgents, leadAgentId, agentDisplayName]);
 
   const currentEffortObj =
     modelCatalog.efforts.find((ef) => ef.value === modelCatalog.currentEffort) ??
@@ -2825,7 +2846,30 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
                       <span className="font-mono-tabular text-[10px] text-[var(--dcc-muted)]">内嵌 WebView2</span>
                     </button>
 
-                    <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_150px] gap-2">
+                    <div className="grid min-w-0 grid-cols-[58px_minmax(0,1fr)_150px] gap-2">
+                    <div className="dcc-scroll-thin flex max-h-[300px] min-w-0 flex-col items-center gap-1 overflow-y-auto border-r border-[var(--dcc-divider)] pr-2">
+                      <div className="px-1 pb-1 text-[10px] font-medium text-[var(--dcc-muted)]">Agent</div>
+                      {modelPickerAgents.map((agent) => {
+                        const selected = agent.id === (activeThread?.agentId || activeAgentId || leadAgentId);
+                        return (
+                          <button
+                            key={agent.id}
+                            type="button"
+                            title={agent.name}
+                            aria-label={`选择 Agent ${agent.name}`}
+                            onClick={() => void selectAgent(agent.id)}
+                            className={`grid w-full place-items-center gap-0.5 rounded-[8px] px-1 py-1 transition-colors ${
+                              selected
+                                ? 'bg-[var(--dcc-active)] text-[var(--dcc-text)] ring-1 ring-[var(--dcc-border-strong)]'
+                                : 'text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
+                            }`}
+                          >
+                            <AssistantAvatar avatar={agent.avatar} size={24} history />
+                            <span className="w-full truncate text-center text-[9px]">{agent.name}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
                     <div className="min-w-0">
                     <div className="mb-1.5 px-0.5">
                       <div className="relative">
