@@ -297,7 +297,7 @@ export async function withLaunchRetry({ attempts = 3, launchOnce, onAttemptFailu
 }
 
 export class CdpSession {
-  constructor(wsUrl, { onException, onConsoleError } = {}) {
+  constructor(wsUrl, { onException, onConsoleError, onEvent } = {}) {
     this.ws = new WebSocket(wsUrl);
     this.nextId = 1;
     this.pending = new Map();
@@ -329,6 +329,13 @@ export class CdpSession {
           .filter(Boolean)
           .join(' ');
         if (text) onConsoleError(text);
+      }
+      if (msg.method && onEvent) {
+        try {
+          onEvent(msg);
+        } catch {
+          // Event observers must never break the command-response channel.
+        }
       }
       if (msg.id && this.pending.has(msg.id)) {
         const entry = this.pending.get(msg.id);
@@ -397,6 +404,7 @@ export async function launchHeadlessCdp({
   userDataDir,
   onException,
   onConsoleError,
+  onEvent,
 } = {}) {
   const browser = findBrowserBinary();
   if (!browser) {
@@ -480,7 +488,7 @@ export async function launchHeadlessCdp({
         if (!pageTarget?.webSocketDebuggerUrl) {
           throw new Error(`CDP endpoint exposed no page target${stderrTail ? `: ${stderrTail}` : ''}`);
         }
-        const cdp = new CdpSession(pageTarget.webSocketDebuggerUrl, { onException, onConsoleError });
+        const cdp = new CdpSession(pageTarget.webSocketDebuggerUrl, { onException, onConsoleError, onEvent });
         await cdp.send('Page.enable');
         await cdp.send('Runtime.enable');
         await cdp.send('Emulation.setDeviceMetricsOverride', {

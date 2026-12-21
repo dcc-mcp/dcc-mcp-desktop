@@ -1,0 +1,91 @@
+name: DCC Buddy UI Preview
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'src/components/**'
+      - 'src/windows/main/**'
+      - 'src/styles/**'
+      - 'src/stores/**'
+      - 'src/api/**'
+      - 'src/lib/**'
+      - 'scripts/ai-ui-audit.mjs'
+      - 'scripts/ui-preview-record.mjs'
+      - 'scripts/lib/cdp-preview-harness.mjs'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.github/workflows/ui-preview.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dcc-buddy-ui-preview-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  preview:
+    name: Screenshots and ordinary UI recording
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: vx-org/vx@b642d13c7df30fba2f90bb4b3a71b880553e9dab
+        with:
+          version: '0.9.40'
+          cache-key-prefix: 'vx-tools-v0.9.40'
+          setup: 'true'
+
+      - name: Install recording dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg curl ca-certificates
+
+      - name: Build the PR web preview
+        run: vx just build-frontend
+
+      - name: Capture UI screenshots and audit reports
+        run: vx node scripts/ai-ui-audit.mjs --serve-dist --out .ui-preview/screenshots --matrix --fail-on-error
+
+      - name: Capture the ordinary UI walkthrough as a StageCut manifest
+        run: vx node scripts/ui-preview-record.mjs --serve-dist --out .ui-preview/recording --duration-ms 12000 --fps 10
+
+      - name: Install pinned StageCut runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=0.12.0
+          asset="stagecut-${version}-linux-x86_64.tar.gz"
+          base="https://github.com/dcc-mcp/stagecut/releases/download/v${version}"
+          mkdir -p "$RUNNER_TEMP/stagecut"
+          curl --fail --location --retry 3 "$base/$asset" -o "$RUNNER_TEMP/$asset"
+          curl --fail --location --retry 3 "$base/SHA256SUMS.txt" -o "$RUNNER_TEMP/SHA256SUMS.txt"
+          grep "  $asset$" "$RUNNER_TEMP/SHA256SUMS.txt" | sha256sum --check --status
+          tar -xzf "$RUNNER_TEMP/$asset" -C "$RUNNER_TEMP/stagecut"
+          stagecut_bin="$(find "$RUNNER_TEMP/stagecut" -type f -name stagecut -perm -111 | head -n 1)"
+          test -n "$stagecut_bin"
+          echo "$(dirname "$stagecut_bin")" >> "$GITHUB_PATH"
+          stagecut doctor --json > .ui-preview/stagecut-doctor.json
+
+      - name: Encode the StageCut ordinary recording
+        run: |
+          stagecut encode-capture .ui-preview/recording/capture/manifest.json \
+            --fps 10 -o .ui-preview/recording/dcc-buddy-ui-preview.webm --json \
+            > .ui-preview/recording/stagecut-encode.json
+          stagecut audit .ui-preview/recording/dcc-buddy-ui-preview.webm --json \
+            > .ui-preview/recording/stagecut-audit.json
+          stagecut review-sheet .ui-preview/recording/dcc-buddy-ui-preview.webm \
+            -o .ui-preview/recording/dcc-buddy-ui-preview-review.png --blind --json \
+            > .ui-preview/recording/stagecut-review.json
+
+      - name: Upload UI Preview evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dcc-buddy-ui-preview
+          path: .ui-preview
+          include-hidden-files: true
+          if-no-files-found: warn
