@@ -926,11 +926,11 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
   // editable and native accessibility exposes the composer control.
   useEffect(() => {
     if (!activeThread?.isDraft || chatUnsupported) return;
-    const focusTimer = window.setTimeout(() => {
+    const focusTimer = setTimeout(() => {
       textareaRef.current?.focus({ preventScroll: true });
       setComposerFocused(true);
     }, 0);
-    return () => window.clearTimeout(focusTimer);
+    return () => clearTimeout(focusTimer);
   }, [activeThread?.id, activeThread?.isDraft, chatUnsupported]);
   const externalRefsLoading = pendingExternalRefs.some((r) => Boolean(r.loading));
   const externalRefsFailed = pendingExternalRefs.some((r) => Boolean(r.failed));
