@@ -36,10 +36,16 @@ jobs:
         with:
           persist-credentials: false
 
+      - uses: vx-org/vx@b642d13c7df30fba2f90bb4b3a71b880553e9dab
+        with:
+          version: "0.9.40"
+          cache-key-prefix: "vx-tools-v0.9.40"
+          setup: "true"
+
       - name: Validate exact upstream input and download the trusted CI artifact
         id: pin
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.PERSONAL_ACCESS_TOKEN }}
           INPUT_COMMIT: ${{ github.event.inputs.upstream_commit || github.event.client_payload.upstream_commit }}
           INPUT_RUN_ID: ${{ github.event.inputs.ci_run_id || github.event.client_payload.ci_run_id }}
           INPUT_SHA256: ${{ github.event.inputs.archive_sha256 || github.event.client_payload.archive_sha256 }}
@@ -49,17 +55,20 @@ jobs:
           [[ "$INPUT_COMMIT" =~ ^[0-9a-f]{40}$ ]]
           [[ "$INPUT_RUN_ID" =~ ^[0-9]+$ ]]
           [[ "$INPUT_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          test -n "${GH_TOKEN:-}"
           gh api "repos/dcc-mcp/dcc-assistant/actions/runs/$INPUT_RUN_ID" > run.json
           jq -e --arg sha "$INPUT_COMMIT" '
             .conclusion == "success" and .event == "push" and .head_branch == "main" and
             .path == ".github/workflows/verify.yml" and
             .head_repository.full_name == "dcc-mcp/dcc-assistant" and .head_sha == $sha' run.json >/dev/null
           version=$(gh api "repos/dcc-mcp/dcc-assistant/contents/package.json?ref=$INPUT_COMMIT" --jq '.content' | base64 -d | jq -er '.version')
+          [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]
           archive="dcc-assistant-web-$version.zip"
           gh run download "$INPUT_RUN_ID" -R dcc-mcp/dcc-assistant -n "dcc-assistant-web-$INPUT_COMMIT" -D release-input
           test "$(wc -l < "release-input/$archive.sha256")" -eq 1
           test "$(cut -c67- "release-input/$archive.sha256")" = "$archive"
-          echo "$INPUT_SHA256  $archive" | sha256sum --check --status
+          test "$(cut -c1-64 "release-input/$archive.sha256")" = "$INPUT_SHA256"
+          (cd release-input && echo "$INPUT_SHA256  $archive" | sha256sum --check --status)
           python3 -B scripts/packaging/stage_assistant_web.py "release-input/$archive" "$INPUT_SHA256" staged-web
           test -f staged-web/index.html
           test -f staged-web/host.js
@@ -91,7 +100,7 @@ jobs:
 
       - name: Write exact pin and open a sync PR
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.PERSONAL_ACCESS_TOKEN }}
           VERSION: ${{ steps.pin.outputs.version }}
           ARCHIVE: ${{ steps.pin.outputs.archive }}
           SHA256: ${{ steps.pin.outputs.sha256 }}
@@ -100,10 +109,14 @@ jobs:
         run: |
           set -euo pipefail
           branch="task/assistant-pin-$VERSION"
-          if gh pr view "$branch" --json state --jq '.state' 2>/dev/null | grep -qx OPEN; then
+          state=$(gh pr list --head "$branch" --base main --state open --json state --jq '.[0].state // empty')
+          if [[ -n "$state" ]]; then
             echo "An open sync PR already exists for $VERSION; refusing to mutate it."
             exit 0
           fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          gh auth setup-git
           git fetch origin main
           git checkout -B "$branch" origin/main
           cat > docs/assistant-build-pin.json <<JSON
@@ -123,11 +136,9 @@ jobs:
             "policy": "exact-pin-only; never resolve latest; pull request only; no auto-merge"
           }
           JSON
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add docs/assistant-build-pin.json
           git commit -m "chore: pin verified shared assistant build $VERSION"
-          git push -u origin "$branch"
+          git push --force-with-lease origin "$branch"
           gh pr create --base main --head "$branch" \
             --title "chore: pin verified shared assistant build $VERSION" \
             --body "Pin the exact verified dcc-assistant static build from upstream commit \`$UPSTREAM_COMMIT\` (CI run \`$CI_RUN_ID\`, SHA-256 \`$SHA256\`). Shared component \`@auroraview/agent-ui\` 0.7.0 stays pinned to the same verified tarball and lock integrity in both repositories. Clean install and strict ZIP staging were validated. This is an exact-pin proposal only: no latest resolution, no default UI cutover, and no auto-merge." \
