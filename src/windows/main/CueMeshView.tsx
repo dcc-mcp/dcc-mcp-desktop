@@ -226,11 +226,12 @@ export interface CueMeshModelControlState {
   onRetry?: () => void;
 }
 
-export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible, chatRequest,
+export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible, modelControlsActive = false, chatRequest,
   quickPanelLocation, onQuickPanelLocationHandled, onModelStateChange }: {
   onManageLocal: (section: 'agents' | 'connectors') => void;
   onDesktopNavigate?: (route: 'dcc' | 'plugins' | 'artifacts' | 'daemon') => void;
   visible: boolean;
+  modelControlsActive?: boolean;
   chatRequest?: CueMeshRequest;
   quickPanelLocation?: { id: number; location: CueMeshOpenLocation };
   onQuickPanelLocationHandled?: (id: number) => void;
@@ -299,7 +300,7 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
   const [acpOptionsSlow, setAcpOptionsSlow] = useState(false);
   const [acpOptionsStale, setAcpOptionsStale] = useState(false);
   const [acpOptionsRevision, setAcpOptionsRevision] = useState(0);
-  const [, setAcpMutationRevision] = useState(0);
+  const [acpMutationRevision, setAcpMutationRevision] = useState(0);
   const [instances, setInstances] = useState<DccInstance[]>([]);
   const [instanceId, setInstanceId] = useState<string>();
   const [externalDccSelection, setExternalDccSelection] = useState<string>();
@@ -843,7 +844,7 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
   }, [connection]);
 
   useEffect(() => {
-    if (!visible || !connection) {
+    if ((!visible && !modelControlsActive) || !connection) {
       setRunningAgents([]);
       setRunsLoaded(false);
       return;
@@ -874,7 +875,7 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
     }
     void refreshRuns();
     return () => { live = false; window.clearTimeout(timer); };
-  }, [connection, visible, scopeKey]);
+  }, [connection, visible, modelControlsActive, scopeKey]);
 
   useEffect(() => {
     if (!visible || !connection || !sessionId) return;
@@ -1912,7 +1913,10 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
     const catalogAvailable = !enterprise && !sessionHasModelOption && !sessionModelUnconfirmed
       && supportsSessionOptionCategory(agentRuntime, 'model', agent) && catalog.models.length > 0;
 
-    if (acpOptionsLoading || catalogLoading) {
+    const preparingSessionOptions = sessionOptionsAvailable && !sessionId
+      && [...acpMutations.current.values()].some((mutation) => mutation.sessionId === '');
+
+    if (acpOptionsLoading || catalogLoading || preparingSessionOptions) {
       modelSelectHandlerRef.current = async () => undefined;
       modelRetryHandlerRef.current = undefined;
       onModelStateChangeRef.current({
@@ -1970,10 +1974,13 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
     }
 
     if (catalogAvailable) {
-      const models = catalog.models.map((value) => ({
-        value,
-        label: catalog.model_labels?.[value] ?? value,
-      }));
+      const models = [
+        { value: '', label: '默认' },
+        ...catalog.models.map((value) => ({
+          value,
+          label: catalog.model_labels?.[value] ?? value,
+        })),
+      ];
       modelSelectHandlerRef.current = async (nextValue: string) => {
         const value = nextValue || undefined;
         setOptions((current) => ({
@@ -2090,6 +2097,7 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
     connectingId,
     connection,
     currentAcpMutation,
+    acpMutationRevision,
     enterprise,
     error,
     locked,

@@ -32,13 +32,25 @@ export function AgentInstallPanelHost({ onAgentsChanged, refreshToken }: AgentIn
   const [results, setResults] = useState<Record<string, AgentInstallResult>>({});
   const [busy, setBusy] = useState<Set<string>>(new Set());
   const onAgentsChangedRef = useRef(onAgentsChanged);
+  const refreshGeneration = useRef(0);
+  const mounted = useRef(true);
 
   useEffect(() => {
     onAgentsChangedRef.current = onAgentsChanged;
   }, [onAgentsChanged]);
 
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      refreshGeneration.current += 1;
+    };
+  }, []);
+
   const refresh = useCallback(async (clearToolId?: string) => {
+    const generation = ++refreshGeneration.current;
     const [nextPlans, nextAgents] = await Promise.all([listAgentInstallPlans(), scanLocalAgents()]);
+    if (!mounted.current || generation !== refreshGeneration.current) return;
     setPlans(nextPlans);
     setAgents(nextAgents);
     onAgentsChangedRef.current?.(nextAgents);

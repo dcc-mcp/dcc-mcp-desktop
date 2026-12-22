@@ -268,7 +268,7 @@ export default memo(function AgentCanvasView({ gatewayUrl, gatewayReachable, gat
     <nav className={workspaceTab === 'cuemesh' ? 'hidden' : 'flex items-center border-b border-[#242429] bg-[#151517] px-4 py-2'}><LobeSegmented value={workspaceTab} size="small" className="dcc-workspace-segmented" options={tabs.map((tab) => { const Icon = tab.icon; return { value: tab.id, label: <span className="flex items-center gap-1.5"><Icon size={13} />{tab.label}{typeof tab.count === 'number' && <span className="font-mono text-[9px] text-[#b7e5ef]">{tab.count}</span>}</span> }; })} onChange={(value) => setWorkspaceTab(value as WorkspaceTab)} /></nav>
     {workspaceTab !== 'cuemesh' && workspaceTab !== 'agents' && (notice || error) && <div role={error ? 'alert' : 'status'} className="mx-4 mt-3 flex items-center justify-between gap-3 rounded-[7px] border border-[#35506b] px-3 py-2 text-[11px] text-[#b7e5ef]"><span>{error ?? notice}</span><button type="button" aria-label="关闭提示" onClick={() => { setError(null); setNotice(null); }}><X size={13} /></button></div>}
     <div className={workspaceTab === 'cuemesh' ? 'flex min-h-0 min-w-0 flex-1' : 'hidden'}>
-      <CueMeshView visible={visible && workspaceTab === 'cuemesh'} chatRequest={cueMeshRequest}
+      <CueMeshView visible={visible && workspaceTab === 'cuemesh'} modelControlsActive={visible && workspaceTab === 'overview'} chatRequest={cueMeshRequest}
         quickPanelLocation={quickPanelLocation}
         onQuickPanelLocationHandled={onQuickPanelLocationHandled}
         onModelStateChange={setCueMeshModelState}
