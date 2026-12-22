@@ -321,6 +321,7 @@ async function run() {
       // Pin locale, guidance state, and wall-clock time before document scripts run
       // so visual baselines stay deterministic across CI runners and time zones.
       const fixedNowMs = Date.parse('2026-12-18T03:54:00.000Z');
+      await sendCdp('Emulation.setTimezoneOverride', { timezoneId: 'UTC' });
       await sendCdp('Page.addScriptToEvaluateOnNewDocument', {
         source: `
           try {
@@ -337,7 +338,8 @@ async function run() {
             const fixedNow = ${JSON.stringify(fixedNowMs)};
             const RealDate = Date;
             const FrozenDate = function (...args) {
-              return new RealDate(...(args.length ? args : [fixedNow]));
+              const value = new RealDate(...(args.length ? args : [fixedNow]));
+              return new.target ? value : value.toString();
             };
             FrozenDate.prototype = RealDate.prototype;
             Object.setPrototypeOf(FrozenDate, RealDate);
