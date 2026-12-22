@@ -158,10 +158,10 @@ export function RightMultiTabPane({
   const [videoSpeed, setVideoSpeed] = useState<number>(1);
   const [videoFrameReport, setVideoFrameReport] = useState<{ time: number; frame?: number; fps?: number }>({ time: 0 });
   const mediaVideoRef = useRef<HTMLVideoElement | null>(null);
-  const videoSourceFps = typeof activeTab?.sourceFps === 'number' && Number.isFinite(activeTab.sourceFps) && activeTab.sourceFps > 0
-    ? activeTab.sourceFps : undefined;
 
   const activeTab = rightTabs.find((tab) => tab.id === activeRightTabId) ?? rightTabs[0];
+  const videoSourceFps = typeof activeTab?.sourceFps === 'number' && Number.isFinite(activeTab.sourceFps) && activeTab.sourceFps > 0
+    ? activeTab.sourceFps : undefined;
   const activeTabRef = useRef<HTMLDivElement | null>(null);
   const activeLoadedFile =
     (activeTab?.kind === 'code' || activeTab?.kind === 'asset') && activeTab.filePath

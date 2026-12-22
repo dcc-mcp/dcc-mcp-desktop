@@ -20,7 +20,8 @@ export interface MediaPreviewStageProps {
   /** Constant FPS declared by the host or source; omit for unknown/variable-rate media. */
   sourceFps?: number;
   onVideoFrameChange?: (report: VideoFrameReport) => void;
-  onReload?: (url: string) => void;
+  /** Return true when the host handled the reload; otherwise remount the exact source. */
+  onReload?: (url: string) => boolean | void;
   onZoomLightbox?: (url: string) => void;
   onCopiedPath?: () => void;
 }
