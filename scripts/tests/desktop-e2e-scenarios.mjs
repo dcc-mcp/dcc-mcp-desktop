@@ -318,7 +318,9 @@ async function run() {
         port: opts.port,
         userDataDir: profileDir,
       });
-      // Dismiss onboarding wizard cleanly before document scripts run for deterministic scenarios.
+      // Dismiss onboarding wizard and freeze wall-clock time before document scripts run
+      // so screenshots remain deterministic across runs and across time-zone minutes.
+      const fixedNowMs = Date.parse('2026-12-22T00:00:00.000Z');
       await sendCdp('Page.addScriptToEvaluateOnNewDocument', {
         source: `
           try {
@@ -328,6 +330,18 @@ async function run() {
               lastSeenWhatsNewVersion: '0.1.99',
             }));
           } catch {}
+          (() => {
+            const fixedNow = ${JSON.stringify(fixedNowMs)};
+            const RealDate = Date;
+            const FrozenDate = function (...args) {
+              const value = new RealDate(...(args.length ? args : [fixedNow]));
+              return new.target ? value : value.toString();
+            };
+            FrozenDate.prototype = RealDate.prototype;
+            Object.setPrototypeOf(FrozenDate, RealDate);
+            FrozenDate.now = () => fixedNow;
+            globalThis.Date = FrozenDate;
+          })();
         `,
       });
       await sendCdp('Page.navigate', { url: fixture.url });
