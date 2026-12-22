@@ -203,11 +203,39 @@ describe('discoverLiveDccs & listRunningDccWindows', () => {
     invokeMock.mockReset();
     invokeMock.mockImplementation(async (cmd: string) =>
       cmd === 'discover_live_dccs' ? [blender] : (ownerOnline ? owner : { ...owner, online: false }));
-    invokeMock.mockResolvedValueOnce([blender]);
     const fetchSpy = vi.fn(async () => { ownerOnline = false; return Response.json([blender]); });
     globalThis.fetch = fetchSpy as unknown as typeof fetch;
     expect(await hasNativeBlenderTarget(liveDccInstances([blender])[0])).toBe(false);
     expect(fetchSpy).toHaveBeenCalledExactlyOnceWith(local + '/api/live/dccs', expect.objectContaining({ redirect: 'error' }));
+  });
+
+  it('rejects offline discovered rows and connection revisions changed during discovery', async () => {
+    for (const row of [{ ...blender, online: false }, { ...blender, online: undefined }]) {
+      managed();
+      invokeMock.mockImplementation(async (cmd: string) =>
+        cmd === 'discover_live_dccs' ? [row] : owner);
+      expect(await hasNativeBlenderTarget(liveDccInstances([blender])[0])).toBe(false);
+    }
+    managed();
+    const revision = vi.spyOn(cuemeshClient, 'getConnectionRevision').mockReturnValue(1);
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === 'discover_live_dccs') {
+        revision.mockReturnValue(2);
+        return [blender];
+      }
+      return owner;
+    });
+    expect(await hasNativeBlenderTarget(liveDccInstances([blender])[0])).toBe(false);
+    managed();
+    const origin = vi.spyOn(cuemeshClient, 'getStudioBridgeUrl').mockReturnValue(local);
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === 'discover_live_dccs') {
+        origin.mockReturnValue('http://127.0.0.1:19325');
+        return [blender];
+      }
+      return owner;
+    });
+    expect(await hasNativeBlenderTarget(liveDccInstances([blender])[0])).toBe(false);
   });
 
   it('uses configured gatewayUrl instead of hardcoding :9765 in browser mode and preserves pid', async () => {

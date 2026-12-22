@@ -5226,7 +5226,9 @@ const server = http.createServer(async (req, res) => {
         try {
           scopedBlenderHost = blenderSceneHost((await discoverDccSources(true)).endpoints, instanceId);
         } catch {
-          scopedBlenderHost = null;
+          res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify({ ok: false, dcc, instanceId, objects: [], error: 'Blender instance not found' }));
+          return;
         }
       }
       const liveDccs = scopedBlenderHost ? [scopedBlenderHost] : await discoverLiveDccs();

@@ -1027,21 +1027,75 @@ const fetchJsonWithDeadline = async (url: string, timeoutMs = 4500): Promise<unk
   }
 };
 
-async function fetchJsonRpc(
-  endpointUrl: string,
-  method: string,
-  params: Record<string, unknown>,
-  timeoutMs = 6000,
-): Promise<Record<string, unknown>> {
+const mcpSessionIds = new Map<string, string>();
+let rpcRequestId = 0;
+
+async function ensureMcpSessionId(endpointUrl: string, timeoutMs = 4000): Promise<string | null> {
+  const cached = mcpSessionIds.get(endpointUrl);
+  if (cached) return cached;
   const controller = new AbortController();
   const timer = globalThis.setTimeout(() => controller.abort(), timeoutMs);
   try {
     const resp = await fetch(endpointUrl, {
       method: 'POST',
+      redirect: 'error',
       signal: controller.signal,
       headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
-      body: JSON.stringify({ jsonrpc: '2.0', id: Date.now(), method, params }),
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: ++rpcRequestId,
+        method: 'initialize',
+        params: {
+          protocolVersion: '2025-06-18',
+          capabilities: {},
+          clientInfo: { name: 'dcc-buddy-desktop', version: '0.1.16' },
+        },
+      }),
     });
+    const sid = resp.headers.get('mcp-session-id');
+    await resp.text().catch(() => '');
+    if (sid) mcpSessionIds.set(endpointUrl, sid);
+    return sid;
+  } catch {
+    return null;
+  } finally {
+    globalThis.clearTimeout(timer);
+  }
+}
+
+async function fetchJsonRpc(
+  endpointUrl: string,
+  method: string,
+  params: Record<string, unknown>,
+  timeoutMs = 6000,
+  _retried = false,
+): Promise<Record<string, unknown>> {
+  const controller = new AbortController();
+  const timer = globalThis.setTimeout(() => controller.abort(), timeoutMs);
+  const id = ++rpcRequestId;
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    Accept: 'application/json, text/event-stream',
+  };
+  if (method !== 'initialize') {
+    const sid = mcpSessionIds.get(endpointUrl);
+    if (sid) headers['mcp-session-id'] = sid;
+  }
+  try {
+    const resp = await fetch(endpointUrl, {
+      method: 'POST',
+      redirect: 'error',
+      signal: controller.signal,
+      headers,
+      body: JSON.stringify({ jsonrpc: '2.0', id, method, params }),
+    });
+    const returnedSid = resp.headers.get('mcp-session-id');
+    if (returnedSid) mcpSessionIds.set(endpointUrl, returnedSid);
+    if (!resp.ok && !_retried && method !== 'initialize' && (resp.status === 400 || resp.status === 404)) {
+      mcpSessionIds.delete(endpointUrl);
+      const freshSid = await ensureMcpSessionId(endpointUrl, Math.min(timeoutMs, 4000));
+      if (freshSid) return fetchJsonRpc(endpointUrl, method, params, timeoutMs, true);
+    }
     if (!resp.ok) throw new Error(`Blender MCP ${method} failed: ${resp.status}`);
     const contentType = String(resp.headers.get('content-type') || '').toLowerCase();
     if (contentType.includes('text/event-stream') && resp.body?.getReader) {
@@ -1053,19 +1107,25 @@ async function fetchJsonRpc(
           const { value, done } = await reader.read();
           if (done) break;
           buffer += decoder.decode(value, { stream: true });
-          for (const line of buffer.split(/\r?\n/)) {
+          const lines = buffer.split(/\r?\n/);
+          buffer = lines.pop() ?? '';
+          for (const line of lines) {
             if (!line.startsWith('data:')) continue;
-            const parsed = JSON.parse(line.slice(5).trim());
-            if (parsed?.id === undefined || parsed.id !== null) return parsed;
+            const payload = line.slice(5).trim();
+            if (!payload.startsWith('{')) continue;
+            const parsed = JSON.parse(payload) as Record<string, unknown>;
+            if (parsed.id === id) {
+              void reader.cancel().catch(() => {});
+              return parsed;
+            }
           }
-          buffer = buffer.slice(buffer.lastIndexOf('\n') + 1);
         }
       } finally {
         reader.releaseLock();
       }
       throw new Error('Blender MCP stream ended without a response');
     }
-    return await resp.json();
+    return await resp.json() as Record<string, unknown>;
   } finally {
     globalThis.clearTimeout(timer);
   }
@@ -1145,10 +1205,16 @@ function localRegistration(row: LiveDccEndpoint): boolean {
 // registration identity rather than by a local process ID.
 export async function hasNativeBlenderTarget(host: BuddyInstance): Promise<boolean> {
   if (!isTauriRuntime() || !host.online || host.dccApp.toLowerCase() !== 'blender') return false;
+  const revision = cuemeshClient.getConnectionRevision();
+  const origin = cuemeshClient.getStudioBridgeUrl();
   const rows = await discoverLiveDccs();
-  if (!await ownsSceneOrigin(cuemeshClient.getStudioBridgeUrl())) return false;
+  if (revision !== cuemeshClient.getConnectionRevision() ||
+      origin !== cuemeshClient.getStudioBridgeUrl() ||
+      !await ownsSceneOrigin(cuemeshClient.getStudioBridgeUrl()) ||
+      revision !== cuemeshClient.getConnectionRevision() ||
+      origin !== cuemeshClient.getStudioBridgeUrl()) return false;
   const matches = rows.filter(row => row.id === host.id);
-  if (matches.length !== 1 || matches[0].dcc_app !== 'blender') return false;
+  if (matches.length !== 1 || matches[0].dcc_app !== 'blender' || matches[0].online !== true) return false;
   const row = matches[0];
   return row.endpoint_url === host.endpointUrl && String(row.port) === host.port &&
     row.launch_id === host.launchId &&
@@ -1161,7 +1227,7 @@ function unwrapToolResult(value: Record<string, unknown>): Record<string, unknow
     const structured = (result as Record<string, unknown>).structuredContent;
     if (structured && typeof structured === 'object') return structured as Record<string, unknown>;
     const content = (result as Record<string, unknown>).content;
-    if (Array.isArray(content) && typeof content[0] === 'object') {
+    if (Array.isArray(content) && content[0] && typeof content[0] === 'object') {
       const text = (content[0] as Record<string, unknown>).text;
       if (typeof text === 'string') {
         try {
@@ -1215,28 +1281,45 @@ export async function activateLegacyBlenderScope(link: BlenderObjectLink): Promi
   }
   const host = instances[0];
   const endpoint = host.endpointUrl;
-  if (!endpoint) {
+  let validEndpoint = false;
+  try {
+    const parsed = new URL(endpoint);
+    validEndpoint = parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    validEndpoint = false;
+  }
+  if (!validEndpoint) {
     return {
       ok: false, dcc: 'blender', instanceId: link.instanceId, selected: [],
-      detail: 'The Blender instance has no registered MCP endpoint.', staleScene: false,
+      detail: 'The Blender instance has no valid registered MCP endpoint.', staleScene: false,
     };
   }
   const rpc = (url: string, method: string, params: Record<string, unknown>, timeoutMs = 6000) =>
     fetchJsonRpc(url, method, params, timeoutMs);
+  let receipt: DccDeepLinkResult;
+  let scriptTool = '';
   try {
     const tools = await blenderToolCatalog(endpoint, rpc);
     const script = tools.filter(tool =>
       ['execute_python', 'blender_scripting__execute_python'].includes(tool.name) &&
       Object.hasOwn(tool.inputSchema?.properties ?? {}, 'code'));
     if (script.length !== 1) throw new Error('No unique Blender script tool');
+    scriptTool = script[0].name;
     const reply = await rpc(endpoint, 'tools/call', {
-      name: script[0].name,
+      name: scriptTool,
       arguments: { code: blenderSelectionProgram(link.instanceId, link.target, link.scope) },
     });
-    const receipt = blenderScriptSelection(reply, link.target);
-    if (!receipt.ok || !link.frame) return { ...receipt, instanceId: link.instanceId };
+    receipt = { ...blenderScriptSelection(reply, link.target), instanceId: link.instanceId };
+  } catch {
+    return {
+      ok: false, dcc: 'blender', instanceId: link.instanceId, selected: [],
+      detail: 'The legacy Blender selection tool is unavailable.', staleScene: false,
+    };
+  }
+  if (!receipt.ok || !link.frame) return receipt;
+  try {
     const framing = await rpc(endpoint, 'tools/call', {
-      name: script[0].name,
+      name: scriptTool,
       arguments: { code: blenderFrameProgram(link) },
     });
     const status = blenderFrameStatus(framing, host, link.target);
@@ -1244,12 +1327,9 @@ export async function activateLegacyBlenderScope(link: BlenderObjectLink): Promi
       return { ok: false, dcc: 'blender', instanceId: link.instanceId, staleScene: true, selected: [],
         detail: 'The active Blender object changed before framing.' };
     }
-    return { ...receipt, instanceId: link.instanceId, framed: status === 'framed' };
+    return { ...receipt, framed: status === 'framed' };
   } catch {
-    return {
-      ok: false, dcc: 'blender', instanceId: link.instanceId, selected: [],
-      detail: 'The legacy Blender selection tool is unavailable.', staleScene: false,
-    };
+    return { ...receipt, framed: false };
   }
 }
 

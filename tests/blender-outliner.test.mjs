@@ -365,4 +365,8 @@ test('live bridge wires endpoint deduplication and paginated catalog for Blender
     src,
     /activateBlenderObject\(body\.uri, \(await discoverDccSources\(true\)\)\.endpoints,/,
   );
+  assert.match(
+    src,
+    /if \(instanceId && dcc === 'blender'\) \{\s*try \{\s*scopedBlenderHost = blenderSceneHost\(\(await discoverDccSources\(true\)\)\.endpoints, instanceId\);\s*\} catch \{\s*res\.writeHead\(404,/,
+  );
 });
