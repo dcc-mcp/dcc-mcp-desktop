@@ -535,6 +535,8 @@ export interface RightTab {
     | 'dcc_scene'
     | 'directory'
     | 'pending';
+  /** Source-declared constant FPS for video; omit when unknown or variable-rate. */
+  sourceFps?: number;
   presentationUrl?: string;
   editorPath?: string;
   editorScope?: 'personal-memory' | 'workspace';
