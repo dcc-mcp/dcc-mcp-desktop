@@ -164,4 +164,124 @@ describe('discoverLiveDccs & listRunningDccWindows', () => {
       bridge.mockRestore();
     }
   });
+
+  it('deduplicates exact gateway instance rows while keeping same-name and conflicting identities', async () => {
+    const instanceA = {
+      instance_id: 'blender-instance-A',
+      dcc_type: 'blender',
+      display_name: 'Blender',
+      version: '4.3.2',
+      host: '127.0.0.1',
+      port: 18101,
+      host_pid: 41801,
+      pid: 41803,
+      parent_pid: 41800,
+      launch_id: 'launch-A',
+      scene: 'A.blend',
+    };
+    const instanceB = {
+      ...instanceA,
+      instance_id: 'blender-instance-B',
+      port: 18102,
+      host_pid: 41802,
+      pid: 41804,
+      launch_id: 'launch-B',
+      scene: 'B.blend',
+    };
+    const snapshots = [
+      [],
+      [instanceA, instanceB],
+      [instanceA, instanceB, { ...instanceA }],
+      [instanceB],
+    ];
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('/api/live/dccs')) return Response.json([]);
+      if (url === 'http://127.0.0.1:19765/instances') {
+        const instances = snapshots.shift();
+        if (!instances) throw new Error('The mocked gateway returned too many snapshots');
+        return Response.json({ instances });
+      }
+      return new Response('', { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const expected = [
+      [],
+      ['blender-instance-A', 'blender-instance-B'],
+      ['blender-instance-A', 'blender-instance-B'],
+      ['blender-instance-B'],
+    ];
+    for (const ids of expected) {
+      const results = await discoverLiveDccs({ gatewayUrl: 'http://127.0.0.1:19765' });
+      expect(results.map((row) => row.id)).toEqual(ids);
+    }
+  });
+
+  it('keeps same-ID gateway rows when their endpoint or process identity conflicts', async () => {
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('/api/live/dccs')) return Response.json([]);
+      if (url === 'http://127.0.0.1:19765/instances') {
+        return Response.json({
+          instances: [
+            {
+              instance_id: 'blender-collision', dcc_type: 'blender', display_name: 'Blender',
+              version: '4.3.2', host: '127.0.0.1', port: 18101, host_pid: 41801, pid: 41803,
+            },
+            {
+              instance_id: 'blender-collision', dcc_type: 'blender', display_name: 'Blender',
+              version: '4.3.2', host: '127.0.0.1', port: 18102, host_pid: 41802, pid: 41804,
+            },
+          ],
+        });
+      }
+      return new Response('', { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const results = await discoverLiveDccs({ gatewayUrl: 'http://127.0.0.1:19765' });
+    expect(results).toHaveLength(2);
+    expect(results.map((row) => [row.id, row.port])).toEqual([
+      ['blender-collision', 18101],
+      ['blender-collision', 18102],
+    ]);
+  });
+
+  it('deduplicates identical process identities even when mcp_url is shared', async () => {
+    const sharedUrl = 'http://127.0.0.1:19765/mcp';
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('/api/live/dccs')) return Response.json([]);
+      if (url === 'http://127.0.0.1:19765/instances') {
+        return Response.json({
+          instances: [
+            {
+              instance_id: 'blender-proxy', dcc_type: 'blender', host: '127.0.0.1',
+              port: 18101, host_pid: 41801, pid: 41803, mcp_url: sharedUrl,
+            },
+            {
+              instance_id: 'blender-proxy', dcc_type: 'blender', host: '127.0.0.1',
+              port: 18101, host_pid: 41801, pid: 41803, mcp_url: sharedUrl,
+            },
+            {
+              instance_id: 'blender-proxy', dcc_type: 'blender', host: '127.0.0.1',
+              port: 18102, host_pid: 41801, pid: 41804, mcp_url: sharedUrl,
+            },
+            {
+              instance_id: 'blender-proxy', dcc_type: 'blender', host: '127.0.0.1',
+              port: 18103, host_pid: 41802, pid: 41805, mcp_url: sharedUrl,
+            },
+          ],
+        });
+      }
+      return new Response('', { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const results = await discoverLiveDccs({ gatewayUrl: 'http://127.0.0.1:19765' });
+    expect(results.map((row) => [row.port, row.host_pid, row.pid])).toEqual([
+      [18101, 41801, 41803],
+      [18102, 41801, 41804],
+      [18103, 41802, 41805],
+    ]);
+  });
 });
