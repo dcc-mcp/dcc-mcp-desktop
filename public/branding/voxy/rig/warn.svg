@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" role="img">
+<title>关节豆 / warn</title>
+<g transform="translate(-3.2 25) scale(1.05 .78)"><g data-part="tab.L"><path fill="#9781D2" d="M13 53C13 30 27 17 46 17C68 17 68 39 87 39C106 39 117 54 116 72C115 97 92 112 68 112C37 112 13 87 13 53Z"/></g>
+<g data-part="body"><path fill="#CAB7F1" d="M13 53C13 30 27 17 46 17C68 17 68 39 87 39C96 39 104 43 108 49C117 79 91 101 60 100C39 99 21 84 15 69Q13 62 13 53Z"/></g>
+<g data-part="face"><g transform="translate(57 59) scale(1)"><g transform="rotate(30 -15 0)"><ellipse cx="-15" cy="0" rx="3.7" ry="7.6" fill="#102544"/></g><g transform="rotate(-30 15 0)"><ellipse cx="15" cy="0" rx="3.7" ry="7.6" fill="#102544"/></g></g></g>
+</g>
+</svg>
