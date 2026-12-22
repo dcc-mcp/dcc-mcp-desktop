@@ -113,6 +113,7 @@ import {
   deregisterGatewayDccEndpoint,
   emitBuddyEvent,
   getEcosystemStatus,
+  activateNativeBlenderObject,
   hasNativeBlenderTarget,
   isTauriRuntime,
   hydrateSkill,
@@ -6689,9 +6690,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
           return null;
         }
       }
-      const payload =
-        typeof uriOrParams === 'string' ? { uri: uriOrParams, focusWindow: true } : uriOrParams;
-      const res = await cuemeshClient.executeDccDeepLink(payload);
+      const res = link && isTauriRuntime()
+        ? await activateNativeBlenderObject(link)
+        : await cuemeshClient.executeDccDeepLink(
+          typeof uriOrParams === 'string' ? { uri: uriOrParams, focusWindow: true } : uriOrParams,
+        );
       if (!current() || res.dcc?.toLowerCase() !== app) return null;
       if (link) {
         let pendingRefresh = false;

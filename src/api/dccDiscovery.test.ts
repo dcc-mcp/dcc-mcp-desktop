@@ -164,7 +164,7 @@ describe('discoverLiveDccs & listRunningDccWindows', () => {
     const [host] = liveDccInstances([blender]);
     for (const records of [[blender], [blender, blender], [{...blender, host_pid:22}],
       [{...blender, endpoint_url:'http://outside.invalid:9700/mcp'}], [{...blender,port:9701}]]) {
-      invokeMock.mockResolvedValueOnce(owner);
+      invokeMock.mockResolvedValueOnce(records).mockResolvedValueOnce(owner);
       globalThis.fetch = vi.fn(async () => Response.json(records));
       expect(await hasNativeBlenderTarget(host)).toBe(records.length===1 && records[0]===blender);
     }
