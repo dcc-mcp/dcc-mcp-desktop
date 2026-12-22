@@ -5219,7 +5219,17 @@ const server = http.createServer(async (req, res) => {
       const instanceId = typeof body.instanceId === 'string' && body.instanceId.trim()
         ? body.instanceId.trim() : null;
       cachedDccDiscovery = null;
-      const liveDccs = await discoverLiveDccs();
+      // Scoped Blender refreshes must resolve from registered endpoints, not the
+      // GUI-preferred visible list which can hide a live service ID.
+      let scopedBlenderHost = null;
+      if (instanceId && dcc === 'blender') {
+        try {
+          scopedBlenderHost = blenderSceneHost((await discoverDccSources(true)).endpoints, instanceId);
+        } catch {
+          scopedBlenderHost = null;
+        }
+      }
+      const liveDccs = scopedBlenderHost ? [scopedBlenderHost] : await discoverLiveDccs();
       const matched = instanceId
         ? liveDccs.find((d) => d.id === instanceId && d.dcc_app === dcc)
         : liveDccs.find((d) => d.dcc_app === dcc);
@@ -5228,8 +5238,8 @@ const server = http.createServer(async (req, res) => {
         res.end(JSON.stringify({ ok: false, dcc, objects: [], error: 'Blender instance not found' }));
         return;
       }
-      const objects = instanceId && dcc === 'blender'
-        ? await blenderRows(blenderSceneHost((await discoverDccSources()).endpoints, instanceId))
+      const objects = scopedBlenderHost
+        ? await blenderRows(scopedBlenderHost)
         : await queryLiveDccSceneObjects(dcc);
       const selectedPaths = objects.filter((o) => o.selected).map((o) => o.path);
       appendTraceLog(

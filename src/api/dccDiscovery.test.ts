@@ -186,20 +186,28 @@ describe('discoverLiveDccs & listRunningDccWindows', () => {
 
   it('discards a reply after connection revision changes on the same port', async () => {
     managed();
-    invokeMock.mockResolvedValueOnce(owner);
+    invokeMock.mockResolvedValueOnce([blender]).mockResolvedValueOnce(owner);
     const epoch = vi.spyOn(cuemeshClient, 'getConnectionRevision').mockReturnValue(1);
-    globalThis.fetch = vi.fn(async () => {
+    const fetchSpy = vi.fn(async () => {
       epoch.mockReturnValue(2);
       return Response.json([blender]);
     });
+    globalThis.fetch = fetchSpy as unknown as typeof fetch;
     expect(await hasNativeBlenderTarget(liveDccInstances([blender])[0])).toBe(false);
+    expect(fetchSpy).toHaveBeenCalledExactlyOnceWith(local + '/api/live/dccs', expect.objectContaining({ redirect: 'error' }));
   });
 
   it('discards inventory if the local owner goes offline before dispatch', async () => {
     managed();
-    invokeMock.mockResolvedValueOnce(owner).mockResolvedValueOnce({ ...owner, online: false });
-    globalThis.fetch = vi.fn(async () => Response.json([blender]));
+    let ownerOnline = true;
+    invokeMock.mockReset();
+    invokeMock.mockImplementation(async (cmd: string) =>
+      cmd === 'discover_live_dccs' ? [blender] : (ownerOnline ? owner : { ...owner, online: false }));
+    invokeMock.mockResolvedValueOnce([blender]);
+    const fetchSpy = vi.fn(async () => { ownerOnline = false; return Response.json([blender]); });
+    globalThis.fetch = fetchSpy as unknown as typeof fetch;
     expect(await hasNativeBlenderTarget(liveDccInstances([blender])[0])).toBe(false);
+    expect(fetchSpy).toHaveBeenCalledExactlyOnceWith(local + '/api/live/dccs', expect.objectContaining({ redirect: 'error' }));
   });
 
   it('uses configured gatewayUrl instead of hardcoding :9765 in browser mode and preserves pid', async () => {

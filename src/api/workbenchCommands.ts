@@ -37,6 +37,11 @@ import type {
   SkillStub,
 } from '../types/workbench';
 import type { BlenderObjectLink } from '../lib/blenderObjectLink.mjs';
+import {
+  blenderFrameProgram, blenderFrameStatus, blenderScriptSelection, blenderSelectionProgram,
+} from '../../scripts/lib/blender-legacy-scene.mjs';
+import { blenderToolCatalog } from '../../scripts/lib/blender-outliner.mjs';
+import { liveDccInstances } from '../lib/dccRunTarget';
 import type { DccDeepLinkResult } from '../types/workbench';
 import { callDccTool, loadDccSkill } from './tauriCommands';
 
@@ -1022,6 +1027,50 @@ const fetchJsonWithDeadline = async (url: string, timeoutMs = 4500): Promise<unk
   }
 };
 
+async function fetchJsonRpc(
+  endpointUrl: string,
+  method: string,
+  params: Record<string, unknown>,
+  timeoutMs = 6000,
+): Promise<Record<string, unknown>> {
+  const controller = new AbortController();
+  const timer = globalThis.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const resp = await fetch(endpointUrl, {
+      method: 'POST',
+      signal: controller.signal,
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: Date.now(), method, params }),
+    });
+    if (!resp.ok) throw new Error(`Blender MCP ${method} failed: ${resp.status}`);
+    const contentType = String(resp.headers.get('content-type') || '').toLowerCase();
+    if (contentType.includes('text/event-stream') && resp.body?.getReader) {
+      const reader = resp.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      try {
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          for (const line of buffer.split(/\r?\n/)) {
+            if (!line.startsWith('data:')) continue;
+            const parsed = JSON.parse(line.slice(5).trim());
+            if (parsed?.id === undefined || parsed.id !== null) return parsed;
+          }
+          buffer = buffer.slice(buffer.lastIndexOf('\n') + 1);
+        }
+      } finally {
+        reader.releaseLock();
+      }
+      throw new Error('Blender MCP stream ended without a response');
+    }
+    return await resp.json();
+  } finally {
+    globalThis.clearTimeout(timer);
+  }
+}
+
 async function ownsSceneOrigin(origin: string): Promise<boolean> {
   if (origin !== cuemeshClient.getBaseUrl() || !usesManagedCueMeshOrigin(origin)) return false;
   const owner = await getCueMeshHostStatus();
@@ -1092,16 +1141,18 @@ function localRegistration(row: LiveDccEndpoint): boolean {
 
 // The UI selection must still name the same registered process on the currently
 // owned transport. Never use a discovered MCP address as a Studio HTTP origin.
+// Remote and PID-less gateway registrations are verified by their owned
+// registration identity rather than by a local process ID.
 export async function hasNativeBlenderTarget(host: BuddyInstance): Promise<boolean> {
   if (!isTauriRuntime() || !host.online || host.dccApp.toLowerCase() !== 'blender') return false;
-  const rows = (await discoverLiveDccs()).filter(row => row.id === host.id);
-  if (rows.length !== 1 || rows[0].dcc_app !== 'blender') return false;
-  const row = rows[0];
-  const pid = host.hostPid ?? host.pid;
-  return !!pid && Number.isSafeInteger(pid) && pid > 0 && (row.host_pid ?? row.pid) === pid &&
-    (!host.pid || row.pid === host.pid) &&
-    row.endpoint_url === host.endpointUrl && String(row.port) === host.port &&
-    row.launch_id === host.launchId;
+  const rows = await discoverLiveDccs();
+  if (!await ownsSceneOrigin(cuemeshClient.getStudioBridgeUrl())) return false;
+  const matches = rows.filter(row => row.id === host.id);
+  if (matches.length !== 1 || matches[0].dcc_app !== 'blender') return false;
+  const row = matches[0];
+  return row.endpoint_url === host.endpointUrl && String(row.port) === host.port &&
+    row.launch_id === host.launchId &&
+    (row.host_pid ?? row.pid) === (host.hostPid ?? host.pid) && row.pid === host.pid;
 }
 
 function unwrapToolResult(value: Record<string, unknown>): Record<string, unknown> {
@@ -1147,16 +1198,68 @@ function selectionReceipt(value: Record<string, unknown>, instanceId: string, ta
   };
 }
 
+// Legacy scene readers emit `scope`-only links. Resolve their exact registered
+// Blender endpoint through the owned gateway and verify the legacy scope inside
+// that instance, without passing scope as a typed selection reference.
+export async function activateLegacyBlenderScope(link: BlenderObjectLink): Promise<DccDeepLinkResult> {
+  if (!isTauriRuntime() || !link.scope) {
+    throw new Error('Legacy Blender scope routing requires DCC Buddy Desktop');
+  }
+  const instances = liveDccInstances(await discoverLiveDccs()).filter(row =>
+    row.online && row.dccApp === 'blender' && row.id === link.instanceId);
+  if (instances.length !== 1 || !await hasNativeBlenderTarget(instances[0])) {
+    return {
+      ok: false, dcc: 'blender', instanceId: link.instanceId, selected: [],
+      detail: 'The Blender instance is not available on the owned gateway.', staleScene: false,
+    };
+  }
+  const host = instances[0];
+  const endpoint = host.endpointUrl;
+  if (!endpoint) {
+    return {
+      ok: false, dcc: 'blender', instanceId: link.instanceId, selected: [],
+      detail: 'The Blender instance has no registered MCP endpoint.', staleScene: false,
+    };
+  }
+  const rpc = (url: string, method: string, params: Record<string, unknown>, timeoutMs = 6000) =>
+    fetchJsonRpc(url, method, params, timeoutMs);
+  try {
+    const tools = await blenderToolCatalog(endpoint, rpc);
+    const script = tools.filter(tool =>
+      ['execute_python', 'blender_scripting__execute_python'].includes(tool.name) &&
+      Object.hasOwn(tool.inputSchema?.properties ?? {}, 'code'));
+    if (script.length !== 1) throw new Error('No unique Blender script tool');
+    const reply = await rpc(endpoint, 'tools/call', {
+      name: script[0].name,
+      arguments: { code: blenderSelectionProgram(link.instanceId, link.target, link.scope) },
+    });
+    const receipt = blenderScriptSelection(reply, link.target);
+    if (!receipt.ok || !link.frame) return { ...receipt, instanceId: link.instanceId };
+    const framing = await rpc(endpoint, 'tools/call', {
+      name: script[0].name,
+      arguments: { code: blenderFrameProgram(link) },
+    });
+    const status = blenderFrameStatus(framing, host, link.target);
+    if (status === 'stale') {
+      return { ok: false, dcc: 'blender', instanceId: link.instanceId, staleScene: true, selected: [],
+        detail: 'The active Blender object changed before framing.' };
+    }
+    return { ...receipt, instanceId: link.instanceId, framed: status === 'framed' };
+  } catch {
+    return {
+      ok: false, dcc: 'blender', instanceId: link.instanceId, selected: [],
+      detail: 'The legacy Blender selection tool is unavailable.', staleScene: false,
+    };
+  }
+}
+
 export async function activateNativeBlenderObject(link: BlenderObjectLink): Promise<DccDeepLinkResult> {
   if (!isTauriRuntime()) {
     throw new Error('Native Blender routing requires DCC Buddy Desktop');
   }
   const expected = link.ref;
   if (!expected) {
-    return {
-      ok: false, dcc: 'blender', instanceId: link.instanceId, selected: [],
-      detail: 'The Blender object link has no typed object reference.', staleScene: true,
-    };
+    return activateLegacyBlenderScope(link);
   }
   try {
     await loadDccSkill({

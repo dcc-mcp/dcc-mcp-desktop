@@ -113,6 +113,7 @@ import {
   deregisterGatewayDccEndpoint,
   emitBuddyEvent,
   getEcosystemStatus,
+  activateLegacyBlenderScope,
   activateNativeBlenderObject,
   hasNativeBlenderTarget,
   isTauriRuntime,
@@ -6688,16 +6689,18 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     set({ sceneOutlinerRequestId: requestId, selectingSceneUri: targetUri, sceneOutlinerLoading: false });
     try {
       if (link && isTauriRuntime()) {
-        const host = sceneHosts(get().instances, app).find(row => row.id === link.instanceId);
-        const confirmed = host && await hasNativeBlenderTarget(host);
-        if (!current()) return null;
-        if (!confirmed) {
-          get().showToast(i18n.t('sidebar.outliner.invalidBlenderLink'));
-          return null;
+        if (link.ref) {
+          const host = sceneHosts(get().instances, app).find(row => row.id === link.instanceId);
+          const confirmed = host && await hasNativeBlenderTarget(host);
+          if (!current()) return null;
+          if (!confirmed) {
+            get().showToast(i18n.t('sidebar.outliner.invalidBlenderLink'));
+            return null;
+          }
         }
       }
       const res = link && isTauriRuntime()
-        ? await activateNativeBlenderObject(link)
+        ? (link.ref ? await activateNativeBlenderObject(link) : await activateLegacyBlenderScope(link))
         : await cuemeshClient.executeDccDeepLink(
           typeof uriOrParams === 'string' ? { uri: uriOrParams, focusWindow: true } : uriOrParams,
         );
