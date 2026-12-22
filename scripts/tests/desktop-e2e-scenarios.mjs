@@ -318,24 +318,26 @@ async function run() {
         port: opts.port,
         userDataDir: profileDir,
       });
-      // Dismiss onboarding wizard and freeze wall-clock time before document scripts run
-      // so screenshots remain deterministic across runs and across time-zone minutes.
-      const fixedNowMs = Date.parse('2026-12-22T00:00:00.000Z');
+      // Pin locale, guidance state, and wall-clock time before document scripts run
+      // so visual baselines stay deterministic across CI runners and time zones.
+      const fixedNowMs = Date.parse('2026-12-18T03:54:00.000Z');
       await sendCdp('Page.addScriptToEvaluateOnNewDocument', {
         source: `
           try {
-            localStorage.setItem('dcc_buddy_guidance_v1', JSON.stringify({
-              wizardCompleted: true,
-              wizardDismissed: true,
-              lastSeenWhatsNewVersion: '0.1.99',
+            localStorage.setItem('dcc_buddy_guidance_state_v1', JSON.stringify({
+              schemaVersion: 1,
+              onboardingStatus: 'skipped',
+              microTourCompleted: true,
+              tutorialsEnabled: false,
+              lastSeenShowcaseVersion: '0.1.99',
             }));
+            localStorage.setItem('dcc_buddy_workbench_prefs_v2', JSON.stringify({ locale: 'zh-CN' }));
           } catch {}
           (() => {
             const fixedNow = ${JSON.stringify(fixedNowMs)};
             const RealDate = Date;
             const FrozenDate = function (...args) {
-              const value = new RealDate(...(args.length ? args : [fixedNow]));
-              return new.target ? value : value.toString();
+              return new RealDate(...(args.length ? args : [fixedNow]));
             };
             FrozenDate.prototype = RealDate.prototype;
             Object.setPrototypeOf(FrozenDate, RealDate);
