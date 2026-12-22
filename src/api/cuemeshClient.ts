@@ -56,6 +56,7 @@ import type {
   LoadedWorkspaceFile,
   ModelOptionItem,
   PersonalAgentBackend,
+  RuntimeDiscoveryEntry,
   PersonalEpisodeSummary,
   PersonalMemoryGauge,
   PersonalMemoryOverview,
@@ -568,6 +569,8 @@ export class CueMeshClient {
     inventory: AssistantInventory;
     runtimes: CueMeshRuntimeEntry[];
     installedCommands: Array<{ id: string; name: string; command: string }>;
+    runtimeDiscovery?: RuntimeDiscoveryEntry[];
+    discoveryPending?: boolean;
   }> {
     const { data } = await this.requestJson<{
       runtimes?: CueMeshRuntimeEntry[];
@@ -576,10 +579,21 @@ export class CueMeshClient {
       discovery_pending?: boolean;
       default_agent_id?: string;
     }>(refresh ? '/api/v1/runtimes?refresh=true' : '/api/v1/runtimes', { signal: AbortSignal.timeout(5000) });
+    const localDiscovery = Array.isArray(data?.local_discovery?.runtimes)
+      ? data.local_discovery.runtimes.map((runtime) => ({
+          id: String(runtime.id ?? ''),
+          installed: true,
+          available: runtime.availability === 'available',
+          availability: runtime.availability as RuntimeDiscoveryEntry['availability'],
+          probePending: runtime.availability === 'checking',
+        }))
+      : [];
     return {
       inventory: readInventory(data ?? {}),
       runtimes: Array.isArray(data?.runtimes) ? data.runtimes : [],
       installedCommands: Array.isArray(data?.installed_commands) ? data.installed_commands : [],
+      runtimeDiscovery: localDiscovery,
+      discoveryPending: Boolean(data?.discovery_pending),
     };
   }
 
@@ -1070,7 +1084,12 @@ export class CueMeshClient {
 
     // 1. Native Tauri host discovery (reads ~/.codex/config.toml `model_catalog_json` +
     //    `models_cache.json`, ~/.claude/settings.json, and loopback proxy `/models`).
-    const nativeCatalog = await discoverHostModelsNative(backendOverride);
+    const nativeHostBackend = backendOverride === 'claude-code' || backendOverride === 'codex'
+      ? backendOverride
+      : undefined;
+    const nativeCatalog = nativeHostBackend
+      ? await discoverHostModelsNative(nativeHostBackend)
+      : null;
     if (nativeCatalog && Array.isArray(nativeCatalog.models) && nativeCatalog.models.length > 0) {
       const bk = backendOverride || nativeCatalog.backend || 'codex';
       const isCodex = bk === 'codex';
@@ -3070,6 +3089,10 @@ export class CueMeshClient {
     const merged: StudioRuntimeConfig = {
       agentName: buddyName(patch?.agentName ?? saved.agentName),
       backend: patch?.backend ?? saved.backend ?? 'claude-code',
+      selectedRuntimeId:
+        patch?.backend && patch.backend !== saved.backend
+          ? patch.backend
+          : (patch?.selectedRuntimeId ?? saved.selectedRuntimeId ?? patch?.backend ?? saved.backend ?? 'claude-code'),
       replyLanguage: patch?.replyLanguage ?? saved.replyLanguage ?? 'zh-CN',
       personalAgentHomeDir: patch?.personalAgentHomeDir ?? saved.personalAgentHomeDir ?? '~/.dcc-buddy',
       studioWorkspaceDir: patch?.studioWorkspaceDir ?? saved.studioWorkspaceDir ?? '',

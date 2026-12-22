@@ -34,6 +34,14 @@ const RUNTIME_CONFIG_PATH = path.join(CUEMESH_DATA_DIR, 'runtime-config.json');
 const MANIFEST_LIVE_PATH = path.join(CUEMESH_DATA_DIR, 'manifests', 'dcc-buddy-studio.cuemesh.yaml');
 const TRACE_LOG_DIR = path.join(CUEMESH_DATA_DIR, 'logs');
 const TRACE_LOG_PATH = path.join(TRACE_LOG_DIR, 'trace.jsonl');
+const SUPPORTED_MAIN_CHAT_RUNTIMES = new Set([
+  'claude-code',
+  'codex',
+  'workbuddy',
+  'codebuddy',
+  'antigravity',
+  'cursor',
+]);
 
 fs.mkdirSync(ARTIFACT_DIR, { recursive: true });
 fs.mkdirSync(path.join(CUEMESH_DATA_DIR, 'manifests'), { recursive: true });
@@ -223,6 +231,7 @@ function discoverHostBackendModels(backend = 'claude-code') {
 const DEFAULT_RUNTIME_CONFIG = {
   agentName: 'DCC Buddy',
   backend: 'claude-code',
+  selectedRuntimeId: 'claude-code',
   replyLanguage: 'zh-CN',
   studioWorkspaceDir: ARTIFACT_DIR.replace(/\\/g, '/'),
   dccAppPaths: {},
@@ -284,6 +293,11 @@ function loadRuntimeConfig() {
       return {
         agentName: String(parsed.agentName || 'DCC Buddy').trim() || 'DCC Buddy',
         backend: parsed.backend === 'codex' ? 'codex' : 'claude-code',
+        selectedRuntimeId: SUPPORTED_MAIN_CHAT_RUNTIMES.has(parsed.selectedRuntimeId)
+          ? parsed.selectedRuntimeId
+          : parsed.backend === 'codex'
+            ? 'codex'
+            : 'claude-code',
         replyLanguage,
         studioWorkspaceDir:
           String(parsed.studioWorkspaceDir || ARTIFACT_DIR).replace(/\\/g, '/') ||
@@ -328,6 +342,12 @@ async function saveRuntimeConfig(patch = {}) {
     patch.backend === 'codex' || patch.backend === 'claude-code'
       ? patch.backend
       : prev.backend || 'claude-code';
+  const backendChanged = nextBackend !== prev.backend;
+  const nextSelectedRuntimeId = backendChanged
+    ? nextBackend
+    : SUPPORTED_MAIN_CHAT_RUNTIMES.has(patch.selectedRuntimeId)
+      ? patch.selectedRuntimeId
+      : prev.selectedRuntimeId || nextBackend;
   const validLangs = ['zh-CN', 'en-US', 'ja-JP', 'auto'];
   const nextReplyLanguage = validLangs.includes(patch.replyLanguage)
     ? patch.replyLanguage
@@ -339,6 +359,7 @@ async function saveRuntimeConfig(patch = {}) {
   const next = {
     agentName: String(patch.agentName ?? prev.agentName).trim() || 'DCC Buddy',
     backend: nextBackend,
+    selectedRuntimeId: nextSelectedRuntimeId,
     replyLanguage: nextReplyLanguage,
     studioWorkspaceDir:
       String(patch.studioWorkspaceDir ?? prev.studioWorkspaceDir ?? ARTIFACT_DIR).replace(
@@ -3272,6 +3293,24 @@ function scanRealLocalCliAgents(forceRefresh = false) {
       config_path: path.join(home, '.claude', 'plugins', 'dcc-mcp', '.claude-plugin', 'plugin.json'),
     },
     {
+      id: 'codebuddy',
+      display_name: 'CodeBuddy',
+      bin: 'codebuddy',
+      config_path: path.join(home, '.codebuddy'),
+    },
+    {
+      id: 'workbuddy',
+      display_name: 'WorkBuddy',
+      bin: 'workbuddy',
+      config_path: path.join(home, '.workbuddy'),
+    },
+    {
+      id: 'antigravity',
+      display_name: 'Google Antigravity',
+      bin: 'agy',
+      config_path: path.join(home, '.gemini', 'antigravity'),
+    },
+    {
       id: 'gemini-cli',
       display_name: 'Gemini CLI',
       bin: 'gemini',
@@ -3286,7 +3325,7 @@ function scanRealLocalCliAgents(forceRefresh = false) {
     {
       id: 'cursor',
       display_name: 'Cursor Agent',
-      bin: 'cursor',
+      bin: 'cursor-agent',
       config_path: path.join(home, '.cursor', 'mcp.json'),
     },
   ];

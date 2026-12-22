@@ -252,6 +252,53 @@ describe('workbench model/backend compatibility guards', () => {
     expect(toast).toHaveBeenCalledWith(i18n.t('composer.modelBackendMismatch'));
   });
 
+  it('keeps selectedRuntimeId aligned when switching back to a legacy wrapper backend', async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('window', { setTimeout, clearTimeout });
+    try {
+      const update = vi.spyOn(cuemeshClient, 'updateRuntimeConfig').mockResolvedValue({
+        backend: 'claude-code',
+        selectedRuntimeId: 'claude-code',
+      } as never);
+      vi.spyOn(cuemeshClient, 'listAgents').mockResolvedValue([]);
+      vi.spyOn(cuemeshClient, 'listRuntimes').mockResolvedValue({
+        runtimes: [],
+        installedCommands: [],
+        inventory: { probes: [], installed: [], pending: false },
+      });
+      vi.spyOn(cuemeshClient, 'discoverModelCatalog').mockResolvedValue(publishedCatalog('sonnet'));
+      vi.spyOn(useWorkbenchStore.getState(), 'refreshTraceLogs').mockResolvedValue();
+      vi.spyOn(useWorkbenchStore.getState(), 'showToast').mockImplementation(() => {});
+      useWorkbenchStore.setState({
+        runtimeConfig: { backend: 'cursor', selectedRuntimeId: 'cursor' } as never,
+        cuemeshAgents: [],
+        cuemeshRuntimeDiscovery: [],
+      });
+
+      const switching = useWorkbenchStore.getState().selectRuntime('claude-code');
+      await vi.advanceTimersByTimeAsync(400);
+      await switching;
+
+      expect(update).toHaveBeenCalledWith({ backend: 'claude-code', selectedRuntimeId: 'claude-code' });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('blocks runtime selection while discovery is still checking', async () => {
+    const update = vi.spyOn(cuemeshClient, 'updateRuntimeConfig');
+    const toast = vi.spyOn(useWorkbenchStore.getState(), 'showToast').mockImplementation(() => {});
+    useWorkbenchStore.setState({
+      cuemeshAgents: [{ id: 'codex', can_chat: true, available: true }],
+      cuemeshRuntimeDiscovery: [{ id: 'codex', availability: 'checking' }],
+    } as never);
+
+    await useWorkbenchStore.getState().selectRuntime('codex');
+
+    expect(update).not.toHaveBeenCalled();
+    expect(toast).toHaveBeenCalledWith(expect.stringContaining('Codex 当前不可用'));
+  });
+
   it('revalidates sonnet when switching backend from claude-code to codex and persists the choice', async () => {
     vi.useFakeTimers();
     vi.stubGlobal('window', { setTimeout, clearTimeout });

@@ -48,9 +48,15 @@ import { resolveMuseMicroStatus } from '../../components/VoxyMascot';
 import { WorkbenchAvatar, useWorkbenchAppearance } from '../../components/WorkbenchAvatar';
 import { BotGeometricAvatar } from '../../components/BotGeometricAvatar';
 import { resolveBotEmblemStyle } from '../../config/workspaceModes';
-import { resolveLocalStudioBridgeOrigin } from '../../platform/platformAdapter';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
 import type { PersonalAgentBackend, StudioAutomationJob } from '../../types/workbench';
+import { ExternalSourceIcon } from '../../components/ExternalSourceIcon';
+import {
+  BUILT_IN_RUNTIME_OPTIONS,
+  getBuiltInRuntimeOption,
+  resolveRuntimeStatus,
+  runtimeIdForAgent,
+} from '../../lib/runtimeCatalog';
 
 async function writeClipboardReliable(text: string): Promise<boolean> {
   if (!text) return false;
@@ -118,6 +124,10 @@ export function PersonalAgentProfileModal() {
     skin,
     cuemeshOnline,
     cuemeshAgents,
+    cuemeshRuntimes,
+    cuemeshRuntimeDiscovery,
+    cuemeshRuntimeDiscoveryPending,
+    detectedAgents,
     leadAgentId,
     activeAgentId,
     runtimeConfig,
@@ -164,33 +174,7 @@ export function PersonalAgentProfileModal() {
   const [renaming, setRenaming] = useState(false);
   const [nameDraft, setNameDraft] = useState('');
   const [previewState, setPreviewState] = useState<PersonaState | null>(null);
-  const [detectedRuntimes, setDetectedRuntimes] = useState<
-    Array<{
-      id: string;
-      display_name: string;
-      version: string;
-      installed: boolean;
-      connected: boolean;
-    }>
-  >([]);
   const [switchingBackend, setSwitchingBackend] = useState<PersonalAgentBackend | null>(null);
-  useEffect(() => {
-    if (!agentProfileOpen || agentProfileTab !== 'backend') return;
-    const bridge = resolveLocalStudioBridgeOrigin();
-    if (!bridge) return;
-    let cancelled = false;
-    void fetch(`${bridge}/api/local/cli-agents`)
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data: { agents?: typeof detectedRuntimes } | null) => {
-        if (!cancelled && Array.isArray(data?.agents)) {
-          setDetectedRuntimes(data.agents);
-        }
-      })
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
-  }, [agentProfileOpen, agentProfileTab]);
 
   const FEATURED_BUDDY_SKINS: ReadonlyArray<{ id: VoxySkin; label: string }> = [
     { id: 'fold', label: '白色团子' },
@@ -256,7 +240,29 @@ export function PersonalAgentProfileModal() {
   }, [agentProfileOpen, agentProfileTab]);
 
   const agentName = runtimeConfig?.agentName || BUDDY_NAME;
-  const activeBackend: PersonalAgentBackend = runtimeConfig?.backend || 'claude-code';
+  const activeBackend: PersonalAgentBackend =
+    runtimeIdForAgent(activeAgentId) ??
+    runtimeConfig?.selectedRuntimeId ??
+    runtimeConfig?.backend ??
+    'claude-code';
+  const runtimeStatuses = useMemo(
+    () =>
+      new Map(
+        BUILT_IN_RUNTIME_OPTIONS.map((option) => {
+          const discovery = cuemeshRuntimeDiscovery.find((runtime) =>
+            option.detectionIds.includes(runtime.id),
+          );
+          const detected = detectedAgents.find((agent) => option.detectionIds.includes(agent.id));
+          const agent = cuemeshAgents.find((candidate) => candidate.id === option.agentId);
+          const runtime = cuemeshRuntimes.find((candidate) => candidate.agent_id === option.agentId);
+          return [
+            option.id,
+            resolveRuntimeStatus(option, { agent, runtime, discovery, detected }),
+          ] as const;
+        }),
+      ),
+    [cuemeshAgents, cuemeshRuntimes, cuemeshRuntimeDiscovery, detectedAgents],
+  );
   const proactive = personalMemory?.proactive ?? {
     enabled: true,
     interval_minutes: 60,
@@ -678,7 +684,7 @@ export function PersonalAgentProfileModal() {
             />
             <span>
               {cuemeshOnline ? 'Connected' : 'Offline'} ·{' '}
-              {activeBackend === 'codex' ? 'Codex' : 'Claude Code'}
+              {getBuiltInRuntimeOption(activeBackend)?.label ?? activeBackend}
             </span>
           </span>
           {museStatus && (
@@ -1153,7 +1159,7 @@ export function PersonalAgentProfileModal() {
           </div>
         )}
 
-        {/* TAB 2: Personal Agent Backend Switcher (Claude Code vs Codex), Full Models & Proactive Config */}
+        {/* TAB 2: Main-chat runtime directory, full models, and proactive config */}
         {agentProfileTab === 'backend' && (
           <div className="space-y-4">
             <div className="space-y-1.5">
@@ -1161,94 +1167,58 @@ export function PersonalAgentProfileModal() {
                 {t('cards.backend')} (CueMesh Runtime)
               </div>
               <div className="grid grid-cols-2 gap-2">
-                {(
-                  [
-                    {
-                      id: 'claude-code' as const,
-                      title: 'Claude Code',
-                      sub: '本机 ~/.claude 全量模型与 MCP',
-                    },
-                    {
-                      id: 'codex' as const,
-                      title: 'Codex',
-                      sub: 'codex app-server JSON-RPC',
-                    },
-                  ] as const
-                ).map((opt) => {
-                  const selected = activeBackend === opt.id;
-                  const busy = switchingBackend === opt.id;
+                {BUILT_IN_RUNTIME_OPTIONS.map((option) => {
+                  const selected = activeBackend === option.id;
+                  const busy = switchingBackend === option.id;
+                  const runtimeStatus = runtimeStatuses.get(option.id);
+                  const disabled = !runtimeStatus?.selectable;
                   return (
                     <button
-                      key={opt.id}
+                      key={option.id}
                       type="button"
-                      disabled={Boolean(switchingBackend)}
-                      onClick={() => void handleBackendSwitch(opt.id)}
+                      disabled={Boolean(switchingBackend) || disabled}
+                      onClick={() => void handleBackendSwitch(option.id)}
+                      data-testid={`profile-runtime-${option.id}`}
+                      title={disabled ? `${runtimeStatus?.label ?? '待验证'} · ${runtimeStatus?.detail ?? option.nextSteps}` : option.description}
                       className={`flex flex-col items-start rounded-[12px] border p-3 text-left transition-colors ${
                         selected
                           ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-active)]'
-                          : 'border-[var(--dcc-card-border)] bg-[var(--dcc-card)] hover:border-[var(--dcc-border-strong)]'
+                          : disabled
+                            ? 'cursor-not-allowed border-[var(--dcc-card-border)] bg-[var(--dcc-card)] opacity-65'
+                            : 'border-[var(--dcc-card-border)] bg-[var(--dcc-card)] hover:border-[var(--dcc-border-strong)]'
                       }`}
                     >
-                      <div className="flex w-full items-center justify-between">
-                        <span className="text-[13px] font-semibold text-[var(--dcc-text)]">
-                          {opt.title}
+                      <div className="flex w-full min-w-0 items-center justify-between gap-2">
+                        <span className="flex min-w-0 items-center gap-1.5 text-[13px] font-semibold text-[var(--dcc-text)]">
+                          <ExternalSourceIcon source={option.id} size={15} />
+                          <span className="min-w-0 truncate">{option.label}</span>
                         </span>
                         {busy ? (
-                          <RefreshCw size={12} className="animate-spin text-[var(--dcc-muted)]" />
+                          <RefreshCw size={12} className="shrink-0 animate-spin text-[var(--dcc-muted)]" />
                         ) : (
-                          selected && <Check size={13} className="text-[#22c55e]" />
+                          selected && <Check size={13} className="shrink-0 text-[#22c55e]" />
                         )}
                       </div>
-                      <span className="mt-1 text-[11px] leading-[1.4] text-[var(--dcc-muted)]">
-                        {opt.sub}
+                      <span className="mt-1 line-clamp-2 text-[11px] leading-[1.4] text-[var(--dcc-muted)]">
+                        {option.description}
+                      </span>
+                      <span className="mt-2 flex w-full min-w-0 items-center justify-between gap-2 text-[10px]">
+                        <span className="min-w-0 truncate font-medium text-[var(--dcc-secondary)]">
+                          {runtimeStatus?.label ?? '待验证'}
+                        </span>
+                        <span className="shrink-0 font-mono-tabular text-[var(--dcc-muted)]">
+                          {runtimeStatus?.status === 'available' ? 'ACP · DCC-MCP' : option.nextSteps}
+                        </span>
                       </span>
                     </button>
                   );
                 })}
               </div>
-
-              {detectedRuntimes.length > 0 && (
-                <div
-                  data-testid="cuemesh-local-runtimes"
-                  className="mt-2 space-y-1.5 rounded-[11px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] p-2.5"
-                >
-                  <div className="flex items-center justify-between text-[10.5px] font-medium text-[var(--dcc-muted)]">
-                    <span>本机多 Agent Runtime 探测 (CueMesh)</span>
-                    <span className="font-mono-tabular">
-                      {detectedRuntimes.filter((r) => r.installed).length}/{detectedRuntimes.length} 已安装
-                    </span>
-                  </div>
-                  <div className="space-y-1">
-                    {detectedRuntimes.map((rt) => (
-                      <div
-                        key={rt.id}
-                        className="flex items-center justify-between gap-2 rounded-[7px] bg-[var(--dcc-card)] px-2 py-1 text-[11px]"
-                      >
-                        <span className="flex min-w-0 items-center gap-1.5">
-                          <span
-                            className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                              rt.installed ? 'bg-[var(--dcc-connected)]' : 'bg-[var(--dcc-subtle)]'
-                            }`}
-                          />
-                          <span className="truncate font-medium text-[var(--dcc-text)]">
-                            {rt.display_name}
-                          </span>
-                        </span>
-                        <span className="flex shrink-0 items-center gap-1.5 font-mono-tabular text-[10px] text-[var(--dcc-muted)]">
-                          <span className="max-w-[96px] truncate">
-                            {rt.installed ? rt.version : '未安装'}
-                          </span>
-                          {rt.connected && (
-                            <span className="rounded bg-[var(--dcc-active)] px-1 py-[0.5px] text-[9.5px] text-[var(--dcc-connected)]">
-                              MCP
-                            </span>
-                          )}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
+              <div className="rounded-[11px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-2.5 py-2 text-[10.5px] text-[var(--dcc-muted)]">
+                {cuemeshRuntimeDiscoveryPending
+                  ? 'CueMesh 正在验证本机 ACP 入口。验证完成前不可用项保持禁用。'
+                  : '每次切换都会创建新的运行时会话，原会话与输入草稿保留在原归属下。'}
+              </div>
             </div>
 
             {/* Full Searchable Model Selector */}
