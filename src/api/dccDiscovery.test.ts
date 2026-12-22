@@ -123,21 +123,32 @@ describe('discoverLiveDccs & listRunningDccWindows', () => {
     expect(fetch).toHaveBeenCalledExactlyOnceWith(local + '/api/live/dccs', expect.objectContaining({redirect:'error'}));
   });
 
+  function invokeByCommand(status: unknown) {
+    invokeMock.mockImplementation(async (command: string) => {
+      if (command === 'discover_live_dccs') return [blender];
+      if (command === 'get_cuemesh_host_status') return status;
+      throw new Error(`Unexpected invoke: ${command}`);
+    });
+  }
+
   it.each([null, {...owner, mode:'external'}, {...owner, online:false}, {...owner, port:19325}])(
     'rejects unowned or mismatched native listeners %j', async status => {
       managed();
-      invokeMock.mockResolvedValueOnce(status);
+      invokeByCommand(status);
       globalThis.fetch = vi.fn();
       expect(await hasNativeBlenderTarget(liveDccInstances([blender])[0])).toBe(false);
+      expect(invokeMock).toHaveBeenCalledWith('get_cuemesh_host_status');
       expect(fetch).not.toHaveBeenCalled();
     },
   );
 
   it.each(['https://remote.invalid','http://127.0.0.1:17001'])('does not follow an independent bridge %s', async origin => {
     managed();
+    invokeByCommand(owner);
     vi.mocked(cuemeshClient.getStudioBridgeUrl).mockReturnValue(origin);
     globalThis.fetch = vi.fn();
     expect(await hasNativeBlenderTarget(liveDccInstances([blender])[0])).toBe(false);
+    expect(invokeMock).toHaveBeenCalledWith('discover_live_dccs', { customEndpoints: null });
     expect(fetch).not.toHaveBeenCalled();
   });
 

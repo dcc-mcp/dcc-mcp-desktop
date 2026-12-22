@@ -6689,16 +6689,16 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       ...(preserveRows ? {} : { sceneOutlinerObjects: [], activeSelectedSceneUri: null }),
     });
 
-    let items: DccSceneObjectItem[];
+    let items: DccSceneObjectItem[] | null = null;
     try {
       if (forceRefresh) {
         const refreshed = await cuemeshClient.refreshDccScene(targetDcc, instanceId);
-        items = refreshed.ok && refreshed.dcc.toLowerCase() === targetDcc ? refreshed.objects : [];
+        items = refreshed.ok && refreshed.dcc.toLowerCase() === targetDcc ? refreshed.objects : null;
       } else {
         items = await cuemeshClient.listDccSceneObjects(targetDcc);
       }
     } catch {
-      items = [];
+      items = null;
     }
 
     if (get().sceneOutlinerRequestId !== requestId) return;
@@ -6707,6 +6707,12 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       get().sceneOutlinerDcc !== targetDcc ||
       sceneSource(get().instances, targetDcc, cuemeshClient, instanceId) !== source
     ) {
+      set({ sceneOutlinerLoading: false });
+      return;
+    }
+
+    // A failed scoped readback must not erase the rows already on screen.
+    if (items === null) {
       set({ sceneOutlinerLoading: false });
       return;
     }

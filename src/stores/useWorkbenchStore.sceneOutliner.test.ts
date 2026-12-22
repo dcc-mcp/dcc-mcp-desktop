@@ -281,6 +281,25 @@ describe('scoped Blender chat links', () => {
     expect(useWorkbenchStore.getState().sceneOutlinerLoading).toBe(false);
   });
 
+  it.each([
+    ['rejects', () => client.refreshDccScene.mockRejectedValueOnce(new Error('Refresh scene failed (404)'))],
+    ['returns ok:false', () => client.refreshDccScene.mockResolvedValueOnce({ ok: false, dcc: 'blender', objects: [] })],
+    ['returns a mismatched dcc', () => client.refreshDccScene.mockResolvedValueOnce({ ok: true, dcc: 'maya', objects: [maya] })],
+  ])('keeps displayed rows when an instance-scoped refresh %s', async (_label, arrange) => {
+    useWorkbenchStore.setState({ activeSelectedSceneUri: right.uri });
+    arrange();
+    await refresh('blender', true, second.id);
+    expect(client.refreshDccScene).toHaveBeenCalledWith('blender', second.id);
+    expectScene('blender', [left, right], right.uri);
+  });
+
+  it('clears displayed rows when a verified instance-scoped refresh returns an empty scene', async () => {
+    client.refreshDccScene.mockResolvedValueOnce({ ok: true, dcc: 'blender', objects: [] });
+    await refresh('blender', true, second.id);
+    expect(client.refreshDccScene).toHaveBeenCalledWith('blender', second.id);
+    expectScene('blender', [], null);
+  });
+
   it('keeps the current outliner when an app-wide refresh cannot identify a single host', async () => {
     expect(await refresh('blender', true)).toBeUndefined();
     expect(client.refreshDccScene).not.toHaveBeenCalled();
