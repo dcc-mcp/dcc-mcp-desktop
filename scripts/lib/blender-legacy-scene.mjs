@@ -70,7 +70,7 @@ print(json.dumps([scene_row(o) for o in islice(bpy.context.scene.objects, 80)]))
 `);
 }
 
-export function blenderSelectionProgram(instanceId, name, scope) {
+export function blenderSelectionProgram(instanceId, name, scope, frame = true) {
   return sceneProgram(instanceId, `
 def select_in_layer():
     target = ${JSON.stringify(name)}
@@ -98,6 +98,14 @@ def select_in_layer():
         layer.objects.active = obj
         if layer.objects.active != obj or set(bpy.context.selected_objects) != {obj}:
             raise RuntimeError("selection was not confirmed")
+        if ${frame ? 'True' : 'False'} and obj.type == 'MESH':
+            for area in bpy.context.screen.areas if bpy.context.screen else []:
+                if area.type == 'VIEW_3D':
+                    for region in area.regions:
+                        if region.type == 'WINDOW':
+                            with bpy.context.temp_override(area=area, region=region):
+                                bpy.ops.view3d.view_selected(use_all_regions=False)
+                            break
     except RuntimeError:
         obj.select_set(obj in previous, view_layer=layer)
         for item in previous:

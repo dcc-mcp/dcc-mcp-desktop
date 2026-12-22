@@ -1208,10 +1208,11 @@ async function discoverDccSources(force = false) {
   for (const item of [...guiWinList, ...gwList, ...sidecarList, ...customList.filter(Boolean), ...fallbackList.filter(Boolean)]) {
     // If a gateway entry lacks a PID in its name and we already discovered its exact PID-qualified GUI window, skip duplicate generic entry
     const hasPid = /\bpid\s+\d+\b/i.test(item.name || '');
-    if (!hasPid && guiByDcc.has(item.dcc_app)) {
+    const normalizedEndpoint = normalizeDccEndpointAddress(item.endpoint_url, item.host, item.port);
+    const endpointDedupKey = `${item.dcc_app}@endpoint:${normalizedEndpoint}`;
+    if (!hasPid && guiByDcc.has(item.dcc_app) && (!normalizedEndpoint || seenDedupKeys.has(endpointDedupKey))) {
       continue;
     }
-    const normalizedEndpoint = normalizeDccEndpointAddress(item.endpoint_url, item.host, item.port);
     const dedupKey = hasPid
       ? `${item.dcc_app}@pid:${(item.name.match(/\bpid\s+(\d+)\b/i) || [])[1]}`
       : `${item.dcc_app}@${normalizedEndpoint || `${item.host || ''}:${item.port || ''}`}`;
@@ -1308,7 +1309,7 @@ async function resolveDccInstanceByTarget(target) {
 }
 
 function resolveGuiWindowEndpoint(endpoints, window) {
-  const pid = String(window?.id || '').match(/(\d+)$/)?.[1];
+  const pid = String(window?.id || '').match(/pid[-_]?(\d+)$/i)?.[1];
   if (!pid) return null;
   const matches = endpoints.filter((ep) => String(ep.pid || ep.hostPid || '') === pid);
   return matches.length === 1 ? matches[0] : null;
@@ -1316,7 +1317,11 @@ function resolveGuiWindowEndpoint(endpoints, window) {
 
 async function resolveUniqueDccInstance({ dcc, scope }) {
   const sources = await discoverDccSources();
-  const scoped = resolveScopedDccInstances(sources.visible, scope);
+  const visible = [
+    ...sources.visible.map((item) => ({ ...item, _visible: true })),
+    ...sources.endpoints.map((item) => ({ ...item, _visible: false })),
+  ];
+  const scoped = resolveScopedDccInstances(visible, scope);
   if (scoped) {
     if (scoped.length === 0) {
       return {
@@ -1325,26 +1330,29 @@ async function resolveUniqueDccInstance({ dcc, scope }) {
         code: 'invalid_scope',
       };
     }
-    if (scoped.length > 1) {
+    const endpoints = scoped.map((matched) => {
+      if (matched.endpoint_url) return matched;
+      const linked = resolveGuiWindowEndpoint(sources.endpoints, matched);
+      return linked ? { ...matched, endpoint_url: linked.endpoint_url } : null;
+    }).filter((inst) => inst && inst.endpoint_url);
+    if (endpoints.length === 0) {
       return {
         ok: false,
-        detail: `Ambiguous instance '${scope}': ${scoped.length} matching DCC instances`,
+        detail: `No live DCC endpoint matches instance '${scope}'`,
+        code: 'invalid_scope',
+      };
+    }
+    if (endpoints.length > 1) {
+      return {
+        ok: false,
+        detail: `Ambiguous instance '${scope}': ${endpoints.length} matching DCC instances`,
         code: 'ambiguous_scope',
       };
     }
-    const matched = scoped[0];
-    const endpoint = sources.endpoints.find((ep) =>
-      (matched.endpoint_url && ep.endpoint_url === matched.endpoint_url) ||
-      (ep.host && ep.port && ep.dcc_app === matched.dcc_app &&
-        normalizeDccEndpointAddress(ep.endpoint_url, ep.host, ep.port) ===
-        normalizeDccEndpointAddress(matched.endpoint_url, matched.host, matched.port))) ||
-      resolveGuiWindowEndpoint(sources.endpoints, matched);
-    return {
-      ok: true,
-      instance: endpoint ? { ...matched, endpoint_url: matched.endpoint_url || endpoint.endpoint_url } : matched,
-    };
+    const matched = endpoints[0];
+    return { ok: true, instance: matched };
   }
-  const matches = sources.endpoints.filter((inst) => inst.dcc_app === dcc);
+  const matches = sources.endpoints.filter((inst) => inst.dcc_app === dcc && inst.endpoint_url);
   if (matches.length === 0) {
     return { ok: false, detail: `No online ${dcc} instance found`, code: 'not_found' };
   }
@@ -6624,8 +6632,9 @@ function parseDccDeepLinkInput(body) {
       throw new Error('Invalid Blender object link');
     }
     const qs = new URLSearchParams(queryPart);
-    if (dcc === 'blender' && (qs.has('scope') || qs.has('ref')) &&
-        (qs.has('ref') === qs.has('scope') || qs.getAll('instance').length !== 1)) {
+    if (qs.getAll('instance').length + qs.getAll('id').length > 1 ||
+        (dcc === 'blender' && (qs.has('scope') || qs.has('ref')) &&
+          (qs.has('ref') === qs.has('scope') || qs.getAll('instance').length !== 1))) {
       throw new Error('Invalid Blender scene reference');
     }
     const typedReference = dcc === 'blender' && (qs.has('scope') || qs.has('ref'))
@@ -6712,7 +6721,7 @@ async function executeDccDeepLink(body) {
     if (parsed.ref) {
       return { ...(await selectBlenderRow(blInst, tools, mcpJsonRpc, target, parsed.ref)), instance: blInst.id };
     }
-    const py = blenderSelectionProgram(blInst.id, target, parsed.objectScope || null);
+    const py = blenderSelectionProgram(blInst.id, target, parsed.objectScope || null, frame);
     const res = await runBlenderPythonSmart(blInst.endpoint_url, py, 6000, tools, true);
     return { ...blenderScriptSelection(res, target), instance: blInst.id };
   }

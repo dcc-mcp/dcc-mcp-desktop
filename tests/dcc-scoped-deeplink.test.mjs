@@ -4,7 +4,9 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
-import { blenderReference } from '../scripts/lib/blender-outliner.mjs';
+import { blenderReference, blenderSceneHost, dedupeDccEndpoints } from '../scripts/lib/blender-outliner.mjs';
+import { blenderSelectionProgram } from '../scripts/lib/blender-legacy-scene.mjs';
+import { matchesSceneInstance } from '../src/lib/sceneOutliner.ts';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const bridgeSource = fs.readFileSync(
@@ -50,30 +52,33 @@ const bridge = new Function(
   'blenderSceneHost',
   'dedupeDccEndpoints',
   'discoverDccSources',
-  `${helperNames.map((name) => extractFunction(name)).join('\n\n')}
-return { ${helperNames.join(', ')} };`,
+  'blenderOutlinerTools',
+  'blenderTools',
+  'blenderSelectionProgram',
+  'blenderScriptSelection',
+  'runBlenderPythonSmart',
+  'selectBlenderRow',
+  'mcpJsonRpc',
+  'readJsonBody',
+  'appendTraceLog',
+  `let __discoverDccSources = discoverDccSources;
+${helperNames.map((name) => extractFunction(name)).join('\n\n')}
+${extractFunction('executeDccDeepLink')}
+return { ${helperNames.join(', ')}, executeDccDeepLink, setDiscoverSources: (fn) => { __discoverDccSources = fn; } };`,
 )(
   blenderReference,
-  (rows, instanceId) => {
-    const live = rows.filter((row) => row.dcc_app === 'blender' && row.online === true
-      && typeof row.id === 'string' && row.id.trim()
-      && typeof row.endpoint_url === 'string' && row.endpoint_url.trim());
-    const matches = instanceId == null ? live : live.filter((row) => row.id === instanceId);
-    if (!matches.length && instanceId == null) return null;
-    if (matches.length !== 1) throw new Error('Select a unique registered Blender instance');
-    return matches[0];
-  },
-  (rows) => {
-    const seen = new Set();
-    return (rows || []).filter((row) => {
-      if (!row?.endpoint_url) return true;
-      const key = `${row.dcc_app}\0${row.endpoint_url.replace(/\/+$/, '')}`;
-      if (seen.has(key)) return false;
-      seen.add(key);
-      return true;
-    });
-  },
+  blenderSceneHost,
+  dedupeDccEndpoints,
   () => discoverSourcesImpl(),
+  async () => [],
+  async () => [],
+  blenderSelectionProgram,
+  (reply, target) => ({ ok: true, dcc: 'blender', selected: [target], detail: target, _code: reply }),
+  async (endpointUrl, py) => ({ endpointUrl, py }),
+  async () => ({ ok: true, dcc: 'blender', selected: ['Cube'], detail: 'Cube' }),
+  async () => ({}),
+  async () => ({}),
+  () => {},
 );
 
 const {
@@ -84,6 +89,7 @@ const {
   appendInstanceScopeToUri,
   resolveBlenderDeepLinkInstance,
   resolveUniqueDccInstance,
+  executeDccDeepLink,
 } = bridge;
 
 const blenderA = {
@@ -251,4 +257,94 @@ test('client and store preserve the live view on failed scope and never rebind c
   } finally {
     globalThis.fetch = previousFetch;
   }
+});
+
+test('duplicate instance parameters are rejected without a typed scope or ref', () => {
+  assert.throws(
+    () => parseDccDeepLinkInput({ uri: 'dcc://maya/select/Cube?instance=left&instance=right' }),
+    /Invalid Blender scene reference/,
+  );
+  assert.throws(
+    () => parseDccDeepLinkInput({ uri: 'dcc://blender/select/Cube?instance=left&id=right' }),
+    /Invalid Blender scene reference/,
+  );
+  assert.equal(
+    parseDccDeepLinkInput({ uri: 'dcc://maya/select/Cube?instance=left' }).instanceScope,
+    'left',
+  );
+});
+
+test('resolveUniqueDccInstance never returns an empty endpoint and matches GUI-window scopes', async () => {
+  const mayaEndpoint = {
+    id: 'maya-127-0-0-1-54358', name: 'Maya', dcc_app: 'maya',
+    host: '127.0.0.1', port: 54358, endpoint_url: 'http://127.0.0.1:54358/mcp', online: true,
+  };
+  const mayaGui = {
+    id: 'maya-pid-4242', name: 'Maya (pid 4242)', dcc_app: 'maya',
+    endpoint_url: '', online: true,
+  };
+  const blankEndpoint = {
+    id: 'maya-unknown', name: 'Maya', dcc_app: 'maya', endpoint_url: '', online: true,
+  };
+  discoverSourcesImpl = async () => ({
+    visible: [mayaGui],
+    endpoints: [{ ...mayaEndpoint, pid: 4242 }, blankEndpoint],
+  });
+  try {
+    const unscoped = await resolveUniqueDccInstance({ dcc: 'maya', scope: null });
+    assert.equal(unscoped.ok, true);
+    assert.equal(unscoped.instance.endpoint_url, mayaEndpoint.endpoint_url);
+
+    const scoped = await resolveUniqueDccInstance({ dcc: 'maya', scope: 'maya-pid-4242' });
+    assert.equal(scoped.ok, true);
+    assert.equal(scoped.instance.endpoint_url, mayaEndpoint.endpoint_url);
+
+    const unknown = await resolveUniqueDccInstance({ dcc: 'maya', scope: 'maya-unknown' });
+    assert.equal(unknown.ok, false);
+    assert.equal(unknown.code, 'invalid_scope');
+  } finally {
+    discoverSourcesImpl = async () => ({ visible: [], endpoints: [] });
+  }
+});
+
+test('dedupeDccEndpoints keeps distinct instances and merges equivalent local addresses', () => {
+  const rows = [
+    { id: 'a', dcc_app: 'maya', endpoint_url: 'http://127.0.0.1:54358/mcp' },
+    { id: 'a-dup', dcc_app: 'maya', endpoint_url: 'http://127.0.0.1:54358/mcp/' },
+    { id: 'b', dcc_app: 'maya', endpoint_url: 'http://127.0.0.1:54359/mcp' },
+    { id: 'gui', dcc_app: 'maya', endpoint_url: '' },
+  ];
+  assert.deepEqual(dedupeDccEndpoints(rows).map((row) => row.id), ['a', 'b', 'gui']);
+});
+
+test('Blender selection passes frame=false through to the generated Python program', async () => {
+  discoverSourcesImpl = async () => ({ visible: [blenderA], endpoints: [blenderA] });
+  try {
+    const res = await executeDccDeepLink({
+      uri: 'dcc://blender/select/Cube?instance=blender-127-0-0-1-9876&frame=false',
+    });
+    assert.equal(res.ok, true);
+    assert.equal(res.instance, blenderA.id);
+    assert.equal(res._code.endpointUrl, blenderA.endpoint_url);
+    assert.match(res._code.py, /if False and obj\.type == 'MESH':/);
+    assert.match(res._code.py, /bpy\.ops\.view3d\.view_selected/);
+
+    const framed = await executeDccDeepLink({
+      uri: 'dcc://blender/select/Cube?instance=blender-127-0-0-1-9876',
+    });
+    assert.match(framed._code.py, /if True and obj\.type == 'MESH':/);
+  } finally {
+    discoverSourcesImpl = async () => ({ visible: [], endpoints: [] });
+  }
+});
+
+test('matchesSceneInstance binds objects to their owning instance', () => {
+  const left = {
+    id: 'left', dccApp: 'maya', name: 'Left', online: true, version: '', scene: '',
+    protocol: 'mcp', port: '1010', nodes: [], loadedSkills: [], pid: 10,
+  };
+  const right = { ...left, id: 'right', pid: 11 };
+  assert.equal(matchesSceneInstance(left, 'left'), true);
+  assert.equal(matchesSceneInstance(left, 'right'), false);
+  assert.equal(matchesSceneInstance(right, 'right'), true);
 });
