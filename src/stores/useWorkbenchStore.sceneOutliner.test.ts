@@ -252,10 +252,33 @@ describe('scoped Blender chat links', () => {
   it('refreshes scene rows for the exact instance when a valid receipt has no exact matching row', async () => {
     const scopeLink = right.uri.split('&ref=')[0] + '&scope=' + 'a'.repeat(64);
     const scopeRow = { ...right, uri: scopeLink };
-    client.refreshDccScene.mockResolvedValueOnce({ ok: true, dcc: 'blender', objects: [scopeRow] });
+    const fresh = deferred<Awaited<ReturnType<typeof cuemeshClient.refreshDccScene>>>();
+    client.refreshDccScene.mockReturnValueOnce(fresh.promise);
     expect(await select(scopeLink)).toEqual(receipt);
     expect(client.refreshDccScene).toHaveBeenCalledWith('blender', second.id);
+    expect(useWorkbenchStore.getState().sceneOutlinerObjects).toEqual([left, right]);
+    expect(useWorkbenchStore.getState().sceneOutlinerLoading).toBe(true);
+    fresh.resolve({ ok: true, dcc: 'blender', objects: [scopeRow] });
+    await Promise.resolve();
     expect(useWorkbenchStore.getState().sceneOutlinerObjects).toEqual([scopeRow]);
+    expect(useWorkbenchStore.getState().sceneOutlinerLoading).toBe(false);
+  });
+
+  it('preserves the displayed outliner when a stale Blender receipt refreshes in the background', async () => {
+    const refreshed = { ...right, name: 'Lamp' };
+    const fresh = deferred<Awaited<ReturnType<typeof cuemeshClient.refreshDccScene>>>();
+    client.refreshDccScene.mockReturnValueOnce(fresh.promise);
+    client.executeDccDeepLink.mockResolvedValueOnce({
+      ...receipt, ok: false, staleScene: true, selected: [],
+    });
+    expect(await select(right.uri)).toBeNull();
+    expect(client.refreshDccScene).toHaveBeenCalledWith('blender', second.id);
+    expect(useWorkbenchStore.getState().sceneOutlinerObjects).toEqual([left, right]);
+    expect(useWorkbenchStore.getState().sceneOutlinerLoading).toBe(true);
+    fresh.resolve({ ok: true, dcc: 'blender', objects: [refreshed] });
+    await Promise.resolve();
+    expect(useWorkbenchStore.getState().sceneOutlinerObjects).toEqual([refreshed]);
+    expect(useWorkbenchStore.getState().sceneOutlinerLoading).toBe(false);
   });
 
   it('keeps the current outliner when an app-wide refresh cannot identify a single host', async () => {

@@ -6620,16 +6620,17 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     const hosts = sceneHosts(get().instances, targetDcc);
     if (hosts.length > 1 && !instanceId) {
       // Without an exact instance we cannot read back a unique outliner; keep the current view.
-      set({ selectingSceneUri: null });
+      set({ selectingSceneUri: null, sceneOutlinerLoading: false });
       return;
     }
+    // Keep the current rows visible while an instance-scoped readback is in flight.
+    const preserveRows = Boolean(instanceId) && get().sceneOutlinerDcc === targetDcc;
     set({
       sceneOutlinerRequestId: requestId,
       sceneOutlinerDcc: targetDcc,
       selectingSceneUri: null,
       sceneOutlinerLoading: true,
-      sceneOutlinerObjects: [],
-      activeSelectedSceneUri: null,
+      ...(preserveRows ? {} : { sceneOutlinerObjects: [], activeSelectedSceneUri: null }),
     });
 
     let items: DccSceneObjectItem[];
