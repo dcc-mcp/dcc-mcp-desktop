@@ -200,6 +200,52 @@ describe('scoped Blender chat links', () => {
     );
   });
 
+  it('preserves the displayed outliner when a Blender link expires in another app', async () => {
+    useWorkbenchStore.setState({sceneOutlinerDcc: 'maya', sceneOutlinerObjects: [maya], activeSelectedSceneUri: maya.uri});
+    client.executeDccDeepLink.mockResolvedValueOnce({ ...receipt, ok: false, staleScene: true, selected: [] });
+    expect(await select(right.uri)).toBeNull();
+    expectScene('maya', [maya], maya.uri);
+    expect(client.refreshDccScene).not.toHaveBeenCalled();
+  });
+
+  it('rechecks thread ownership before posting to a newly resolved native target', async () => {
+    const commands = await import('../api/workbenchCommands');
+    const pendingCheck = deferred<boolean>();
+    vi.spyOn(commands, 'isTauriRuntime').mockReturnValue(true);
+    vi.spyOn(commands, 'hasNativeBlenderTarget').mockReturnValueOnce(pendingCheck.promise);
+    useWorkbenchStore.setState({activeThreadId:'one'});
+    const pending = select(right.uri);
+    useWorkbenchStore.setState({activeThreadId:'two'});
+    pendingCheck.resolve(true);
+    expect(await pending).toBeNull();
+    expect(client.executeDccDeepLink).not.toHaveBeenCalled();
+    expect(client.refreshDccScene).not.toHaveBeenCalled();
+    expectScene('blender', [left, right], null);
+  });
+
+  it('discards a stale receipt from a different registration without refreshing', async () => {
+    client.executeDccDeepLink.mockResolvedValueOnce({ ...receipt, instanceId: first.id, ok: false, staleScene: true });
+    expect(await select(right.uri)).toBeNull();
+    expectScene('blender', [left, right], null);
+  });
+
+  it.each(['thread', 'session', 'agent'])('ignores late acknowledgements after a %s switch', async kind => {
+    const thread = { id: 'one', cuemeshSessionId: 's1', title: '', agentId: 'orbit',
+      turns: [], running: false, eventCursor: 0, updatedAt: '' };
+    useWorkbenchStore.setState({ activeThreadId: thread.id, activeAgentId: thread.agentId, threads: [thread] });
+    const delayed = deferred<DccDeepLinkResult>();
+    client.executeDccDeepLink.mockReturnValueOnce(delayed.promise);
+    const pending = select(right.uri);
+    if (kind === 'thread') useWorkbenchStore.setState({activeThreadId: 'two'});
+    if (kind === 'session') useWorkbenchStore.setState({threads: [{...thread, cuemeshSessionId:'s2'}]});
+    if (kind === 'agent') useWorkbenchStore.setState({activeAgentId:'other'});
+    delayed.resolve(receipt);
+    expect(await pending).toBeNull();
+    expectScene('blender', [left, right], null);
+    expect(useWorkbenchStore.getState().showToast).not.toHaveBeenCalled();
+    expect(useWorkbenchStore.getState().selectingSceneUri).toBeNull();
+  });
+
   it('refreshes scene rows when a valid receipt has no exact matching row', async () => {
     const scopeLink = right.uri.split('&ref=')[0] + '&scope=' + 'a'.repeat(64);
     const scopeRow = { ...right, uri: scopeLink };

@@ -15,7 +15,8 @@ function localProcessKey(row) {
 function endpointProcessKey(row) {
   try {
     const u = new URL(row.endpoint_url);
-    return LOCAL_HOSTS.has(u.hostname) ? localProcessKey({ ...row, host: u.hostname }) : null;
+    const host = u.hostname === '[::1]' ? '::1' : u.hostname;
+    return LOCAL_HOSTS.has(host) ? localProcessKey({ ...row, host }) : null;
   } catch {
     return null;
   }
@@ -35,7 +36,7 @@ export function blenderChatSources({ visible, endpoints }) {
     const window = !localKey ? null : windows.find(row => localProcessKey(row) === localKey);
     return window && /\bpid\s+\d+\b/i.test(window.name || '') &&
       !/\bpid\s+\d+\b/i.test(host.name || '')
-      ? { ...host, name: `${host.name} (pid ${host.host_pid ?? host.pid})` }
+      ? { ...host, name: `${host.name || 'Blender'} (pid ${host.host_pid ?? host.pid})` }
       : host;
   });
   return [

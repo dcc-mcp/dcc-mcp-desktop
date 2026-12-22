@@ -14,7 +14,26 @@ vi.mock('@tauri-apps/api/window', () => ({
   getCurrentWindow: () => ({ label: 'main' }),
 }));
 
-import { discoverLiveDccs, listRunningDccWindows } from './workbenchCommands';
+import { discoverLiveDccs, hasNativeBlenderTarget, listRunningDccWindows } from './workbenchCommands';
+import { cuemeshClient } from './cuemeshClient';
+import { liveDccInstances } from '../lib/dccRunTarget';
+import { setDesktopCueMeshOrigin } from '../platform/platformAdapter';
+
+const local = 'http://127.0.0.1:19324';
+const owner = { online: true, mode: 'inproc', port: 19324, loopback_url: local };
+const blender = {
+  id: 'blender-scoped', name: 'Blender', dcc_app: 'blender', version: '5.1', scene: 'Scene',
+  protocol: 'gateway', port: 9700, endpoint_url: 'http://127.0.0.1:9700/mcp',
+  transport: 'mcp' as const, online: true, host_pid: 21,
+};
+
+function managed() {
+  Object.assign(window, { __TAURI_INTERNALS__: {}, location: {search: ''}, localStorage: {getItem: () => null} });
+  setDesktopCueMeshOrigin(local);
+  vi.spyOn(cuemeshClient, 'getBaseUrl').mockReturnValue(local);
+  vi.spyOn(cuemeshClient, 'getStudioBridgeUrl').mockReturnValue(local);
+  invokeMock.mockResolvedValue(owner);
+}
 
 describe('discoverLiveDccs & listRunningDccWindows', () => {
   const originalFetch = globalThis.fetch;
@@ -27,6 +46,8 @@ describe('discoverLiveDccs & listRunningDccWindows', () => {
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
+    setDesktopCueMeshOrigin('http://127.0.0.1:7474');
     globalThis.fetch = originalFetch;
     if (hadWindow) {
       (globalThis as Record<string, unknown>).window = originalWindow;
@@ -74,29 +95,97 @@ describe('discoverLiveDccs & listRunningDccWindows', () => {
     expect(results[0]?.pid).toBe(105136);
   });
 
-  it('merges bridge-only Blender registrations into a nonempty native inventory', async () => {
-    ((globalThis as Record<string, unknown>).window as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+  it('merges Blender registrations from the current managed origin into native inventory', async () => {
+    managed();
     invokeMock.mockResolvedValueOnce([
       {
         id: 'maya-live', name: 'Maya', dcc_app: 'maya', version: '', scene: '',
         protocol: 'gateway', port: 18811, endpoint_url: 'http://127.0.0.1:18811/mcp',
         transport: 'mcp', online: true,
       },
-    ]);
-    const blenderBridge = {
-      id: 'blender-scoped', name: 'Blender 5.1', dcc_app: 'blender', version: '5.1', scene: 'Scene',
-      protocol: 'gateway', port: 9700, endpoint_url: 'http://127.0.0.1:9700/mcp',
-      transport: 'mcp', online: true, host_pid: 21,
-    };
+    ]).mockResolvedValueOnce(owner);
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL) =>
       String(input).endsWith('/api/live/dccs')
-        ? Response.json([blenderBridge])
+        ? Response.json([blender])
         : Response.json({ instances: [] }),
     ) as unknown as typeof fetch;
 
     const results = await discoverLiveDccs();
     expect(results.map((ep) => ep.id)).toEqual(['maya-live', 'blender-scoped']);
     expect(results[1]).toMatchObject({ dcc_app: 'blender', host_pid: 21 });
+  });
+
+  it('never probes a historical port after the managed origin rejects inventory', async () => {
+    managed();
+    invokeMock.mockResolvedValueOnce([blender]).mockResolvedValueOnce(owner);
+    globalThis.fetch = vi.fn(async () => new Response(null, {status: 404}));
+    expect(await discoverLiveDccs()).toEqual([blender]);
+    expect(fetch).toHaveBeenCalledExactlyOnceWith(local + '/api/live/dccs', expect.objectContaining({redirect:'error'}));
+  });
+
+  it.each([null, {...owner, mode:'external'}, {...owner, online:false}, {...owner, port:19325}])(
+    'rejects unowned or mismatched native listeners %j', async status => {
+      managed();
+      invokeMock.mockResolvedValueOnce(status);
+      globalThis.fetch = vi.fn();
+      expect(await hasNativeBlenderTarget(liveDccInstances([blender])[0])).toBe(false);
+      expect(fetch).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['https://remote.invalid','http://127.0.0.1:17001'])('does not follow an independent bridge %s', async origin => {
+    managed();
+    vi.mocked(cuemeshClient.getStudioBridgeUrl).mockReturnValue(origin);
+    globalThis.fetch = vi.fn();
+    expect(await hasNativeBlenderTarget(liveDccInstances([blender])[0])).toBe(false);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('does not substitute another service after a native failure', async () => {
+    managed();
+    globalThis.fetch = vi.fn();
+    invokeMock.mockRejectedValueOnce(new Error('offline'));
+    expect(await discoverLiveDccs()).toEqual([]);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('collapses only generated aliases on the same endpoint', async () => {
+    managed();
+    const generated = {...blender, id:'blender-9700'};
+    invokeMock.mockResolvedValueOnce([generated]).mockResolvedValueOnce(owner);
+    globalThis.fetch = vi.fn(async () => Response.json([
+      {...blender, id:'blender-127.0.0.1-9700'}, blender, {...blender,id:'other'},
+    ]));
+    expect((await discoverLiveDccs()).map(row=>row.id)).toEqual(['blender-9700', 'blender-scoped', 'other']);
+  });
+
+  it('requires one unchanged process and endpoint, never a matching label alone', async () => {
+    managed();
+    const [host] = liveDccInstances([blender]);
+    for (const records of [[blender], [blender, blender], [{...blender, host_pid:22}],
+      [{...blender, endpoint_url:'http://outside.invalid:9700/mcp'}], [{...blender,port:9701}]]) {
+      invokeMock.mockResolvedValueOnce(owner);
+      globalThis.fetch = vi.fn(async () => Response.json(records));
+      expect(await hasNativeBlenderTarget(host)).toBe(records.length===1 && records[0]===blender);
+    }
+  });
+
+  it('discards a reply after connection revision changes on the same port', async () => {
+    managed();
+    invokeMock.mockResolvedValueOnce(owner);
+    const epoch = vi.spyOn(cuemeshClient, 'getConnectionRevision').mockReturnValue(1);
+    globalThis.fetch = vi.fn(async () => {
+      epoch.mockReturnValue(2);
+      return Response.json([blender]);
+    });
+    expect(await hasNativeBlenderTarget(liveDccInstances([blender])[0])).toBe(false);
+  });
+
+  it('discards inventory if the local owner goes offline before dispatch', async () => {
+    managed();
+    invokeMock.mockResolvedValueOnce(owner).mockResolvedValueOnce({ ...owner, online: false });
+    globalThis.fetch = vi.fn(async () => Response.json([blender]));
+    expect(await hasNativeBlenderTarget(liveDccInstances([blender])[0])).toBe(false);
   });
 
   it('uses configured gatewayUrl instead of hardcoding :9765 in browser mode and preserves pid', async () => {

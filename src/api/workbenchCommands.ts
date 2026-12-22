@@ -12,13 +12,17 @@ export interface WorkbenchGatewayHealth {
   uptime_seconds: number;
 }
 import {
+  isLoopbackOriginForPort,
+  isLoopbackHostname,
   resolveCueMeshOrigin,
   resolveLocalStudioBridgeOrigin,
+  usesManagedCueMeshOrigin,
 } from '../platform/platformAdapter';
 import { cuemeshClient } from './cuemeshClient';
 import type { MarketplaceSource } from '../types/marketplace';
 import type {
   BotChannelBinding,
+  BuddyInstance,
   CompanionIpcEvent,
   CaptureGateAck,
   CustomDccEndpointConfig,
@@ -1006,6 +1010,7 @@ const fetchJsonWithDeadline = async (url: string, timeoutMs = 4500): Promise<unk
   try {
     const resp = await fetch(url, {
       headers: { Accept: 'application/json' },
+      redirect: 'error',
       signal: controller.signal,
     });
     return resp.ok ? await resp.json() : null;
@@ -1014,26 +1019,72 @@ const fetchJsonWithDeadline = async (url: string, timeoutMs = 4500): Promise<unk
   }
 };
 
+async function ownsSceneOrigin(origin: string): Promise<boolean> {
+  if (origin !== cuemeshClient.getBaseUrl() || !usesManagedCueMeshOrigin(origin)) return false;
+  const owner = await getCueMeshHostStatus();
+  return owner?.online === true && owner.mode === 'inproc' &&
+    owner.loopback_url === origin && isLoopbackOriginForPort(origin, owner.port);
+}
+
 async function bridgeDccInventory(): Promise<LiveDccEndpoint[]> {
-  const preferredBridge = cuemeshClient.getStudioBridgeUrl() || LIVE_BRIDGE_HTTP;
-  const bridgeCandidates = preferredBridge === LIVE_BRIDGE_HTTP
-    ? [LIVE_BRIDGE_HTTP]
-    : [preferredBridge, LIVE_BRIDGE_HTTP];
+  const native = isTauriRuntime();
+  const revision = cuemeshClient.getConnectionRevision();
+  const preferredBridge = cuemeshClient.getStudioBridgeUrl();
+  const current = () => revision === cuemeshClient.getConnectionRevision() &&
+    preferredBridge === cuemeshClient.getStudioBridgeUrl();
+  // A listener on the historical companion port is not proof of ownership.
+  // Only the current in-process origin can contribute additional native rows.
+  if (native && (!(await ownsSceneOrigin(preferredBridge)) || !current())) return [];
+  const bridgeCandidates = native || preferredBridge === LIVE_BRIDGE_HTTP
+    ? [preferredBridge]
+    : [preferredBridge, LIVE_BRIDGE_HTTP].filter(Boolean);
   for (const bridgeOrigin of bridgeCandidates) {
     try {
-      let pending = pendingBridgeLists.get(bridgeOrigin);
+      const key = JSON.stringify([native, revision, bridgeOrigin]);
+      let pending = pendingBridgeLists.get(key);
       if (!pending) {
         pending = fetchJsonWithDeadline(`${bridgeOrigin}/api/live/dccs`)
-          .finally(() => pendingBridgeLists.delete(bridgeOrigin));
-        pendingBridgeLists.set(bridgeOrigin, pending);
+          .finally(() => pendingBridgeLists.delete(key));
+        pendingBridgeLists.set(key, pending);
       }
       const list = await pending;
-      if (Array.isArray(list) && list.length > 0) return list as LiveDccEndpoint[];
+      if (Array.isArray(list) && list.length > 0) {
+        if (!native) return list;
+        if (!current() || !(await ownsSceneOrigin(preferredBridge)) || !current()) return [];
+        return list.filter(localRegistration);
+      }
     } catch {
       // Try next bridge candidate
     }
   }
   return [];
+}
+
+function localRegistration(row: LiveDccEndpoint): boolean {
+  if (!row || row.online !== true || typeof row.id !== 'string' || !row.id.trim() ||
+      typeof row.dcc_app !== 'string' || !row.dcc_app.trim() || !Number.isInteger(row.port) ||
+      typeof row.endpoint_url !== 'string' || row.port <= 0) return false;
+  try {
+    const url = new URL(row.endpoint_url);
+    return url.protocol === 'http:' && isLoopbackHostname(url.hostname) &&
+      Number(url.port || 80) === row.port && !url.username && !url.password && !url.search && !url.hash;
+  } catch {
+    return false;
+  }
+}
+
+// The UI selection must still name the same registered process on the currently
+// owned transport. Never use a discovered MCP address as a Studio HTTP origin.
+export async function hasNativeBlenderTarget(host: BuddyInstance): Promise<boolean> {
+  if (!isTauriRuntime() || !host.online || host.dccApp.toLowerCase() !== 'blender') return false;
+  const rows = (await bridgeDccInventory()).filter(row => row.id === host.id);
+  if (rows.length !== 1 || rows[0].dcc_app !== 'blender') return false;
+  const row = rows[0];
+  const pid = host.hostPid ?? host.pid;
+  return !!pid && Number.isSafeInteger(pid) && pid > 0 && (row.host_pid ?? row.pid) === pid &&
+    (!host.pid || row.pid === host.pid) &&
+    row.endpoint_url === host.endpointUrl && String(row.port) === host.port &&
+    row.launch_id === host.launchId;
 }
 
 function mergeBridgeEndpoints(
@@ -1042,7 +1093,13 @@ function mergeBridgeEndpoints(
 ): LiveDccEndpoint[] {
   if (!bridge.length) return primary;
   const seen = new Set(primary.map((ep) => ep.id));
-  return [...primary, ...bridge.filter((ep) => ep.online && ep.endpoint_url && !seen.has(ep.id))];
+  return [...primary, ...bridge.filter(ep => {
+    if (!ep?.online || !ep.endpoint_url || seen.has(ep.id)) return false;
+    const host = new URL(ep.endpoint_url).hostname.replace(/^\[|\]$/g, '');
+    const generated = ep.dcc_app + '-' + host + '-' + ep.port;
+    return ep.id !== generated || !primary.some(row => row.id === ep.dcc_app + '-' + ep.port &&
+      row.dcc_app === ep.dcc_app && row.endpoint_url === ep.endpoint_url);
+  })];
 }
 
 export async function discoverLiveDccs(
@@ -1055,19 +1112,23 @@ export async function discoverLiveDccs(
   // In packaged Tauri Desktop, use the native control-plane command first: it respects
   // the active gateway profile / DCC_MCP_REGISTRY_DIR, checks standard dcc-mcp-core
   // fallback registries with live liveness verification, and probes user-configured
-  // custom loopback MCP endpoints. Merge bridge-only registrations so scoped Blender
-  // links remain resolvable when native inventory lists other DCCs.
+  // custom loopback MCP endpoints. Only supplement it with the same managed origin.
   if (isTauriRuntime()) {
     try {
+      const revision = cuemeshClient.getConnectionRevision();
+      const origin = cuemeshClient.getStudioBridgeUrl();
       const native = await invoke<LiveDccEndpoint[]>('discover_live_dccs', {
         customEndpoints: customEndpoints.length > 0 ? customEndpoints : null,
       });
-      if (Array.isArray(native) && native.length > 0) {
-        return mergeBridgeEndpoints(native, await bridgeDccInventory());
+      if (Array.isArray(native)) {
+        const bridge = await bridgeDccInventory();
+        if (revision !== cuemeshClient.getConnectionRevision() || origin !== cuemeshClient.getStudioBridgeUrl()) return [];
+        return mergeBridgeEndpoints(native, bridge);
       }
     } catch {
-      // Fall through to HTTP gateway / studio bridge discovery
+      // Never change profiles or consult another port after a native failure.
     }
+    return [];
   }
 
   const bridge = await bridgeDccInventory();

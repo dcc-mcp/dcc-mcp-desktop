@@ -113,6 +113,8 @@ import {
   deregisterGatewayDccEndpoint,
   emitBuddyEvent,
   getEcosystemStatus,
+  hasNativeBlenderTarget,
+  isTauriRuntime,
   hydrateSkill,
   invokeNativeDeleteBotBinding,
   invokeNativeDispatchFeedToChannels,
@@ -6670,20 +6672,37 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       return null;
     }
     const requestId = get().sceneOutlinerRequestId + 1;
+    const { activeThreadId, activeAgentId } = get();
+    const sessionId = get().threads.find(t => t.id === activeThreadId)?.cuemeshSessionId;
     const current = () => get().sceneOutlinerRequestId === requestId &&
+      get().activeThreadId === activeThreadId && get().activeAgentId === activeAgentId &&
+      get().threads.find(t => t.id === activeThreadId)?.cuemeshSessionId === sessionId &&
       sceneSource(get().instances, app, cuemeshClient, link?.instanceId) === source;
     set({ sceneOutlinerRequestId: requestId, selectingSceneUri: targetUri, sceneOutlinerLoading: false });
     try {
+      if (link && isTauriRuntime()) {
+        const host = sceneHosts(get().instances, app).find(row => row.id === link.instanceId);
+        const confirmed = host && await hasNativeBlenderTarget(host);
+        if (!current()) return null;
+        if (!confirmed) {
+          get().showToast(i18n.t('sidebar.outliner.invalidBlenderLink'));
+          return null;
+        }
+      }
       const payload =
         typeof uriOrParams === 'string' ? { uri: uriOrParams, focusWindow: true } : uriOrParams;
       const res = await cuemeshClient.executeDccDeepLink(payload);
       if (!current() || res.dcc?.toLowerCase() !== app) return null;
       if (link) {
         let pendingRefresh = false;
+        if (res.instanceId !== link.instanceId) {
+          get().showToast(i18n.t('sidebar.outliner.invalidBlenderLink'));
+          return null;
+        }
         if (res.staleScene) {
-          pendingRefresh = true;
-          get().showToast(i18n.t('sidebar.outliner.staleBlenderScene'));
-        } else if (res.instanceId !== link.instanceId || res.ok !== true ||
+          pendingRefresh = get().sceneOutlinerDcc === app;
+          get().showToast(i18n.t(pendingRefresh ? 'sidebar.outliner.staleBlenderScene' : 'sidebar.outliner.invalidBlenderLink'));
+        } else if (res.ok !== true ||
             !Array.isArray(res.selected) || res.selected.length !== 1 || res.selected[0] !== link.target) {
           get().showToast(i18n.t('sidebar.outliner.invalidBlenderLink'));
           return null;

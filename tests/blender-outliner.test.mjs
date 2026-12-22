@@ -13,7 +13,7 @@ import {
 import { blenderScriptRows, blenderScriptSelection } from '../scripts/lib/blender-legacy-scene.mjs';
 import { activateBlenderObject, blenderChatSources } from '../scripts/lib/blender-chat.mjs';
 
-const host = { dcc_app: 'blender', id: 'host + 1', online: true, endpoint_url: 'http://127.0.0.1:9700/mcp' };
+const host = { dcc_app: 'blender', name: 'Blender', id: 'host + 1', online: true, endpoint_url: 'http://127.0.0.1:9700/mcp' };
 const other = { ...host, id: 'host-2', endpoint_url: 'http://127.0.0.1:9701/mcp' };
 const row = {
   name: '灯 / arm (2)?# +%', type: 'MESH', in_current_scene: true, selected: true, selection_ref: 'a'.repeat(64),
@@ -45,6 +45,13 @@ test('chat deduplicates PIDs only on the same local host and preserves viewport 
   const sources = blenderChatSources({ visible: [localWindow], endpoints: [remote, local] });
   assert.deepEqual(sources, [remote, { ...local, name: `${local.name} (pid 21)` }]);
   assert.equal(blenderSceneHost(sources, local.id).name, `${local.name} (pid 21)`);
+});
+
+test('a bracketed IPv6 loopback registration keeps its exact local window', () => {
+  const visible = [{...host, id:'window', pid:21, name:'Blender (pid 21)', endpoint_url:''}];
+  const endpoints = [{...host, name:undefined, host_pid:21, endpoint_url:'http://[::1]:9700/mcp'}];
+  const rows = blenderChatSources({visible, endpoints});
+  assert.deepEqual(rows, [{...endpoints[0], name:'Blender (pid 21)'}]);
 });
 
 test('chat selects and frames on the same endpoint and confirms both outcomes', async () => {
