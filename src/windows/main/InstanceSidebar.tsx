@@ -600,7 +600,7 @@ export function InstanceSidebar({
                         type="button"
                         onClick={() => {
                           setActiveBoundDccId(inst.id);
-                          void refreshSceneOutliner(inst.dccApp, true, inst.id);
+                          void refreshSceneOutliner(inst.dccApp, true);
                         }}
                         className="flex min-w-0 flex-1 items-center gap-2 text-left"
                       >
@@ -659,7 +659,7 @@ export function InstanceSidebar({
                                 type="button"
                                 onClick={() => {
                                   setActiveBoundDccId(child.id);
-                                  void refreshSceneOutliner(child.dccApp, true, child.id);
+                                  void refreshSceneOutliner(child.dccApp, true);
                                 }}
                                 title={`${child.name} · ${badge} (PID ${child.pid ?? '-'}, :${child.port})`}
                                 className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
@@ -749,7 +749,7 @@ export function InstanceSidebar({
                   <button
                     key={inst.id}
                     type="button"
-                    onClick={() => void refreshSceneOutliner(inst.dccApp, true, inst.id)}
+                    onClick={() => void refreshSceneOutliner(inst.dccApp, true)}
                     className={`rounded p-0.5 ${
                       sceneOutlinerDcc === inst.dccApp
                         ? 'bg-[var(--dcc-active)]'

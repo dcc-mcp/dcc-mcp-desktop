@@ -34,6 +34,14 @@ const RUNTIME_CONFIG_PATH = path.join(CUEMESH_DATA_DIR, 'runtime-config.json');
 const MANIFEST_LIVE_PATH = path.join(CUEMESH_DATA_DIR, 'manifests', 'dcc-buddy-studio.cuemesh.yaml');
 const TRACE_LOG_DIR = path.join(CUEMESH_DATA_DIR, 'logs');
 const TRACE_LOG_PATH = path.join(TRACE_LOG_DIR, 'trace.jsonl');
+const SUPPORTED_MAIN_CHAT_RUNTIMES = new Set([
+  'claude-code',
+  'codex',
+  'workbuddy',
+  'codebuddy',
+  'antigravity',
+  'cursor',
+]);
 
 fs.mkdirSync(ARTIFACT_DIR, { recursive: true });
 fs.mkdirSync(path.join(CUEMESH_DATA_DIR, 'manifests'), { recursive: true });
@@ -223,6 +231,7 @@ function discoverHostBackendModels(backend = 'claude-code') {
 const DEFAULT_RUNTIME_CONFIG = {
   agentName: 'DCC Buddy',
   backend: 'claude-code',
+  selectedRuntimeId: 'claude-code',
   replyLanguage: 'zh-CN',
   studioWorkspaceDir: ARTIFACT_DIR.replace(/\\/g, '/'),
   dccAppPaths: {},
@@ -284,6 +293,11 @@ function loadRuntimeConfig() {
       return {
         agentName: String(parsed.agentName || 'DCC Buddy').trim() || 'DCC Buddy',
         backend: parsed.backend === 'codex' ? 'codex' : 'claude-code',
+        selectedRuntimeId: SUPPORTED_MAIN_CHAT_RUNTIMES.has(parsed.selectedRuntimeId)
+          ? parsed.selectedRuntimeId
+          : parsed.backend === 'codex'
+            ? 'codex'
+            : 'claude-code',
         replyLanguage,
         studioWorkspaceDir:
           String(parsed.studioWorkspaceDir || ARTIFACT_DIR).replace(/\\/g, '/') ||
@@ -328,6 +342,12 @@ async function saveRuntimeConfig(patch = {}) {
     patch.backend === 'codex' || patch.backend === 'claude-code'
       ? patch.backend
       : prev.backend || 'claude-code';
+  const backendChanged = nextBackend !== prev.backend;
+  const nextSelectedRuntimeId = backendChanged
+    ? nextBackend
+    : SUPPORTED_MAIN_CHAT_RUNTIMES.has(patch.selectedRuntimeId)
+      ? patch.selectedRuntimeId
+      : prev.selectedRuntimeId || nextBackend;
   const validLangs = ['zh-CN', 'en-US', 'ja-JP', 'auto'];
   const nextReplyLanguage = validLangs.includes(patch.replyLanguage)
     ? patch.replyLanguage
@@ -339,6 +359,7 @@ async function saveRuntimeConfig(patch = {}) {
   const next = {
     agentName: String(patch.agentName ?? prev.agentName).trim() || 'DCC Buddy',
     backend: nextBackend,
+    selectedRuntimeId: nextSelectedRuntimeId,
     replyLanguage: nextReplyLanguage,
     studioWorkspaceDir:
       String(patch.studioWorkspaceDir ?? prev.studioWorkspaceDir ?? ARTIFACT_DIR).replace(
@@ -1185,6 +1206,7 @@ async function discoverDccSources(force = false) {
   }
 
   for (const item of [...guiWinList, ...gwList, ...sidecarList, ...customList.filter(Boolean), ...fallbackList.filter(Boolean)]) {
+    // If a gateway entry lacks a PID in its name and we already discovered its exact PID-qualified GUI window, skip duplicate generic entry
     const hasPid = /\bpid\s+\d+\b/i.test(item.name || '');
     if (!hasPid && guiByDcc.has(item.dcc_app)) {
       continue;
@@ -3394,6 +3416,24 @@ function scanRealLocalCliAgents(forceRefresh = false) {
       config_path: path.join(home, '.claude', 'plugins', 'dcc-mcp', '.claude-plugin', 'plugin.json'),
     },
     {
+      id: 'codebuddy',
+      display_name: 'CodeBuddy',
+      bin: 'codebuddy',
+      config_path: path.join(home, '.codebuddy'),
+    },
+    {
+      id: 'workbuddy',
+      display_name: 'WorkBuddy',
+      bin: 'workbuddy',
+      config_path: path.join(home, '.workbuddy'),
+    },
+    {
+      id: 'antigravity',
+      display_name: 'Google Antigravity',
+      bin: 'agy',
+      config_path: path.join(home, '.gemini', 'antigravity'),
+    },
+    {
       id: 'gemini-cli',
       display_name: 'Gemini CLI',
       bin: 'gemini',
@@ -3408,7 +3448,7 @@ function scanRealLocalCliAgents(forceRefresh = false) {
     {
       id: 'cursor',
       display_name: 'Cursor Agent',
-      bin: 'cursor',
+      bin: 'cursor-agent',
       config_path: path.join(home, '.cursor', 'mcp.json'),
     },
   ];
@@ -6683,7 +6723,7 @@ async function executeDccDeepLink(body) {
   const targetInst = resolution.instance;
 
   if (dcc === 'maya') {
-    const mayaUrl = await resolveMayaMcpUrl();
+    const mayaUrl = targetInst.endpoint_url || (await resolveMayaMcpUrl());
     const py = `
 import maya.cmds as cmds
 target = ${JSON.stringify(target)}
@@ -6807,18 +6847,20 @@ except Exception as exc:
     });
     const unwrapped = extractWrappedMcpJson(res);
     if (unwrapped.result && typeof unwrapped.result === 'object') {
-      return unwrapped.result;
+      return { ...unwrapped.result, instance: targetInst.id };
     }
     return {
       ok: false,
       dcc: 'maya',
+      instance: targetInst.id,
       selected: [],
       detail: `Maya MCP 未返回有效选择结果 (${target})`,
     };
   }
 
   if (dcc === 'houdini') {
-    const houInst = targetInst;
+    const houInst = await resolveDccInstanceByTarget('houdini');
+    if (!houInst) throw new Error('No online Houdini instance found in DCC-MCP Gateway');
     const py = `
 import hou
 target = ${JSON.stringify(target)}
@@ -6862,16 +6904,27 @@ except Exception as exc:
     });
     const unwrapped = extractWrappedMcpJson(res);
     if (unwrapped.result && typeof unwrapped.result === 'object') {
-      return unwrapped.result;
+      return { ...unwrapped.result, instance: targetInst.id };
     }
-    return { ok: false, dcc: 'houdini', selected: [], detail: `Houdini MCP 未返回选择回执 (${target})` };
+    return { ok: false, dcc: 'houdini', instance: targetInst.id, selected: [], detail: `Houdini MCP 未返回选择回执 (${target})` };
   }
 
-  // Blender selection is handled before generic resolution so its typed scene
-  // reference, instance binding, and guarded selection are preserved.
+  if (dcc === 'blender') {
+    if (parsed.action !== 'select') throw new Error('Unsupported Blender object action');
+    const { instanceId, scope } = parsed;
+    const blInst = blenderSceneHost((await discoverDccSources(true)).endpoints, instanceId);
+    if (!blInst) throw new Error('No online Blender instance found in DCC-MCP Gateway');
+    const tools = parsed.ref
+      ? await blenderOutlinerTools(blInst, mcpJsonRpc, true)
+      : await blenderTools(blInst.endpoint_url);
+    if (parsed.ref) return selectBlenderRow(blInst, tools, mcpJsonRpc, target, parsed.ref);
+    const py = blenderSelectionProgram(blInst.id, target, scope);
+    const res = await runBlenderPythonSmart(blInst.endpoint_url, py, 6000, tools, true);
+    return blenderScriptSelection(res, target);
+  }
 
   if (dcc === 'unreal') {
-    const ueInst = targetInst;
+    const ueInst = await resolveDccInstanceByTarget('unreal');
     const py = `
 import unreal
 target = ${JSON.stringify(target)}
@@ -6902,20 +6955,23 @@ else:
     RESULT = {"ok": False, "dcc": "unreal", "staleScene": True, "selected": [], "detail": f"Unreal 当前关卡中未找到 Actor '{target}'"}
 `;
     const out = await ueExec(ueInst?.port || 19880, py);
-    return out?.result || { ok: Boolean(out?.ok), dcc: 'unreal', selected: [], detail: `Unreal 选择回执异常 (${target})` };
+    const result = out?.result || { ok: Boolean(out?.ok), dcc: 'unreal', selected: [], detail: `Unreal 选择回执异常 (${target})` };
+    return { ...result, instance: targetInst.id };
   }
 
   // Generic fallback for any of the 40+ DCC hosts registered in DCC-MCP Gateway
-  if (targetInst?.endpoint_url) {
-    const res = await mcpCallAndAwaitJob(targetInst.endpoint_url, 'select_objects', {
+  const genericInst = await resolveDccInstanceByTarget(dcc);
+  if (genericInst?.endpoint_url) {
+    const res = await mcpCallAndAwaitJob(genericInst.endpoint_url, 'select_objects', {
       names: [target],
       target,
     }).catch(() => null);
     return {
       ok: Boolean(res && !res.error),
       dcc,
+      instance: targetInst.id,
       selected: [target],
-      detail: `Dispatched selection for '${target}' to ${targetInst.name} (${targetInst.endpoint_url})`,
+      detail: `Dispatched selection for '${target}' to ${genericInst.dcc_name} (${genericInst.endpoint_url})`,
     };
   }
 
@@ -6960,7 +7016,7 @@ async function queryLiveDccSceneObjects(dcc, explicitInst = null) {
               path: String(fp),
               type: inferredType,
               selected: false,
-              uri: `dcc://maya/select/${encodeURIComponent(String(fp))}`,
+              uri: appendInstanceScopeToUri(`dcc://maya/select/${encodeURIComponent(String(fp))}`, mayaInst),
             };
           });
       }
@@ -7039,7 +7095,7 @@ result = items
         path: n.path,
         type: n.type || 'geo',
         selected: Boolean(n.selected),
-        uri: `dcc://houdini/select/${encodeURIComponent(n.path)}`,
+        uri: appendInstanceScopeToUri(`dcc://houdini/select/${encodeURIComponent(n.path)}`, houInst),
       });
       if (n.type === 'geo') {
         try {
@@ -7056,7 +7112,7 @@ result = items
               path: cPath,
               type: ch.type || 'sop',
               selected: Boolean(ch.selected),
-              uri: `dcc://houdini/select/${encodeURIComponent(cPath)}`,
+              uri: appendInstanceScopeToUri(`dcc://houdini/select/${encodeURIComponent(cPath)}`, houInst),
             });
           }
         } catch {
@@ -7064,9 +7120,7 @@ result = items
         }
       }
     }
-    return items
-      .slice(0, 80)
-      .map((item) => ({ ...item, uri: appendInstanceScopeToUri(item.uri, houInst) }));
+    return items.slice(0, 80);
   }
 
   if (dcc === 'unreal') {
@@ -7087,13 +7141,13 @@ result = items
     if (explicitInst?.endpoint_url) {
       blInst = explicitInst;
     } else {
-      const endpoints = dedupeDccEndpoints((await discoverDccSources()).endpoints);
       try {
-        blInst = blenderSceneHost(endpoints, null);
+        blInst = blenderSceneHost((await discoverDccSources()).endpoints, null);
       } catch {
         return [];
       }
     }
+    if (!blInst) return [];
     const tools = await blenderOutlinerTools(blInst, mcpJsonRpc);
     const rows = await readBlenderRows(blInst, tools, mcpJsonRpc);
     if (rows) return rows;

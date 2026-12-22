@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   AgentInstallPanel,
@@ -20,21 +20,44 @@ function findDetectedAgent(agents: DetectedAgent[], toolId: string): DetectedAge
   return agents.find((agent) => agent.id === toolId);
 }
 
-export function AgentInstallPanelHost() {
+export interface AgentInstallPanelHostProps {
+  onAgentsChanged?: (agents: DetectedAgent[]) => void;
+  refreshToken?: number;
+}
+
+export function AgentInstallPanelHost({ onAgentsChanged, refreshToken }: AgentInstallPanelHostProps) {
   const { t } = useTranslation();
   const [plans, setPlans] = useState<AgentInstallPlan[]>([]);
   const [agents, setAgents] = useState<DetectedAgent[]>([]);
   const [results, setResults] = useState<Record<string, AgentInstallResult>>({});
   const [busy, setBusy] = useState<Set<string>>(new Set());
+  const onAgentsChangedRef = useRef(onAgentsChanged);
+  const refreshGeneration = useRef(0);
+  const mounted = useRef(true);
+
+  useEffect(() => {
+    onAgentsChangedRef.current = onAgentsChanged;
+  }, [onAgentsChanged]);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      refreshGeneration.current += 1;
+    };
+  }, []);
 
   const refresh = useCallback(async (clearToolId?: string) => {
+    const generation = ++refreshGeneration.current;
     const [nextPlans, nextAgents] = await Promise.all([listAgentInstallPlans(), scanLocalAgents()]);
+    if (!mounted.current || generation !== refreshGeneration.current) return;
     setPlans(nextPlans);
     setAgents(nextAgents);
+    onAgentsChangedRef.current?.(nextAgents);
     setResults((current) => reconcileAgentInstallResults(current, nextAgents, nextPlans, clearToolId));
   }, []);
 
-  useEffect(() => { void refresh(); }, [refresh]);
+  useEffect(() => { void refresh(); }, [refresh, refreshToken]);
 
   const tools = useMemo(() => plans.map((plan) => {
     const lastResult = results[plan.id];

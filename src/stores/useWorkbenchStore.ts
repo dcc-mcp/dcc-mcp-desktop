@@ -140,6 +140,12 @@ import { speakCompanionReply } from '../api/voiceClient';
 import i18n, { getLocaleMeta, normalizeLocaleCode, setAppLocale } from '../i18n';
 import type { DetectedAgent, IngressMode } from '../types/agent';
 import type { ReasoningDisplayMode } from '../types/ecosystem';
+import {
+  getBuiltInRuntimeOption,
+  planRuntimeSwitch,
+  runtimeAgentId,
+  runtimeIdForAgent,
+} from '../lib/runtimeCatalog';
 import type {
   ActivePersonalLane,
   AgentDccAffinity,
@@ -157,6 +163,7 @@ import type {
   CueMeshAgentProfile,
   CueMeshBotJob,
   CueMeshRuntimeEntry,
+  RuntimeDiscoveryEntry,
   DccAdapterInstallResult,
   DccInstanceBinding,
   DccRunIntent,
@@ -1051,6 +1058,8 @@ export interface WorkbenchState {
   cuemeshRuntimes: CueMeshRuntimeEntry[];
   assistantInventory?: AssistantInventory;
   preferredAssistantId?: string;
+  cuemeshRuntimeDiscovery: RuntimeDiscoveryEntry[];
+  cuemeshRuntimeDiscoveryPending: boolean;
   leadAgentId: string;
   activeAgentId: string;
   modelCatalog: SessionModelCatalog;
@@ -1235,6 +1244,7 @@ export interface WorkbenchState {
   refreshLiveDccsAndFiles: () => Promise<void>;
   selectAgent: (agentId: string) => Promise<void>;
   setLeadAgent: (agentId: string) => Promise<void>;
+  selectRuntime: (runtimeId: PersonalAgentBackend) => Promise<void>;
   selectModelOption: (modelValue: string) => Promise<void>;
   selectEffortOption: (effortValue: string) => Promise<void>;
   selectTierOption: (tierValue: 'standard' | 'fast') => Promise<void>;
@@ -1416,10 +1426,14 @@ export interface WorkbenchState {
 
   // Agent Affinity, Live Scene Outliner, dcc:// Deep-Link & Automations Actions
   setAgentDccAffinity: (agentId: string, affinity: AgentDccAffinity) => void;
-  refreshSceneOutliner: (dcc?: string, forceRefresh?: boolean, instance?: string) => Promise<boolean>;
-  triggerDccDeepLink: (
-    uriOrParams: string | { uri?: string; dcc?: string; target?: string; instance?: string },
-  ) => Promise<DccDeepLinkResult | null>;
+  refreshSceneOutliner: (dcc?: string, forceRefresh?: boolean, instance?: string | null) => Promise<boolean>;
+  triggerDccDeepLink: (uriOrParams: string | {
+    uri?: string;
+    dcc?: string;
+    target?: string;
+    instance?: string | null;
+    focusWindow?: boolean;
+  }) => Promise<DccDeepLinkResult | null>;
   openDccSetupDrawer: (dccId: string | null) => Promise<void>;
   refreshDccSetupStatus: (dccId: string) => Promise<DccSetupStatus | null>;
   configureDccHostApp: (params: {
@@ -1980,7 +1994,15 @@ const initialNav = createNavHistory({
 function composerForThread(s: WorkbenchState, next: string | null, mode: 'voice' | 'select' | 'discard' = 'voice') {
   const previous = s.activeThreadId;
   if (previous === next) return {};
-  if (mode !== 'select' && !s.composerVoiceMeta && !(next && s.voiceDraftsByThreadId[next])) return {};
+  if (
+    mode !== 'select' &&
+    !s.composerText &&
+    !s.composerVoiceMeta &&
+    !(next && s.draftsByThreadId[next]) &&
+    !(next && s.voiceDraftsByThreadId[next])
+  ) {
+    return {};
+  }
   const draftsByThreadId = { ...s.draftsByThreadId };
   const voiceDraftsByThreadId = { ...s.voiceDraftsByThreadId };
   if (previous) {
@@ -2238,6 +2260,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     : [],
   cuemeshRuntimes: [],
   preferredAssistantId: initialPrefs.activeAgentId ?? initialPrefs.leadAgentId,
+  cuemeshRuntimeDiscovery: [],
+  cuemeshRuntimeDiscoveryPending: false,
   leadAgentId: initialLeadId,
   activeAgentId: initialPrefs.activeAgentId ?? initialBootstrapCache.activeAgentId ?? 'voxy-lead',
   modelCatalog: {
@@ -2780,7 +2804,13 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       const nativeBindings = await invokeNativeListBotBindings().catch(() => null);
       const [agents, runtimeData, rawSessions, botBindings, bots] = await Promise.all([
         cuemeshClient.listAgents(),
-        cuemeshClient.listRuntimes().catch(() => ({ runtimes: [], installedCommands: [], inventory: undefined })),
+        cuemeshClient.listRuntimes().catch(() => ({
+          inventory: undefined,
+          runtimes: [],
+          installedCommands: [],
+          runtimeDiscovery: [],
+          discoveryPending: false,
+        })),
         cuemeshClient.listSessions().catch(() => []),
         cuemeshClient.listBotBindings(nativeBindings).catch(() => []),
         cuemeshClient.listBots().catch(() => []),
@@ -2868,6 +2898,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         skin: loadPrefs().skin ?? agentSkin(agents.find((agent) => agent.id === preferredLead), hostProfile),
         cuemeshRuntimes: runtimeData.runtimes,
         assistantInventory: runtimeData.inventory,
+        cuemeshRuntimeDiscovery: runtimeData.runtimeDiscovery ?? [],
+        cuemeshRuntimeDiscoveryPending: runtimeData.discoveryPending ?? false,
         leadAgentId: preferredLead,
         activeAgentId: preferredActive,
         threads: hydratedThreads,
@@ -2937,6 +2969,20 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       if (refreshedCatalog && get().activeThreadId === bootThreadId &&
           get().modelCatalogRequestId === backendCatalogRequestId) {
         set({ modelCatalog: refreshedCatalog });
+      }
+    }
+
+    const selectedRuntimeId = get().runtimeConfig?.selectedRuntimeId;
+    if (selectedRuntimeId) {
+      const selectedAgentId = runtimeAgentId(selectedRuntimeId);
+      const selectedAgent = get().cuemeshAgents.find((agent) => agent.id === selectedAgentId);
+      if (
+        selectedAgent &&
+        selectedAgentId !== get().activeAgentId &&
+        selectedAgent.can_chat !== false &&
+        selectedAgent.available !== false
+      ) {
+        await get().createNewThread(selectedAgentId);
       }
     }
 
@@ -3044,7 +3090,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     const target = online.find((item) => item.dccApp === current)
       ?? online.find((item) => item.id === get().activeBoundDccId);
     if (target) {
-      void get().refreshSceneOutliner(target.dccApp, false, target.id);
+      void get().refreshSceneOutliner(target.dccApp);
     } else {
       set((s) => ({
         sceneOutlinerRequestId: s.sceneOutlinerRequestId + 1,
@@ -3092,7 +3138,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       const catalog = await cuemeshClient.discoverModelCatalog(
         agentId,
         existing.cuemeshSessionId,
-        wrapperBackendOverride(get(), agentId),
+        isWrapperAgentId(agentId) ? wrapperBackendOverride(get(), agentId) : runtimeIdForAgent(agentId),
       );
       if (get().activeThreadId === existing.id && get().modelCatalogRequestId === catalogRequestId) {
         set({ modelCatalog: catalog });
@@ -3354,7 +3400,15 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     };
     set((s) => ({
       activeAgentId: agentId,
-      threads: [draft, ...s.threads.filter((t) => !t.isDraft)],
+      threads: [
+        draft,
+        ...s.threads.filter(
+          (thread) =>
+            !thread.isDraft ||
+            (thread.id === existingActive?.id &&
+              Boolean(s.composerText || s.draftsByThreadId[thread.id])),
+        ),
+      ],
       ...composerForThread(s, draftId),
       activeThreadId: draftId,
       railView: 'home',
@@ -3538,7 +3592,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         const draftCatalogRequestId = get().modelCatalogRequestId + 1;
         set({ modelCatalogRequestId: draftCatalogRequestId });
         void cuemeshClient
-          .discoverModelCatalog(agentId, sess.id, wrapperBackendOverride(get(), agentId))
+          .discoverModelCatalog(
+            agentId,
+            sess.id,
+            isWrapperAgentId(agentId) ? wrapperBackendOverride(get(), agentId) : runtimeIdForAgent(agentId),
+          )
           .then((catalog) => {
             if (get().activeThreadId === sess.id && get().modelCatalogRequestId === draftCatalogRequestId) {
               set({ modelCatalog: catalog });
@@ -3793,7 +3851,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     const catalog = await cuemeshClient.discoverModelCatalog(
       thread.agentId,
       thread.cuemeshSessionId,
-      wrapperBackendOverride(get(), thread.agentId),
+      isWrapperAgentId(thread.agentId) ? wrapperBackendOverride(get(), thread.agentId) : runtimeIdForAgent(thread.agentId),
     );
     if (get().activeThreadId === resolvedId && get().modelCatalogRequestId === threadCatalogRequestId) {
       set({ modelCatalog: catalog });
@@ -5263,6 +5321,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       });
       if (refreshPlan.refreshLiveDccsAndFiles) {
         void get().refreshLiveDccsAndFiles();
+        void get().refreshSceneOutliner(get().sceneOutlinerDcc, true);
       }
       if (refreshPlan.refreshPersonalMemory) {
         void get().refreshPersonalMemory();
@@ -6730,15 +6789,10 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
             sceneOutlinerObjects: objects,
             activeSelectedSceneUri: objects.find((item) => item.selected)?.uri ?? null,
           });
-          get().showToast(res.detail || '场景已发生变化，已同步最新大纲节点');
         } else {
-          const refreshed = await get().refreshSceneOutliner(app, true, scopedInstance || undefined);
-          get().showToast(
-            refreshed
-              ? res.detail || '场景已发生变化，已自动刷新最新大纲节点'
-              : res.detail || '场景已发生变化，但未能刷新大纲节点',
-          );
+          void get().refreshSceneOutliner(app, true);
         }
+        get().showToast(res.detail || '场景已发生变化，已自动刷新最新大纲节点');
       } else {
         get().showToast(`未能选中：${res.detail}`);
       }
@@ -7695,39 +7749,80 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     }
   },
 
-  switchAgentBackend: async (backend) => {
+  selectRuntime: async (runtimeId) => {
+    const option = getBuiltInRuntimeOption(runtimeId);
+    if (!option) return;
+    const state = get();
+    const targetAgent = state.cuemeshAgents.find((agent) => agent.id === option.agentId);
+    const targetDiscovery = state.cuemeshRuntimeDiscovery.find((runtime) =>
+      option.detectionIds.includes(runtime.id),
+    );
+    const unavailable =
+      targetAgent?.can_chat === false ||
+      targetAgent?.available === false ||
+      (targetDiscovery?.availability && targetDiscovery.availability !== 'available');
+    if (unavailable) {
+      get().showToast(`${option.label} 当前不可用。${option.nextSteps}`);
+      return;
+    }
     if (get().runtimeChangePending || get().pendingModelWrite) {
       get().showToast(i18n.t('composer.modelPending'));
       return;
     }
+
+    // Keep legacy `backend` synchronized for wrapper runtimes so existing
+    // manifest watchers and model compatibility checks stay consistent.
+    const legacyBackend =
+      runtimeId === 'claude-code' || runtimeId === 'codex' ? runtimeId : undefined;
     set({ runtimeChangePending: true });
     try {
-      const updatedConfig = await cuemeshClient.updateRuntimeConfig({ backend });
-      set({ runtimeConfig: updatedConfig });
-      // Give CueMesh manifest file watcher ~350ms to pick up the rewritten runtime type
-      await new Promise((resolve) => window.setTimeout(resolve, 380));
-      const backendCatalogRequestId = get().modelCatalogRequestId + 1;
-      set({ modelCatalogRequestId: backendCatalogRequestId });
+      const updatedConfig = legacyBackend
+        ? await cuemeshClient.updateRuntimeConfig({
+            backend: legacyBackend,
+            selectedRuntimeId: legacyBackend,
+          })
+        : await cuemeshClient
+            .updateRuntimeConfig({ selectedRuntimeId: runtimeId })
+            .catch(() => get().runtimeConfig);
+      if (updatedConfig) set({ runtimeConfig: updatedConfig });
+      // Give CueMesh manifest file watcher ~350ms to pick up a rewritten wrapper runtime type
+      if (legacyBackend) {
+        await new Promise((resolve) => window.setTimeout(resolve, 380));
+      }
+
+      const catalogRequestId = get().modelCatalogRequestId + 1;
+      set({ modelCatalogRequestId: catalogRequestId });
       const [agents, runtimeData, catalog] = await Promise.all([
         cuemeshClient.listAgents().catch(() => get().cuemeshAgents),
-        cuemeshClient.listRuntimes(true).catch(() => null),
-        cuemeshClient.discoverModelCatalog('voxy-lead', 'personal_voxy-lead', backend),
+        legacyBackend ? cuemeshClient.listRuntimes(true).catch(() => null) : Promise.resolve(null),
+        legacyBackend
+          ? cuemeshClient.discoverModelCatalog('voxy-lead', 'personal_voxy-lead', legacyBackend)
+          : Promise.resolve(null),
       ]);
-      const revalidatedModel = isIncompatibleModelBackendPair(catalog.currentModel, backend)
-        ? pickCompatibleModel(catalog.models, backend)
-        : catalog.currentModel;
+      const effectiveBackend = legacyBackend ?? runtimeId;
+      const revalidatedModel = catalog
+        ? isIncompatibleModelBackendPair(catalog.currentModel, effectiveBackend)
+          ? pickCompatibleModel(catalog.models, effectiveBackend)
+          : catalog.currentModel
+        : undefined;
       const revalidatedCatalog =
-        revalidatedModel !== catalog.currentModel
-          ? { ...catalog, currentModel: revalidatedModel }
+        catalog && revalidatedModel !== catalog.currentModel
+          ? { ...catalog, currentModel: revalidatedModel ?? '' }
           : catalog;
-      const isLatestCatalogRequest = get().modelCatalogRequestId === backendCatalogRequestId;
+      const isLatestCatalogRequest = get().modelCatalogRequestId === catalogRequestId;
       if (
         isLatestCatalogRequest &&
+        revalidatedCatalog &&
+        legacyBackend &&
         revalidatedCatalog.currentModel &&
         revalidatedCatalog.currentModel !== 'default' &&
-        !isIncompatibleModelBackendPair(revalidatedCatalog.currentModel, backend)
+        !isIncompatibleModelBackendPair(revalidatedCatalog.currentModel, legacyBackend)
       ) {
-        cuemeshClient.rememberModelSelection(revalidatedCatalog, 'voxy-lead', 'personal_voxy-lead');
+        cuemeshClient.rememberModelSelection(
+          revalidatedCatalog,
+          'voxy-lead',
+          'personal_voxy-lead',
+        );
       }
       set({
         cuemeshAgents: agents,
@@ -7736,20 +7831,53 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
               cuemeshRuntimes: runtimeData.runtimes,
               assistantInventory: runtimeData.inventory,
             }
-          : {
-              cuemeshRuntimes: clearStaleWrapperProtocols(get().cuemeshRuntimes, 'voxy-lead'),
-            }),
-        modelCatalog: isLatestCatalogRequest ? revalidatedCatalog : get().modelCatalog,
+          : legacyBackend
+            ? {
+                cuemeshRuntimes: clearStaleWrapperProtocols(get().cuemeshRuntimes, 'voxy-lead'),
+              }
+            : {}),
+        modelCatalog: isLatestCatalogRequest && revalidatedCatalog
+          ? revalidatedCatalog
+          : get().modelCatalog,
       });
+
+      // For non-wrapper built-in runtimes, switch to a dedicated session draft
+      // and preserve any unsent text in the previous thread.
+      if (!legacyBackend) {
+        const plan = planRuntimeSwitch(runtimeId, state.composerText);
+        const previousThreadId = state.activeThreadId;
+        if (plan.preserveDraft && previousThreadId) {
+          set((current) => ({
+            draftsByThreadId: {
+              ...current.draftsByThreadId,
+              [previousThreadId]: current.composerText,
+            },
+          }));
+        }
+        await get().createNewThread(plan.agentId);
+        const activeDraft = get().threads.find((thread) => thread.id === get().activeThreadId);
+        const runtimeCatalogRequestId = get().modelCatalogRequestId + 1;
+        set({ modelCatalogRequestId: runtimeCatalogRequestId });
+        const runtimeCatalog = await cuemeshClient
+          .discoverModelCatalog(plan.agentId, activeDraft?.cuemeshSessionId, runtimeId)
+          .catch(() => null);
+        if (runtimeCatalog && get().modelCatalogRequestId === runtimeCatalogRequestId) {
+          set({ modelCatalog: runtimeCatalog });
+        }
+        get().showToast(
+          `${option.label} · 已创建独立会话草稿。${plan.preserveDraft ? '原会话草稿已保留。' : ''}`,
+        );
+      }
       await get().refreshTraceLogs(get().traceLogCategory);
-      get().showToast(
-        `已切换 Personal Agent 后端至 ${backend === 'codex' ? 'Codex' : 'Claude Code'}（共 ${catalog.models.length} 个模型）`,
-      );
     } catch (err) {
       get().showToast(err instanceof Error ? err.message : String(err));
     } finally {
       set({ runtimeChangePending: false });
     }
+  },
+
+  switchAgentBackend: async (backend) => {
+    await get().selectRuntime(backend);
   },
 
   updateProactiveSettings: async (patch) => {
