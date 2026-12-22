@@ -36,6 +36,9 @@ import type {
   RunningDccWindow,
   SkillStub,
 } from '../types/workbench';
+import type { BlenderObjectLink } from '../lib/blenderObjectLink.mjs';
+import type { DccDeepLinkResult } from '../types/workbench';
+import { callDccTool, loadDccSkill } from './tauriCommands';
 
 const BROWSER_CHANNEL = 'dcc-buddy-browser-bus';
 export const LIVE_BRIDGE_HTTP = 'http://127.0.0.1:17475';
@@ -1077,7 +1080,7 @@ function localRegistration(row: LiveDccEndpoint): boolean {
 // owned transport. Never use a discovered MCP address as a Studio HTTP origin.
 export async function hasNativeBlenderTarget(host: BuddyInstance): Promise<boolean> {
   if (!isTauriRuntime() || !host.online || host.dccApp.toLowerCase() !== 'blender') return false;
-  const rows = (await bridgeDccInventory()).filter(row => row.id === host.id);
+  const rows = (await discoverLiveDccs()).filter(row => row.id === host.id);
   if (rows.length !== 1 || rows[0].dcc_app !== 'blender') return false;
   const row = rows[0];
   const pid = host.hostPid ?? host.pid;
@@ -1085,6 +1088,115 @@ export async function hasNativeBlenderTarget(host: BuddyInstance): Promise<boole
     (!host.pid || row.pid === host.pid) &&
     row.endpoint_url === host.endpointUrl && String(row.port) === host.port &&
     row.launch_id === host.launchId;
+}
+
+function unwrapToolResult(value: Record<string, unknown>): Record<string, unknown> {
+  const result = value.result;
+  if (result && typeof result === 'object') {
+    const structured = (result as Record<string, unknown>).structuredContent;
+    if (structured && typeof structured === 'object') return structured as Record<string, unknown>;
+    const content = (result as Record<string, unknown>).content;
+    if (Array.isArray(content) && typeof content[0] === 'object') {
+      const text = (content[0] as Record<string, unknown>).text;
+      if (typeof text === 'string') {
+        try {
+          const parsed = JSON.parse(text);
+          if (parsed && typeof parsed === 'object') return parsed;
+        } catch {
+          // Keep the outer receipt when the content is not JSON.
+        }
+      }
+    }
+  }
+  const structured = value.structuredContent;
+  return structured && typeof structured === 'object'
+    ? structured as Record<string, unknown>
+    : value;
+}
+
+function selectionReceipt(value: Record<string, unknown>, instanceId: string, target: string): DccDeepLinkResult {
+  const payload = unwrapToolResult(value);
+  const context = payload.context && typeof payload.context === 'object'
+    ? payload.context as Record<string, unknown>
+    : payload;
+  const selected = context.selected;
+  const active = context.active_object;
+  const success = payload.success === true && Array.isArray(selected) &&
+    selected.length === 1 && selected[0] === target && active === target;
+  return {
+    ok: success,
+    dcc: 'blender',
+    instanceId,
+    selected: success ? [target] : [],
+    detail: success ? target : String(payload.message || 'Blender rejected the guarded selection'),
+    staleScene: !success,
+  };
+}
+
+export async function activateNativeBlenderObject(link: BlenderObjectLink): Promise<DccDeepLinkResult> {
+  if (!isTauriRuntime()) {
+    throw new Error('Native Blender routing requires DCC Buddy Desktop');
+  }
+  const expected = link.ref;
+  if (!expected) {
+    return {
+      ok: false, dcc: 'blender', instanceId: link.instanceId, selected: [],
+      detail: 'The Blender object link has no typed object reference.', staleScene: true,
+    };
+  }
+  try {
+    await loadDccSkill({
+      dcc_type: 'blender',
+      instance_id: link.instanceId,
+      skill_name: 'blender-objects',
+    });
+  } catch {
+    return {
+      ok: false, dcc: 'blender', instanceId: link.instanceId, selected: [],
+      detail: 'The typed Blender object tools are unavailable.', staleScene: false,
+    };
+  }
+  let selection: Record<string, unknown>;
+  try {
+    selection = await callDccTool({
+      toolSlug: 'blender_objects__set_selection',
+      dccType: 'blender',
+      instanceId: link.instanceId,
+      arguments: {
+        object_names: [link.target],
+        mode: 'replace',
+        expected_selection_ref: expected,
+      },
+    });
+  } catch {
+    return {
+      ok: false, dcc: 'blender', instanceId: link.instanceId, selected: [],
+      detail: 'The typed Blender selection tool is unavailable.', staleScene: false,
+    };
+  }
+  const receipt = selectionReceipt(selection, link.instanceId, link.target);
+  if (!receipt.ok || !link.frame) return receipt;
+  try {
+    const framing = await callDccTool({
+      toolSlug: 'blender_objects__frame_selected',
+      dccType: 'blender',
+      instanceId: link.instanceId,
+      arguments: {
+        object_name: link.target,
+        expected_selection_ref: expected,
+      },
+    });
+    const payload = unwrapToolResult(framing);
+    const context = payload.context && typeof payload.context === 'object'
+      ? payload.context as Record<string, unknown>
+      : payload;
+    return {
+      ...receipt,
+      framed: payload.success === true && context.framed === true,
+    };
+  } catch {
+    return { ...receipt, framed: false };
+  }
 }
 
 function mergeBridgeEndpoints(
