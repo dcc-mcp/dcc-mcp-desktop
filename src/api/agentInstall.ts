@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { isTauriRuntime } from './workbenchCommands';
+import { invalidateAgentScan } from './tauriCommands';
 
 export type AgentInstallSupport = 'vx' | 'official';
 export type AgentInstallResultStatus =
@@ -59,5 +60,6 @@ export async function installAgentViaVx(agentId: string): Promise<AgentInstallRe
       exitCode: null,
     };
   }
-  return invoke<AgentInstallResult>('install_agent_via_vx', { agentId });
+  return invoke<AgentInstallResult>('install_agent_via_vx', { agentId })
+    .finally(() => invalidateAgentScan());
 }

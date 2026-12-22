@@ -79,9 +79,15 @@ export const callDccTool = (params: {
 });
 
 let agentScan: Promise<DetectedAgent[]> | undefined;
+export const invalidateAgentScan = () => { agentScan = undefined; };
 export const scanLocalAgents = () => {
-  agentScan ??= invoke<DetectedAgent[]>('scan_local_agents').finally(() => { agentScan = undefined; });
-  return agentScan;
+  const current = agentScan;
+  if (current) return current;
+  const pending = invoke<DetectedAgent[]>('scan_local_agents').finally(() => {
+    if (agentScan === pending) agentScan = undefined;
+  });
+  agentScan = pending;
+  return pending;
 };
 
 export const provisionAgent = (agentId: string, mode: IngressMode, enabled: boolean) =>
