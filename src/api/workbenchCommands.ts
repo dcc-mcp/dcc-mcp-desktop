@@ -19,6 +19,7 @@ import {
   usesManagedCueMeshOrigin,
 } from '../platform/platformAdapter';
 import { cuemeshClient } from './cuemeshClient';
+import { scanLocalAgents as scanLocalAgentsTauri } from './tauriCommands';
 import type { MarketplaceSource } from '../types/marketplace';
 import type {
   BotChannelBinding,
@@ -415,7 +416,7 @@ export async function searchNativeGatewayTools(
 }
 
 export async function scanLocalAgents(): Promise<DetectedAgent[]> {
-  if (isTauriRuntime()) return invoke<DetectedAgent[]>('scan_local_agents');
+  if (isTauriRuntime()) return scanLocalAgentsTauri();
   try {
     const resp = await fetch(`${LIVE_BRIDGE_HTTP}/api/local/cli-agents`, {
       headers: { Accept: 'application/json' },
@@ -1012,6 +1013,29 @@ export async function deregisterGatewayDccEndpoint(params: {
 // remain caller-specific, and a settled result never replaces the next discovery.
 const pendingBridgeLists = new Map<string, Promise<unknown>>();
 
+function exactLiveDccIdentity(endpoint: LiveDccEndpoint): string {
+  return [
+    endpoint.id.trim(),
+    endpoint.dcc_app.trim().toLowerCase(),
+    endpoint.endpoint_url.trim(),
+    endpoint.port ?? 0,
+    endpoint.host_pid ?? endpoint.pid ?? 0,
+    endpoint.pid ?? 0,
+    endpoint.parent_pid ?? 0,
+    endpoint.launch_id?.trim() ?? '',
+  ].join('\u001f');
+}
+
+function dedupeExactLiveDccs(endpoints: LiveDccEndpoint[]): LiveDccEndpoint[] {
+  const seen = new Set<string>();
+  return endpoints.filter((endpoint) => {
+    const identity = exactLiveDccIdentity(endpoint);
+    if (seen.has(identity)) return false;
+    seen.add(identity);
+    return true;
+  });
+}
+
 const fetchJsonWithDeadline = async (url: string, timeoutMs = 4500): Promise<unknown> => {
   const controller = new AbortController();
   const timer = globalThis.setTimeout(() => controller.abort(), timeoutMs);
@@ -1516,7 +1540,8 @@ export async function discoverLiveDccs(
             ...(i.source ? { source: i.source } : {}),
           };
         });
-      if (valid.length > 0) return valid;
+      const unique = dedupeExactLiveDccs(valid);
+      if (unique.length > 0) return unique;
     }
   } catch {
     // Gateway unavailable in current browser session

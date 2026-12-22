@@ -61,6 +61,9 @@ const TEMPLATE_WORKBUDDY_ENTERPRISE: &str =
     include_str!("../../scripts/windows/preview-workbuddy-enterprise.cuemesh.yaml");
 const TEMPLATE_WORKBUDDY_LOCAL: &str =
     include_str!("../../scripts/windows/preview-workbuddy-local.cuemesh.yaml");
+const TEMPLATE_ANTIGRAVITY: &str =
+    include_str!("../../scripts/windows/preview-antigravity.cuemesh.yaml");
+const TEMPLATE_CURSOR: &str = include_str!("../../scripts/windows/preview-cursor.cuemesh.yaml");
 
 #[derive(Debug, Clone)]
 struct HostedLoopbackCredentials {
@@ -956,6 +959,12 @@ fn seed_default_desktop_manifests(manifests_dir: &Path, gateway_url: &str) -> Re
             TEMPLATE_WORKBUDDY_LOCAL,
         ),
         (
+            "desktop-antigravity.cuemesh.yaml",
+            "antigravity",
+            TEMPLATE_ANTIGRAVITY,
+        ),
+        ("desktop-cursor.cuemesh.yaml", "cursor", TEMPLATE_CURSOR),
+        (
             "desktop-parallel.cuemesh.yaml",
             "dcc-parallel",
             TEMPLATE_PARALLEL,
@@ -968,7 +977,11 @@ fn seed_default_desktop_manifests(manifests_dir: &Path, gateway_url: &str) -> Re
             continue;
         }
         if !target.exists() && !manifest_dir_defines_agent(manifests_dir, agent_id) {
-            fs::write(&target, content).map_err(|err| {
+            let rendered = content.replace(
+                "__DCC_MCP_GATEWAY_URL__",
+                &format!("{}/mcp", gateway_url.trim_end_matches('/')),
+            );
+            fs::write(&target, rendered).map_err(|err| {
                 format!(
                     "Failed writing default manifest {}: {err}",
                     target.display()

@@ -214,14 +214,28 @@ function sameDccSource(left: DccAssignmentSource | null | undefined, right?: Dcc
     && left.instance_id === right.instance_id && left.gateway_id === right.gateway_id;
 }
 
-export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible, chatRequest,
-  quickPanelLocation, onQuickPanelLocationHandled }: {
+export interface CueMeshModelControlState {
+  status: 'loading' | 'ready' | 'unavailable' | 'error';
+  agentName?: string;
+  models: Array<{ value: string; label: string; provider?: string }>;
+  value: string;
+  disabled: boolean;
+  detail?: string;
+  error?: string;
+  onSelect: (value: string) => Promise<void>;
+  onRetry?: () => void;
+}
+
+export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible, modelControlsActive = false, chatRequest,
+  quickPanelLocation, onQuickPanelLocationHandled, onModelStateChange }: {
   onManageLocal: (section: 'agents' | 'connectors') => void;
   onDesktopNavigate?: (route: 'dcc' | 'plugins' | 'artifacts' | 'daemon') => void;
   visible: boolean;
+  modelControlsActive?: boolean;
   chatRequest?: CueMeshRequest;
   quickPanelLocation?: { id: number; location: CueMeshOpenLocation };
   onQuickPanelLocationHandled?: (id: number) => void;
+  onModelStateChange?: (state: CueMeshModelControlState) => void;
 }) {
   const { t } = useTranslation();
   const [remoteInstances, setRemoteInstances] = useState(loadInstances);
@@ -274,6 +288,9 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
   const [approvalSlot, setApprovalSlot] = useState<HTMLDivElement | null>(null);
   const [query, setQuery] = useState('');
   const [catalog, setCatalog] = useState(emptyCatalog);
+  const [catalogLoading, setCatalogLoading] = useState(false);
+  const [catalogError, setCatalogError] = useState('');
+  const [catalogRevision, setCatalogRevision] = useState(0);
   const [options, setOptions] = useState<RunOptions>({});
   const [forkState, setForkState] = useState<{ scope: string; availability: 'unknown' | 'available' | 'unavailable'; pending: boolean }>();
   const forkRetries = useRef(new ForkRetries());
@@ -283,7 +300,7 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
   const [acpOptionsSlow, setAcpOptionsSlow] = useState(false);
   const [acpOptionsStale, setAcpOptionsStale] = useState(false);
   const [acpOptionsRevision, setAcpOptionsRevision] = useState(0);
-  const [, setAcpMutationRevision] = useState(0);
+  const [acpMutationRevision, setAcpMutationRevision] = useState(0);
   const [instances, setInstances] = useState<DccInstance[]>([]);
   const [instanceId, setInstanceId] = useState<string>();
   const [externalDccSelection, setExternalDccSelection] = useState<string>();
@@ -754,16 +771,25 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
   useEffect(() => {
     let active = true;
     setCatalog(emptyCatalog);
+    setCatalogError('');
     setOptions({});
     if (connection && agentId && runOptionsAvailable) {
+      setCatalogLoading(true);
       void read<RunOptionsCatalog>(connection, { kind: 'options', id: agentId })
         .then((value) => { if (active) setCatalog(value); })
         .catch((cause: unknown) => {
-          if (active && !String(cause).includes('404')) setError(errorMessage(cause));
-        });
+          if (active && !String(cause).includes('404')) {
+            const message = errorMessage(cause);
+            setCatalogError(message);
+            setError(message);
+          }
+        })
+        .finally(() => { if (active) setCatalogLoading(false); });
+    } else {
+      setCatalogLoading(false);
     }
     return () => { active = false; };
-  }, [connection, agentId, runOptionsAvailable]);
+  }, [connection, agentId, runOptionsAvailable, catalogRevision]);
 
   useEffect(() => {
     setAcpOptions([]);
@@ -818,7 +844,7 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
   }, [connection]);
 
   useEffect(() => {
-    if (!visible || !connection) {
+    if ((!visible && !modelControlsActive) || !connection) {
       setRunningAgents([]);
       setRunsLoaded(false);
       return;
@@ -849,7 +875,7 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
     }
     void refreshRuns();
     return () => { live = false; window.clearTimeout(timer); };
-  }, [connection, visible, scopeKey]);
+  }, [connection, visible, modelControlsActive, scopeKey]);
 
   useEffect(() => {
     if (!visible || !connection || !sessionId) return;
@@ -1870,6 +1896,219 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
       }
     }
   }
+
+  const onModelStateChangeRef = useRef(onModelStateChange);
+  useEffect(() => {
+    onModelStateChangeRef.current = onModelStateChange;
+  }, [onModelStateChange]);
+  const modelSelectHandlerRef = useRef<(value: string) => Promise<void>>(async () => undefined);
+  const modelRetryHandlerRef = useRef<(() => void) | undefined>(undefined);
+  const stableSelectModel = useCallback((value: string) => modelSelectHandlerRef.current(value), []);
+  const stableRetryModel = useCallback(() => modelRetryHandlerRef.current?.(), []);
+
+  useEffect(() => {
+    if (!onModelStateChangeRef.current) return;
+    const modelAcpOption = acpOptions.find((option) => option.category === 'model');
+    const agentName = agent?.name ?? (agentId || undefined);
+    const catalogAvailable = !enterprise && !sessionHasModelOption && !sessionModelUnconfirmed
+      && supportsSessionOptionCategory(agentRuntime, 'model', agent) && catalog.models.length > 0;
+
+    const preparingSessionOptions = sessionOptionsAvailable && !sessionId
+      && [...acpMutations.current.values()].some((mutation) => mutation.sessionId === '');
+
+    if (acpOptionsLoading || catalogLoading || preparingSessionOptions) {
+      modelSelectHandlerRef.current = async () => undefined;
+      modelRetryHandlerRef.current = undefined;
+      onModelStateChangeRef.current({
+        status: 'loading',
+        agentName,
+        models: [],
+        value: '',
+        disabled: true,
+        detail: acpOptionsSlow ? '首次连接该 Agent 时上游初始化可能需要数秒，连接建立后切换会更快。' : '正在读取 CueMesh 模型选项…',
+        onSelect: stableSelectModel,
+      });
+      return;
+    }
+
+    if (sessionOptionsAvailable && sessionId && acpOptionsStale) {
+      modelSelectHandlerRef.current = async () => undefined;
+      modelRetryHandlerRef.current = () => {
+        setError('');
+        setAcpOptionsRevision((revision) => revision + 1);
+      };
+      onModelStateChangeRef.current({
+        status: 'error',
+        agentName,
+        models: [],
+        value: '',
+        disabled: true,
+        error: error || '模型选项未确认，请核对当前设置后重试。',
+        onSelect: stableSelectModel,
+        onRetry: locked || acpOptionsBusy ? undefined : stableRetryModel,
+      });
+      return;
+    }
+
+    if (modelAcpOption) {
+      const models = modelAcpOption.options.flatMap((item) => 'options' in item
+        ? item.options.map((entry) => ({
+            value: entry.value,
+            label: entry.name,
+            provider: item.name ?? item.group,
+          }))
+        : [{ value: item.value, label: item.name }]);
+      modelSelectHandlerRef.current = (value: string) => setAcpOption(modelAcpOption, value);
+      modelRetryHandlerRef.current = undefined;
+      onModelStateChangeRef.current({
+        status: 'ready',
+        agentName,
+        models,
+        value: modelAcpOption.currentValue ?? '',
+        disabled: locked || acpOptionsBusy,
+        detail: currentAcpMutation ? '正在应用模型选项…' : '选择会同步到当前 CueMesh 会话。',
+        error: error || undefined,
+        onSelect: stableSelectModel,
+      });
+      return;
+    }
+
+    if (catalogAvailable) {
+      const models = [
+        { value: '', label: '默认' },
+        ...catalog.models.map((value) => ({
+          value,
+          label: catalog.model_labels?.[value] ?? value,
+        })),
+      ];
+      modelSelectHandlerRef.current = async (nextValue: string) => {
+        const value = nextValue || undefined;
+        setOptions((current) => ({
+          ...current,
+          model: value,
+          ...(current.tier === 'fast' && (!value || !catalog.fast_models?.includes(value)) ? { tier: undefined } : {}),
+        }));
+      };
+      modelRetryHandlerRef.current = undefined;
+      onModelStateChangeRef.current({
+        status: 'ready',
+        agentName,
+        models,
+        value: options.model ?? '',
+        disabled: locked,
+        detail: '选择会同步到当前 CueMesh Agent 运行选项。',
+        error: error || undefined,
+        onSelect: stableSelectModel,
+      });
+      return;
+    }
+
+    if (connectingId || (!connection && !error)) {
+      modelSelectHandlerRef.current = async () => undefined;
+      modelRetryHandlerRef.current = undefined;
+      onModelStateChangeRef.current({
+        status: 'loading',
+        agentName,
+        models: [],
+        value: '',
+        disabled: true,
+        detail: '正在连接 CueMesh…',
+        onSelect: stableSelectModel,
+      });
+      return;
+    }
+
+    if (catalogError) {
+      modelSelectHandlerRef.current = async () => undefined;
+      modelRetryHandlerRef.current = () => {
+        setError('');
+        setCatalogError('');
+        setCatalogRevision((revision) => revision + 1);
+      };
+      onModelStateChangeRef.current({
+        status: 'error',
+        agentName,
+        models: [],
+        value: '',
+        disabled: true,
+        error: catalogError,
+        onSelect: stableSelectModel,
+        onRetry: locked ? undefined : stableRetryModel,
+      });
+      return;
+    }
+
+    if (sessionOptionsAvailable && !sessionId) {
+      modelSelectHandlerRef.current = async () => undefined;
+      modelRetryHandlerRef.current = () => { void prepareAcpOptions(); };
+      onModelStateChangeRef.current({
+        status: 'unavailable',
+        agentName,
+        models: [],
+        value: '',
+        disabled: true,
+        detail: '当前 Agent 需要活跃会话才能加载可选模型。',
+        onSelect: stableSelectModel,
+        onRetry: locked || acpOptionsBusy ? undefined : stableRetryModel,
+      });
+      return;
+    }
+
+    if (!connection && error) {
+      modelSelectHandlerRef.current = async () => undefined;
+      modelRetryHandlerRef.current = () => { void connectInstance(localInstanceId); };
+      onModelStateChangeRef.current({
+        status: 'error',
+        agentName,
+        models: [],
+        value: '',
+        disabled: true,
+        error,
+        onSelect: stableSelectModel,
+        onRetry: stableRetryModel,
+      });
+      return;
+    }
+
+    modelSelectHandlerRef.current = async () => undefined;
+    modelRetryHandlerRef.current = undefined;
+    onModelStateChangeRef.current({
+      status: 'unavailable',
+      agentName,
+      models: [],
+      value: '',
+      disabled: true,
+      detail: agent ? '当前 Agent 未暴露可选模型。' : '未连接到可用 CueMesh Agent。',
+      error: error || undefined,
+      onSelect: stableSelectModel,
+    });
+  }, [
+    acpOptions,
+    acpOptionsBusy,
+    acpOptionsLoading,
+    acpOptionsSlow,
+    acpOptionsStale,
+    agent,
+    agentId,
+    agentRuntime,
+    catalog,
+    catalogError,
+    catalogLoading,
+    connectingId,
+    connection,
+    currentAcpMutation,
+    acpMutationRevision,
+    enterprise,
+    error,
+    locked,
+    options.model,
+    sessionHasModelOption,
+    sessionId,
+    sessionModelUnconfirmed,
+    sessionOptionsAvailable,
+    stableRetryModel,
+    stableSelectModel,
+  ]);
 
   const runControls = <div className="cm-run-controls">
     {acpOptionsLoading && <span className="cm-run-option" role="status">正在读取模型选项…</span>}
