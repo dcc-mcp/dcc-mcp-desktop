@@ -39,6 +39,9 @@ function makeThread(overrides: Partial<WorkbenchThread> = {}): WorkbenchThread {
 }
 
 beforeEach(() => {
+  // Backend switches refresh live discovery and workspace data. This suite
+  // only exercises mocked model and run contracts, never a local listener.
+  vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('Offline model compatibility test'); }));
   vi.spyOn(cuemeshClient, 'postTraceLog').mockResolvedValue(undefined);
   vi.spyOn(cuemeshClient, 'isCurrentModelCatalog').mockReturnValue(true);
 });
