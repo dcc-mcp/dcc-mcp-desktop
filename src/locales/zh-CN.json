@@ -230,7 +230,7 @@
       "chooseHost": "请选择上方的在线实例以查看场景。",
       "ambiguous": "多个 {{app}} 实例在线，无法确认场景来源。",
       "invalidBlenderLink": "无法确认 Blender 实例或对象，请刷新场景后重试。",
-      "staleBlenderScene": "Blender 场景在确认选中前已变化，已刷新最新大纲节点。",
+      "staleBlenderScene": "Blender 场景在确认选中前已变化，请核对当前大纲节点。",
       "selected": "已选中 {{name}}。",
       "framed": "已选中 {{name}}，视口已聚焦。",
       "notFramed": "已选中 {{name}}，未能确认视口聚焦。",

@@ -230,7 +230,7 @@
       "chooseHost": "上の一覧から接続中のインスタンスを選んでください。",
       "ambiguous": "{{app}} が複数接続されているため、シーンの取得元を特定できません。",
       "invalidBlenderLink": "Blender のインスタンスまたはオブジェクトを確認できません。シーンを更新してください。",
-      "staleBlenderScene": "選択が確定する前に Blender のシーンが変化したため、最新のシーン一覧を更新しました。",
+      "staleBlenderScene": "選択が確定する前に Blender のシーンが変化しました。最新のシーン一覧をご確認ください。",
       "selected": "{{name}} を選択しました。",
       "framed": "{{name}} を選択し、ビューの中央に表示しました。",
       "notFramed": "{{name}} を選択しました。ビューの移動は確認できませんでした。",

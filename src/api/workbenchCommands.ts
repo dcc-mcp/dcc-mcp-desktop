@@ -1063,6 +1063,20 @@ async function bridgeDccInventory(): Promise<LiveDccEndpoint[]> {
   return [];
 }
 
+function endpointIdentity(ep: LiveDccEndpoint): string | null {
+  const raw = ep.endpoint_url?.trim();
+  if (!raw) return null;
+  try {
+    const url = new URL(raw);
+    const host = url.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+    const normalizedHost = host === 'localhost' || host === '::1' ? '127.0.0.1' : host;
+    const port = url.port || (url.protocol === 'https:' ? '443' : '80');
+    return `${ep.dcc_app.trim().toLowerCase()}|${normalizedHost}|${port}|${url.pathname.replace(/\/+$/, '')}`;
+  } catch {
+    return null;
+  }
+}
+
 function localRegistration(row: LiveDccEndpoint): boolean {
   if (!row || row.online !== true || typeof row.id !== 'string' || !row.id.trim() ||
       typeof row.dcc_app !== 'string' || !row.dcc_app.trim() || !Number.isInteger(row.port) ||
@@ -1204,13 +1218,16 @@ function mergeBridgeEndpoints(
   bridge: LiveDccEndpoint[],
 ): LiveDccEndpoint[] {
   if (!bridge.length) return primary;
-  const seen = new Set(primary.map((ep) => ep.id));
-  return [...primary, ...bridge.filter(ep => {
-    if (!ep?.online || !ep.endpoint_url || seen.has(ep.id)) return false;
-    const host = new URL(ep.endpoint_url).hostname.replace(/^\[|\]$/g, '');
-    const generated = ep.dcc_app + '-' + host + '-' + ep.port;
-    return ep.id !== generated || !primary.some(row => row.id === ep.dcc_app + '-' + ep.port &&
-      row.dcc_app === ep.dcc_app && row.endpoint_url === ep.endpoint_url);
+  const seenIds = new Set(primary.map((ep) => ep.id));
+  const seenEndpoints = new Set(primary.map(endpointIdentity).filter(Boolean));
+  return [...primary, ...bridge.filter((ep) => {
+    if (!ep.online || !ep.endpoint_url?.trim()) return false;
+    if (seenIds.has(ep.id)) return false;
+    const identity = endpointIdentity(ep);
+    if (!identity || seenEndpoints.has(identity)) return false;
+    seenIds.add(ep.id);
+    seenEndpoints.add(identity);
+    return true;
   })];
 }
 

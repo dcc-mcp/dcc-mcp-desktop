@@ -6,8 +6,12 @@ import {
 
 const LOCAL_HOSTS = new Set(['127.0.0.1', '::1', 'localhost']);
 
+function localHostname(host) {
+  return String(host || '').replace(/^\[|\]$/g, '').toLowerCase();
+}
+
 function localProcessKey(row) {
-  if (row.host && !LOCAL_HOSTS.has(row.host)) return null;
+  if (row.host && !LOCAL_HOSTS.has(localHostname(row.host))) return null;
   const pid = row.host_pid ?? row.pid;
   return Number.isSafeInteger(pid) && pid > 0 ? `local:${pid}` : null;
 }
@@ -15,7 +19,7 @@ function localProcessKey(row) {
 function endpointProcessKey(row) {
   try {
     const u = new URL(row.endpoint_url);
-    const host = u.hostname === '[::1]' ? '::1' : u.hostname;
+    const host = localHostname(u.hostname);
     return LOCAL_HOSTS.has(host) ? localProcessKey({ ...row, host }) : null;
   } catch {
     return null;

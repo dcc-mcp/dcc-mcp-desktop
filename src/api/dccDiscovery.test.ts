@@ -149,14 +149,28 @@ describe('discoverLiveDccs & listRunningDccWindows', () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
-  it('collapses only generated aliases on the same endpoint', async () => {
+  it('collapses duplicates on the same endpoint even when registration IDs differ', async () => {
     managed();
     const generated = {...blender, id:'blender-9700'};
     invokeMock.mockResolvedValueOnce([generated]).mockResolvedValueOnce(owner);
     globalThis.fetch = vi.fn(async () => Response.json([
-      {...blender, id:'blender-127.0.0.1-9700'}, blender, {...blender,id:'other'},
+      {...blender, id:'blender-127.0.0.1-9700'}, blender,
+      {...blender, id:'other', port: 9701, endpoint_url: 'http://127.0.0.1:9701/mcp'},
     ]));
-    expect((await discoverLiveDccs()).map(row=>row.id)).toEqual(['blender-9700', 'blender-scoped', 'other']);
+    expect((await discoverLiveDccs()).map(row=>row.id)).toEqual(['blender-9700', 'other']);
+  });
+
+  it('deduplicates native and bridge endpoints by URL when registration IDs differ', async () => {
+    managed();
+    const uuid = { ...blender, id: 'stable-uuid-from-native' };
+    invokeMock.mockResolvedValueOnce([uuid]).mockResolvedValueOnce(owner);
+    globalThis.fetch = vi.fn(async () => Response.json([
+      { ...blender, id: 'blender-127.0.0.1-9700', endpoint_url: 'http://localhost:9700/mcp' },
+      { ...blender, id: 'blender-9701', port: 9701, endpoint_url: 'http://127.0.0.1:9701/mcp' },
+    ]));
+    expect((await discoverLiveDccs()).map(row => row.id)).toEqual([
+      'stable-uuid-from-native', 'blender-9701',
+    ]);
   });
 
   it('requires one unchanged process and endpoint, never a matching label alone', async () => {
