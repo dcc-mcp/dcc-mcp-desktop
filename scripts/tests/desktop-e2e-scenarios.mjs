@@ -318,16 +318,34 @@ async function run() {
         port: opts.port,
         userDataDir: profileDir,
       });
-      // Dismiss onboarding wizard cleanly before document scripts run for deterministic scenarios.
+      // Pin locale, guidance state, and wall-clock time before document scripts run
+      // so visual baselines stay deterministic across CI runners and time zones.
+      const fixedNowMs = Date.parse('2026-12-18T03:54:00.000Z');
+      await sendCdp('Emulation.setTimezoneOverride', { timezoneId: 'UTC' });
       await sendCdp('Page.addScriptToEvaluateOnNewDocument', {
         source: `
           try {
-            localStorage.setItem('dcc_buddy_guidance_v1', JSON.stringify({
-              wizardCompleted: true,
-              wizardDismissed: true,
-              lastSeenWhatsNewVersion: '0.1.99',
+            localStorage.setItem('dcc_buddy_guidance_state_v1', JSON.stringify({
+              schemaVersion: 1,
+              onboardingStatus: 'skipped',
+              microTourCompleted: true,
+              tutorialsEnabled: false,
+              lastSeenShowcaseVersion: '0.1.99',
             }));
+            localStorage.setItem('dcc_buddy_workbench_prefs_v2', JSON.stringify({ locale: 'zh-CN' }));
           } catch {}
+          (() => {
+            const fixedNow = ${JSON.stringify(fixedNowMs)};
+            const RealDate = Date;
+            const FrozenDate = function (...args) {
+              if (!new.target) return new RealDate(fixedNow).toString();
+              return new RealDate(...(args.length ? args : [fixedNow]));
+            };
+            FrozenDate.prototype = RealDate.prototype;
+            Object.setPrototypeOf(FrozenDate, RealDate);
+            FrozenDate.now = () => fixedNow;
+            globalThis.Date = FrozenDate;
+          })();
         `,
       });
       await sendCdp('Page.navigate', { url: fixture.url });
