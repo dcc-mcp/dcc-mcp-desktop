@@ -28,6 +28,7 @@ import {
   X,
 } from 'lucide-react';
 import { LIVE_BRIDGE_HTTP } from '../../api/workbenchCommands';
+import { mediaFrameAt } from '../../components/ui/videoFrame';
 import { cuemeshClient } from '../../api/cuemeshClient';
 import { DccBrandLogo } from '../../components/DccBrandLogo';
 import {
@@ -155,8 +156,10 @@ export function RightMultiTabPane({
   const [csvRawMode, setCsvRawMode] = useState(false);
   const [videoLoop, setVideoLoop] = useState(true);
   const [videoSpeed, setVideoSpeed] = useState<number>(1);
-  const [videoFrame, setVideoFrame] = useState<number>(1);
+  const [videoFrameReport, setVideoFrameReport] = useState<{ time: number; frame?: number; fps?: number }>({ time: 0 });
   const mediaVideoRef = useRef<HTMLVideoElement | null>(null);
+  const videoSourceFps = typeof activeTab?.sourceFps === 'number' && Number.isFinite(activeTab.sourceFps) && activeTab.sourceFps > 0
+    ? activeTab.sourceFps : undefined;
 
   const activeTab = rightTabs.find((tab) => tab.id === activeRightTabId) ?? rightTabs[0];
   const activeTabRef = useRef<HTMLDivElement | null>(null);
@@ -273,15 +276,14 @@ export function RightMultiTabPane({
 
   const stepVideoFrame = (deltaFrames: number) => {
     const vid = mediaVideoRef.current;
-    if (!vid) return;
+    if (!vid || !videoSourceFps) return;
     vid.pause();
-    const fps = 24;
     const nextTime = Math.max(
       0,
-      Math.min(vid.duration || 999, vid.currentTime + deltaFrames / fps),
+      Math.min(vid.duration || 999, vid.currentTime + deltaFrames / videoSourceFps),
     );
     vid.currentTime = nextTime;
-    setVideoFrame(Math.max(1, Math.round(nextTime * fps) + 1));
+    setVideoFrameReport(mediaFrameAt(nextTime, videoSourceFps));
   };
 
   const snapshotCurrentVideoFrameToChat = () => {
@@ -299,9 +301,10 @@ export function RightMultiTabPane({
       ctx.drawImage(vid, 0, 0, canvas.width, canvas.height);
       const dataUrl = canvas.toDataURL('image/png');
       const base64Data = dataUrl.includes(',') ? dataUrl.split(',')[1]! : '';
-      const frameLabel = `${(activeTab.title || 'video').replace(/\.[^.]+$/, '')}_frame_${String(
-        videoFrame,
-      ).padStart(3, '0')}.png`;
+      const frameId = videoFrameReport.frame !== undefined
+        ? String(videoFrameReport.frame).padStart(3, '0')
+        : videoFrameReport.time.toFixed(2).replace('.', '_') + 's';
+      const frameLabel = `${(activeTab.title || 'video').replace(/\.[^.]+$/, '')}_frame_${frameId}.png`;
       useWorkbenchStore.setState((s) => ({
         pendingImages: [
           ...s.pendingImages,
@@ -316,7 +319,7 @@ export function RightMultiTabPane({
         ],
         railView: 'home',
       }));
-      showToast(`已截取第 ${videoFrame} 帧「${frameLabel}」加入输入框`);
+      showToast(`已截取「${frameLabel}」加入输入框`);
     } catch {
       void captureBrowserImageToChat(activeTab.url || '', activeTab.title);
     }
@@ -519,9 +522,15 @@ export function RightMultiTabPane({
                 {activeTab.title}
               </span>
               {activeTab.mediaKind === 'video' ? (
-                <span className="shrink-0 rounded-full bg-[var(--dcc-active)] px-2 py-0.5 font-mono-tabular text-[10.5px] text-[var(--dcc-secondary)]">
-                  F {String(videoFrame).padStart(3, '0')}
-                </span>
+                videoFrameReport.frame !== undefined ? (
+                  <span className="shrink-0 rounded-full bg-[var(--dcc-active)] px-2 py-0.5 font-mono-tabular text-[10.5px] text-[var(--dcc-secondary)]">
+                    F {String(videoFrameReport.frame).padStart(3, '0')} · {videoFrameReport.time.toFixed(2)}s
+                  </span>
+                ) : (
+                  <span className="shrink-0 rounded-full bg-[var(--dcc-active)] px-2 py-0.5 font-mono-tabular text-[10.5px] text-[var(--dcc-secondary)]">
+                    {videoFrameReport.time.toFixed(2)}s
+                  </span>
+                )
               ) : (
                 /\.gif(?:$|[?#])/i.test(activeTab.url || activeTab.title) && (
                   <span className="shrink-0 rounded-full bg-[color-mix(in_srgb,var(--dcc-connected)_12%,transparent)] px-2 py-0.5 font-mono-tabular text-[10px] font-semibold text-[var(--dcc-connected)]">
@@ -537,7 +546,7 @@ export function RightMultiTabPane({
                   <button
                     type="button"
                     onClick={() => stepVideoFrame(-1)}
-                    title="上一帧 (-1f @ 24fps)"
+                    title={videoSourceFps ? `上一帧 (-1f @ ${videoSourceFps}fps)` : '需要源文件声明恒定帧率才能逐帧步进'}
                     className="inline-flex h-[26px] items-center gap-0.5 rounded-[7px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 font-mono-tabular text-[10.5px] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]"
                   >
                     <SkipBack size={11} />
@@ -546,7 +555,7 @@ export function RightMultiTabPane({
                   <button
                     type="button"
                     onClick={() => stepVideoFrame(1)}
-                    title="下一帧 (+1f @ 24fps)"
+                    title={videoSourceFps ? `下一帧 (+1f @ ${videoSourceFps}fps)` : '需要源文件声明恒定帧率才能逐帧步进'}
                     className="inline-flex h-[26px] items-center gap-0.5 rounded-[7px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 font-mono-tabular text-[10.5px] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]"
                   >
                     <span>+1f</span>
@@ -635,8 +644,9 @@ export function RightMultiTabPane({
               mediaKind={activeTab.mediaKind === 'video' ? 'video' : 'image'}
               videoRef={mediaVideoRef}
               videoLoop={videoLoop}
-              onVideoFrameChange={(f) => {
-                if (f !== videoFrame) setVideoFrame(f);
+              sourceFps={videoSourceFps}
+              onVideoFrameChange={(report) => {
+                setVideoFrameReport((prev) => prev.time === report.time && prev.frame === report.frame ? prev : report);
               }}
               onZoomLightbox={(u) => setLightboxImageUrl(u)}
               onCopiedPath={() => showToast('已复制媒体路径')}

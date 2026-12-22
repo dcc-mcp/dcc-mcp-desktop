@@ -9,6 +9,7 @@
 import { memo, useEffect, useState, type RefObject } from 'react';
 import { AlertCircle, Copy, ExternalLink, RotateCw, ZoomIn, ZoomOut } from 'lucide-react';
 import { openExternalUrl } from '../../api/workbenchCommands';
+import { mediaFrameAt, type VideoFrameReport } from './videoFrame';
 
 export interface MediaPreviewStageProps {
   url?: string;
@@ -16,7 +17,10 @@ export interface MediaPreviewStageProps {
   mediaKind?: 'image' | 'video';
   videoRef?: RefObject<HTMLVideoElement | null>;
   videoLoop?: boolean;
-  onVideoFrameChange?: (frame: number) => void;
+  /** Constant FPS declared by the host or source; omit for unknown/variable-rate media. */
+  sourceFps?: number;
+  onVideoFrameChange?: (report: VideoFrameReport) => void;
+  onReload?: (url: string) => void;
   onZoomLightbox?: (url: string) => void;
   onCopiedPath?: () => void;
 }
@@ -27,7 +31,9 @@ export const MediaPreviewStage = memo(function MediaPreviewStage({
   mediaKind = 'image',
   videoRef,
   videoLoop = true,
+  sourceFps,
   onVideoFrameChange,
+  onReload,
   onZoomLightbox,
   onCopiedPath,
 }: MediaPreviewStageProps) {
@@ -41,10 +47,8 @@ export const MediaPreviewStage = memo(function MediaPreviewStage({
     setRetryNonce(0);
   }, [url]);
 
-  const effectiveUrl =
-    url && retryNonce > 0 && !url.startsWith('data:')
-      ? `${url}${url.includes('?') ? '&' : '?'}_r=${retryNonce}`
-      : url;
+  // Retry reloads the exact source (or asks the host to do so); never mutate opaque/signed URIs.
+  const effectiveUrl = url;
 
   const clampZoom = (next: number) => Math.round(Math.min(3, Math.max(0.5, next)) * 100) / 100;
 
@@ -110,6 +114,8 @@ export const MediaPreviewStage = memo(function MediaPreviewStage({
               type="button"
               onClick={() => {
                 setFailed(false);
+                if (onReload?.(effectiveUrl)) return;
+                // Remount the exact unchanged source instead of appending cache-busting query params.
                 setRetryNonce((n) => n + 1);
               }}
               className="inline-flex h-[28px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[7px] bg-[var(--dcc-ink-btn)] px-3 text-[11.5px] font-medium text-[var(--dcc-ink-btn-fg)] hover:opacity-90"
@@ -143,7 +149,7 @@ export const MediaPreviewStage = memo(function MediaPreviewStage({
       ) : mediaKind === 'video' ? (
         <video
           ref={videoRef}
-          key={effectiveUrl}
+          key={`${effectiveUrl}:${retryNonce}`}
           src={effectiveUrl}
           controls
           autoPlay
@@ -154,14 +160,17 @@ export const MediaPreviewStage = memo(function MediaPreviewStage({
           onError={() => setFailed(true)}
           onTimeUpdate={(e) => {
             if (!onVideoFrameChange) return;
-            const f = Math.max(1, Math.round(e.currentTarget.currentTime * 24) + 1);
-            onVideoFrameChange(f);
+            onVideoFrameChange(mediaFrameAt(e.currentTarget.currentTime, sourceFps));
+          }}
+          onSeeked={(e) => {
+            if (!onVideoFrameChange) return;
+            onVideoFrameChange(mediaFrameAt(e.currentTarget.currentTime, sourceFps));
           }}
           className="max-h-full w-full max-w-[1120px] rounded-[12px] border border-[var(--dcc-card-border)] bg-[var(--dcc-viewport-panel)] object-contain shadow-2xl"
         />
       ) : (
         <img
-          key={effectiveUrl}
+          key={`${effectiveUrl}:${retryNonce}`}
           src={effectiveUrl}
           alt={title}
           onError={() => setFailed(true)}
