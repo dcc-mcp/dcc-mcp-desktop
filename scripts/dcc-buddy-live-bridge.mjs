@@ -342,9 +342,12 @@ async function saveRuntimeConfig(patch = {}) {
     patch.backend === 'codex' || patch.backend === 'claude-code'
       ? patch.backend
       : prev.backend || 'claude-code';
-  const nextSelectedRuntimeId = SUPPORTED_MAIN_CHAT_RUNTIMES.has(patch.selectedRuntimeId)
-    ? patch.selectedRuntimeId
-    : prev.selectedRuntimeId || nextBackend;
+  const backendChanged = nextBackend !== prev.backend;
+  const nextSelectedRuntimeId = backendChanged
+    ? nextBackend
+    : SUPPORTED_MAIN_CHAT_RUNTIMES.has(patch.selectedRuntimeId)
+      ? patch.selectedRuntimeId
+      : prev.selectedRuntimeId || nextBackend;
   const validLangs = ['zh-CN', 'en-US', 'ja-JP', 'auto'];
   const nextReplyLanguage = validLangs.includes(patch.replyLanguage)
     ? patch.replyLanguage

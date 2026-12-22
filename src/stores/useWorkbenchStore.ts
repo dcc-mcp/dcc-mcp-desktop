@@ -2971,9 +2971,10 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       const selectedAgentId = runtimeAgentId(selectedRuntimeId);
       const selectedAgent = get().cuemeshAgents.find((agent) => agent.id === selectedAgentId);
       if (
+        selectedAgent &&
         selectedAgentId !== get().activeAgentId &&
-        selectedAgent?.can_chat !== false &&
-        selectedAgent?.available !== false
+        selectedAgent.can_chat !== false &&
+        selectedAgent.available !== false
       ) {
         await get().createNewThread(selectedAgentId);
       }
@@ -7721,8 +7722,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     const unavailable =
       targetAgent?.can_chat === false ||
       targetAgent?.available === false ||
-      (targetDiscovery?.availability &&
-        !['available', 'checking'].includes(targetDiscovery.availability));
+      (targetDiscovery?.availability && targetDiscovery.availability !== 'available');
     if (unavailable) {
       get().showToast(`${option.label} 当前不可用。${option.nextSteps}`);
       return;
@@ -7739,7 +7739,10 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     set({ runtimeChangePending: true });
     try {
       const updatedConfig = legacyBackend
-        ? await cuemeshClient.updateRuntimeConfig({ backend: legacyBackend })
+        ? await cuemeshClient.updateRuntimeConfig({
+            backend: legacyBackend,
+            selectedRuntimeId: legacyBackend,
+          })
         : await cuemeshClient
             .updateRuntimeConfig({ selectedRuntimeId: runtimeId })
             .catch(() => get().runtimeConfig);

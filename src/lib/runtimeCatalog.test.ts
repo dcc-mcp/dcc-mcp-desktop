@@ -67,6 +67,16 @@ describe('DCC Buddy runtime catalog', () => {
     expect(status.selectable).toBe(false);
   });
 
+  it('only detects Google Antigravity via its own agy route', () => {
+    const option = BUILT_IN_RUNTIME_OPTIONS.find((item) => item.id === 'antigravity')!;
+    expect(option.detectionIds).toEqual(['antigravity']);
+    const status = resolveRuntimeStatus(option, {
+      agent: agent(option.agentId, { available_pending: true }),
+    });
+    expect(status.status).not.toBe('available');
+    expect(status.selectable).toBe(false);
+  });
+
   it('keeps draft text associated with the old session while switching routes', () => {
     const plan = planRuntimeSwitch('antigravity', 'finish the current DCC check');
     expect(plan.agentId).toBe('antigravity');

@@ -81,7 +81,7 @@ export const BUILT_IN_RUNTIME_OPTIONS: readonly BuiltInRuntimeOption[] = [
     protocol: 'acp',
     description: 'Google Antigravity ACP（agy）与 Gemini 能力',
     nextSteps: '安装 agy 并完成 Google 登录',
-    detectionIds: ['antigravity', 'gemini-cli'],
+    detectionIds: ['antigravity'],
   },
   {
     id: 'cursor',

@@ -3090,7 +3090,9 @@ export class CueMeshClient {
       agentName: buddyName(patch?.agentName ?? saved.agentName),
       backend: patch?.backend ?? saved.backend ?? 'claude-code',
       selectedRuntimeId:
-        patch?.selectedRuntimeId ?? saved.selectedRuntimeId ?? patch?.backend ?? saved.backend ?? 'claude-code',
+        patch?.backend && patch.backend !== saved.backend
+          ? patch.backend
+          : (patch?.selectedRuntimeId ?? saved.selectedRuntimeId ?? patch?.backend ?? saved.backend ?? 'claude-code'),
       replyLanguage: patch?.replyLanguage ?? saved.replyLanguage ?? 'zh-CN',
       personalAgentHomeDir: patch?.personalAgentHomeDir ?? saved.personalAgentHomeDir ?? '~/.dcc-buddy',
       studioWorkspaceDir: patch?.studioWorkspaceDir ?? saved.studioWorkspaceDir ?? '',
