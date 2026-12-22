@@ -179,12 +179,34 @@ describe('scoped Blender chat links', () => {
     expect(client.executeDccDeepLink).not.toHaveBeenCalled();
   });
 
-  it.each([{ instanceId: first.id }, { selected: ['Other'] }, { selected: [name, name] },
-    { ok: false, staleScene: true, freshObjects: [left] }])('ignores a conflicting receipt %o', async patch => {
-    client.executeDccDeepLink.mockResolvedValueOnce({ ...receipt, ...patch });
+  it.each([{ instanceId: first.id }, { selected: ['Other'] }, { selected: [name, name] }])(
+    'ignores a conflicting receipt %o', async patch => {
+      client.executeDccDeepLink.mockResolvedValueOnce({ ...receipt, ...patch });
+      expect(await select(right.uri)).toBeNull();
+      expectScene('blender', [left, right], null);
+      expect(client.listDccSceneObjects).not.toHaveBeenCalled();
+    },
+  );
+
+  it('refreshes the outliner and reports a stale scene for a stale Blender receipt', async () => {
+    const refreshSpy = vi.spyOn(useWorkbenchStore.getState(), 'refreshSceneOutliner');
+    client.executeDccDeepLink.mockResolvedValueOnce({
+      ...receipt, ok: false, staleScene: true, selected: [],
+    });
     expect(await select(right.uri)).toBeNull();
-    expectScene('blender', [left, right], null);
-    expect(client.listDccSceneObjects).not.toHaveBeenCalled();
+    expect(refreshSpy).toHaveBeenCalledWith('blender', true);
+    expect(useWorkbenchStore.getState().showToast).toHaveBeenCalledWith(
+      'Blender 场景在确认选中前已变化，已刷新最新大纲节点。',
+    );
+  });
+
+  it('refreshes scene rows when a valid receipt has no exact matching row', async () => {
+    const scopeLink = right.uri.split('&ref=')[0] + '&scope=' + 'a'.repeat(64);
+    const scopeRow = { ...right, uri: scopeLink };
+    client.refreshDccScene.mockResolvedValueOnce({ ok: true, dcc: 'blender', objects: [scopeRow] });
+    const refreshSpy = vi.spyOn(useWorkbenchStore.getState(), 'refreshSceneOutliner');
+    expect(await select(scopeLink)).toEqual(receipt);
+    expect(refreshSpy).toHaveBeenCalledWith('blender', true);
   });
 
   it('rechecks the same registration after dispatch and ignores the stale response', async () => {

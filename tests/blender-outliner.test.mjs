@@ -29,13 +29,22 @@ const listed = { count: 1, objects: [row] };
 const accepted = { count: 1, selected: [row.name], active_object: row.name };
 
 test('chat keeps both service IDs when discovery prefers a window label', () => {
-  const window = { ...host, id: 'window', pid: 21, endpoint_url: '' };
+  const window = { ...host, id: 'window', name: 'Blender (pid 21)', pid: 21, endpoint_url: '' };
   const detached = { ...window, id: 'other-window', pid: 23 };
   const maya = { ...host, dcc_app: 'maya' };
   const endpoints = [{ ...host, host_pid: 21 }, { ...other, host_pid: 22 }];
   const sources = blenderChatSources({ visible: [window, maya, detached], endpoints });
-  assert.deepEqual(sources, [maya, detached, ...endpoints]);
+  assert.deepEqual(sources, [maya, detached, { ...endpoints[0], name: `${endpoints[0].name} (pid 21)` }, endpoints[1]]);
   assert.equal(blenderSceneHost(sources, other.id), endpoints[1]);
+});
+
+test('chat deduplicates PIDs only on the same local host and preserves viewport targeting', () => {
+  const localWindow = { ...host, id: 'blender-pid-21', name: 'Blender (pid 21)', pid: 21, endpoint_url: '' };
+  const remote = { ...other, host_pid: 21, host: '10.0.0.7', endpoint_url: 'http://10.0.0.7:9701/mcp' };
+  const local = { ...host, host_pid: 21, endpoint_url: 'http://127.0.0.1:9700/mcp' };
+  const sources = blenderChatSources({ visible: [localWindow], endpoints: [remote, local] });
+  assert.deepEqual(sources, [remote, { ...local, name: `${local.name} (pid 21)` }]);
+  assert.equal(blenderSceneHost(sources, local.id).name, `${local.name} (pid 21)`);
 });
 
 test('chat selects and frames on the same endpoint and confirms both outcomes', async () => {

@@ -6679,26 +6679,35 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       const res = await cuemeshClient.executeDccDeepLink(payload);
       if (!current() || res.dcc?.toLowerCase() !== app) return null;
       if (link) {
-        if (res.instanceId !== link.instanceId || res.ok !== true || res.staleScene ||
+        let pendingRefresh = false;
+        if (res.staleScene) {
+          pendingRefresh = true;
+          get().showToast(i18n.t('sidebar.outliner.staleBlenderScene'));
+        } else if (res.instanceId !== link.instanceId || res.ok !== true ||
             !Array.isArray(res.selected) || res.selected.length !== 1 || res.selected[0] !== link.target) {
           get().showToast(i18n.t('sidebar.outliner.invalidBlenderLink'));
           return null;
+        } else {
+          // Never project a selection by object name into a different Blender instance.
+          const rows = get().sceneOutlinerObjects;
+          const match = rows.find(row => matchesBlenderObject(row.uri, link));
+          if (get().sceneOutlinerDcc === app && match) {
+            set({
+              activeSelectedSceneUri: match.uri,
+              sceneOutlinerObjects: rows.map(row => {
+                if (blenderObjectLink(row.uri)?.instanceId !== link.instanceId) return row;
+                return { ...row, selected: row === match };
+              }),
+            });
+          } else if (get().sceneOutlinerDcc === app) {
+            pendingRefresh = true;
+          }
+          const key = !link.frame ? 'selected' : res.framed === true ? 'framed' : 'notFramed';
+          get().showToast(i18n.t('sidebar.outliner.' + key, { name: link.target }));
         }
-        // Never project a selection by object name into a different Blender instance.
-        const rows = get().sceneOutlinerObjects;
-        const match = rows.find(row => matchesBlenderObject(row.uri, link));
-        if (get().sceneOutlinerDcc === app && match) {
-          set({
-            activeSelectedSceneUri: match.uri,
-            sceneOutlinerObjects: rows.map(row => {
-              if (blenderObjectLink(row.uri)?.instanceId !== link.instanceId) return row;
-              return { ...row, selected: row === match };
-            }),
-          });
-        }
-        const key = !link.frame ? 'selected' : res.framed === true ? 'framed' : 'notFramed';
-        get().showToast(i18n.t('sidebar.outliner.' + key, { name: link.target }));
-        return res;
+        if (pendingRefresh) void get().refreshSceneOutliner(app, true);
+        else set({ selectingSceneUri: null });
+        return res.staleScene ? null : res;
       }
       // Inspecting an object must not redirect the next conversation turn.
       const message = res.ok ? `已定位并选中：${res.selected?.[0] || res.detail}` : res.detail;

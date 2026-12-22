@@ -15,7 +15,7 @@ export function sceneReadback(items: DccSceneObjectItem[], app: string) {
 export function matchesBlenderObject(uri: string, target: BlenderObjectLink) {
   const row = blenderObjectLink(uri);
   return row?.instanceId === target.instanceId && row.target === target.target &&
-    row.ref === target.ref && row.scope === target.scope;
+    (target.ref ? row.ref === target.ref : row.scope === target.scope);
 }
 
 // A restarted host can keep its display name, address and even its registration ID.

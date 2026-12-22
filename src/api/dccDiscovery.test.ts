@@ -69,10 +69,34 @@ describe('discoverLiveDccs & listRunningDccWindows', () => {
         { dcc_app: 'houdini', endpoint_url: 'http://127.0.0.1:8765/mcp', enabled: true },
       ],
     });
-    expect(fetchSpy).not.toHaveBeenCalled();
     expect(results).toHaveLength(1);
     expect(results[0]?.dcc_app).toBe('houdini');
     expect(results[0]?.pid).toBe(105136);
+  });
+
+  it('merges bridge-only Blender registrations into a nonempty native inventory', async () => {
+    ((globalThis as Record<string, unknown>).window as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+    invokeMock.mockResolvedValueOnce([
+      {
+        id: 'maya-live', name: 'Maya', dcc_app: 'maya', version: '', scene: '',
+        protocol: 'gateway', port: 18811, endpoint_url: 'http://127.0.0.1:18811/mcp',
+        transport: 'mcp', online: true,
+      },
+    ]);
+    const blenderBridge = {
+      id: 'blender-scoped', name: 'Blender 5.1', dcc_app: 'blender', version: '5.1', scene: 'Scene',
+      protocol: 'gateway', port: 9700, endpoint_url: 'http://127.0.0.1:9700/mcp',
+      transport: 'mcp', online: true, host_pid: 21,
+    };
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) =>
+      String(input).endsWith('/api/live/dccs')
+        ? Response.json([blenderBridge])
+        : Response.json({ instances: [] }),
+    ) as unknown as typeof fetch;
+
+    const results = await discoverLiveDccs();
+    expect(results.map((ep) => ep.id)).toEqual(['maya-live', 'blender-scoped']);
+    expect(results[1]).toMatchObject({ dcc_app: 'blender', host_pid: 21 });
   });
 
   it('uses configured gatewayUrl instead of hardcoding :9765 in browser mode and preserves pid', async () => {

@@ -4,16 +4,44 @@ import {
   blenderFrameStatus, blenderFrameProgram, blenderScriptSelection, blenderSelectionProgram,
 } from './blender-legacy-scene.mjs';
 
+const LOCAL_HOSTS = new Set(['127.0.0.1', '::1', 'localhost']);
+
+function localProcessKey(row) {
+  if (row.host && !LOCAL_HOSTS.has(row.host)) return null;
+  const pid = row.host_pid ?? row.pid;
+  return Number.isSafeInteger(pid) && pid > 0 ? `local:${pid}` : null;
+}
+
+function endpointProcessKey(row) {
+  try {
+    const u = new URL(row.endpoint_url);
+    return LOCAL_HOSTS.has(u.hostname) ? localProcessKey({ ...row, host: u.hostname }) : null;
+  } catch {
+    return null;
+  }
+}
+
 // Window discovery can hide all service IDs for the same app. Keep registrations
 // usable for chat without inferring an endpoint from a title or a port.
 export function blenderChatSources({ visible, endpoints }) {
   const registered = endpoints.filter(host => host.dcc_app === 'blender' && host.online && host.endpoint_url);
   if (!registered.length) return visible;
-  const pids = new Set(registered.map(host => host.host_pid ?? host.pid).filter(pid => Number.isSafeInteger(pid) && pid > 0));
+  const windows = visible.filter(row => row.dcc_app === 'blender' && !row.endpoint_url);
+  const localPids = new Set(registered.map(endpointProcessKey).filter(Boolean));
+  const merged = registered.map((host) => {
+    // Quick-viewport callers parse `pid N` from the name. Keep it only when the
+    // registration refers to the same local process as the replaced GUI window.
+    const localKey = endpointProcessKey(host);
+    const window = !localKey ? null : windows.find(row => localProcessKey(row) === localKey);
+    return window && /\bpid\s+\d+\b/i.test(window.name || '') &&
+      !/\bpid\s+\d+\b/i.test(host.name || '')
+      ? { ...host, name: `${host.name} (pid ${host.host_pid ?? host.pid})` }
+      : host;
+  });
   return [
     ...visible.filter(row => row.dcc_app !== 'blender' ||
-      (!row.endpoint_url && !pids.has(row.host_pid ?? row.pid))),
-    ...registered,
+      (!row.endpoint_url && !(localProcessKey(row) && localPids.has(localProcessKey(row))))),
+    ...merged,
   ];
 }
 

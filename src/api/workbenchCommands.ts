@@ -1000,6 +1000,51 @@ export async function deregisterGatewayDccEndpoint(params: {
 // remain caller-specific, and a settled result never replaces the next discovery.
 const pendingBridgeLists = new Map<string, Promise<unknown>>();
 
+const fetchJsonWithDeadline = async (url: string, timeoutMs = 4500): Promise<unknown> => {
+  const controller = new AbortController();
+  const timer = globalThis.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const resp = await fetch(url, {
+      headers: { Accept: 'application/json' },
+      signal: controller.signal,
+    });
+    return resp.ok ? await resp.json() : null;
+  } finally {
+    globalThis.clearTimeout(timer);
+  }
+};
+
+async function bridgeDccInventory(): Promise<LiveDccEndpoint[]> {
+  const preferredBridge = cuemeshClient.getStudioBridgeUrl() || LIVE_BRIDGE_HTTP;
+  const bridgeCandidates = preferredBridge === LIVE_BRIDGE_HTTP
+    ? [LIVE_BRIDGE_HTTP]
+    : [preferredBridge, LIVE_BRIDGE_HTTP];
+  for (const bridgeOrigin of bridgeCandidates) {
+    try {
+      let pending = pendingBridgeLists.get(bridgeOrigin);
+      if (!pending) {
+        pending = fetchJsonWithDeadline(`${bridgeOrigin}/api/live/dccs`)
+          .finally(() => pendingBridgeLists.delete(bridgeOrigin));
+        pendingBridgeLists.set(bridgeOrigin, pending);
+      }
+      const list = await pending;
+      if (Array.isArray(list) && list.length > 0) return list as LiveDccEndpoint[];
+    } catch {
+      // Try next bridge candidate
+    }
+  }
+  return [];
+}
+
+function mergeBridgeEndpoints(
+  primary: LiveDccEndpoint[],
+  bridge: LiveDccEndpoint[],
+): LiveDccEndpoint[] {
+  if (!bridge.length) return primary;
+  const seen = new Set(primary.map((ep) => ep.id));
+  return [...primary, ...bridge.filter((ep) => ep.online && ep.endpoint_url && !seen.has(ep.id))];
+}
+
 export async function discoverLiveDccs(
   options?: DiscoverLiveDccsOptions,
 ): Promise<LiveDccEndpoint[]> {
@@ -1007,61 +1052,30 @@ export async function discoverLiveDccs(
     (ep) => ep && ep.enabled !== false && Boolean(ep.endpoint_url?.trim()),
   );
 
-  const fetchWithDeadline = async (url: string, timeoutMs = 4500): Promise<unknown> => {
-    const controller = new AbortController();
-    const timer = globalThis.setTimeout(() => controller.abort(), timeoutMs);
-    try {
-      const resp = await fetch(url, {
-        headers: { Accept: 'application/json' },
-        signal: controller.signal,
-      });
-      return resp.ok ? await resp.json() : null;
-    } finally {
-      globalThis.clearTimeout(timer);
-    }
-  };
-
   // In packaged Tauri Desktop, use the native control-plane command first: it respects
   // the active gateway profile / DCC_MCP_REGISTRY_DIR, checks standard dcc-mcp-core
   // fallback registries with live liveness verification, and probes user-configured
-  // custom loopback MCP endpoints. If native returns empty, still check the Studio
-  // Bridge so direct non-gateway adapters remain discoverable.
+  // custom loopback MCP endpoints. Merge bridge-only registrations so scoped Blender
+  // links remain resolvable when native inventory lists other DCCs.
   if (isTauriRuntime()) {
     try {
       const native = await invoke<LiveDccEndpoint[]>('discover_live_dccs', {
         customEndpoints: customEndpoints.length > 0 ? customEndpoints : null,
       });
       if (Array.isArray(native) && native.length > 0) {
-        return native;
+        return mergeBridgeEndpoints(native, await bridgeDccInventory());
       }
     } catch {
       // Fall through to HTTP gateway / studio bridge discovery
     }
   }
 
-  const preferredBridge = cuemeshClient.getStudioBridgeUrl() || LIVE_BRIDGE_HTTP;
-  const bridgeCandidates = preferredBridge === LIVE_BRIDGE_HTTP
-    ? [LIVE_BRIDGE_HTTP]
-    : [preferredBridge, LIVE_BRIDGE_HTTP];
-
-  for (const bridgeOrigin of bridgeCandidates) {
-    try {
-      let pending = pendingBridgeLists.get(bridgeOrigin);
-      if (!pending) {
-        pending = fetchWithDeadline(`${bridgeOrigin}/api/live/dccs`)
-          .finally(() => pendingBridgeLists.delete(bridgeOrigin));
-        pendingBridgeLists.set(bridgeOrigin, pending);
-      }
-      const list = await pending;
-      if (Array.isArray(list) && list.length > 0) return list;
-    } catch {
-      // Try next bridge candidate or direct Gateway discovery
-    }
-  }
+  const bridge = await bridgeDccInventory();
+  if (bridge.length > 0) return bridge;
 
   const gatewayOrigin = normalizeGatewayOrigin(options?.gatewayUrl);
   try {
-    const listing = await fetchWithDeadline(`${gatewayOrigin}/instances`);
+    const listing = await fetchJsonWithDeadline(`${gatewayOrigin}/instances`);
     if (listing) {
       const gwData = listing as {
         instances?: Array<{
