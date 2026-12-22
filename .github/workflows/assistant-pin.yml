@@ -132,17 +132,25 @@ jobs:
           BASE_SHA: ${{ steps.base.outputs.sha }}
         run: |
           set -euo pipefail
-          branch="task/assistant-pin-$VERSION"
+          # Scope the proposal branch to the verified upstream commit so distinct
+          # builds never compete for the same branch name.
+          branch="task/assistant-pin-$VERSION-${UPSTREAM_COMMIT:0:12}"
           state=$(gh pr list --head "$branch" --base main --state open --json isCrossRepository --jq 'map(select(.isCrossRepository == false)) | length')
           if [[ "$state" -gt 0 ]]; then
-            echo "An open sync PR already exists for $VERSION; refusing to mutate it."
+            echo "An open sync PR already exists for $VERSION at $UPSTREAM_COMMIT; refusing to mutate it."
             exit 0
           fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           gh auth setup-git
+          # Refuse an existing branch before pushing; it may back a PR opened
+          # after the PR lookup above.
           expected_sha="$(git ls-remote --heads origin "refs/heads/$branch" | awk '{print $1}')"
-          git checkout -B "$branch" "$BASE_SHA"
+          if [[ -n "$expected_sha" ]]; then
+            echo "Proposal branch $branch already exists; refusing to overwrite it."
+            exit 0
+          fi
+          git checkout -b "$branch" "$BASE_SHA"
           test "$(git rev-parse HEAD)" = "$BASE_SHA"
           cat > docs/assistant-build-pin.json <<JSON
           {
@@ -167,7 +175,12 @@ jobs:
             exit 0
           fi
           git commit -m "chore: pin verified shared assistant build $VERSION"
-          git push --force-with-lease="refs/heads/$branch:${expected_sha}" origin "$branch"
+          # Create-only lease: a concurrent branch creation makes the push fail
+          # without replacing another writer's commits or an open PR's head.
+          if ! git push --force-with-lease="refs/heads/$branch:" "origin" "refs/heads/$branch:refs/heads/$branch"; then
+            echo "Proposal branch $branch was created concurrently; refusing to overwrite it."
+            exit 1
+          fi
           gh api "repos/{owner}/{repo}/pulls?state=open&head={owner}:$branch&base=main" > sync-prs.json
           pr_author="$(jq -r '.[0].user.login // empty' sync-prs.json)"
           if [[ -n "$pr_author" && "$pr_author" != "github-actions[bot]" ]]; then

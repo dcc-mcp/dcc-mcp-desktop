@@ -338,8 +338,8 @@ async function run() {
             const fixedNow = ${JSON.stringify(fixedNowMs)};
             const RealDate = Date;
             const FrozenDate = function (...args) {
-              const value = new RealDate(...(args.length ? args : [fixedNow]));
-              return new.target ? value : value.toString();
+              if (!new.target) return new RealDate(fixedNow).toString();
+              return new RealDate(...(args.length ? args : [fixedNow]));
             };
             FrozenDate.prototype = RealDate.prototype;
             Object.setPrototypeOf(FrozenDate, RealDate);
