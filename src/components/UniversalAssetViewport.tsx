@@ -34,6 +34,8 @@ import { RGBELoader } from 'three/examples/jsm/loaders/RGBELoader.js';
 import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
 import { USDZLoader } from 'three/examples/jsm/loaders/USDZLoader.js';
 import type { DirectoryPreviewEntry, LoadedWorkspaceFile } from '../types/workbench';
+import { localModelResources } from './viewport/localModelResources';
+import { SourceFilePreview, sourceExtensions } from './viewport/SourceFilePreview';
 
 interface ModelStats {
   meshes: number;
@@ -67,12 +69,14 @@ function inferDccOwnerFromExt(ext: string): { label: string; dccId: string } {
   return { label: 'DCC Pipeline Asset', dccId: 'maya' };
 }
 
-function ThreeDModelSurface({
+export function ThreeDModelSurface({
   file,
   onCaptureToChat,
+  localOnly = false,
 }: {
   file: LoadedWorkspaceFile;
   onCaptureToChat?: (dataUrl: string, label: string) => void;
+  localOnly?: boolean;
 }) {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
@@ -89,6 +93,7 @@ function ThreeDModelSurface({
   const playingRef = useRef<boolean>(true);
   const turntableRef = useRef<boolean>(false);
   const speedRef = useRef<number>(1);
+  const redrawRef = useRef<(() => void) | null>(null);
 
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -110,10 +115,12 @@ function ThreeDModelSurface({
 
   useEffect(() => {
     turntableRef.current = turntable;
+    redrawRef.current?.();
   }, [turntable]);
 
   useEffect(() => {
     playingRef.current = animPlaying;
+    redrawRef.current?.();
   }, [animPlaying]);
 
   useEffect(() => {
@@ -134,12 +141,14 @@ function ThreeDModelSurface({
         }
       }
     });
-  }, [wireframe]);
+    redrawRef.current?.();
+  }, [wireframe, loading]);
 
   useEffect(() => {
     if (gridRef.current) gridRef.current.visible = showGrid;
     if (axesRef.current) axesRef.current.visible = showGrid;
-  }, [showGrid]);
+    redrawRef.current?.();
+  }, [showGrid, loading]);
 
   useEffect(() => {
     const container = mountRef.current;
@@ -159,13 +168,23 @@ function ThreeDModelSurface({
     const camera = new THREE.PerspectiveCamera(42, width / height, 0.01, 10000);
     cameraRef.current = camera;
 
-    const renderer = new THREE.WebGLRenderer({
-      antialias: true,
-      preserveDrawingBuffer: true,
-      powerPreference: 'high-performance',
-    });
+    let renderer: THREE.WebGLRenderer;
+    try {
+      renderer = new THREE.WebGLRenderer({
+        antialias: true,
+        preserveDrawingBuffer: true,
+        powerPreference: 'high-performance',
+      });
+    } catch {
+      setLoading(false);
+      setErrorMsg('当前环境无法启动 WebGL，请检查图形加速设置。');
+      return;
+    }
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-    renderer.setSize(width, height);
+    renderer.setSize(width, height, false);
+    renderer.domElement.style.width = '100%';
+    renderer.domElement.style.height = '100%';
+    renderer.domElement.style.display = 'block';
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.15;
     container.innerHTML = '';
@@ -200,8 +219,32 @@ function ThreeDModelSurface({
       side: THREE.DoubleSide,
     });
 
+    const releaseObject = (root: THREE.Object3D) => {
+      const materials = new Set<THREE.Material>();
+      const textures = new Set<THREE.Texture>();
+      const geometry = new Set<THREE.BufferGeometry>();
+      root.traverse((node) => {
+        if (!(node instanceof THREE.Mesh || node instanceof THREE.Line || node instanceof THREE.Points)) return;
+        if (node.geometry) geometry.add(node.geometry);
+        for (const mat of Array.isArray(node.material) ? node.material : [node.material]) {
+          if (mat) materials.add(mat);
+        }
+        if (node instanceof THREE.SkinnedMesh) node.skeleton?.dispose();
+      });
+      for (const mat of materials) {
+        for (const value of Object.values(mat)) {
+          if (value instanceof THREE.Texture) textures.add(value);
+        }
+        mat.dispose();
+      }
+      for (const texture of textures) texture.dispose();
+      for (const item of geometry) item.dispose();
+    };
     const mountLoadedObject = (root: THREE.Object3D, animations: THREE.AnimationClip[] = []) => {
-      if (cancelled) return;
+      if (cancelled) {
+        releaseObject(root);
+        return;
+      }
       let meshCount = 0;
       let vertCount = 0;
       let triCount = 0;
@@ -229,6 +272,10 @@ function ThreeDModelSurface({
         }
       });
 
+      if (localOnly && (!meshCount || !vertCount)) {
+        releaseObject(root);
+        throw new Error('文件中没有可显示的网格。');
+      }
       scene.add(root);
       rootObjRef.current = root;
 
@@ -302,21 +349,26 @@ function ThreeDModelSurface({
 
     const loadAsset = async () => {
       const ext = file.ext.toLowerCase();
+      const manager = localOnly ? localModelResources(url) : THREE.DefaultLoadingManager;
       try {
         if (ext === '.glb' || ext === '.gltf') {
-          const gltfLoader = new GLTFLoader();
+          const gltfLoader = new GLTFLoader(manager);
           const draco = new DRACOLoader();
           draco.setDecoderPath('/draco/');
           gltfLoader.setDRACOLoader(draco);
-          const gltf = await gltfLoader.loadAsync(url);
-          mountLoadedObject(gltf.scene, gltf.animations || []);
+          try {
+            const gltf = await gltfLoader.loadAsync(url);
+            mountLoadedObject(gltf.scene, gltf.animations || []);
+          } finally {
+            draco.dispose();
+          }
         } else if (ext === '.fbx') {
-          const fbxLoader = new FBXLoader();
+          const fbxLoader = new FBXLoader(manager);
           const fbx = await fbxLoader.loadAsync(url);
           mountLoadedObject(fbx, fbx.animations || []);
         } else if (ext === '.obj') {
-          const objLoader = new OBJLoader();
-          if (file.companionMtlUrl) {
+          const objLoader = new OBJLoader(manager);
+          if (!localOnly && file.companionMtlUrl) {
             try {
               const mtlLoader = new MTLLoader();
               const materials = await mtlLoader.loadAsync(file.companionMtlUrl);
@@ -329,12 +381,12 @@ function ThreeDModelSurface({
           const obj = await objLoader.loadAsync(url);
           mountLoadedObject(obj, []);
         } else if (ext === '.stl') {
-          const stlLoader = new STLLoader();
+          const stlLoader = new STLLoader(manager);
           const geom = await stlLoader.loadAsync(url);
           const mesh = new THREE.Mesh(geom, defaultMat);
           mountLoadedObject(mesh, []);
         } else if (ext === '.ply') {
-          const plyLoader = new PLYLoader();
+          const plyLoader = new PLYLoader(manager);
           const geom = await plyLoader.loadAsync(url);
           geom.computeVertexNormals();
           const hasColors = Boolean(geom.attributes.color);
@@ -347,11 +399,11 @@ function ThreeDModelSurface({
           });
           const mesh = new THREE.Mesh(geom, mat);
           mountLoadedObject(mesh, []);
-        } else if (ext === '.dae') {
+        } else if (!localOnly && ext === '.dae') {
           const daeLoader = new ColladaLoader();
           const dae = await daeLoader.loadAsync(url);
           mountLoadedObject(dae.scene, dae.scene.animations || []);
-        } else if (ext === '.usdz') {
+        } else if (!localOnly && ext === '.usdz') {
           const usdzLoader = new USDZLoader();
           const group = await usdzLoader.loadAsync(url);
           mountLoadedObject(group, []);
@@ -366,12 +418,21 @@ function ThreeDModelSurface({
       }
     };
 
-    void loadAsset();
-
-    const clock = new THREE.Clock();
+    // Render a static model only after a change. A hidden inspector must not
+    // keep the GPU busy or jump ahead in the animation after being restored.
+    let frame: number | null = null;
+    let previousTime = 0;
     let uiTimer = 0;
-    renderer.setAnimationLoop(() => {
-      const dt = clock.getDelta();
+    const redraw = () => {
+      if (frame === null && !cancelled && container.clientWidth && container.clientHeight) {
+        frame = requestAnimationFrame(draw);
+      }
+    };
+    const draw = (time: number) => {
+      frame = null;
+      if (cancelled || !container.clientWidth || !container.clientHeight) return;
+      const dt = previousTime ? Math.min(0.1, (time - previousTime) / 1000) : 0;
+      previousTime = time;
       if (mixerRef.current && playingRef.current) {
         mixerRef.current.update(dt * speedRef.current);
         uiTimer += dt;
@@ -385,35 +446,45 @@ function ThreeDModelSurface({
       }
       controls.update();
       renderer.render(scene, camera);
-    });
+      if ((mixerRef.current && playingRef.current) || (turntableRef.current && rootObjRef.current)) redraw();
+    };
+    redrawRef.current = redraw;
+    controls.addEventListener('change', redraw);
+    void loadAsset().then(redraw);
 
     const ro = new ResizeObserver((entries) => {
       const rect = entries[0]?.contentRect;
       if (!rect || rect.width < 40 || rect.height < 40) return;
       camera.aspect = rect.width / rect.height;
       camera.updateProjectionMatrix();
-      renderer.setSize(rect.width, rect.height);
+      renderer.setSize(rect.width, rect.height, false);
+      redraw();
     });
     ro.observe(container);
 
     return () => {
       cancelled = true;
       ro.disconnect();
-      renderer.setAnimationLoop(null);
+      if (frame !== null) cancelAnimationFrame(frame);
+      redrawRef.current = null;
+      controls.removeEventListener('change', redraw);
       controls.dispose();
-      scene.traverse((node) => {
-        if ((node as THREE.Mesh).isMesh) {
-          const m = node as THREE.Mesh;
-          m.geometry?.dispose();
-          const mats = Array.isArray(m.material) ? m.material : [m.material];
-          for (const mat of mats) {
-            mat?.dispose?.();
-          }
-        }
-      });
+      mixerRef.current?.stopAllAction();
+      mixerRef.current = null;
+      activeActionRef.current = null;
+      rootObjRef.current = null;
+      clipsRef.current = [];
+      gridRef.current = null;
+      axesRef.current = null;
+      controlsRef.current = null;
+      cameraRef.current = null;
+      rendererRef.current = null;
+      releaseObject(scene);
+      defaultMat.dispose();
       renderer.dispose();
+      renderer.domElement.remove();
     };
-  }, [file.path, file.mediaUrl, file.ext, file.companionMtlUrl]);
+  }, [file.path, file.mediaUrl, file.ext, file.companionMtlUrl, localOnly]);
 
   const handleSelectClip = (idx: number) => {
     const mixer = mixerRef.current;
@@ -425,6 +496,7 @@ function ThreeDModelSurface({
     activeActionRef.current = next;
     setActiveClipIdx(idx);
     setStats((s) => ({ ...s, durationSec: clip.duration }));
+    redrawRef.current?.();
   };
 
   const handleScrub = (nextSec: number) => {
@@ -436,6 +508,7 @@ function ThreeDModelSurface({
     action.time = nextSec;
     mixer.update(0);
     setScrubTime(nextSec);
+    redrawRef.current?.();
   };
 
   const handleResetView = () => {
@@ -453,7 +526,7 @@ function ThreeDModelSurface({
   };
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col bg-[#121317]">
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[var(--dcc-viewport-bg)]">
       {/* 3D Viewport Studio Header */}
       <div className="flex h-[42px] shrink-0 items-center justify-between gap-2 border-b border-[var(--dcc-divider)] bg-[var(--dcc-pane)] px-3.5 text-[11.5px] select-none">
         <div className="flex min-w-0 items-center gap-2">
@@ -470,6 +543,7 @@ function ThreeDModelSurface({
           <button
             type="button"
             onClick={() => setWireframe((v) => !v)}
+            aria-pressed={wireframe}
             className={`rounded-[7px] border px-2 py-1 text-[11px] transition-colors ${
               wireframe
                 ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
@@ -481,6 +555,8 @@ function ThreeDModelSurface({
           <button
             type="button"
             onClick={() => setShowGrid((v) => !v)}
+            aria-pressed={showGrid}
+            aria-label="显示世界网格与坐标轴"
             title="显示/隐藏世界网格与坐标轴"
             className={`grid h-[26px] w-[26px] place-items-center rounded-[7px] border ${
               showGrid
@@ -493,6 +569,7 @@ function ThreeDModelSurface({
           <button
             type="button"
             onClick={() => setTurntable((v) => !v)}
+            aria-pressed={turntable}
             className={`rounded-[7px] border px-2 py-1 text-[11px] transition-colors ${
               turntable
                 ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
@@ -504,6 +581,7 @@ function ThreeDModelSurface({
           <button
             type="button"
             onClick={handleResetView}
+            aria-label="重置摄像机视角"
             title="重置摄像机视角"
             className="grid h-[26px] w-[26px] place-items-center rounded-[7px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]"
           >
@@ -534,29 +612,29 @@ function ThreeDModelSurface({
 
       {/* WebGL Interactive Canvas */}
       <div className="relative min-h-0 flex-1 overflow-hidden">
-        <div ref={mountRef} className="h-full w-full cursor-grab active:cursor-grabbing" />
+        <div ref={mountRef} className="absolute inset-0 cursor-grab active:cursor-grabbing" />
 
         {loading && (
-          <div className="pointer-events-none absolute inset-0 grid place-items-center bg-[#121317]/80 text-[12.5px] text-white/80">
-            <div className="flex items-center gap-2 rounded-full border border-white/10 bg-black/60 px-4 py-2">
-              <RefreshCw size={13} className="animate-spin text-[#38bdf8]" />
+          <div className="pointer-events-none absolute inset-0 grid place-items-center bg-[var(--dcc-viewport-bg)] text-[12.5px] text-[var(--dcc-secondary)]">
+            <div className="flex items-center gap-2 rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-4 py-2">
+              <RefreshCw size={13} className="motion-safe:animate-spin text-[var(--dcc-link)]" />
               <span>正在解码 3D 几何体与骨骼动画 ({file.name})…</span>
             </div>
           </div>
         )}
 
         {errorMsg && (
-          <div className="absolute inset-0 grid place-items-center bg-[#121317]/90 p-6">
-            <div className="max-w-[380px] space-y-2 rounded-[12px] border border-white/10 bg-[#1b1c22] p-4 text-center text-[12.5px] text-white/85">
-              <div className="font-semibold text-[#f87171]">3D 模型解析失败</div>
-              <div className="font-mono-tabular text-[11.5px] text-white/60">{errorMsg}</div>
+          <div className="absolute inset-0 grid place-items-center bg-[var(--dcc-viewport-bg)] p-6">
+            <div className="max-w-[380px] space-y-2 rounded-[12px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] p-4 text-center text-[12.5px] text-[var(--dcc-text)]">
+              <div className="font-semibold text-[var(--dcc-failed)]">3D 模型解析失败</div>
+              <div className="font-mono-tabular text-[11.5px] text-[var(--dcc-secondary)]">{errorMsg}</div>
             </div>
           </div>
         )}
 
         {/* Bottom-Left Geometry Telemetry Overlay */}
         {!loading && !errorMsg && (
-          <div className="pointer-events-none absolute bottom-3 left-3 flex flex-wrap items-center gap-2 rounded-[9px] border border-white/10 bg-black/65 px-3 py-1.5 font-mono-tabular text-[10.5px] text-white/85 backdrop-blur-sm">
+          <div className="pointer-events-none absolute bottom-3 left-3 flex flex-wrap items-center gap-2 rounded-[9px] border border-[var(--dcc-card-border)] bg-[var(--dcc-popover)] px-3 py-1.5 font-mono-tabular text-[10.5px] text-[var(--dcc-text)] backdrop-blur-sm">
             <span>Meshes: {stats.meshes}</span>
             <span>·</span>
             <span>Verts: {stats.vertices.toLocaleString()}</span>
@@ -564,7 +642,7 @@ function ThreeDModelSurface({
             <span>Tris: {stats.triangles.toLocaleString()}</span>
             <span>·</span>
             <span>BBox: {stats.boundsText}</span>
-            <span className="text-white/50">· 左键旋转 / 右键平移 / 滚轮缩放</span>
+            <span className="text-[var(--dcc-muted)]">· 左键旋转 / 右键平移 / 滚轮缩放</span>
           </div>
         )}
       </div>
@@ -600,6 +678,7 @@ function ThreeDModelSurface({
             max={Math.max(0.01, stats.durationSec)}
             step={0.01}
             value={Math.min(scrubTime, stats.durationSec || 0.01)}
+            onInput={(e) => handleScrub(Number(e.currentTarget.value))}
             onChange={(e) => handleScrub(Number(e.target.value))}
             className="h-1.5 min-w-0 flex-1 accent-[#38bdf8]"
           />
@@ -724,7 +803,7 @@ function HdrExrPreviewSurface({
   }, [file.path, file.mediaUrl, file.ext]);
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col bg-[#111114]">
+    <div className="flex min-h-0 flex-1 flex-col bg-[var(--dcc-viewport-bg)]">
       <div className="flex h-[42px] shrink-0 items-center justify-between gap-2 border-b border-[var(--dcc-divider)] bg-[var(--dcc-pane)] px-3.5 text-[11.5px]">
         <div className="flex min-w-0 items-center gap-2">
           <Sun size={14} className="shrink-0 text-[#f59e0b]" />
@@ -772,9 +851,9 @@ function HdrExrPreviewSurface({
       <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-auto p-5">
         <div ref={mountRef} className="flex max-h-full max-w-full items-center justify-center" />
         {loading && (
-          <div className="text-[12.5px] text-white/75">正在解码线性 OpenEXR / HDR 通道…</div>
+          <div className="text-[12.5px] text-[var(--dcc-secondary)]">正在解码线性 OpenEXR / HDR 通道…</div>
         )}
-        {errText && <div className="text-[12.5px] text-[#f87171]">{errText}</div>}
+        {errText && <div className="text-[12.5px] text-[var(--dcc-failed)]">{errText}</div>}
       </div>
     </div>
   );
@@ -782,12 +861,14 @@ function HdrExrPreviewSurface({
 
 export function UniversalAssetViewport({
   file,
-  agentName = '光仔',
+  studioOrigin,
+  agentName = 'DCC Buddy',
   onOpenFile,
   onAskAgentToGenerate,
   onCaptureToChat,
 }: {
   file: LoadedWorkspaceFile;
+  studioOrigin: string;
   agentName?: string;
   onOpenFile: (path: string, title?: string) => void;
   onAskAgentToGenerate: (prompt: string) => void;
@@ -918,7 +999,7 @@ export function UniversalAssetViewport({
                 className="group flex flex-col overflow-hidden rounded-[12px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] text-left transition-colors hover:border-[var(--dcc-border-strong)] hover:bg-[var(--dcc-hover)]"
               >
                 {entry.mediaKind === 'image' && entry.mediaUrl && (
-                  <div className="h-[112px] w-full overflow-hidden border-b border-[var(--dcc-divider)] bg-[#111114]">
+                  <div className="h-[112px] w-full overflow-hidden border-b border-[var(--dcc-divider)] bg-[var(--dcc-viewport-bg)]">
                     <img
                       src={entry.mediaUrl}
                       alt={entry.name}
@@ -989,7 +1070,7 @@ export function UniversalAssetViewport({
             srcDoc={!file.mediaUrl ? file.content : undefined}
             title={file.name}
             sandbox="allow-scripts allow-same-origin"
-            className="h-full w-full flex-1 border-0 bg-white"
+            className="h-full w-full flex-1 border-0 bg-[var(--dcc-canvas)]"
           />
         )}
       </div>
@@ -1044,6 +1125,8 @@ export function UniversalAssetViewport({
 
   // 8. DCC Proprietary Scene & USD/Alembic/VDB Asset Inspector (`.ma`, `.mb`, `.blend`, `.hip`, `.usd*`, `.abc`, `.vdb`)
   const dccInfo = inferDccOwnerFromExt(file.ext);
+  const ext = file.ext.toLowerCase();
+  const hasPreview = sourceExtensions.includes(ext);
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-[var(--dcc-canvas)]">
       <div className="flex h-[42px] shrink-0 items-center justify-between border-b border-[var(--dcc-divider)] bg-[var(--dcc-pane)] px-3.5 text-[12px]">
@@ -1056,7 +1139,7 @@ export function UniversalAssetViewport({
             {dccInfo.label} · {formatBytes(file.sizeBytes)}
           </span>
         </div>
-        <button
+        {ext !== '.psd' && <button
           type="button"
           onClick={() =>
             onAskAgentToGenerate(
@@ -1067,11 +1150,12 @@ export function UniversalAssetViewport({
         >
           <Box size={11.5} />
           <span>转译 3D 视口预览</span>
-        </button>
+        </button>}
       </div>
 
-      <div className="flex-1 overflow-auto bg-[var(--dcc-code-block)] p-4 font-mono-tabular text-[12px] leading-[1.6] text-[var(--dcc-text)]">
-        <pre className="whitespace-pre-wrap">{file.content}</pre>
+      <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto bg-[var(--dcc-code-block)] p-4 font-mono-tabular text-[12px] leading-[1.6] text-[var(--dcc-text)]">
+        {hasPreview && <SourceFilePreview key={file.path + file.updatedAt} file={file} ext={ext} bridge={studioOrigin} />}
+        <pre className="shrink-0 whitespace-pre-wrap">{file.content}</pre>
       </div>
     </div>
   );

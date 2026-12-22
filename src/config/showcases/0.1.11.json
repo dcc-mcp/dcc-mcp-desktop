@@ -1,0 +1,158 @@
+{
+  "schemaVersion": 1,
+  "version": "0.1.11",
+  "releaseDate": "2026-12-17",
+  "importance": "minor",
+  "autoShowModalOnUpgrade": true,
+  "headline": {
+    "en-US": "Slash Commands, Inline Status Card, Guided DCC Setup & Cross-App Federation",
+    "zh-CN": "斜杠指令与内联状态卡、DCC 引导接入与跨端会话联动",
+    "ja-JP": "スラッシュコマンド・状態カード・DCC導入ガイド・クロスアプリ連携"
+  },
+  "features": [
+    {
+      "id": "slash-commands-and-status-card",
+      "category": "workflow",
+      "badge": "new",
+      "title": {
+        "en-US": "Composer `/` Slash Palette & Docked Inline Status Card",
+        "zh-CN": "输入框 `/` 斜杠指令面板与内联状态卡片",
+        "ja-JP": "コンポーザー `/` スラッシュパレット＆ステータスカード"
+      },
+      "summary": {
+        "en-US": "Type `/st` to invoke the floating slash command menu with instant substring highlighting (`/status`, `/fast`, `/persistent`, `/compact`). Toggle the docked Status Card via `/status` or the footer context ring to inspect session UUID, remaining context budget, and weekly rate-limit bars.",
+        "zh-CN": "输入 `/st` 即刻唤起悬浮斜杠菜单并高亮匹配字符；通过 `/status` 或点击底部上下文圆环展开内联「状态」卡，实时查看会话 ID、上下文剩余配额与每周限额进度条，并一键切换 `⚡ 快速` 与 `∞ Persistent` 长任务模式。",
+        "ja-JP": "`/st` でスラッシュメニューを呼び出し、`/status` やコンテキストリングからセッションID・残コンテキスト・週間上限・高速(`⚡`)/Persistent(`∞`)モードを即座に確認・切替できます。"
+      },
+      "bullets": [
+        {
+          "en-US": "Exact slash commands execute locally without posting raw `/status` text to chat",
+          "zh-CN": "直接回车执行 `/status`、`/fast`、`/persistent` 等本地指令，不污染聊天记录",
+          "ja-JP": "コマンドはローカル実行され、チャット履歴を汚しません"
+        },
+        {
+          "en-US": "Active `/fast` lights up the `⚡` bolt on the model selector; `/persistent` syncs `∞ Persistent` into run options",
+          "zh-CN": "开启 `/fast` 在模型栏实时点亮 `⚡` 闪电标识；`/persistent` 同步透传长任务参数",
+          "ja-JP": "`/fast` でモデル欄に `⚡` 点灯、`/persistent` は実行オプションに同期"
+        }
+      ],
+      "schematic": "onboarding-flow",
+      "action": {
+        "label": {
+          "en-US": "Try `/` in Composer →",
+          "zh-CN": "回到输入框体验 `/` 指令 →",
+          "ja-JP": "コンポーザーで試す →"
+        },
+        "run": { "type": "navigate_rail", "view": "home" }
+      }
+    },
+    {
+      "id": "spaces-dcc-grouping-and-guided-setup",
+      "category": "dcc",
+      "badge": "new",
+      "title": {
+        "en-US": "Spaces DCC Grouping, Guided DCC Adapter Setup & Studio Discovery",
+        "zh-CN": "Spaces DCC 多实例折叠、向导式 DCC 接入与工作室自动发现",
+        "ja-JP": "Spaces DCC集約・ガイド付きDCC設定・スタジオ自動検出"
+      },
+      "summary": {
+        "en-US": "Multi-instance DCC windows (such as 4 SpeedTree processes) collapse into one expandable group. Configure Maya, Blender, Houdini, Unreal, or SpeedTree directly from Onboarding Step 3, `/setup <dcc>`, or Settings Studio Discovery.",
+        "zh-CN": "同款 DCC 多开（如 4 个 SpeedTree 进程）自动折叠为可展开分组；支持在新手引导第 3 步、输入 `/setup <dcc>` 或「设置 → DCC-MCP 与插件」一键诊断并接入本机 DCC 适配器与工作室部署策略。",
+        "ja-JP": "複数DCCウィンドウを自動集約し、オンボーディング第3ステップ・`/setup <dcc>`・設定画面から1クリックでDCCアダプタを構成できます。"
+      },
+      "bullets": [
+        {
+          "en-US": "Live gateway detection paired with 43-DCC catalog diagnostics and official adapter install",
+          "zh-CN": "实时网关探活结合 43 款 DCC 目录诊断与 `dccmcp` 官方适配器安装引导",
+          "ja-JP": "ライブ検出と43種DCCカタログ診断を統合"
+        },
+        {
+          "en-US": "Custom project display aliases without renaming folders on disk",
+          "zh-CN": "项目分组支持自定义显示别名，不修改磁盘原始路径",
+          "ja-JP": "フォルダ名を変えずにプロジェクト別名を設定可能"
+        }
+      ],
+      "schematic": "spaces-and-projects",
+      "action": {
+        "label": {
+          "en-US": "Open DCC Discovery & Plugins →",
+          "zh-CN": "打开 DCC 发现与插件配置 →",
+          "ja-JP": "DCC検出・プラグイン設定を開く →"
+        },
+        "run": { "type": "open_settings", "tab": "mcp" }
+      }
+    },
+    {
+      "id": "create-bot-and-rich-engines",
+      "category": "agent",
+      "badge": "new",
+      "title": {
+        "en-US": "Cross-App Session Federation, Specialist Bots & 3-Column Engine Picker",
+        "zh-CN": "跨端会话联动、全新「新建 Bot」与三列执行引擎选择器",
+        "ja-JP": "クロスアプリ連携・Bot作成・3カラムエンジン選択"
+      },
+      "summary": {
+        "en-US": "Browse and `@`-reference Codex, Claude Code, Antigravity, CodeBuddy, and WorkBuddy threads in an Orca project/subagent tree, or spin up specialist Bots with a responsive 3-column platform/model/reasoning picker.",
+        "zh-CN": "统一聚合 Codex、Claude Code、Antigravity、CodeBuddy 与 WorkBuddy 跨端会话并支持 `@` 压缩引用；全新「新建 Bot」配三列响应式平台/模型/推理强度选择器，未安装平台直出官网下载。",
+        "ja-JP": "外部エージェント会話をOrcaツリーで統合・`@`引用し、3カラムピッカーで専任Botを即座に作成できます。"
+      },
+      "bullets": [
+        {
+          "en-US": "Unified 14px calm typography with viewport-clamped popovers across 380px–1440px",
+          "zh-CN": "统一 14px 沉静字阶与视口防裁切弹层，兼容 380px AuroraView 侧栏至桌面宽屏",
+          "ja-JP": "14px統一タイポグラフィとビューポート収まりポップオーバー"
+        },
+        {
+          "en-US": "Permanent Rules-of-Hooks CI gate plus 1-click sanitized GitHub Issue reporting",
+          "zh-CN": "内置 React Hooks 顺序静态门禁与崩溃页/帮助菜单一键脱敏提 GitHub Issue",
+          "ja-JP": "Hooks順序ゲートとワンクリックGitHub Issue報告を内蔵"
+        }
+      ],
+      "schematic": "bot-and-engines",
+      "action": {
+        "label": {
+          "en-US": "Open Create Bot Modal →",
+          "zh-CN": "体验新建 Bot →",
+          "ja-JP": "Bot作成を開く →"
+        },
+        "run": { "type": "open_specialist_modal" }
+      }
+    },
+    {
+      "id": "orchestration-and-ai-accounts",
+      "category": "orchestration",
+      "badge": "beta",
+      "title": {
+        "en-US": "5-Group Settings, CLI Orchestration & Windows/WSL Accounts",
+        "zh-CN": "5 大类设置架构、CLI 编排与 Windows/WSL 账户发现",
+        "ja-JP": "5グループ設定・CLIオーケストレーション・Win/WSLアカウント"
+      },
+      "summary": {
+        "en-US": "Settings are organized into 5 clear groups with permanent Getting Started Checklist progress, AssayKit usage telemetry, Custom Runtimes, CueMesh CLI orchestration, Windows/WSL account discovery, and Mobile Emulator controls.",
+        "zh-CN": "设置页重组为 5 大清晰分类（偏好设置 / AI 能力 / 协作与连接 / 工作流程 / 系统与远程），融合用量统计、跨端会话、自定义运行时、CLI 编排、Windows/WSL 账户与手机模拟器，左底常驻入门清单。",
+        "ja-JP": "設定を5カテゴリに再編し、使用量・外部セッション・カスタムランタイム・CLI編排・Win/WSLアカウントを統合。"
+      },
+      "bullets": [
+        {
+          "en-US": "Zero-MCP-friction CueMesh CLI skill stubs for multi-agent worktree handoffs",
+          "zh-CN": "通过 CueMesh CLI 存根技能实现跨智能体工作树协同，免逐次 MCP 手动确认",
+          "ja-JP": "CueMesh CLIスタブでMCP確認なしにマルチエージェント連携"
+        },
+        {
+          "en-US": "Inspect local Windows and WSL provider accounts with zero plaintext secret exposure",
+          "zh-CN": "切换查看 Windows 与 WSL 账户元数据与限额，零明文密钥暴露",
+          "ja-JP": "WindowsとWSLの両アカウント状態を安全に表示"
+        }
+      ],
+      "schematic": "orchestration-cli",
+      "action": {
+        "label": {
+          "en-US": "Open Orchestration Settings →",
+          "zh-CN": "前往编排与账户设置 →",
+          "ja-JP": "オーケストレーション設定へ →"
+        },
+        "run": { "type": "open_settings", "tab": "orchestration" }
+      }
+    }
+  ]
+}

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   Camera,
@@ -28,36 +28,83 @@ import {
   X,
 } from 'lucide-react';
 import { LIVE_BRIDGE_HTTP } from '../../api/workbenchCommands';
-import { MagpieArtifactSurface } from '../../components/artifacts/MagpieArtifactSurface';
-import { StandardBrowserSurface } from '../../components/browser/StandardBrowserSurface';
+import { cuemeshClient } from '../../api/cuemeshClient';
 import { DccBrandLogo } from '../../components/DccBrandLogo';
-import { RightMarkdownEditorSurface } from '../../components/editor/RightMarkdownEditorSurface';
 import {
   FloatingLinkContextMenu,
   resolvePreviewableImageUrl,
   RichMarkdown,
   type LinkContextMenuState,
 } from '../../components/RichMarkdown';
-import { DccLiveViewportSurface } from '../../components/viewport/DccLiveViewportSurface';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
+import type { WorkspaceFileItem } from '../../types/workbench';
 
 const LazyUniversalAssetViewport = lazy(() =>
   import('../../components/UniversalAssetViewport').then((m) => ({
     default: m.UniversalAssetViewport,
   })),
 );
+const LazyMagpieArtifactSurface = lazy(() =>
+  import('../../components/artifacts/MagpieArtifactSurface').then((m) => ({
+    default: m.MagpieArtifactSurface,
+  })),
+);
+const LazyStandardBrowserSurface = lazy(() =>
+  import('../../components/browser/StandardBrowserSurface').then((m) => ({
+    default: m.StandardBrowserSurface,
+  })),
+);
+const LazyRightMarkdownEditorSurface = lazy(() =>
+  import('../../components/editor/RightMarkdownEditorSurface').then((m) => ({
+    default: m.RightMarkdownEditorSurface,
+  })),
+);
+const LazyScreenWorkspace = lazy(() => import('../../components/viewport/ScreenWorkspace'));
+const LazySubagentSessionSplitSurface = lazy(() =>
+  import('../../components/subagents/SubagentSessionSplitSurface').then((m) => ({
+    default: m.SubagentSessionSplitSurface,
+  })),
+);
+const LazyMediaPreviewStage = lazy(() =>
+  import('../../components/ui/MediaPreviewStage').then((m) => ({
+    default: m.MediaPreviewStage,
+  })),
+);
+const LazyPresentationPreviewSurface = lazy(() =>
+  import('../../components/presentation/PresentationPreviewSurface').then((m) => ({
+    default: m.PresentationPreviewSurface,
+  })),
+);
+
+function RightPanelLoadingFallback({ label, testId }: { label: string; testId?: string }) {
+  return (
+    <div
+      data-testid={testId}
+      data-lazy-loading={testId ? 'true' : undefined}
+      className="grid flex-1 place-items-center bg-[var(--dcc-canvas)] text-[12px] text-[var(--dcc-muted)]"
+    >
+      {label}
+    </div>
+  );
+}
 
 export function RightMultiTabPane({
   widthRatio,
   widthPx,
   maxWidthPx,
   fillOverlay = false,
+  onMobileClose,
+  expandedWide: controlledExpandedWide,
+  onToggleExpandedWide,
   overlayOccluding = false,
 }: {
   widthRatio?: number;
   widthPx?: number;
   maxWidthPx?: number;
   fillOverlay?: boolean;
+  onMobileClose?: () => void;
+  expandedWide?: boolean;
+  onToggleExpandedWide?: () => void;
   overlayOccluding?: boolean;
 }) {
   const { t } = useTranslation();
@@ -67,6 +114,7 @@ export function RightMultiTabPane({
     rightTabs,
     activeRightTabId,
     runtimeConfig,
+    instances,
     gitDiff,
     loadedFiles,
     workspaceFiles,
@@ -80,6 +128,7 @@ export function RightMultiTabPane({
     closeRightTab,
     openFileInRightPane,
     openDccLiveViewportTab,
+    openPrivateDisplayTab,
     openBrowserTab,
     openNewLauncherTab,
     openSlideshowTab,
@@ -94,7 +143,12 @@ export function RightMultiTabPane({
   } = useWorkbenchStore();
 
   const [copiedCode, setCopiedCode] = useState(false);
-  const [expandedWide, setExpandedWide] = useState(false);
+  const [localExpandedWide, setLocalExpandedWide] = useState(false);
+  const expandedWide = controlledExpandedWide ?? localExpandedWide;
+  const toggleExpandedWide = () => {
+    if (onToggleExpandedWide) onToggleExpandedWide();
+    else setLocalExpandedWide((v) => !v);
+  };
   const [launcherQuery, setLauncherQuery] = useState('');
   const [slideIdx, setSlideIdx] = useState(0);
   const [ctxMenu, setCtxMenu] = useState<LinkContextMenuState | null>(null);
@@ -105,10 +159,20 @@ export function RightMultiTabPane({
   const mediaVideoRef = useRef<HTMLVideoElement | null>(null);
 
   const activeTab = rightTabs.find((tab) => tab.id === activeRightTabId) ?? rightTabs[0];
+  const activeTabRef = useRef<HTMLDivElement | null>(null);
   const activeLoadedFile =
     (activeTab?.kind === 'code' || activeTab?.kind === 'asset') && activeTab.filePath
       ? loadedFiles[activeTab.filePath]
       : null;
+
+  const fileHeading = useRef<HTMLHeadingElement>(null);
+  useLayoutEffect(() => {
+    activeTabRef.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }, [activeTab?.id, rightPaneCollapsed, widthPx, expandedWide]);
+  useLayoutEffect(() => {
+    // Mobile replaces the whole conversation. Start at the file, before its actions.
+    if (onMobileClose) fileHeading.current?.focus({ preventScroll: true });
+  }, [activeTab?.id, onMobileClose]);
 
   const renderSlides = useMemo(() => {
     return workspaceFiles
@@ -127,12 +191,16 @@ export function RightMultiTabPane({
   const launcherMatches = useMemo(() => {
     const q = launcherQuery.trim().toLowerCase();
     if (!q) return { files: [], objects: [] };
+    const exact: WorkspaceFileItem[] = [];
+    const partial: WorkspaceFileItem[] = [];
+    for (const file of workspaceFiles) {
+      const name = file.name.toLowerCase();
+      const path = file.relativePath.toLowerCase();
+      if (name === q || path === q) exact.push(file);
+      else if (name.includes(q) || path.includes(q)) partial.push(file);
+    }
     return {
-      files: workspaceFiles
-        .filter(
-          (f) => f.name.toLowerCase().includes(q) || f.relativePath.toLowerCase().includes(q),
-        )
-        .slice(0, 6),
+      files: [...exact, ...partial].slice(0, 6),
       objects: sceneOutlinerObjects
         .filter((o) => o.name.toLowerCase().includes(q) || o.path.toLowerCase().includes(q))
         .slice(0, 5),
@@ -147,7 +215,7 @@ export function RightMultiTabPane({
       overlayOccluding,
   );
 
-  if (rightPaneCollapsed || !activeTab) {
+  if ((rightPaneCollapsed && !onMobileClose) || !activeTab) {
     return null;
   }
 
@@ -156,6 +224,11 @@ export function RightMultiTabPane({
     setCopiedCode(true);
     showToast(t('toast.copied'));
     window.setTimeout(() => setCopiedCode(false), 1400);
+  };
+
+  const openLauncherFile = (file: WorkspaceFileItem) => {
+    void openFileInRightPane(file.path, file.name);
+    setLauncherQuery('');
   };
 
   const handleLauncherSubmit = (ev: React.FormEvent) => {
@@ -167,35 +240,31 @@ export function RightMultiTabPane({
       setLauncherQuery('');
       return;
     }
-    if (
-      /^https?:\/\//i.test(raw) ||
-      /^127\.0\.0\.1|^localhost/i.test(raw) ||
-      /^[a-z0-9-]+\.[a-z]{2,}/i.test(raw)
-    ) {
-      const normalized = /^https?:\/\//i.test(raw)
-        ? raw
-        : raw.startsWith('127.0.0.1') || raw.startsWith('localhost')
-          ? `http://${raw}`
-          : `https://${raw}`;
-      openBrowserTab(normalized, raw.replace(/^https?:\/\//i, '').slice(0, 24));
-      setLauncherQuery('');
+
+    // A file extension looks like a domain suffix. Only an explicit URL outranks a file.
+    const explicitUrl = /^https?:\/\//i.test(raw);
+    const file = launcherMatches.files[0];
+    if (file && !explicitUrl) {
+      openLauncherFile(file);
       return;
     }
-    if (launcherMatches.files[0]) {
-      void openFileInRightPane(launcherMatches.files[0].path, launcherMatches.files[0].name);
-      setLauncherQuery('');
-    }
+
+    const local = /^(?:127\.0\.0\.1|localhost)(?=[:/?#]|$)/i.test(raw);
+    if (!explicitUrl && !local && !/^(?:[a-z0-9-]+\.)+[a-z]{2,}(?=[:/?#]|$)/i.test(raw)) return;
+    const url = explicitUrl ? raw : (local ? 'http://' : 'https://') + raw;
+    openBrowserTab(url, raw.replace(/^https?:\/\//i, '').slice(0, 24));
+    setLauncherQuery('');
   };
 
   const baseWidthStyle: React.CSSProperties = fillOverlay
     ? { width: '100%', height: '100%', minWidth: 0 }
     : expandedWide
-      ? { width: '58%', minWidth: 360 }
+      ? { width: widthPx ? `${widthPx}px` : '68%', minWidth: 360 }
       : widthPx
         ? { width: `${widthPx}px`, minWidth: 300 }
         : typeof widthRatio === 'number'
           ? { width: `${(widthRatio * 100).toFixed(1)}%`, minWidth: 320 }
-          : { width: '46%', minWidth: 340 };
+          : { width: '50%', minWidth: 340 };
 
   const widthStyle: React.CSSProperties =
     !fillOverlay && typeof maxWidthPx === 'number'
@@ -258,14 +327,15 @@ export function RightMultiTabPane({
       style={widthStyle}
       className="flex h-full min-w-0 shrink-0 flex-col overflow-hidden bg-[var(--dcc-pane)] text-[var(--dcc-text)]"
     >
-      {/* Clean Multi-Tab Header Bar */}
-      <div className="flex h-[42px] shrink-0 items-center justify-between gap-1 border-b border-[var(--dcc-divider)] bg-[var(--dcc-pane)] px-2.5 select-none">
-        <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto py-1">
+      {/* Compact Single-Row Multi-Tab Header Bar */}
+      <div className="flex h-[36px] shrink-0 items-center justify-between gap-1 border-b border-[var(--dcc-divider)] bg-[var(--dcc-pane)] px-2 select-none">
+        <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto py-0.5">
           {rightTabs.map((tab) => {
             const active = tab.id === activeTab?.id;
             return (
               <div
                 key={tab.id}
+                ref={active ? activeTabRef : undefined}
                 onClick={() => selectRightTab(tab.id)}
                 onContextMenu={(e) => {
                   if (tab.url) {
@@ -279,7 +349,7 @@ export function RightMultiTabPane({
                   }
                 }}
                 title={tab.url ? `${tab.title}（右键可在外部浏览器打开）` : tab.title}
-                className={`group flex h-[28px] shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[8px] border px-2.5 text-[11.5px] transition-colors ${
+                className={`group flex h-[25px] shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[7px] border px-2 text-[11px] transition-colors ${
                   active
                     ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-tab-active)] font-medium text-[var(--dcc-text)] shadow-sm'
                     : 'border-[var(--dcc-divider)] bg-[var(--dcc-hover)] text-[var(--dcc-secondary)] hover:border-[var(--dcc-card-border)] hover:bg-[var(--dcc-active)] hover:text-[var(--dcc-text)]'
@@ -287,10 +357,15 @@ export function RightMultiTabPane({
               >
                 {tab.kind === 'diff' ? (
                   <span className="font-mono-tabular text-[11px]">
-                    <span className="text-[#16a34a] dark:text-[#22c55e]">+{gitDiff.totalAdded}</span>{' '}
-                    <span className="text-[#dc2626] dark:text-[#f87171]">
+                    <span className="text-[var(--dcc-connected)]">+{gitDiff.totalAdded}</span>{' '}
+                    <span className="text-[var(--dcc-failed)]">
                       -{gitDiff.totalRemoved}
                     </span>
+                  </span>
+                ) : tab.kind === 'session' ? (
+                  <span className="inline-flex min-w-0 items-center gap-1.5">
+                    <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--dcc-running)]" />
+                    <span className="max-w-[132px] truncate">{tab.title}</span>
                   </span>
                 ) : (
                   <span className="max-w-[148px] truncate">{tab.title}</span>
@@ -298,11 +373,13 @@ export function RightMultiTabPane({
                 {rightTabs.length > 1 && (
                   <button
                     type="button"
+                    aria-label={`关闭 ${tab.title}`}
+                    title="关闭标签页"
                     onClick={(e) => {
                       e.stopPropagation();
                       closeRightTab(tab.id);
                     }}
-                    className="rounded p-0.5 text-[var(--dcc-muted)] opacity-60 hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)] group-hover:opacity-100"
+                    className="grid h-[18px] w-[18px] shrink-0 place-items-center rounded text-[var(--dcc-muted)] opacity-60 hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)] group-hover:opacity-100"
                   >
                     <X size={10.5} />
                   </button>
@@ -310,6 +387,21 @@ export function RightMultiTabPane({
               </div>
             );
           })}
+
+          <button
+            type="button"
+            data-testid="right-pane-open-screen"
+            onClick={openPrivateDisplayTab}
+            className={`inline-flex h-[26px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[7px] border px-2 text-[11px] font-medium transition-colors ${
+              activeTab?.kind === 'dcc-viewport'
+                ? 'border-[color-mix(in_srgb,var(--dcc-connected)_50%,transparent)] bg-[color-mix(in_srgb,var(--dcc-connected)_14%,transparent)] text-[var(--dcc-connected)]'
+                : 'border-[var(--dcc-card-border)] bg-[var(--dcc-card)] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]'
+            }`}
+            title={t('screen.tabTitle', { defaultValue: '屏幕' })}
+          >
+            <MonitorPlay size={12} />
+            <span>{t('screen.tabTitle', { defaultValue: '屏幕' })}</span>
+          </button>
 
           <button
             type="button"
@@ -324,41 +416,61 @@ export function RightMultiTabPane({
         <div className="flex shrink-0 items-center gap-0.5 text-[var(--dcc-muted)]">
           <button
             type="button"
-            onClick={() => setExpandedWide((v) => !v)}
-            className="grid h-[26px] w-[26px] place-items-center rounded-md hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
-            title={expandedWide ? '恢复标准宽度' : '拓宽右侧内置容器'}
+            data-testid="right-pane-expand-wide"
+            onClick={toggleExpandedWide}
+            className={onMobileClose ? 'hidden' : 'grid h-[26px] w-[26px] place-items-center rounded-md hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'}
+            title={expandedWide ? '恢复标准宽度并展开侧边栏' : '宽幅预览（收起侧边栏并放大预览面）'}
           >
             {expandedWide ? <Minimize2 size={12.5} /> : <Maximize2 size={12.5} />}
           </button>
           <button
             type="button"
-            onClick={toggleRightPane}
-            className="grid h-[26px] w-[26px] place-items-center rounded-md hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
-            title={t('rightPane.collapseTitle')}
+            onClick={onMobileClose ?? toggleRightPane}
+            className={onMobileClose ? 'grid h-11 w-11 shrink-0 place-items-center rounded-md' : 'grid h-[26px] w-[26px] place-items-center rounded-md hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'}
+            aria-label={onMobileClose ? t('conversationNav.back') : undefined}
+            title={onMobileClose ? t('conversationNav.back') : t('rightPane.collapseTitle')}
           >
             <PanelRightClose size={13.5} />
           </button>
         </div>
       </div>
 
+      {/* TAB KIND: Codex-style Named Subagent Split Session (`session`) */}
+      {activeTab.kind === 'session' && (
+        <Suspense fallback={<RightPanelLoadingFallback label="正在加载子智能体会话视图…" />}>
+          <LazySubagentSessionSplitSurface tab={activeTab} />
+        </Suspense>
+      )}
+
       {/* TAB KIND: Personal Memory & Workspace Markdown Editor (`editor`) */}
-      {activeTab.kind === 'editor' && <RightMarkdownEditorSurface tab={activeTab} />}
+      {activeTab.kind === 'editor' && (
+        <Suspense fallback={<RightPanelLoadingFallback label="正在加载 Markdown 编辑器…" />}>
+          <LazyRightMarkdownEditorSurface tab={activeTab} />
+        </Suspense>
+      )}
 
       {/* TAB KIND: Non-Invasive Live DCC Window Stream & Local 0ms Magnetic Snap (`dcc-viewport`) */}
-      {activeTab.kind === 'dcc-viewport' && <DccLiveViewportSurface tab={activeTab} />}
+      {activeTab.kind === 'dcc-viewport' && (
+        <Suspense fallback={<RightPanelLoadingFallback testId="dcc-live-viewport-stage" label="正在加载实时 DCC 视口…" />}>
+          <LazyScreenWorkspace tab={activeTab} />
+        </Suspense>
+      )}
 
       {/* TAB KIND: Universal 3D Model, EXR/HDR, Folder & Pending Asset Preview (`asset`) */}
       {activeTab.kind === 'asset' && activeLoadedFile && (
         <Suspense
           fallback={
-            <div className="grid flex-1 place-items-center bg-[#121317] text-[12.5px] text-white/75">
+            <div className="grid flex-1 place-items-center bg-[var(--dcc-viewport-bg)] text-[12.5px] text-[var(--dcc-secondary)]">
               正在加载 Three.js 3D 与全格式资产检视引擎…
             </div>
           }
         >
-          <LazyUniversalAssetViewport
+          {activeLoadedFile.mediaKind === 'presentation' ? (
+            <LazyPresentationPreviewSurface file={activeLoadedFile} title={activeTab.title} />
+          ) : <LazyUniversalAssetViewport
             file={activeLoadedFile}
-            agentName={runtimeConfig?.agentName || '光仔'}
+            studioOrigin={cuemeshClient.getStudioBridgeUrl()}
+            agentName={runtimeConfig?.agentName || 'DCC Buddy'}
             onOpenFile={(fp, tName) => void openFileInRightPane(fp, tName)}
             onAskAgentToGenerate={(promptText) => {
               setComposerText(promptText);
@@ -383,7 +495,13 @@ export function RightMultiTabPane({
               }));
               showToast(`已截取「${label}」加入输入框`);
             }}
-          />
+          />}
+        </Suspense>
+      )}
+
+      {activeTab.kind === 'presentation' && (
+        <Suspense fallback={<RightPanelLoadingFallback label="正在加载 PPTX 演示编辑器…" />}>
+          <LazyPresentationPreviewSurface sourceUrl={activeTab.presentationUrl || activeTab.url} title={activeTab.title} />
         </Suspense>
       )}
 
@@ -406,7 +524,7 @@ export function RightMultiTabPane({
                 </span>
               ) : (
                 /\.gif(?:$|[?#])/i.test(activeTab.url || activeTab.title) && (
-                  <span className="shrink-0 rounded-full bg-[#22c55e]/15 px-2 py-0.5 font-mono-tabular text-[10px] font-semibold text-[#16a34a] dark:text-[#4ade80]">
+                  <span className="shrink-0 rounded-full bg-[color-mix(in_srgb,var(--dcc-connected)_12%,transparent)] px-2 py-0.5 font-mono-tabular text-[10px] font-semibold text-[var(--dcc-connected)]">
                     GIF · ANIMATED
                   </span>
                 )
@@ -479,17 +597,17 @@ export function RightMultiTabPane({
                     <button
                       type="button"
                       onClick={() => void captureBrowserImageToChat(activeTab.url!, activeTab.title)}
-                      className="inline-flex h-[26px] items-center gap-1 rounded-[7px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 text-[11px] font-medium text-[var(--dcc-text)] hover:border-[var(--dcc-border-strong)]"
+                      className="inline-flex h-[26px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[7px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 text-[11px] font-medium text-[var(--dcc-text)] hover:border-[var(--dcc-border-strong)]"
                     >
-                      <Camera size={11.5} />
+                      <Camera size={11.5} className="shrink-0" />
                       <span>引用到对话</span>
                     </button>
                     <button
                       type="button"
                       onClick={() => setLightboxImageUrl(activeTab.url!)}
-                      className="inline-flex h-[26px] items-center gap-1 rounded-[7px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 text-[11px] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]"
+                      className="inline-flex h-[26px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[7px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 text-[11px] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]"
                     >
-                      <Maximize2 size={11.5} />
+                      <Maximize2 size={11.5} className="shrink-0" />
                       <span>放大</span>
                     </button>
                   </>
@@ -501,43 +619,29 @@ export function RightMultiTabPane({
                   download={activeTab.title}
                   target="_blank"
                   rel="noreferrer"
-                  className="inline-flex h-[26px] items-center gap-1 rounded-[7px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 text-[11px] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]"
+                  className="inline-flex h-[26px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[7px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 text-[11px] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]"
                 >
-                  <Download size={11.5} />
+                  <Download size={11.5} className="shrink-0" />
                   <span>下载</span>
                 </a>
               )}
             </div>
           </div>
 
-          <div className="flex min-h-0 flex-1 flex-col items-center justify-center overflow-auto bg-[#111114] p-5">
-            {activeTab.mediaKind === 'video' ? (
-              <video
-                ref={mediaVideoRef}
-                key={activeTab.url}
-                src={activeTab.url}
-                controls
-                autoPlay
-                loop={videoLoop}
-                playsInline
-                preload="metadata"
-                crossOrigin="anonymous"
-                onTimeUpdate={(e) => {
-                  const f = Math.max(1, Math.round(e.currentTarget.currentTime * 24) + 1);
-                  if (f !== videoFrame) setVideoFrame(f);
-                }}
-                className="max-h-full w-full max-w-[1120px] rounded-[12px] border border-white/10 bg-black object-contain shadow-2xl"
-              />
-            ) : (
-              <img
-                key={activeTab.url}
-                src={activeTab.url}
-                alt={activeTab.title}
-                onClick={() => activeTab.url && setLightboxImageUrl(activeTab.url)}
-                className="max-h-full max-w-full cursor-zoom-in rounded-[12px] border border-white/10 bg-[#18181c] object-contain shadow-xl"
-              />
-            )}
-          </div>
+          <Suspense fallback={<RightPanelLoadingFallback label="正在加载媒体预览舞台…" />}>
+            <LazyMediaPreviewStage
+              url={activeTab.url}
+              title={activeTab.title}
+              mediaKind={activeTab.mediaKind === 'video' ? 'video' : 'image'}
+              videoRef={mediaVideoRef}
+              videoLoop={videoLoop}
+              onVideoFrameChange={(f) => {
+                if (f !== videoFrame) setVideoFrame(f);
+              }}
+              onZoomLightbox={(u) => setLightboxImageUrl(u)}
+              onCopiedPath={() => showToast('已复制媒体路径')}
+            />
+          </Suspense>
         </div>
       )}
 
@@ -617,15 +721,7 @@ export function RightMultiTabPane({
                     <button
                       key={file.path}
                       type="button"
-                      onClick={() => {
-                        const imgUrl = resolvePreviewableImageUrl(file.path);
-                        if (imgUrl) {
-                          openBrowserTab(imgUrl, file.name);
-                        } else {
-                          void openFileInRightPane(file.path, file.name);
-                        }
-                        setLauncherQuery('');
-                      }}
+                      onClick={() => openLauncherFile(file)}
                       className="flex w-full items-center justify-between gap-2 rounded-[9px] px-3 py-1.5 text-left hover:bg-[var(--dcc-hover)]"
                     >
                       <span className="truncate font-mono-tabular text-[var(--dcc-text)]">
@@ -684,7 +780,7 @@ export function RightMultiTabPane({
                   onClick={() => openDccLiveViewportTab(sceneOutlinerDcc || 'maya')}
                   className="col-span-2 flex h-[74px] flex-col justify-between rounded-[12px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] p-3 text-left transition-colors hover:border-[var(--dcc-border-strong)] hover:bg-[var(--dcc-hover)]"
                 >
-                  <MonitorPlay size={15} className="text-[#38bdf8]" />
+                  <MonitorPlay size={15} className="shrink-0 text-[var(--dcc-secondary)]" />
                   <span className="text-[12px] font-medium text-[var(--dcc-text)]">
                     DCC 实时视口与本机 0ms 磁吸分屏
                   </span>
@@ -695,7 +791,7 @@ export function RightMultiTabPane({
                   onClick={() => void openFileInRightPane('P:/tmp/dcc_buddy_e2e', '3D 与渲染资产库')}
                   className="col-span-2 flex h-[74px] flex-col justify-between rounded-[12px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] p-3 text-left transition-colors hover:border-[var(--dcc-border-strong)] hover:bg-[var(--dcc-hover)]"
                 >
-                  <FolderOpen size={15} className="text-[#f59e0b]" />
+                  <FolderOpen size={15} className="shrink-0 text-[var(--dcc-secondary)]" />
                   <span className="text-[12px] font-medium text-[var(--dcc-text)]">
                     3D 模型 (FBX/OBJ/GLB) 与 EXR 资产画廊
                   </span>
@@ -806,25 +902,31 @@ export function RightMultiTabPane({
             </div>
             <button
               type="button"
+              aria-label="刷新 Git Diff"
+              title="刷新 Git Diff 与在线 DCC 状态"
               onClick={() => void refreshLiveDccsAndFiles()}
-              className="grid h-6 w-6 place-items-center rounded-md text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+              className="grid h-6 w-6 shrink-0 place-items-center rounded-md text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
             >
               <RefreshCw size={12.5} />
             </button>
           </div>
 
           <div className="space-y-1.5">
-            <div className="text-[11.5px] font-medium text-[var(--dcc-muted)]">
-              {t('rightPane.changedFilesHeader', { count: gitDiff.files.length })}
-            </div>
+            {(() => {
+              const gitDiffFiles = Array.isArray(gitDiff?.files) ? gitDiff.files : [];
+              return (
+                <>
+                  <div className="text-[11.5px] font-medium text-[var(--dcc-muted)]">
+                    {t('rightPane.changedFilesHeader', { count: gitDiffFiles.length })}
+                  </div>
 
-            {gitDiff.files.length === 0 ? (
-              <div className="rounded-[12px] border border-dashed border-[var(--dcc-divider)] p-6 text-center text-[12px] text-[var(--dcc-muted)]">
-                {t('rightPane.noGitChanges')}
-              </div>
-            ) : (
-              <div className="space-y-1">
-                {gitDiff.files.slice(0, 32).map((file) => (
+                  {gitDiffFiles.length === 0 ? (
+                    <div className="rounded-[12px] border border-dashed border-[var(--dcc-divider)] p-6 text-center text-[12px] text-[var(--dcc-muted)]">
+                      {t('rightPane.noGitChanges')}
+                    </div>
+                  ) : (
+                    <div className="space-y-1">
+                      {gitDiffFiles.slice(0, 32).map((file) => (
                   <button
                     key={file.relativePath}
                     type="button"
@@ -843,19 +945,22 @@ export function RightMultiTabPane({
                     </div>
                     <span className="shrink-0 font-mono-tabular text-[11px]">
                       {file.added > 0 && (
-                        <span className="text-[#16a34a] dark:text-[#22c55e]">+{file.added} </span>
+                        <span className="text-[var(--dcc-connected)]">+{file.added} </span>
                       )}
                       {file.removed > 0 && (
-                        <span className="text-[#dc2626] dark:text-[#f87171]">-{file.removed}</span>
+                        <span className="text-[var(--dcc-failed)]">-{file.removed}</span>
                       )}
                     </span>
                   </button>
                 ))}
-              </div>
-            )}
+                    </div>
+                  )}
+                </>
+              );
+            })()}
           </div>
 
-          {gitDiff.patchPreview && (
+          {gitDiff?.patchPreview && (
             <div className="overflow-hidden rounded-[12px] border border-[var(--dcc-card-border)] bg-[var(--dcc-code-block)]">
               <div className="border-b border-[var(--dcc-divider)] bg-[var(--dcc-card)] px-3 py-1.5 font-mono-tabular text-[11px] text-[var(--dcc-muted)]">
                 git diff (live workspace)
@@ -867,9 +972,9 @@ export function RightMultiTabPane({
                   .map((line, i) => {
                     const cls =
                       line.startsWith('+') && !line.startsWith('+++')
-                        ? 'bg-[#22c55e]/12 text-[#15803d] dark:text-[#86efac]'
+                        ? 'bg-[color-mix(in_srgb,var(--dcc-connected)_10%,transparent)] text-[var(--dcc-connected)]'
                         : line.startsWith('-') && !line.startsWith('---')
-                          ? 'bg-[#ef4444]/12 text-[#b91c1c] dark:text-[#fca5a5]'
+                          ? 'bg-[color-mix(in_srgb,var(--dcc-failed)_10%,transparent)] text-[var(--dcc-failed)]'
                           : line.startsWith('@@')
                             ? 'text-[var(--dcc-link)]'
                             : 'text-[var(--dcc-secondary)]';
@@ -888,11 +993,11 @@ export function RightMultiTabPane({
       {/* TAB KIND: Real Workspace File & CSV Data Table Viewer (`code`) */}
       {activeTab.kind === 'code' && (
         <div className="flex min-h-0 flex-1 flex-col bg-[var(--dcc-canvas)]">
-          <div className="flex h-[38px] shrink-0 items-center justify-between border-b border-[var(--dcc-divider)] bg-[var(--dcc-pane)] px-3 text-[11.5px]">
-            <div className="flex min-w-0 items-center gap-1.5 font-mono-tabular text-[var(--dcc-muted)]">
+          <div className="dcc-file-toolbar flex min-h-[38px] shrink-0 items-center justify-between gap-2 border-b border-[var(--dcc-divider)] bg-[var(--dcc-pane)] px-3 text-[11.5px]">
+            <h2 ref={fileHeading} tabIndex={-1} className="flex min-w-0 items-center gap-1.5 rounded font-mono-tabular text-[var(--dcc-secondary)]">
               <FileCode2 size={13} className="shrink-0 text-[var(--dcc-link)]" />
               <span className="truncate">{activeLoadedFile?.path || activeTab.filePath}</span>
-            </div>
+            </h2>
 
             {activeLoadedFile && (
               <div className="flex shrink-0 items-center gap-1.5">
@@ -909,10 +1014,11 @@ export function RightMultiTabPane({
                 <button
                   type="button"
                   onClick={() => {
-                    const found = workspaceFiles.find((w) => w.path === activeLoadedFile.path);
-                    if (found) {
-                      void attachWorkspaceFile(found);
-                    }
+                    const item = workspaceFiles.find(file => file.path === activeLoadedFile.path);
+                    void attachWorkspaceFile(item ?? {
+                      ...activeLoadedFile, relativePath: activeLoadedFile.name, source: 'workspace',
+                    });
+                    onMobileClose?.();
                   }}
                   className="rounded-md border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 py-0.5 text-[11px] font-medium text-[var(--dcc-text)] hover:bg-[var(--dcc-hover)]"
                 >
@@ -990,26 +1096,31 @@ export function RightMultiTabPane({
 
       {/* TAB KIND: Magpie-Compatible Interactive Artifacts & Gateway `#3069` Review Ledger (`artifact`) */}
       {activeTab.kind === 'artifact' && (
-        <MagpieArtifactSurface
-          initialArtifactId={activeTab.artifactId}
-          initialGatewayReviewId={activeTab.gatewayReviewId}
-          agentDisplayName={runtimeConfig?.agentName || '光仔'}
-          onOpenTopLevelUrl={(url, title) => openBrowserTab(url, title)}
-          onSendFeedbackToAgent={(feedback) => {
-            setComposerText(feedback);
-            useWorkbenchStore.setState({ railView: 'home' });
-            showToast('已将评审批注填入对话主脑输入框');
-          }}
-        />
+        <Suspense fallback={<RightPanelLoadingFallback label="正在加载交互式 Artifact 面板…" />}>
+          <LazyMagpieArtifactSurface
+            initialArtifactId={activeTab.artifactId}
+            initialGatewayReviewId={activeTab.gatewayReviewId}
+            agentDisplayName={runtimeConfig?.agentName || 'DCC Buddy'}
+            onOpenTopLevelUrl={(url, title) => openBrowserTab(url, title)}
+            onOpenAssetUrl={(url, title) => void openFileInRightPane(url, title)}
+            onSendFeedbackToAgent={(feedback) => {
+              setComposerText(feedback);
+              useWorkbenchStore.setState({ railView: 'home' });
+              showToast('已将评审批注填入对话主脑输入框');
+            }}
+          />
+        </Suspense>
       )}
 
       {/* TAB KIND: Standard Full-Kernel Built-in Browser (`browser`) */}
       {activeTab.kind === 'browser' && (
-        <StandardBrowserSurface
-          tab={activeTab}
-          anyModalOpen={anyModalOpen}
-          onOpenLightbox={(url) => setLightboxImageUrl(url)}
-        />
+        <Suspense fallback={<RightPanelLoadingFallback label="正在加载内置浏览器容器…" />}>
+          <LazyStandardBrowserSurface
+            tab={activeTab}
+            anyModalOpen={anyModalOpen}
+            onOpenLightbox={(url) => setLightboxImageUrl(url)}
+          />
+        </Suspense>
       )}
 
       <FloatingLinkContextMenu menu={ctxMenu} onClose={() => setCtxMenu(null)} />

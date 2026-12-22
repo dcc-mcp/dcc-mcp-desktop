@@ -1,0 +1,16 @@
+{
+  "project_id": "038dd7dd-e59e-4ea9-bf8f-964ba76ea520",
+  "project_title": "dcc-mcp-desktop",
+  "resources": [
+    {
+      "id": "e71bd0fd-0586-47cd-9ab5-4a98c3953d87",
+      "resource_type": "local_directory",
+      "resource_ref": {
+        "label": "dcc-mcp-desktop",
+        "daemon_id": "019eb6ca-30ca-7d19-8c23-4862bcfddd4a",
+        "local_path": "P:\\monica\\repos\\dcc-mcp-desktop",
+        "execution_mode": "worktree"
+      }
+    }
+  ]
+}

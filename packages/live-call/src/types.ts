@@ -1,3 +1,10 @@
+/** The exact local registration selected before starting a DCC call. */
+export interface LiveDccTarget {
+  readonly app: string;
+  readonly instanceId: string;
+  readonly pid: number;
+}
+
 export type CallPhase =
   | 'idle'
   | 'dialing'

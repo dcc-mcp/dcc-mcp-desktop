@@ -1,0 +1,52 @@
+/* Restrict the ornament to the empty composer's upper border. */
+.dcc-composer-snow {
+  pointer-events: none;
+  position: absolute;
+  inset: -19px 24px auto;
+  height: 24px;
+  overflow: hidden;
+  color: color-mix(in srgb, var(--dcc-text) 82%, var(--dcc-link));
+  filter: drop-shadow(0 2px 5px color-mix(in srgb, var(--dcc-link) 28%, transparent));
+}
+.dcc-composer-snow i {
+  position: absolute;
+  top: -3px;
+  width: var(--snow-size, 8px);
+  height: var(--snow-size, 8px);
+  display: grid;
+  place-items: center;
+  opacity: 0;
+  font-style: normal;
+  font-size: var(--snow-size, 8px);
+  line-height: 1;
+  animation: dcc-buddy-snow 6s ease-in-out infinite;
+}
+@keyframes dcc-buddy-snow {
+  0% { transform: translate3d(-4px, -3px, 0) rotate(0deg) scale(.7); opacity: 0; }
+  18% { opacity: .78; }
+  58% { transform: translate3d(3px, 10px, 0) rotate(150deg) scale(1); opacity: .62; }
+  100% { transform: translate3d(-1px, 25px, 0) rotate(300deg) scale(.8); opacity: 0; }
+}
+.dcc-composer-box:focus-within .dcc-composer-snow { display: none; }
+@media (prefers-reduced-motion: reduce), (forced-colors: active) {
+  .dcc-composer-snow { display: none; }
+}
+.dcc-snow-switch {
+  display: flex;
+  width: 26px;
+  border-radius: 12px;
+  background: var(--dcc-active);
+  padding: 3px;
+}
+.dcc-snow-switch::before {
+  content: '';
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: currentColor;
+}
+[aria-checked=true] > .dcc-snow-switch {
+  justify-content: flex-end;
+  color: var(--dcc-on-action, var(--dcc-canvas));
+  background: var(--dcc-link);
+}
