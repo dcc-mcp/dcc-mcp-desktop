@@ -136,6 +136,79 @@ describe('scene object selection receipts', () => {
   });
 });
 
+describe('scoped Blender chat links', () => {
+  const first = { ...host, dccApp: 'blender', id: 'first', pid: 11, scene: 'Scene' };
+  const second = { ...first, id: 'second', pid: 12 };
+  const name = '灯 / arm (2)?# +%';
+  const link = (id: string) => 'dcc://blender/select/' + encodeURIComponent(name)
+    + '?instance=' + id + '&ref=' + 'a'.repeat(64);
+  const left = { ...node('blender', name, false), uri: link(first.id) };
+  const right = { ...left, uri: link(second.id) };
+  const receipt = { ...selected, dcc: 'blender', instanceId: second.id, selected: [name], framed: true };
+  const select = initial.triggerDccDeepLink;
+
+  beforeEach(() => {
+    client.executeDccDeepLink.mockResolvedValue(receipt);
+    useWorkbenchStore.setState({
+      instances: [first, second], activeBoundDccId: first.id, sceneOutlinerDcc: 'blender',
+      sceneOutlinerObjects: [left, right], activeSelectedSceneUri: null,
+    });
+  });
+
+  it('updates the exact row without rebinding the next prompt or highlighting a namesake', async () => {
+    expect(await select(right.uri)).toEqual(receipt);
+    expect(client.executeDccDeepLink).toHaveBeenCalledWith({ uri: right.uri, focusWindow: true });
+    expectScene('blender', [left, { ...right, selected: true }], right.uri);
+    expect(useWorkbenchStore.getState().activeBoundDccId).toBe(first.id);
+  });
+
+  it.each(['dcc://blender/select/Cube', link('unknown'), right.uri + '&instance=first',
+    right.uri.slice(0, -1), right.uri + '&scope=' + 'b'.repeat(64), right.uri + '#extra',
+    right.uri.replace('/select/', '/execute/'), right.uri.replace('/select/', '/select/%ZZ'),
+  ])('rejects incomplete, invalid or expired identity before transport: %s', async uri => {
+    expect(await select(uri)).toBeNull();
+    expect(client.executeDccDeepLink).not.toHaveBeenCalled();
+    expectScene('blender', [left, right], null);
+  });
+
+  it('rejects duplicate registrations and never forwards an expired link to the survivor', async () => {
+    for (const instances of [[first, second, { ...second, pid: 13 }], [first], []]) {
+      useWorkbenchStore.setState({ instances });
+      expect(await select(right.uri)).toBeNull();
+    }
+    expect(client.executeDccDeepLink).not.toHaveBeenCalled();
+  });
+
+  it.each([{ instanceId: first.id }, { selected: ['Other'] }, { selected: [name, name] },
+    { ok: false, staleScene: true, freshObjects: [left] }])('ignores a conflicting receipt %o', async patch => {
+    client.executeDccDeepLink.mockResolvedValueOnce({ ...receipt, ...patch });
+    expect(await select(right.uri)).toBeNull();
+    expectScene('blender', [left, right], null);
+    expect(client.listDccSceneObjects).not.toHaveBeenCalled();
+  });
+
+  it('rechecks the same registration after dispatch and ignores the stale response', async () => {
+    const delayed = deferred<DccDeepLinkResult>();
+    client.executeDccDeepLink.mockReturnValueOnce(delayed.promise);
+    const pending = select(right.uri);
+    useWorkbenchStore.setState({instances: [first, { ...second, hostPid: 90 }]});
+    delayed.resolve(receipt);
+    expect(await pending).toBeNull();
+    expectScene('blender', [left, right], null);
+    expect(useWorkbenchStore.getState().showToast).not.toHaveBeenCalled();
+  });
+
+  it('keeps the latest selection when the two hosts return in reverse order', async () => {
+    const delayed = deferred<DccDeepLinkResult>();
+    client.executeDccDeepLink.mockReturnValueOnce(delayed.promise);
+    const pending = select(left.uri);
+    await select(right.uri);
+    delayed.resolve({ ...receipt, instanceId: first.id });
+    expect(await pending).toBeNull();
+    expectScene('blender', [left, { ...right, selected: true }], right.uri);
+  });
+});
+
 describe('scene outliner readback', () => {
   it('ignores a slow Maya list after a faster Blender refresh', async () => {
     const slow = deferred<DccSceneObjectItem[]>();

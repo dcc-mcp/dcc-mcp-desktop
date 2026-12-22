@@ -373,7 +373,7 @@ function preprocessMarkdownForAst(raw: string): string {
           `\n\`\`\`trigger-card\n${JSON.stringify({ id, name, schedule: sched, expr })}\n\`\`\`\n`,
       );
       // Wrap bare dcc:// URIs (only when they include a concrete target node!) into explicit Markdown links
-      s = s.replace(/(^|[\s，。；：、])(dcc:\/\/[^\s)`'"<>]+)/gi, (full, lead, uri) => {
+      s = s.replace(/(^|[\s，。；：、])(dcc:\/\/[^\s)`'"<>，。；：、！？）】]+)/gi, (full, lead, uri) => {
         const { dcc, target } = parseDccUriMeta(uri);
         if (!target) return full;
         const label = `${dcc} · ${target}`;

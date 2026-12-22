@@ -1,3 +1,6 @@
+import { validBlenderRef as validRef } from '../../src/lib/blenderObjectLink.mjs';
+export { blenderReference } from '../../src/lib/blenderObjectLink.mjs';
+
 function endpointDedupeKey(row) {
   const dccApp = String(row?.dcc_app || '').trim().toLowerCase();
   const raw = typeof row?.endpoint_url === 'string' ? row.endpoint_url.trim() : '';
@@ -38,10 +41,6 @@ export function blenderSceneHost(rows, instanceId) {
   if (!matches.length && instanceId == null) return null;
   if (matches.length !== 1) throw new Error('Select a unique registered Blender instance');
   return matches[0];
-}
-
-function validRef(value) {
-  return typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
 }
 
 function namedTool(tools, names, parameter) {
@@ -150,15 +149,4 @@ export async function selectBlenderRow(host, tools, rpc, target, ref) {
     throw new Error('Blender did not confirm the selected object');
   }
   return { ok: true, dcc: 'blender', selected: [target], detail: target };
-}
-
-export function blenderReference(params) {
-  if (!params.has('instance') && !params.has('scope') && !params.has('ref')) return {};
-  const instanceId = params.get('instance');
-  const refs = [...params.getAll('scope'), ...params.getAll('ref')];
-  if (params.getAll('instance').length !== 1 || refs.length !== 1
-      || !instanceId?.trim() || !validRef(refs[0])) {
-    throw new Error('Invalid Blender scene reference');
-  }
-  return params.has('ref') ? { instanceId, ref: refs[0] } : { instanceId, scope: refs[0] };
 }

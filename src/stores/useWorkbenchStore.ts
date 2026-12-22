@@ -4,7 +4,8 @@ import {
   appendReply, hasPersistedReply, mergeTimelinePages, recordPrompt, retainTimelinePrefix, updateLiveHistory,
 } from '../lib/personalTimeline';
 import { sessionImageIds } from '../lib/conversationMedia';
-import { sceneHosts, sceneReadback, sceneSource } from '../lib/sceneOutliner';
+import { matchesBlenderObject, sceneHosts, sceneReadback, sceneSource } from '../lib/sceneOutliner';
+import { blenderObjectLink } from '../lib/blenderObjectLink.mjs';
 import { publishedPictures } from '../vendor/conversation/images';
 import { hostPolicy } from '../vendor/conversation/HostTheme';
 import { agentSkin, BUDDY_NAME, buddyName, buddyWindowTitle } from '../lib/buddyIdentity';
@@ -6658,21 +6659,47 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     const targetUri = typeof uriOrParams === 'string' ? uriOrParams : uriOrParams.uri || null;
     const app = (targetUri?.match(/^dcc:\/\/([^/]+)\//i)?.[1] ??
       (typeof uriOrParams !== 'string' ? uriOrParams.dcc : null) ?? get().sceneOutlinerDcc).toLowerCase();
-    const hosts = sceneHosts(get().instances, app);
-    if (hosts.length > 1) {
+    const link = app === 'blender' && targetUri ? blenderObjectLink(targetUri) : null;
+    const source = sceneSource(get().instances, app, cuemeshClient, link?.instanceId);
+    if (app === 'blender' && (!link || !source)) {
+      get().showToast(i18n.t('sidebar.outliner.invalidBlenderLink'));
+      return null;
+    }
+    if (!link && sceneHosts(get().instances, app).length > 1) {
       get().showToast(i18n.t('sidebar.outliner.ambiguous', { app: app.toUpperCase() }));
       return null;
     }
-    const source = sceneSource(get().instances, app, cuemeshClient);
     const requestId = get().sceneOutlinerRequestId + 1;
     const current = () => get().sceneOutlinerRequestId === requestId &&
-      sceneSource(get().instances, app, cuemeshClient) === source;
+      sceneSource(get().instances, app, cuemeshClient, link?.instanceId) === source;
     set({ sceneOutlinerRequestId: requestId, selectingSceneUri: targetUri, sceneOutlinerLoading: false });
     try {
       const payload =
         typeof uriOrParams === 'string' ? { uri: uriOrParams, focusWindow: true } : uriOrParams;
       const res = await cuemeshClient.executeDccDeepLink(payload);
       if (!current() || res.dcc?.toLowerCase() !== app) return null;
+      if (link) {
+        if (res.instanceId !== link.instanceId || res.ok !== true || res.staleScene ||
+            !Array.isArray(res.selected) || res.selected.length !== 1 || res.selected[0] !== link.target) {
+          get().showToast(i18n.t('sidebar.outliner.invalidBlenderLink'));
+          return null;
+        }
+        // Never project a selection by object name into a different Blender instance.
+        const rows = get().sceneOutlinerObjects;
+        const match = rows.find(row => matchesBlenderObject(row.uri, link));
+        if (get().sceneOutlinerDcc === app && match) {
+          set({
+            activeSelectedSceneUri: match.uri,
+            sceneOutlinerObjects: rows.map(row => {
+              if (blenderObjectLink(row.uri)?.instanceId !== link.instanceId) return row;
+              return { ...row, selected: row === match };
+            }),
+          });
+        }
+        const key = !link.frame ? 'selected' : res.framed === true ? 'framed' : 'notFramed';
+        get().showToast(i18n.t('sidebar.outliner.' + key, { name: link.target }));
+        return res;
+      }
       // Inspecting an object must not redirect the next conversation turn.
       const message = res.ok ? `已定位并选中：${res.selected?.[0] || res.detail}` : res.detail;
       if (get().sceneOutlinerDcc !== app) {

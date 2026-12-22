@@ -37,6 +37,13 @@ export function blenderScriptSelection(reply, target) {
   throw new Error('Blender did not confirm the selected object');
 }
 
+export function blenderFrameStatus(reply, host, target) {
+  const data = scriptOutput(reply);
+  if (data?.instanceId !== host.id || data.target !== target) return 'stale';
+  if (data.staleScene === true) return 'stale';
+  return data.framed === true ? 'framed' : 'unavailable';
+}
+
 // Bind new links to the same process, scene, layer and object. Avoid exposing
 // local file paths or process identifiers in the object URL.
 function sceneProgram(instanceId, body) {
@@ -67,6 +74,68 @@ def scene_row(obj):
             "uri": "dcc://blender/select/" + quote(obj.name, safe="") + "?" + query}
 selected = set(bpy.context.selected_objects or [])
 print(json.dumps([scene_row(o) for o in islice(bpy.context.scene.objects, 80)]))
+`);
+}
+
+// Selection and framing are separate calls. Verify the exact active object
+// again inside Blender before touching the viewport, without changing selection.
+export function blenderFrameProgram({ instanceId, target, ref, scope }) {
+  return sceneProgram(instanceId, `
+def frame_active():
+    import math
+    from mathutils import Vector
+    context = bpy.context
+    layer = context.view_layer
+    obj = layer.objects.active
+    if (context.mode != "OBJECT" or obj is None or obj.name != ${JSON.stringify(target)}
+            or list(context.selected_objects) != [obj]):
+        return None
+    expected = ${JSON.stringify(ref || scope)}
+    if ${ref ? 'True' : 'False'}:
+        from dcc_mcp_blender._guarded_selection import outliner_rows
+        rows = [r for r in outliner_rows(bpy, None) if r["name"] == obj.name and r["selected"]]
+        if len(rows) != 1 or rows[0]["selection_ref"] != expected:
+            return None
+    elif object_scope(obj) != expected:
+        return None
+    window = context.window
+    if window is None or window.scene != context.scene or window.view_layer != layer:
+        return False
+    areas = [area for area in window.screen.areas if area.type == "VIEW_3D"]
+    if len(areas) != 1:
+        return False
+    area = areas[0]
+    space = area.spaces.active
+    view = space.region_3d
+    region = next((item for item in area.regions if item.type == "WINDOW"), None)
+    if (region is None or view is None or space.region_quadviews or space.lock_object
+            or space.lock_cursor or view.view_perspective == "CAMERA"
+            or not obj.visible_get(view_layer=layer, viewport=space)):
+        return False
+    points = [obj.matrix_world @ Vector(p) for p in obj.bound_box]
+    center = sum(points, Vector()) / len(points)
+    radius = max((point - center).length for point in points)
+    if not radius:
+        center = obj.matrix_world.translation
+    aspect = max(region.width, region.height) / max(1, min(region.width, region.height))
+    distance = max(0.01, radius * 1.15 * math.hypot(1, aspect * space.lens / 18)) if radius else view.view_distance
+    if not all(math.isfinite(value) for value in (*center, distance)):
+        return False
+    previous = view.view_location.copy(), view.view_distance
+    try:
+        view.view_location = center
+        view.view_distance = distance
+        if ((view.view_location - center).length > max(1e-5, radius * 1e-4)
+                or not math.isclose(view.view_distance, distance, rel_tol=1e-4)):
+            raise RuntimeError("Viewport did not confirm framing")
+        region.tag_redraw()
+        return True
+    except Exception:
+        view.view_location, view.view_distance = previous
+        return False
+framed = frame_active()
+print(json.dumps({"framed": framed is True, "staleScene": framed is None,
+                  "instanceId": instance, "target": ${JSON.stringify(target)}}))
 `);
 }
 
