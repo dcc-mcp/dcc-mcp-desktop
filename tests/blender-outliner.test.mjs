@@ -11,8 +11,9 @@ import {
   selectBlenderRow,
 } from '../scripts/lib/blender-outliner.mjs';
 import { blenderScriptRows, blenderScriptSelection } from '../scripts/lib/blender-legacy-scene.mjs';
+import { activateBlenderObject, blenderChatSources } from '../scripts/lib/blender-chat.mjs';
 
-const host = { dcc_app: 'blender', id: 'host + 1', online: true, endpoint_url: 'http://127.0.0.1:9700/mcp' };
+const host = { dcc_app: 'blender', name: 'Blender', id: 'host + 1', online: true, endpoint_url: 'http://127.0.0.1:9700/mcp' };
 const other = { ...host, id: 'host-2', endpoint_url: 'http://127.0.0.1:9701/mcp' };
 const row = {
   name: '灯 / arm (2)?# +%', type: 'MESH', in_current_scene: true, selected: true, selection_ref: 'a'.repeat(64),
@@ -26,6 +27,98 @@ const tools = [
 const receipt = context => ({ result: { structuredContent: { success: true, context } } });
 const listed = { count: 1, objects: [row] };
 const accepted = { count: 1, selected: [row.name], active_object: row.name };
+
+test('chat keeps both service IDs when discovery prefers a window label', () => {
+  const window = { ...host, id: 'window', name: 'Blender (pid 21)', pid: 21, endpoint_url: '' };
+  const detached = { ...window, id: 'other-window', pid: 23 };
+  const maya = { ...host, dcc_app: 'maya' };
+  const endpoints = [{ ...host, host_pid: 21 }, { ...other, host_pid: 22 }];
+  const sources = blenderChatSources({ visible: [window, maya, detached], endpoints });
+  assert.deepEqual(sources, [maya, detached, { ...endpoints[0], name: `${endpoints[0].name} (pid 21)` }, endpoints[1]]);
+  assert.equal(blenderSceneHost(sources, other.id), endpoints[1]);
+});
+
+test('chat deduplicates PIDs only on the same local host and preserves viewport targeting', () => {
+  const localWindow = { ...host, id: 'blender-pid-21', name: 'Blender (pid 21)', pid: 21, endpoint_url: '' };
+  const remote = { ...other, host_pid: 21, host: '10.0.0.7', endpoint_url: 'http://10.0.0.7:9701/mcp' };
+  const local = { ...host, host_pid: 21, endpoint_url: 'http://127.0.0.1:9700/mcp' };
+  const sources = blenderChatSources({ visible: [localWindow], endpoints: [remote, local] });
+  assert.deepEqual(sources, [remote, { ...local, name: `${local.name} (pid 21)` }]);
+  assert.equal(blenderSceneHost(sources, local.id).name, `${local.name} (pid 21)`);
+});
+
+test('a bracketed IPv6 loopback registration keeps its exact local window', () => {
+  const visible = [{...host, id:'window', pid:21, name:'Blender (pid 21)', endpoint_url:''}];
+  const endpoints = [{...host, name:undefined, host_pid:21, endpoint_url:'http://[::1]:9700/mcp'}];
+  const rows = blenderChatSources({visible, endpoints});
+  assert.deepEqual(rows, [{...endpoints[0], name:'Blender (pid 21)'}]);
+});
+
+test('chat selects and frames on the same endpoint and confirms both outcomes', async () => {
+  const [item] = await readBlenderRows(host, tools, async () => receipt(listed));
+  const calls = [];
+  const rpc = async (endpoint, method, params, timeout, noRetry) => {
+    assert.equal(endpoint, host.endpoint_url);
+    if (method === 'tools/list') return { result: { tools } };
+    assert.equal(noRetry, true);
+    assert.deepEqual(params.arguments.object_names, [row.name]);
+    assert.equal(params.arguments.expected_selection_ref, row.selection_ref);
+    calls.push(params.name);
+    return receipt(accepted);
+  };
+  const frame = async (endpoint, code, timeout, catalog, noRetry) => {
+    assert.equal(endpoint, host.endpoint_url);
+    assert.equal(noRetry, true);
+    assert.deepEqual(catalog, [tools[2]]);
+    assert.match(code, /outliner_rows/);
+    assert.doesNotMatch(code, /select_set|area_split/);
+    calls.push('frame');
+    return receipt({ stdout: JSON.stringify({ framed: true, instanceId: host.id, target: row.name }) });
+  };
+  const result = await activateBlenderObject(item.uri, [other, host], rpc, frame);
+  assert.equal(result.instanceId, host.id);
+  assert.equal(result.framed, true);
+  assert.deepEqual(calls, ['blender_objects__set_selection', 'frame']);
+  const partial = await activateBlenderObject(item.uri, [host], rpc, async () => { throw Error('Disabled'); });
+  assert.equal(partial.framed, false);
+  assert.deepEqual(partial.selected, [row.name]);
+  const unframed = await activateBlenderObject(item.uri + '&frame=false', [host], rpc, frame);
+  assert.equal(unframed.framed, undefined);
+  assert.equal(calls.length, 4);
+});
+
+test('a guarded rejection never frames, retries or falls back to a name', async () => {
+  const [item] = await readBlenderRows(host, tools, async () => receipt(listed));
+  const calls = [];
+  const rpc = async (_, method) => {
+    calls.push(method);
+    return method === 'tools/list' ? { result: { tools } } :
+      { result: { isError: true, structuredContent: { success: false, message: 'Guarded selection rejected' } } };
+  };
+  let scripts = 0;
+  const frame = async () => { scripts++; };
+  for (const bad of [item.uri.split('?')[0], item.uri + '&ref=' + row.selection_ref, item.uri + '&frame=bad']) {
+    await assert.rejects(activateBlenderObject(bad, [host], rpc, frame));
+  }
+  await assert.rejects(activateBlenderObject(item.uri, [other], rpc, frame));
+  await assert.rejects(activateBlenderObject(item.uri, [host, { ...other, id:host.id }], rpc, frame));
+  const result = await activateBlenderObject(item.uri, [host], rpc, frame);
+  assert.equal(result.staleScene, true);
+  assert.equal(scripts, 0);
+  assert.deepEqual(calls, ['tools/list', 'tools/call']);
+});
+
+test('a different active object before framing invalidates the selection receipt', async () => {
+  const [item] = await readBlenderRows(host, tools, async () => receipt(listed));
+  const rpc = async (_, method) => method === 'tools/list' ? { result: { tools } } : receipt(accepted);
+  const frame = async () => receipt({ stdout: JSON.stringify({
+    framed: false, staleScene: true, instanceId: host.id, target: row.name,
+  }) });
+  const result = await activateBlenderObject(item.uri, [host], rpc, frame);
+  assert.equal(result.staleScene, true);
+  assert.equal(result.ok, false);
+  assert.deepEqual(result.selected, []);
+});
 
 test('a window without an MCP endpoint is never used for scene operations', () => {
   const window = { ...host, endpoint_url: '', transport: 'dwm' };
@@ -270,6 +363,10 @@ test('live bridge wires endpoint deduplication and paginated catalog for Blender
   );
   assert.match(
     src,
-    /parsed\.ref\s*\?\s*await blenderOutlinerTools\(blInst,\s*mcpJsonRpc,\s*true\)\s*:\s*await blenderTools\(blInst\.endpoint_url\)/,
+    /activateBlenderObject\(body\.uri, \(await discoverDccSources\(true\)\)\.endpoints,/,
+  );
+  assert.match(
+    src,
+    /if \(instanceId && dcc === 'blender'\) \{\s*try \{\s*scopedBlenderHost = blenderSceneHost\(\(await discoverDccSources\(true\)\)\.endpoints, instanceId\);\s*\} catch \{\s*res\.writeHead\(404,/,
   );
 });

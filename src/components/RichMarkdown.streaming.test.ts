@@ -246,6 +246,16 @@ describe('RichMarkdown stream', () => {
     expect(html(prefix + 'dcc://maya/node/%E4%B8%AD', true)).toContain('中');
   });
 
+  it.each([true, false])('preserves the exact Blender query next to prose (streaming=%s)', streaming => {
+    const uri = 'dcc://blender/select/%E6%A8%A1%E5%9E%8B?instance=first&ref=' + 'a'.repeat(64);
+    const onDccDeepLink = vi.fn();
+    render('对象：' + uri + '。', { streaming, onDccDeepLink });
+    const button = tree.root.findByProps({ title: '在 BLENDER 中定位并高亮选中 模型' });
+    expect(onDccDeepLink).not.toHaveBeenCalled();
+    button.props.onClick();
+    expect(onDccDeepLink).toHaveBeenCalledWith(uri);
+  });
+
   it('does not starve an uninterrupted stream or split a complex tail', () => {
     const base = '- item\n\n  ' + 'x'.repeat(8200);
     render(base);

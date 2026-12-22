@@ -3506,7 +3506,7 @@ export class CueMeshClient {
     return invoke<DccAdapterInstallResult>('install_dcc_adapter', { request: params });
   }
 
-  async refreshDccScene(dcc: string): Promise<{
+  async refreshDccScene(dcc: string, instanceId?: string): Promise<{
     ok: boolean;
     dcc: string;
     scene?: string;
@@ -3517,7 +3517,7 @@ export class CueMeshClient {
     const resp = await fetch(`${this.studioBridgeUrl}/api/dcc/refresh-scene`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ dcc }),
+      body: JSON.stringify({ dcc, ...(instanceId ? { instanceId } : {}) }),
     });
     if (!resp.ok) {
       throw new Error(`Refresh scene failed (${resp.status})`);
@@ -3529,7 +3529,11 @@ export class CueMeshClient {
       objects?: DccSceneObjectItem[];
       selectedPaths?: string[];
       refreshedAt?: string;
+      instanceId?: string;
     };
+    if (instanceId && body.ok && body.instanceId && body.instanceId !== instanceId) {
+      return { ok: false, dcc: body.dcc, objects: [] };
+    }
     return {
       ok: Boolean(body.ok),
       dcc: body.dcc || dcc,

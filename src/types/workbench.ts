@@ -704,6 +704,8 @@ export interface DccSceneObjectItem {
 export interface DccDeepLinkResult {
   ok: boolean;
   dcc: string;
+  instanceId?: string;
+  framed?: boolean;
   selected: string[];
   activeSelection?: string[];
   nodeType?: string;

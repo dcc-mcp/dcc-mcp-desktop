@@ -4,7 +4,8 @@ import {
   appendReply, hasPersistedReply, mergeTimelinePages, recordPrompt, retainTimelinePrefix, updateLiveHistory,
 } from '../lib/personalTimeline';
 import { sessionImageIds } from '../lib/conversationMedia';
-import { sceneHosts, sceneReadback, sceneSource } from '../lib/sceneOutliner';
+import { matchesBlenderObject, sceneHosts, sceneReadback, sceneSource } from '../lib/sceneOutliner';
+import { blenderObjectLink } from '../lib/blenderObjectLink.mjs';
 import { publishedPictures } from '../vendor/conversation/images';
 import { hostPolicy } from '../vendor/conversation/HostTheme';
 import { agentSkin, BUDDY_NAME, buddyName, buddyWindowTitle } from '../lib/buddyIdentity';
@@ -112,6 +113,10 @@ import {
   deregisterGatewayDccEndpoint,
   emitBuddyEvent,
   getEcosystemStatus,
+  activateLegacyBlenderScope,
+  activateNativeBlenderObject,
+  hasNativeBlenderTarget,
+  isTauriRuntime,
   hydrateSkill,
   invokeNativeDeleteBotBinding,
   invokeNativeDispatchFeedToChannels,
@@ -1426,7 +1431,7 @@ export interface WorkbenchState {
 
   // Agent Affinity, Live Scene Outliner, dcc:// Deep-Link & Automations Actions
   setAgentDccAffinity: (agentId: string, affinity: AgentDccAffinity) => void;
-  refreshSceneOutliner: (dcc?: string, forceRefresh?: boolean) => Promise<void>;
+  refreshSceneOutliner: (dcc?: string, forceRefresh?: boolean, instanceId?: string) => Promise<void>;
   triggerDccDeepLink: (uriOrParams: string | { uri?: string; dcc?: string; target?: string }) => Promise<DccDeepLinkResult | null>;
   openDccSetupDrawer: (dccId: string | null) => Promise<void>;
   refreshDccSetupStatus: (dccId: string) => Promise<DccSetupStatus | null>;
@@ -6660,42 +6665,54 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     set({ agentAffinities: next });
   },
 
-  refreshSceneOutliner: async (dcc, forceRefresh = false) => {
+  refreshSceneOutliner: async (dcc, forceRefresh = false, instanceId?: string) => {
     const targetDcc = (dcc || get().sceneOutlinerDcc || 'maya').toLowerCase();
     const requestId = get().sceneOutlinerRequestId + 1;
-    const source = sceneSource(get().instances, targetDcc, cuemeshClient);
+    const source = sceneSource(get().instances, targetDcc, cuemeshClient, instanceId);
+    if (!source) {
+      set({ selectingSceneUri: null });
+      return;
+    }
+    const hosts = sceneHosts(get().instances, targetDcc);
+    if (hosts.length > 1 && !instanceId) {
+      // Without an exact instance we cannot read back a unique outliner; keep the current view.
+      set({ selectingSceneUri: null, sceneOutlinerLoading: false });
+      return;
+    }
+    // Keep the current rows visible while an instance-scoped readback is in flight.
+    const preserveRows = Boolean(instanceId) && get().sceneOutlinerDcc === targetDcc;
     set({
       sceneOutlinerRequestId: requestId,
       sceneOutlinerDcc: targetDcc,
       selectingSceneUri: null,
       sceneOutlinerLoading: true,
-      sceneOutlinerObjects: [],
-      activeSelectedSceneUri: null,
+      ...(preserveRows ? {} : { sceneOutlinerObjects: [], activeSelectedSceneUri: null }),
     });
 
-    if (sceneHosts(get().instances, targetDcc).length > 1) {
-      set({ sceneOutlinerLoading: false });
-      return;
-    }
-
-    let items: DccSceneObjectItem[];
+    let items: DccSceneObjectItem[] | null = null;
     try {
       if (forceRefresh) {
-        const refreshed = await cuemeshClient.refreshDccScene(targetDcc);
-        items = refreshed.ok && refreshed.dcc.toLowerCase() === targetDcc ? refreshed.objects : [];
+        const refreshed = await cuemeshClient.refreshDccScene(targetDcc, instanceId);
+        items = refreshed.ok && refreshed.dcc.toLowerCase() === targetDcc ? refreshed.objects : null;
       } else {
         items = await cuemeshClient.listDccSceneObjects(targetDcc);
       }
     } catch {
-      items = [];
+      items = null;
     }
 
     if (get().sceneOutlinerRequestId !== requestId) return;
     // The Studio Bridge can change independently of the CueMesh connection revision.
     if (
       get().sceneOutlinerDcc !== targetDcc ||
-      sceneSource(get().instances, targetDcc, cuemeshClient) !== source
+      sceneSource(get().instances, targetDcc, cuemeshClient, instanceId) !== source
     ) {
+      set({ sceneOutlinerLoading: false });
+      return;
+    }
+
+    // A failed scoped readback must not erase the rows already on screen.
+    if (items === null) {
       set({ sceneOutlinerLoading: false });
       return;
     }
@@ -6712,21 +6729,77 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     const targetUri = typeof uriOrParams === 'string' ? uriOrParams : uriOrParams.uri || null;
     const app = (targetUri?.match(/^dcc:\/\/([^/]+)\//i)?.[1] ??
       (typeof uriOrParams !== 'string' ? uriOrParams.dcc : null) ?? get().sceneOutlinerDcc).toLowerCase();
-    const hosts = sceneHosts(get().instances, app);
-    if (hosts.length > 1) {
+    const link = app === 'blender' && targetUri ? blenderObjectLink(targetUri) : null;
+    const source = sceneSource(get().instances, app, cuemeshClient, link?.instanceId);
+    if (app === 'blender' && (!link || !source)) {
+      get().showToast(i18n.t('sidebar.outliner.invalidBlenderLink'));
+      return null;
+    }
+    if (!link && sceneHosts(get().instances, app).length > 1) {
       get().showToast(i18n.t('sidebar.outliner.ambiguous', { app: app.toUpperCase() }));
       return null;
     }
-    const source = sceneSource(get().instances, app, cuemeshClient);
     const requestId = get().sceneOutlinerRequestId + 1;
+    const { activeThreadId, activeAgentId } = get();
+    const sessionId = get().threads.find(t => t.id === activeThreadId)?.cuemeshSessionId;
     const current = () => get().sceneOutlinerRequestId === requestId &&
-      sceneSource(get().instances, app, cuemeshClient) === source;
+      get().activeThreadId === activeThreadId && get().activeAgentId === activeAgentId &&
+      get().threads.find(t => t.id === activeThreadId)?.cuemeshSessionId === sessionId &&
+      sceneSource(get().instances, app, cuemeshClient, link?.instanceId) === source;
     set({ sceneOutlinerRequestId: requestId, selectingSceneUri: targetUri, sceneOutlinerLoading: false });
     try {
-      const payload =
-        typeof uriOrParams === 'string' ? { uri: uriOrParams, focusWindow: true } : uriOrParams;
-      const res = await cuemeshClient.executeDccDeepLink(payload);
+      if (link && isTauriRuntime()) {
+        if (link.ref) {
+          const host = sceneHosts(get().instances, app).find(row => row.id === link.instanceId);
+          const confirmed = host && await hasNativeBlenderTarget(host);
+          if (!current()) return null;
+          if (!confirmed) {
+            get().showToast(i18n.t('sidebar.outliner.invalidBlenderLink'));
+            return null;
+          }
+        }
+      }
+      const res = link && isTauriRuntime()
+        ? (link.ref ? await activateNativeBlenderObject(link) : await activateLegacyBlenderScope(link))
+        : await cuemeshClient.executeDccDeepLink(
+          typeof uriOrParams === 'string' ? { uri: uriOrParams, focusWindow: true } : uriOrParams,
+        );
       if (!current() || res.dcc?.toLowerCase() !== app) return null;
+      if (link) {
+        let pendingRefresh = false;
+        if (res.instanceId !== link.instanceId) {
+          get().showToast(i18n.t('sidebar.outliner.invalidBlenderLink'));
+          return null;
+        }
+        if (res.staleScene) {
+          pendingRefresh = get().sceneOutlinerDcc === app;
+          get().showToast(i18n.t(pendingRefresh ? 'sidebar.outliner.staleBlenderScene' : 'sidebar.outliner.invalidBlenderLink'));
+        } else if (res.ok !== true ||
+            !Array.isArray(res.selected) || res.selected.length !== 1 || res.selected[0] !== link.target) {
+          get().showToast(i18n.t('sidebar.outliner.invalidBlenderLink'));
+          return null;
+        } else {
+          // Never project a selection by object name into a different Blender instance.
+          const rows = get().sceneOutlinerObjects;
+          const match = rows.find(row => matchesBlenderObject(row.uri, link));
+          if (get().sceneOutlinerDcc === app && match) {
+            set({
+              activeSelectedSceneUri: match.uri,
+              sceneOutlinerObjects: rows.map(row => {
+                if (blenderObjectLink(row.uri)?.instanceId !== link.instanceId) return row;
+                return { ...row, selected: row === match };
+              }),
+            });
+          } else if (get().sceneOutlinerDcc === app) {
+            pendingRefresh = true;
+          }
+          const key = !link.frame ? 'selected' : res.framed === true ? 'framed' : 'notFramed';
+          get().showToast(i18n.t('sidebar.outliner.' + key, { name: link.target }));
+        }
+        if (pendingRefresh) void get().refreshSceneOutliner(app, true, link.instanceId);
+        else set({ selectingSceneUri: null });
+        return res.staleScene ? null : res;
+      }
       // Inspecting an object must not redirect the next conversation turn.
       const message = res.ok ? `已定位并选中：${res.selected?.[0] || res.detail}` : res.detail;
       if (get().sceneOutlinerDcc !== app) {

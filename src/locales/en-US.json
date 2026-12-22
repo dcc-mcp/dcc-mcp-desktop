@@ -229,6 +229,11 @@
       "objects": "{{app}} objects ({{count}})",
       "chooseHost": "Select an online host above to view its scene.",
       "ambiguous": "Multiple {{app}} hosts are online. Unable to identify the source host.",
+      "invalidBlenderLink": "Cannot verify the Blender instance or object. Refresh the scene and try again.",
+      "staleBlenderScene": "The Blender scene changed before the selection was confirmed. Review the latest scene objects.",
+      "selected": "Selected {{name}}.",
+      "framed": "Selected and framed {{name}}.",
+      "notFramed": "Selected {{name}}. Viewport framing could not be confirmed.",
       "loading": "Loading {{app}} scene objects…",
       "noReadback": "No objects received from {{app}}. Try refreshing.",
       "noMatches": "No matching objects in this scene."
