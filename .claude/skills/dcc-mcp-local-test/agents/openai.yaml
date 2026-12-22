@@ -1,4 +1,0 @@
-interface:
-  display_name: "DCC MCP Local Test"
-  short_description: "Local DCC MCP runtime testing workflow"
-  default_prompt: "Use $dcc-mcp-local-test to run a local DCC MCP adapter or skill validation with the exact launch matrix and vx mcpcall probes."
