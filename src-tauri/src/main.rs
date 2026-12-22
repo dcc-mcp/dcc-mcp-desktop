@@ -327,7 +327,11 @@ fn start_portable_launcher() -> Result<bool, String> {
 
 fn startup_blocked(error: &str) {
     let message = format!("DCC Buddy could not open this profile.\n\n{error}\n\nKeep your data. Check free space and access permissions before retrying.");
-    startup_diagnostic(&message);
+    report_startup_error(&message);
+}
+
+fn report_startup_error(message: &str) {
+    startup_diagnostic(message);
     eprintln!("{message}");
     #[cfg(windows)]
     if !desktop_lifecycle::is_isolated_mode() {
@@ -434,6 +438,12 @@ fn run() {
     let lifecycle_state = match desktop_lifecycle::bootstrap_single_instance() {
         desktop_lifecycle::SingleInstanceBootstrap::Primary(state) => state,
         desktop_lifecycle::SingleInstanceBootstrap::DelegatedToRunningPeer => return,
+        desktop_lifecycle::SingleInstanceBootstrap::PeerWakeupFailed(error) => {
+            report_startup_error(&format!(
+                "{error}\n\nThe existing instance was left running. Try reopening DCC Buddy."
+            ));
+            std::process::exit(1);
+        }
     };
 
     // Tauri can create configured WebViews before setup. Gate both windows and
