@@ -54,7 +54,8 @@ export function RailSecondaryView({ onReturnToChat }: { onReturnToChat?: () => v
 
   // 1. Muse-Style Global Deliverable Library & Live DCC Scene Objects (`dcc://`)
   if (railView === 'files') {
-    return <LibraryView />;  }
+    return <LibraryView />;
+  }
 
   // 2. Persistent Cron Scheduled Automations + Personal Agent Bot Channels View (100% Theme-Clean Contrast!)
   if (railView === 'automations') {
@@ -365,4 +366,4 @@ export function RailSecondaryView({ onReturnToChat }: { onReturnToChat?: () => v
       <CodexSettingsWorkspace onReturnToChat={onReturnToChat} />
     </div>
   );
-}
+}

@@ -260,10 +260,8 @@ test('paginated tool catalog finds legacy eval tools on later pages without load
 test('live bridge wires endpoint deduplication and paginated catalog for Blender routes', () => {
   const bridgeUrl = new URL('../scripts/dcc-buddy-live-bridge.mjs', import.meta.url);
   const src = fs.readFileSync(bridgeUrl, 'utf8');
-  assert.match(
-    src,
-    /endpoints:\s*dedupeDccEndpoints\(\[\s*\.\.\.gwList,\s*\.\.\.sidecarList,\s*\.\.\.customList,\s*\.\.\.fallbackList,?\s*\]\)/,
-  );
+  assert.match(src, /for \(const item of dedupeDccEndpoints\(endpointRows\)\)/);
+  assert.match(src, /endpoints:\s*dedupedEndpoints,/);
   assert.match(
     src,
     /async function blenderTools\(endpointUrl\)\s*\{\s*return blenderToolCatalog\(endpointUrl,\s*mcpJsonRpc\);\s*\}/,

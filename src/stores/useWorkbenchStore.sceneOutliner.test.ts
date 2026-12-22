@@ -195,6 +195,44 @@ describe('scene outliner readback', () => {
     expectScene('blender', [], null);
   });
 
+  it('keeps the current scene view when a same-app refresh fails or requests an unknown instance', async () => {
+    client.refreshDccScene.mockResolvedValueOnce({ ok: false, dcc: 'maya', objects: [] });
+    expect(await refresh('maya', true, 'left')).toBe(false);
+    expectScene('maya', [maya], maya.uri);
+
+    client.refreshDccScene.mockRejectedValueOnce(new Error('offline'));
+    expect(await refresh('maya', true, 'left')).toBe(false);
+    expectScene('maya', [maya], maya.uri);
+
+    expect(await refresh('maya', true, 'unknown')).toBe(false);
+    expect(client.refreshDccScene).toHaveBeenCalledTimes(2);
+    expectScene('maya', [maya], maya.uri);
+  });
+
+  it('resolves scoped instance aliases and never rebinds the conversation target', async () => {
+    const left = { ...node('maya', 'LeftCube'), uri: 'dcc://maya/select/LeftCube?instance=left' };
+    const right = { ...node('maya', 'RightCube'), uri: 'dcc://maya/select/RightCube?instance=right' };
+    useWorkbenchStore.setState({
+      instances: [host, { ...host, id: 'right', pid: 12 }],
+      activeBoundDccId: 'right',
+      sceneOutlinerObjects: [left, right],
+      activeSelectedSceneUri: right.uri,
+    });
+    client.executeDccDeepLink.mockResolvedValueOnce({
+      ok: true, dcc: 'maya', instance: 'left', selected: ['LeftCube'], detail: 'LeftCube',
+    });
+    const result = await initial.triggerDccDeepLink('dcc://maya/select/LeftCube?instance=left');
+    expect(result?.ok).toBe(true);
+    expect(client.executeDccDeepLink).toHaveBeenCalledWith(expect.objectContaining({
+      uri: 'dcc://maya/select/LeftCube?instance=left',
+    }));
+    expect(useWorkbenchStore.getState().activeBoundDccId).toBe('right');
+    expect(useWorkbenchStore.getState().sceneOutlinerObjects).toEqual([
+      { ...left, selected: true },
+      { ...right, selected: false },
+    ]);
+  });
+
   it('discards a reply from a previous connection and releases loading', async () => {
     client.listDccSceneObjects.mockResolvedValueOnce([maya]);
     const pending = refresh('maya');

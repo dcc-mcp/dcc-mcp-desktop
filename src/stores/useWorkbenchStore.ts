@@ -4,7 +4,7 @@ import {
   appendReply, hasPersistedReply, mergeTimelinePages, recordPrompt, retainTimelinePrefix, updateLiveHistory,
 } from '../lib/personalTimeline';
 import { sessionImageIds } from '../lib/conversationMedia';
-import { sceneHosts, sceneReadback, sceneSource } from '../lib/sceneOutliner';
+import { findSceneInstance, matchesSceneInstance, sceneHosts, sceneReadback, sceneSource, uriInstanceScope } from '../lib/sceneOutliner';
 import { publishedPictures } from '../vendor/conversation/images';
 import { hostPolicy } from '../vendor/conversation/HostTheme';
 import { agentSkin, BUDDY_NAME, buddyName, buddyWindowTitle } from '../lib/buddyIdentity';
@@ -6609,46 +6609,50 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
   refreshSceneOutliner: async (dcc, forceRefresh = false, instance) => {
     const targetDcc = (dcc || get().sceneOutlinerDcc || 'maya').toLowerCase();
+    const hosts = sceneHosts(get().instances, targetDcc);
+    const matchedHost = instance ? hosts.find((host) => matchesSceneInstance(host, instance)) : null;
+    if (!instance && hosts.length > 1) return false;
+    if (instance && !matchedHost) return false;
+
     const requestId = get().sceneOutlinerRequestId + 1;
     const source = sceneSource(get().instances, targetDcc, cuemeshClient);
+    const switchingHost = get().sceneOutlinerDcc !== targetDcc;
     set({
       sceneOutlinerRequestId: requestId,
       sceneOutlinerDcc: targetDcc,
       selectingSceneUri: null,
       sceneOutlinerLoading: true,
-      sceneOutlinerObjects: [],
-      activeSelectedSceneUri: null,
+      ...(switchingHost
+        ? { sceneOutlinerObjects: [], activeSelectedSceneUri: null }
+        : {}),
     });
-
-    const hosts = sceneHosts(get().instances, targetDcc);
-    if (!instance && hosts.length > 1) {
-      set({ sceneOutlinerLoading: false });
-      return false;
-    }
-    if (instance && !hosts.some((host) => host.id === instance)) {
-      set({ sceneOutlinerLoading: false });
-      return false;
-    }
 
     let items: DccSceneObjectItem[];
     try {
       if (forceRefresh) {
-        const refreshed = await cuemeshClient.refreshDccScene(targetDcc, instance);
-        items = refreshed.ok && refreshed.dcc.toLowerCase() === targetDcc ? refreshed.objects : [];
+        const refreshed = await cuemeshClient.refreshDccScene(targetDcc, matchedHost?.id ?? instance);
+        if (!refreshed.ok || refreshed.dcc.toLowerCase() !== targetDcc) {
+          if (get().sceneOutlinerRequestId === requestId) set({ sceneOutlinerLoading: false });
+          return false;
+        }
+        items = refreshed.objects;
       } else {
-        items = await cuemeshClient.listDccSceneObjects(targetDcc, instance);
+        items = await cuemeshClient.listDccSceneObjects(targetDcc, matchedHost?.id ?? instance);
       }
     } catch {
-      items = [];
+      if (get().sceneOutlinerRequestId === requestId) set({ sceneOutlinerLoading: false });
+      return false;
     }
 
-    if (get().sceneOutlinerRequestId !== requestId) return false;
     // The Studio Bridge can change independently of the CueMesh connection revision.
     if (
+      get().sceneOutlinerRequestId !== requestId ||
       get().sceneOutlinerDcc !== targetDcc ||
       sceneSource(get().instances, targetDcc, cuemeshClient) !== source
     ) {
-      set({ sceneOutlinerLoading: false });
+      if (get().sceneOutlinerRequestId === requestId) {
+        set({ sceneOutlinerLoading: false, sceneOutlinerObjects: [], activeSelectedSceneUri: null });
+      }
       return false;
     }
 
@@ -6663,17 +6667,9 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
   triggerDccDeepLink: async (uriOrParams) => {
     const targetUri = typeof uriOrParams === 'string' ? uriOrParams : uriOrParams.uri || null;
-    let scopeId: string | null = null;
-    if (typeof uriOrParams === 'string') {
-      try {
-        const qs = new URL(uriOrParams.replace(/^dcc:\/\//i, 'https://dcc.local')).searchParams;
-        scopeId = qs.get('instance') || qs.get('id');
-      } catch {
-        scopeId = null;
-      }
-    } else {
-      scopeId = uriOrParams.instance || null;
-    }
+    const scopeId = typeof uriOrParams === 'string'
+      ? uriInstanceScope(uriOrParams)
+      : uriOrParams.instance || uriInstanceScope(targetUri || '');
     const app = (targetUri?.match(/^dcc:\/\/([^/]+)\//i)?.[1] ??
       (typeof uriOrParams !== 'string' ? uriOrParams.dcc : null) ?? get().sceneOutlinerDcc).toLowerCase();
     const hosts = sceneHosts(get().instances, app);
@@ -6681,7 +6677,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       get().showToast(i18n.t('sidebar.outliner.ambiguous', { app: app.toUpperCase() }));
       return null;
     }
-    if (scopeId && !hosts.some((host) => host.id === scopeId)) {
+    const matchedHost = scopeId ? findSceneInstance(get().instances, app, scopeId) : null;
+    if (scopeId && !matchedHost) {
       get().showToast(`未能选中：No online ${app} instance matches '${scopeId}'`);
       return null;
     }
@@ -6694,32 +6691,33 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       const payload =
         typeof uriOrParams === 'string'
           ? { uri: uriOrParams, focusWindow: true }
-          : uriOrParams;
+          : { ...uriOrParams, instance: uriOrParams.instance || matchedHost?.id || undefined };
       const res = await cuemeshClient.executeDccDeepLink(payload);
       if (!current() || res.dcc?.toLowerCase() !== app) return null;
       // Inspecting an object must not redirect the next conversation turn.
       const message = res.ok ? `已定位并选中：${res.selected?.[0] || res.detail}` : res.detail;
-      const scopedInstance = res.instance || scopeId || null;
+      const scopedInstance = res.instance || matchedHost?.id || scopeId || null;
       if (res.ok) {
         const matchedInst = scopedInstance
-          ? get().instances.find((i) => i.id === scopedInstance) || null
+          ? findSceneInstance(get().instances, app, scopedInstance)
           : null;
         if (get().sceneOutlinerDcc !== app) {
           get().showToast(message);
           return res;
         }
         const selSet = new Set(res.selected || []);
+        const selectedUri = targetUri
+          ? decodeURIComponent(targetUri.split('?')[0].replace(/^dcc:\/\/[^/]+\/select\//i, ''))
+          : null;
         set((s) => ({
-          activeBoundDccId: matchedInst ? matchedInst.id : s.activeBoundDccId,
           activeSelectedSceneUri: targetUri ?? s.activeSelectedSceneUri,
           selectingSceneUri: null,
           sceneOutlinerObjects: s.sceneOutlinerObjects.map((obj) => ({
             ...obj,
             selected:
               obj.uri === targetUri ||
-              (matchedInst && obj.uri.includes('?')
-                ? obj.uri.includes(`instance=${encodeURIComponent(matchedInst.id)}`)
-                : false) ||
+              (selectedUri !== null && (obj.path === selectedUri || obj.name === selectedUri) &&
+                (!matchedInst || uriInstanceScope(obj.uri) === matchedInst.id || !uriInstanceScope(obj.uri))) ||
               selSet.has(obj.path) ||
               selSet.has(obj.name),
           })),
