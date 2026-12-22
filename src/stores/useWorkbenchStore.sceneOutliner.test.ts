@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cuemeshClient } from '../api/cuemeshClient';
+import i18n from '../i18n';
 import type { BuddyInstance, DccDeepLinkResult, DccSceneObjectItem } from '../types/workbench';
 import { useWorkbenchStore } from './useWorkbenchStore';
 
@@ -188,15 +189,17 @@ describe('scoped Blender chat links', () => {
     },
   );
 
-  it('refreshes the outliner and reports a stale scene for a stale Blender receipt', async () => {
-    const refreshSpy = vi.spyOn(useWorkbenchStore.getState(), 'refreshSceneOutliner');
+  it('refreshes the exact instance and reports a stale scene for a stale Blender receipt', async () => {
+    const refreshed = { ...right, name: 'Lamp' };
+    client.refreshDccScene.mockResolvedValueOnce({ ok: true, dcc: 'blender', objects: [refreshed] });
     client.executeDccDeepLink.mockResolvedValueOnce({
       ...receipt, ok: false, staleScene: true, selected: [],
     });
     expect(await select(right.uri)).toBeNull();
-    expect(refreshSpy).toHaveBeenCalledWith('blender', true);
+    expect(client.refreshDccScene).toHaveBeenCalledWith('blender', second.id);
+    expect(useWorkbenchStore.getState().sceneOutlinerObjects).toEqual([refreshed]);
     expect(useWorkbenchStore.getState().showToast).toHaveBeenCalledWith(
-      'Blender 场景在确认选中前已变化，已刷新最新大纲节点。',
+      i18n.t('sidebar.outliner.staleBlenderScene'),
     );
   });
 
@@ -246,13 +249,19 @@ describe('scoped Blender chat links', () => {
     expect(useWorkbenchStore.getState().selectingSceneUri).toBeNull();
   });
 
-  it('refreshes scene rows when a valid receipt has no exact matching row', async () => {
+  it('refreshes scene rows for the exact instance when a valid receipt has no exact matching row', async () => {
     const scopeLink = right.uri.split('&ref=')[0] + '&scope=' + 'a'.repeat(64);
     const scopeRow = { ...right, uri: scopeLink };
     client.refreshDccScene.mockResolvedValueOnce({ ok: true, dcc: 'blender', objects: [scopeRow] });
-    const refreshSpy = vi.spyOn(useWorkbenchStore.getState(), 'refreshSceneOutliner');
     expect(await select(scopeLink)).toEqual(receipt);
-    expect(refreshSpy).toHaveBeenCalledWith('blender', true);
+    expect(client.refreshDccScene).toHaveBeenCalledWith('blender', second.id);
+    expect(useWorkbenchStore.getState().sceneOutlinerObjects).toEqual([scopeRow]);
+  });
+
+  it('keeps the current outliner when an app-wide refresh cannot identify a single host', async () => {
+    expect(await refresh('blender', true)).toBeUndefined();
+    expect(client.refreshDccScene).not.toHaveBeenCalled();
+    expectScene('blender', [left, right], null);
   });
 
   it('rechecks the same registration after dispatch and ignores the stale response', async () => {

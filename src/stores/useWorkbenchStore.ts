@@ -1419,7 +1419,7 @@ export interface WorkbenchState {
 
   // Agent Affinity, Live Scene Outliner, dcc:// Deep-Link & Automations Actions
   setAgentDccAffinity: (agentId: string, affinity: AgentDccAffinity) => void;
-  refreshSceneOutliner: (dcc?: string, forceRefresh?: boolean) => Promise<void>;
+  refreshSceneOutliner: (dcc?: string, forceRefresh?: boolean, instanceId?: string) => Promise<void>;
   triggerDccDeepLink: (uriOrParams: string | { uri?: string; dcc?: string; target?: string }) => Promise<DccDeepLinkResult | null>;
   openDccSetupDrawer: (dccId: string | null) => Promise<void>;
   refreshDccSetupStatus: (dccId: string) => Promise<DccSetupStatus | null>;
@@ -6609,10 +6609,20 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     set({ agentAffinities: next });
   },
 
-  refreshSceneOutliner: async (dcc, forceRefresh = false) => {
+  refreshSceneOutliner: async (dcc, forceRefresh = false, instanceId?: string) => {
     const targetDcc = (dcc || get().sceneOutlinerDcc || 'maya').toLowerCase();
     const requestId = get().sceneOutlinerRequestId + 1;
-    const source = sceneSource(get().instances, targetDcc, cuemeshClient);
+    const source = sceneSource(get().instances, targetDcc, cuemeshClient, instanceId);
+    if (!source) {
+      set({ selectingSceneUri: null });
+      return;
+    }
+    const hosts = sceneHosts(get().instances, targetDcc);
+    if (hosts.length > 1 && !instanceId) {
+      // Without an exact instance we cannot read back a unique outliner; keep the current view.
+      set({ selectingSceneUri: null });
+      return;
+    }
     set({
       sceneOutlinerRequestId: requestId,
       sceneOutlinerDcc: targetDcc,
@@ -6622,15 +6632,10 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       activeSelectedSceneUri: null,
     });
 
-    if (sceneHosts(get().instances, targetDcc).length > 1) {
-      set({ sceneOutlinerLoading: false });
-      return;
-    }
-
     let items: DccSceneObjectItem[];
     try {
       if (forceRefresh) {
-        const refreshed = await cuemeshClient.refreshDccScene(targetDcc);
+        const refreshed = await cuemeshClient.refreshDccScene(targetDcc, instanceId);
         items = refreshed.ok && refreshed.dcc.toLowerCase() === targetDcc ? refreshed.objects : [];
       } else {
         items = await cuemeshClient.listDccSceneObjects(targetDcc);
@@ -6643,7 +6648,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     // The Studio Bridge can change independently of the CueMesh connection revision.
     if (
       get().sceneOutlinerDcc !== targetDcc ||
-      sceneSource(get().instances, targetDcc, cuemeshClient) !== source
+      sceneSource(get().instances, targetDcc, cuemeshClient, instanceId) !== source
     ) {
       set({ sceneOutlinerLoading: false });
       return;
@@ -6724,7 +6729,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
           const key = !link.frame ? 'selected' : res.framed === true ? 'framed' : 'notFramed';
           get().showToast(i18n.t('sidebar.outliner.' + key, { name: link.target }));
         }
-        if (pendingRefresh) void get().refreshSceneOutliner(app, true);
+        if (pendingRefresh) void get().refreshSceneOutliner(app, true, link.instanceId);
         else set({ selectingSceneUri: null });
         return res.staleScene ? null : res;
       }

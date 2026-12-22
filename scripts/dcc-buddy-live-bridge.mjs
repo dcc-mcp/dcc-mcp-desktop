@@ -5216,10 +5216,21 @@ const server = http.createServer(async (req, res) => {
     try {
       const body = await readJsonBody(req);
       const dcc = String(body.dcc || 'maya').toLowerCase();
+      const instanceId = typeof body.instanceId === 'string' && body.instanceId.trim()
+        ? body.instanceId.trim() : null;
       cachedDccDiscovery = null;
       const liveDccs = await discoverLiveDccs();
-      const objects = await queryLiveDccSceneObjects(dcc);
-      const matched = liveDccs.find((d) => d.dcc_app === dcc);
+      const matched = instanceId
+        ? liveDccs.find((d) => d.id === instanceId && d.dcc_app === dcc)
+        : liveDccs.find((d) => d.dcc_app === dcc);
+      if (instanceId && !matched) {
+        res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ ok: false, dcc, objects: [], error: 'Blender instance not found' }));
+        return;
+      }
+      const objects = instanceId && dcc === 'blender'
+        ? await blenderRows(blenderSceneHost((await discoverDccSources()).endpoints, instanceId))
+        : await queryLiveDccSceneObjects(dcc);
       const selectedPaths = objects.filter((o) => o.selected).map((o) => o.path);
       appendTraceLog(
         'dcc',
@@ -5232,6 +5243,7 @@ const server = http.createServer(async (req, res) => {
         JSON.stringify({
           ok: true,
           dcc,
+          ...(instanceId ? { instanceId } : {}),
           scene: matched?.scene || null,
           objects,
           selectedPaths,
