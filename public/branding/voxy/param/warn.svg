@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" role="img">
+<title>刻度团 / warn</title>
+<g transform="translate(-3.2 25) scale(1.05 .78)"><g data-part="tab.L"><path fill="#DC9847" d="M48 19Q51 13 58 13H70Q77 13 80 19Q83 24 90 23Q106 21 106 38Q105 47 111 50Q117 53 117 60V71Q117 78 111 81Q105 84 106 93Q107 109 90 108Q83 107 79 113Q76 118 69 118H58Q51 118 48 113Q45 107 38 108Q21 109 21 92Q22 84 16 81Q10 78 10 71V60Q10 53 16 50Q22 47 21 38Q21 21 38 23Q45 24 48 19Z"/></g>
+<g data-part="body"><path fill="#F4CD86" d="M48 19Q51 13 58 13H70Q77 13 80 19Q83 24 90 23Q103 22 102 35Q101 42 106 46Q110 49 110 55V65Q110 71 104 74Q98 77 98 84Q98 98 83 98Q75 97 72 102Q69 107 62 107H52Q47 107 43 102Q39 98 33 98Q21 99 21 92Q22 84 16 81Q10 78 10 71V60Q10 53 16 50Q22 47 21 38Q21 21 38 23Q45 24 48 19Z"/></g>
+<g data-part="face"><g transform="translate(60 57) scale(1)"><g transform="rotate(30 -15 0)"><ellipse cx="-15" cy="0" rx="3.7" ry="7.6" fill="#102544"/></g><g transform="rotate(-30 15 0)"><ellipse cx="15" cy="0" rx="3.7" ry="7.6" fill="#102544"/></g></g></g>
+</g>
+</svg>

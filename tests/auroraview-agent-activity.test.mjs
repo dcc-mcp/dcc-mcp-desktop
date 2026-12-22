@@ -8,9 +8,13 @@ import { build } from "esbuild";
 
 const require = createRequire(import.meta.url);
 
-async function loadModule(entryPoint) {
+async function loadAgentUiExports(exportsList) {
   const output = await build({
-    entryPoints: [entryPoint],
+    stdin: {
+      contents: `export { ${exportsList.join(", ")} } from "@auroraview/agent-ui";`,
+      resolveDir: process.cwd(),
+      loader: "js",
+    },
     bundle: true,
     platform: "node",
     format: "esm",
@@ -37,7 +41,7 @@ function textContent(node) {
 
 test("validated activity fences become real cards while malformed content remains visible", async () => {
   const { parseAgentActivityFences, readAgentActivities, mergeAgentActivities } =
-    await loadModule("try-auroraview/auroraview-agent-ui/src/activity-model.ts");
+    await loadAgentUiExports(["parseAgentActivityFences", "readAgentActivities", "mergeAgentActivities"]);
   const content = [
     "Before",
     "```auroraview-tool",
@@ -93,7 +97,7 @@ test("validated activity fences become real cards while malformed content remain
 test("tool, command and diff cards remain compact until expanded and render safe copyable diffs", async () => {
   const previousAct = globalThis.IS_REACT_ACT_ENVIRONMENT;
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
-  const { AgentActivityList } = await loadModule("try-auroraview/auroraview-agent-ui/src/activity.tsx");
+  const { AgentActivityList } = await loadAgentUiExports(["AgentActivityList"]);
   const copied = [];
   const activities = [
     { kind: "tool", id: "tool", status: "completed", name: "Read scene",
@@ -147,7 +151,7 @@ test("tool, command and diff cards remain compact until expanded and render safe
 test("large diffs load incrementally and stop rendering at the safety limit", async () => {
   const previousAct = globalThis.IS_REACT_ACT_ENVIRONMENT;
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
-  const { AgentDiffPreview } = await loadModule("try-auroraview/auroraview-agent-ui/src/activity.tsx");
+  const { AgentDiffPreview } = await loadAgentUiExports(["AgentDiffPreview"]);
   const patch = ["@@ -1,0 +1,2050 @@", ...Array.from({ length: 2050 }, (_, index) => `+line ${index + 1}`)].join("\n");
   let renderer;
   try {

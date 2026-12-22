@@ -1,10 +1,21 @@
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
+import {
+  blenderOutlinerTools, blenderSceneHost, blenderToolCatalog,
+  dedupeDccEndpoints, readBlenderRows,
+} from './lib/blender-outliner.mjs';
+import { blenderSceneProgram, blenderScriptRows } from './lib/blender-legacy-scene.mjs';
+import { activateBlenderObject, blenderChatSources } from './lib/blender-chat.mjs';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { publicBotBinding, publicBotBindings } from '../src/lib/botBindingView.mjs';
+import {
+  assertBotEventOrigin, botTurnRequest, followBotReply, isBotBindingCurrent,
+  recordBotTurn, resolveBotCallback, webhookReceipt,
+} from './lib/bot-reply.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -170,6 +181,24 @@ function discoverHostBackendModels(backend = 'claude-code') {
       // Ignore
     }
   }
+  // Surface local Antigravity runtime models when Antigravity is installed on this workstation
+  try {
+    if (fs.existsSync(path.join(home, '.gemini', 'antigravity'))) {
+      pushModel('antigravity/gemini-3.1-pro', 'Antigravity · Gemini 3.1 Pro (反重力)');
+      pushModel('antigravity/gemini-3.1-flash', 'Antigravity · Gemini 3.1 Flash (反重力)');
+    }
+  } catch {
+    // Ignore
+  }
+  // Surface Hy4 flash · WorkBuddy when configured in local Codex/WorkBuddy host profiles
+  try {
+    const codexCfg = path.join(home, '.codex', 'config.toml');
+    if (fs.existsSync(codexCfg) && /hy4flash/i.test(fs.readFileSync(codexCfg, 'utf8'))) {
+      pushModel('workbuddy/hy4flash', 'Hy4 flash · WorkBuddy');
+    }
+  } catch {
+    // Ignore
+  }
   pushModel('claude-sonnet-4-6', 'Claude Sonnet 4.6');
   pushModel('claude-opus-4-6', 'Claude Opus 4.6');
   pushModel('claude-haiku-4-5-20251001', 'Claude Haiku 4.5');
@@ -191,7 +220,7 @@ function discoverHostBackendModels(backend = 'claude-code') {
 }
 
 const DEFAULT_RUNTIME_CONFIG = {
-  agentName: 'Voxy',
+  agentName: 'DCC Buddy',
   backend: 'claude-code',
   replyLanguage: 'zh-CN',
   studioWorkspaceDir: ARTIFACT_DIR.replace(/\\/g, '/'),
@@ -252,7 +281,7 @@ function loadRuntimeConfig() {
         ? parsed.replyLanguage
         : 'zh-CN';
       return {
-        agentName: String(parsed.agentName || 'Voxy').trim() || 'Voxy',
+        agentName: String(parsed.agentName || 'DCC Buddy').trim() || 'DCC Buddy',
         backend: parsed.backend === 'codex' ? 'codex' : 'claude-code',
         replyLanguage,
         studioWorkspaceDir:
@@ -307,7 +336,7 @@ async function saveRuntimeConfig(patch = {}) {
       ? { ...(prev.dccAppPaths || {}), ...patch.dccAppPaths }
       : prev.dccAppPaths || {};
   const next = {
-    agentName: String(patch.agentName ?? prev.agentName).trim() || 'Voxy',
+    agentName: String(patch.agentName ?? prev.agentName).trim() || 'DCC Buddy',
     backend: nextBackend,
     replyLanguage: nextReplyLanguage,
     studioWorkspaceDir:
@@ -395,7 +424,7 @@ function syncPersonalSoulLanguageBlock(cfg) {
   try {
     const soulDir = path.join(CUEMESH_DATA_DIR, 'personal', 'voxy-lead');
     fs.mkdirSync(soulDir, { recursive: true });
-    const displayName = String(cfg.agentName || 'Voxy').trim() || 'Voxy';
+    const displayName = String(cfg.agentName || 'DCC Buddy').trim() || 'DCC Buddy';
 
     // 1. Keep IDENTITY.md `- **Name**: <agentName>` synchronized whenever agentName is customized!
     const identityPath = path.join(soulDir, 'IDENTITY.md');
@@ -533,7 +562,11 @@ async function syncManifestWithRuntimeConfig(cfg) {
 // 1. Live DCC Host Probing & Standard Streamable HTTP MCP Bridge for Unreal 5
 // ============================================================================
 
-async function mcpJsonRpc(endpointUrl, method, params = {}, timeoutMs = 15_000) {
+const mcpSessionIds = new Map();
+
+async function ensureMcpSessionId(endpointUrl, timeoutMs = 4000) {
+  const existing = mcpSessionIds.get(endpointUrl);
+  if (existing) return existing;
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
@@ -547,10 +580,62 @@ async function mcpJsonRpc(endpointUrl, method, params = {}, timeoutMs = 15_000) 
       body: JSON.stringify({
         jsonrpc: '2.0',
         id: Date.now(),
+        method: 'initialize',
+        params: {
+          protocolVersion: '2025-06-18',
+          capabilities: {},
+          clientInfo: { name: 'dcc-buddy-live-bridge', version: '0.1.7' },
+        },
+      }),
+    });
+    const sid = resp.headers.get('mcp-session-id');
+    await resp.text().catch(() => '');
+    if (sid) {
+      mcpSessionIds.set(endpointUrl, sid);
+      return sid;
+    }
+    return null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function mcpJsonRpc(endpointUrl, method, params = {}, timeoutMs = 15_000, _retried = false) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const headers = {
+      'Content-Type': 'application/json',
+      Accept: 'application/json, text/event-stream',
+    };
+    const cachedSid = method !== 'initialize' ? mcpSessionIds.get(endpointUrl) : null;
+    if (cachedSid) {
+      headers['mcp-session-id'] = cachedSid;
+    }
+    const resp = await fetch(endpointUrl, {
+      method: 'POST',
+      signal: ctrl.signal,
+      headers,
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: Date.now(),
         method,
         params,
       }),
     });
+    const returnedSid = resp.headers.get('mcp-session-id');
+    if (returnedSid) {
+      mcpSessionIds.set(endpointUrl, returnedSid);
+    }
+    if (!resp.ok && !_retried && method !== 'initialize' && (resp.status === 400 || resp.status === 404)) {
+      mcpSessionIds.delete(endpointUrl);
+      const freshSid = await ensureMcpSessionId(endpointUrl, Math.min(timeoutMs, 4000));
+      if (freshSid) {
+        return mcpJsonRpc(endpointUrl, method, params, timeoutMs, true);
+      }
+    }
     const contentType = String(resp.headers.get('content-type') || '').toLowerCase();
     if (contentType.includes('text/event-stream') && resp.body?.getReader) {
       const reader = resp.body.getReader();
@@ -596,12 +681,13 @@ async function mcpJsonRpc(endpointUrl, method, params = {}, timeoutMs = 15_000) 
   }
 }
 
-async function mcpCallAndAwaitJob(endpointUrl, toolName, args = {}, timeoutMs = 45_000) {
+async function mcpCallAndAwaitJob(endpointUrl, toolName, args = {}, timeoutMs = 45_000, noRetry = false) {
   const initial = await mcpJsonRpc(
     endpointUrl,
     'tools/call',
     { name: toolName, arguments: args },
     timeoutMs,
+    noRetry,
   );
   const sc = initial?.result?.structuredContent;
   const jobId = sc?.job_id || sc?._meta?.dcc?.jobId;
@@ -737,6 +823,10 @@ let cachedDccDiscoveryAt = 0;
 let inflightDccDiscovery = null;
 
 async function discoverLiveDccs({ force = false } = {}) {
+  return (await discoverDccSources(force)).visible;
+}
+
+async function discoverDccSources(force = false) {
   if (!force && cachedDccDiscovery && Date.now() - cachedDccDiscoveryAt < 12_000) {
     return cachedDccDiscovery;
   }
@@ -798,6 +888,9 @@ async function discoverLiveDccs({ force = false } = {}) {
             const shortVer = ver.split('.').slice(0, 2).join('.');
             verified.push({
               id: inst.instance_id || `${inst.dcc_type}-${host}-${port}`,
+              pid: inst.pid,
+              host_pid: inst.host_pid,
+              launch_id: inst.launch_id,
               name: `${appTitle} ${shortVer || ver}`.trim(),
               dcc_app: inst.dcc_type.toLowerCase(),
               version: ver,
@@ -921,20 +1014,187 @@ async function discoverLiveDccs({ force = false } = {}) {
       ])
     : Promise.resolve([]);
 
-  const [gwList, customList, fallbackList] = await Promise.all([
+  // 3b. Active DCC-MCP sidecar process discovery (supports isolated --registry-dir sessions across any DCC)
+  const activeSidecarsTask = (async () => {
+    const candidates = [];
+    // Optional explicit env override: DCC_MCP_EXTRA_ENDPOINTS="maya=http://127.0.0.1:61742/mcp,houdini=http://127.0.0.1:58602/mcp"
+    const extraRaw = String(process.env.DCC_MCP_EXTRA_ENDPOINTS || '').trim();
+    if (extraRaw) {
+      for (const part of extraRaw.split(',').map((s) => s.trim()).filter(Boolean)) {
+        const eqIdx = part.indexOf('=');
+        if (eqIdx > 0) {
+          const dccApp = part.slice(0, eqIdx).trim().toLowerCase();
+          const url = part.slice(eqIdx + 1).trim();
+          if (dccApp && /^https?:\/\//i.test(url)) {
+            candidates.push({ dccApp, url, displayName: '' });
+          }
+        }
+      }
+    }
+    if (process.platform === 'win32') {
+      try {
+        const { stdout } = await execFileAsync(
+          'powershell.exe',
+          [
+            '-NoProfile',
+            '-Command',
+            "Get-CimInstance Win32_Process -Filter \"Name='dcc-mcp-server.exe'\" | Select-Object -ExpandProperty CommandLine",
+          ],
+          { timeout: 3500 },
+        );
+        for (const line of String(stdout || '').split(/\r?\n/)) {
+          const dccMatch = line.match(/--dcc\s+([a-zA-Z0-9_-]+)/);
+          const urlMatch = line.match(/--discovery-mcp-url\s+(https?:\/\/[^\s"']+)/);
+          const nameMatch = line.match(/--display-name\s+"([^"]+)"/);
+          if (dccMatch && urlMatch) {
+            candidates.push({
+              dccApp: dccMatch[1].toLowerCase(),
+              url: urlMatch[1],
+              displayName: nameMatch ? nameMatch[1] : '',
+            });
+          }
+        }
+      } catch {
+        // Ignore sidecar scan errors on constrained hosts
+      }
+    }
+    const seenUrls = new Set();
+    const verified = [];
+    await Promise.all(
+      candidates.map(async (cand) => {
+        if (seenUrls.has(cand.url)) return;
+        seenUrls.add(cand.url);
+        try {
+          const ping = await mcpJsonRpc(cand.url, 'tools/list', {}, 1500);
+          if (!Array.isArray(ping?.result?.tools)) return;
+          const u = new URL(cand.url);
+          const port = Number(u.port) || 80;
+          const toolSet = new Set(ping.result.tools.map((tl) => tl.name));
+          let sceneName = '';
+          let ver = '';
+          if (toolSet.has('get_scene_info')) {
+            const scRes = await mcpJsonRpc(cand.url, 'tools/call', { name: 'get_scene_info', arguments: {} }, 1600).catch(() => null);
+            try {
+              const sc = JSON.parse(scRes?.result?.content?.[0]?.text || '{}');
+              const ctx = sc.context || sc;
+              const rawPath = ctx.hip_file || ctx.scene_file || ctx.scene_name || ctx.file || '';
+              if (rawPath) sceneName = path.basename(String(rawPath));
+              ver = String(ctx.houdini_version || ctx.maya_version || ctx.version || '');
+            } catch {
+              // Ignore non-JSON scene response
+            }
+          }
+          const appTitle = cand.dccApp.charAt(0).toUpperCase() + cand.dccApp.slice(1);
+          verified.push({
+            id: `${cand.dccApp}-${u.hostname}-${port}`,
+            name: cand.displayName || `${appTitle}${ver ? ` ${ver.split('.').slice(0, 2).join('.')}` : ''}`,
+            dcc_app: cand.dccApp,
+            version: ver,
+            scene: sceneName || 'connected',
+            protocol: `sidecar-mcp · ${u.hostname}:${port}`,
+            host: u.hostname,
+            port,
+            endpoint_url: cand.url,
+            transport: 'mcp',
+            online: true,
+          });
+        } catch {
+          // Skip unreachable sidecar
+        }
+      }),
+    );
+    return verified;
+  })();
+
+  // 3c. Live GUI DCC Window Discovery on Windows (enumerates real running Blender/Maya/Houdini GUI windows with exact PIDs!)
+  const liveGuiWindowsTask = (async () => {
+    if (process.platform !== 'win32') return [];
+    try {
+      const res = await invokePersistentGrabber({ cmd: 'list_windows', dcc: 'all', pid: 0 });
+      const wins = Array.isArray(res?.windows) ? res.windows : [];
+      return wins
+        .filter((w) => w && w.dcc && w.pid > 0 && w.title && !/^maya$/i.test(w.title.trim()))
+        .map((w) => {
+          const dcc = String(w.dcc).toLowerCase();
+          const title = String(w.title || '').trim();
+          let scene = title;
+          if (dcc === 'blender') {
+            const m = title.match(/^([^\[\]-]+?)(?:\s*\[|\s*-\s*Blender)/i);
+            scene = m ? `${m[1].trim().replace(/\.blend$/i, '')}.blend` : 'untitled.blend';
+          } else if (dcc === 'maya') {
+            const m = title.match(/^([^-]+?)\s*-\s*Autodesk/i);
+            scene = m ? m[1].replace(/\*$/, '').trim() : 'untitled.ma';
+          } else if (dcc === 'houdini') {
+            const m = title.match(/^([^-]+?)\s*-\s*Houdini/i);
+            scene = m ? path.basename(m[1].replace(/\*$/, '').trim()) : 'untitled.hip';
+          }
+          const appTitle =
+            dcc === 'houdini'
+              ? 'HoudiniFX'
+              : dcc.charAt(0).toUpperCase() + dcc.slice(1);
+          return {
+            id: `${dcc}-pid-${w.pid}`,
+            pid: w.pid,
+            name: `${appTitle} (pid ${w.pid})`,
+            dcc_app: dcc,
+            version: '',
+            scene: scene || 'live',
+            protocol: `live-dwm · pid ${w.pid}`,
+            host: '127.0.0.1',
+            port: w.pid,
+            endpoint_url: '',
+            transport: 'dwm',
+            online: true,
+            _priority: /voxy/i.test(title) ? 100 : w.iconic ? 10 : 50,
+          };
+        })
+        .sort((a, b) => (b._priority || 0) - (a._priority || 0));
+    } catch {
+      return [];
+    }
+  })();
+
+  const [gwList, customList, fallbackList, sidecarList, guiWinList] = await Promise.all([
     gatewayTask,
     customEndpointsTask,
     localFallbackTask,
+    activeSidecarsTask,
+    liveGuiWindowsTask,
   ]);
 
-  for (const item of [...gwList, ...customList.filter(Boolean), ...fallbackList.filter(Boolean)]) {
-    const dedupKey = `${item.dcc_app}@${item.host || '127.0.0.1'}:${item.port}`;
+  const guiByDcc = new Map();
+  for (const w of guiWinList) {
+    if (!guiByDcc.has(w.dcc_app)) guiByDcc.set(w.dcc_app, []);
+    guiByDcc.get(w.dcc_app).push(w);
+  }
+
+  for (const item of [...guiWinList, ...gwList, ...sidecarList, ...customList.filter(Boolean), ...fallbackList.filter(Boolean)]) {
+    // If a gateway entry lacks a PID in its name and we already discovered its exact PID-qualified GUI window, skip duplicate generic entry
+    const hasPid = /\bpid\s+\d+\b/i.test(item.name || '');
+    if (!hasPid && guiByDcc.has(item.dcc_app)) {
+      continue;
+    }
+    const dedupKey = hasPid
+      ? `${item.dcc_app}@pid:${(item.name.match(/\bpid\s+(\d+)\b/i) || [])[1]}`
+      : `${item.dcc_app}@${item.host || '127.0.0.1'}:${item.port}`;
     if (!discoveredByEndpoint.has(dedupKey)) {
-      discoveredByEndpoint.set(dedupKey, item);
+      const clean = { ...item };
+      delete clean._priority;
+      discoveredByEndpoint.set(dedupKey, clean);
     }
   }
 
-  const list = [...discoveredByEndpoint.values()];
+  // The visible list gives a GUI window precedence over a duplicate MCP
+  // registration. Scene tools still need the verified service endpoint.
+  const list = {
+    visible: [...discoveredByEndpoint.values()],
+    endpoints: dedupeDccEndpoints([
+      ...gwList,
+      ...sidecarList,
+      ...customList,
+      ...fallbackList,
+    ]),
+  };
   cachedDccDiscovery = list;
   cachedDccDiscoveryAt = Date.now();
   return list;
@@ -958,7 +1218,8 @@ async function resolveDccInstanceByTarget(target) {
 }
 
 async function inspectAllLiveScenesFast() {
-  const dccs = await discoverLiveDccs();
+  const { visible, endpoints } = await discoverDccSources();
+  const dccs = blenderChatSources({ visible, endpoints });
   const snapshots = await Promise.all(
     dccs.map(async (inst) => {
       if (inst.dcc_app === 'maya') {
@@ -1034,13 +1295,17 @@ result = {
       }
 
       if (inst.dcc_app === 'blender') {
+        if (!inst.endpoint_url) return inst;
         try {
-          const evalRes = await runBlenderPythonSmart(
-            inst.endpoint_url,
-            'import bpy\n{"scene": bpy.data.filepath or "untitled.blend", "object_count": len(bpy.data.objects), "mesh_count": len(bpy.data.meshes), "top_objects": [{"name": o.name, "type": o.type, "uri": f"dcc://blender/select/{o.name}"} for o in list(bpy.data.objects)[:8]]}',
-            2500,
-          );
-          return { ...inst, metrics: evalRes };
+          const rows = await blenderRows(blenderSceneHost(endpoints, inst.id));
+          // The bounded outliner may be a prefix. Never claim a total for a full page.
+          return { ...inst, metrics: {
+            scene: inst.scene,
+            ...(rows.length < 80 && {
+              object_count: rows.length, mesh_count: rows.filter(row => row.type === 'MESH').length,
+            }),
+            top_objects: rows.slice(0, 8),
+          } };
         } catch (err) {
           return { ...inst, error: String(err) };
         }
@@ -1079,14 +1344,24 @@ result = {
   };
 }
 
-async function runBlenderPythonSmart(endpointUrl, code, timeoutMs = 6_000) {
-  const toolsList = await mcpJsonRpc(endpointUrl, 'tools/list', {}, 1500);
-  const toolNames = new Set((toolsList?.result?.tools || []).map((t) => t.name));
-  if (toolNames.has('execute_python')) {
-    return mcpCallAndAwaitJob(endpointUrl, 'execute_python', { code: String(code || '') }, timeoutMs);
-  }
+async function blenderTools(endpointUrl) {
+  return blenderToolCatalog(endpointUrl, mcpJsonRpc);
+}
+
+async function blenderRows(host) {
+  const tools = await blenderOutlinerTools(host, mcpJsonRpc);
+  const rows = await readBlenderRows(host, tools, mcpJsonRpc);
+  if (rows) return rows;
+  const result = await runBlenderPythonSmart(host.endpoint_url, blenderSceneProgram(host.id), 6000, tools);
+  return blenderScriptRows(result, host.id);
+}
+
+async function runBlenderPythonSmart(endpointUrl, code, timeoutMs = 6_000, tools, noRetry = false) {
+  const toolNames = new Set((tools ?? await blenderTools(endpointUrl)).map((t) => t.name));
+  const python = ['execute_python', 'blender_scripting__execute_python'].find(name => toolNames.has(name));
+  if (python) return mcpCallAndAwaitJob(endpointUrl, python, { code: String(code || '') }, timeoutMs, noRetry);
   if (toolNames.has('dcc_introspect__eval')) {
-    return mcpCallAndAwaitJob(endpointUrl, 'dcc_introspect__eval', { code: String(code || '') }, timeoutMs);
+    return mcpCallAndAwaitJob(endpointUrl, 'dcc_introspect__eval', { code: String(code || '') }, timeoutMs, noRetry);
   }
   throw new Error('Blender MCP endpoint is not exposing execute_python or dcc_introspect__eval');
 }
@@ -2452,10 +2727,21 @@ function listWorkspaceFiles(query = '', maxItems = 140) {
 }
 
 function resolveSmartWorkspacePath(requestedPath, { allowDirectory = false } = {}) {
-  const raw = String(requestedPath || '')
+  let raw = String(requestedPath || '')
     .trim()
-    .replace(/^file:\/\/\/?/i, '')
+    .replace(/^(?:vscode|vscode-insiders|cursor|windsurf):\/\/file\//i, '')
+    .replace(/^file:\/\/(?:localhost)?/i, '')
     .replace(/[?#].*$/, '');
+  try {
+    if (/%[0-9a-fA-F]{2}/.test(raw)) raw = decodeURIComponent(raw);
+  } catch {
+    // keep raw if malformed percent-encoding
+  }
+  raw = raw
+    .replace(/^\/+([a-zA-Z]:[/\\])/, '$1')
+    .replace(/:(\d+)(?::\d+|-\d+)?$/, '')
+    .replace(/^(?:\.\.\.|…)[/\\]+/, '')
+    .trim();
   if (!raw) throw new Error('Empty file path');
 
   const personalDir = path.join(CUEMESH_DATA_DIR, 'personal', 'voxy-lead');
@@ -2563,6 +2849,17 @@ function getMediaMimeAndKind(ext) {
   };
   if (audioMap[low]) return { mime: audioMap[low], mediaKind: 'audio' };
   if (low === '.pdf') return { mime: 'application/pdf', mediaKind: 'pdf' };
+  if (['.ppt', '.pptx', '.potx', '.odp'].includes(low)) {
+    return {
+      mime:
+        low === '.ppt'
+          ? 'application/vnd.ms-powerpoint'
+          : low === '.odp'
+            ? 'application/vnd.oasis.opendocument.presentation'
+            : 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+      mediaKind: 'presentation',
+    };
+  }
   if (low === '.html' || low === '.htm') return { mime: 'text/html; charset=utf-8', mediaKind: 'html' };
   if (MODEL_3D_EXTS.has(low)) {
     const modelMime =
@@ -2616,6 +2913,7 @@ function serveMediaFileWithRange(req, res, fullPath) {
     }
     res.writeHead(206, {
       'Content-Range': `bytes ${start}-${end}/${st.size}`,
+      'Access-Control-Expose-Headers': 'Content-Range',
       'Accept-Ranges': 'bytes',
       'Content-Length': end - start + 1,
       'Content-Type': mime,
@@ -2803,7 +3101,7 @@ function safeReadWorkspaceFile(requestedPath) {
   const binaryOnlyExts = new Set([
     '.png', '.jpg', '.jpeg', '.webp', '.gif', '.ico', '.bmp',
     '.mp4', '.webm', '.mov', '.m4v', '.ogg', '.mp3', '.wav', '.flac', '.m4a', '.aac',
-    '.pdf', '.fbx', '.glb', '.stl', '.usdz', '.exr', '.hdr',
+    '.pdf', '.ppt', '.pptx', '.potx', '.odp', '.fbx', '.glb', '.stl', '.usdz', '.exr', '.hdr',
     '.mb', '.blend', '.hip', '.hiplc', '.hipnc', '.usdc', '.abc', '.vdb', '.max', '.c4d', '.kra', '.psd',
     '.exe', '.dll',
   ]);
@@ -2966,63 +3264,131 @@ function scanRealInstalledSkills() {
   return stubs;
 }
 
-function scanRealLocalCliAgents() {
+let _cachedCliAgents = null;
+let _cachedCliAgentsAt = 0;
+const CLI_AGENTS_CACHE_TTL_MS = 60_000;
+
+function scanRealLocalCliAgents(forceRefresh = false) {
+  if (!forceRefresh && _cachedCliAgents && Date.now() - _cachedCliAgentsAt < CLI_AGENTS_CACHE_TTL_MS) {
+    return _cachedCliAgents;
+  }
+  const home = os.homedir();
   const candidates = [
     {
       id: 'codex',
-      display_name: 'Codex',
+      display_name: 'Codex CLI',
       bin: 'codex',
-      config_path: path.join(os.homedir(), '.codex', 'skills', 'dcc-mcp', 'SKILL.md'),
+      config_path: path.join(home, '.codex', 'skills', 'dcc-mcp', 'SKILL.md'),
     },
     {
       id: 'claude-code',
       display_name: 'Claude Code',
       bin: 'claude',
-      config_path: path.join(os.homedir(), '.claude', 'plugins', 'dcc-mcp', '.claude-plugin', 'plugin.json'),
+      config_path: path.join(home, '.claude', 'plugins', 'dcc-mcp', '.claude-plugin', 'plugin.json'),
+    },
+    {
+      id: 'gemini-cli',
+      display_name: 'Gemini CLI',
+      bin: 'gemini',
+      config_path: path.join(home, '.gemini', 'settings.json'),
+    },
+    {
+      id: 'opencode',
+      display_name: 'OpenCode',
+      bin: 'opencode',
+      config_path: path.join(home, '.config', 'opencode', 'opencode.json'),
+    },
+    {
+      id: 'cursor',
+      display_name: 'Cursor Agent',
+      bin: 'cursor',
+      config_path: path.join(home, '.cursor', 'mcp.json'),
     },
   ];
-  return candidates.map((c) => {
-    let version = 'not_installed';
-    let installed = false;
+  const probeBinaryFast = (bin) => {
     try {
-      const out = execFileSync(process.platform === 'win32' ? `${c.bin}.cmd` : c.bin, ['--version'], {
+      const locator = process.platform === 'win32' ? 'where.exe' : 'which';
+      const located = execFileSync(locator, [bin], {
         encoding: 'utf8',
-        timeout: 2500,
+        timeout: 1200,
+        stdio: ['ignore', 'pipe', 'ignore'],
+        windowsHide: true,
       })
-        .split(/\r?\n/)[0]
-        .trim();
-      version = out;
-      installed = true;
-    } catch {
-      // Try bare command
-      try {
-        const out2 = execFileSync(c.bin, ['--version'], { encoding: 'utf8', timeout: 2500 })
-          .split(/\r?\n/)[0]
-          .trim();
-        version = out2;
-        installed = true;
-      } catch {
-        installed = false;
+        .split(/\r?\n/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (located.length === 0) return { installed: false, version: 'not_installed' };
+      const cmdShim = located.find((p) => /\.cmd$/i.test(p)) || located[0];
+      // Fast zero-spawn version read for npm .cmd shims on Windows
+      if (/\.cmd$/i.test(cmdShim) && fs.existsSync(cmdShim)) {
+        try {
+          const shimText = fs.readFileSync(cmdShim, 'utf8');
+          const pkgMatch = shimText.match(/node_modules\\((?:@[^\\]+\\)?[^\\]+)/i);
+          if (pkgMatch) {
+            const pkgJsonPath = path.join(path.dirname(cmdShim), 'node_modules', pkgMatch[1], 'package.json');
+            if (fs.existsSync(pkgJsonPath)) {
+              const pkg = JSON.parse(fs.readFileSync(pkgJsonPath, 'utf8'));
+              if (pkg?.version) {
+                return { installed: true, version: String(pkg.version) };
+              }
+            }
+          }
+        } catch {
+          // fall through to binary execution
+        }
       }
+      try {
+        const out = execFileSync(located[0], ['--version'], {
+          encoding: 'utf8',
+          timeout: 1800,
+          stdio: ['ignore', 'pipe', 'ignore'],
+          windowsHide: true,
+        })
+          .split(/\r?\n/)
+          .map((s) => s.trim())
+          .find(Boolean);
+        return { installed: true, version: out || 'installed' };
+      } catch {
+        return { installed: true, version: 'installed' };
+      }
+    } catch {
+      return { installed: false, version: 'not_installed' };
     }
+  };
+
+  const result = candidates.map((c) => {
+    const probed = probeBinaryFast(c.bin);
     const connected = fs.existsSync(c.config_path);
     return {
       id: c.id,
       display_name: c.display_name,
-      version,
-      installed,
+      version: probed.version,
+      installed: probed.installed,
       connected,
       config_path: c.config_path.replace(/\\/g, '/'),
       supported_ingress: ['cli', 'mcp', 'dual'],
     };
   });
+  _cachedCliAgents = result;
+  _cachedCliAgentsAt = Date.now();
+  return result;
 }
 
 // ============================================================================
 // 3. Real Per-Agent Feishu / DingTalk / WeCom Bot Bindings backed by CueMesh
 // ============================================================================
 
-async function loadBotBindings() {
+function readStoredBotBindings() {
+  try {
+    const rows = JSON.parse(fs.readFileSync(BOT_BINDINGS_PATH, 'utf8'));
+    if (Array.isArray(rows)) return rows;
+  } catch (error) {
+    if (error.code === 'ENOENT') return [];
+  }
+  throw new Error('Bot bindings unavailable');
+}
+
+function readStudioBotBindings() {
   const obsoleteIds = new Set([
     'feishu-studio',
     'wecom-studio',
@@ -3032,23 +3398,20 @@ async function loadBotBindings() {
     'dingtalk-houdini-bot',
     'dingtalk-ue-bot',
   ]);
-  let saved = [];
-  try {
-    if (fs.existsSync(BOT_BINDINGS_PATH)) {
-      saved = JSON.parse(fs.readFileSync(BOT_BINDINGS_PATH, 'utf8')).filter(
-        (b) => b && !obsoleteIds.has(b.id) && (!b.agentId || b.agentId === 'voxy-lead'),
-      );
-    }
-  } catch {
-    saved = [];
-  }
+  return readStoredBotBindings().filter(
+    (b) => b && !obsoleteIds.has(b.id) && (!b.agentId || b.agentId === 'voxy-lead'),
+  );
+}
 
+async function loadBotBindings() {
   try {
-    const resp = await fetch(`${CUEMESH_URL}/api/v1/channels`);
+    const resp = await fetch(`${CUEMESH_URL}/api/v1/channels`, {
+      signal: AbortSignal.timeout(1500),
+    });
     if (resp.ok) {
       const data = await resp.json();
       const channels = Array.isArray(data?.channels) ? data.channels : [];
-      const byId = new Map(saved.map((b) => [b.id, b]));
+      const byId = new Map(readStudioBotBindings().map((b) => [b.id, b]));
       for (const ch of channels) {
         if (ch.type !== 'bridge' && ch.type !== 'feishu' && ch.type !== 'wecom') continue;
         const agentId = ch.route?.default_agent || 'voxy-lead';
@@ -3076,16 +3439,32 @@ async function loadBotBindings() {
           });
         }
       }
-      saved = [...byId.values()];
+      return [...byId.values()];
     }
   } catch {
     // CueMesh unreachable
   }
-  return saved;
+  return readStudioBotBindings();
 }
 
 function saveBotBindingsList(list) {
   fs.writeFileSync(BOT_BINDINGS_PATH, JSON.stringify(list, null, 2), 'utf8');
+}
+
+function mergeBotBindingEdit(list, patch) {
+  if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
+    throw new Error('Invalid bot binding');
+  }
+  const matches = patch.id ? list.filter(row => row?.id === patch.id) : [];
+  if (matches.length > 1) throw new Error('Ambiguous bot binding');
+  // Public projections omit write-only fields. Only an explicit string edits
+  // a credential, including the empty string to clear it.
+  for (const key of ['appId', 'webhookUrl', 'secretSign', 'verificationToken']) {
+    if (Object.hasOwn(patch, key) && typeof patch[key] !== 'string') {
+      throw new Error('Invalid bot configuration');
+    }
+  }
+  return { ...matches[0], ...patch };
 }
 
 async function sendOutboundImReply(binding, replyText, title = 'DCC Buddy 专员回执') {
@@ -3106,6 +3485,8 @@ async function sendOutboundImReply(binding, replyText, title = 'DCC Buddy 专员
       }
       const r = await fetch(targetUrl, {
         method: 'POST',
+        redirect: 'error',
+        signal: AbortSignal.timeout(8000),
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           msgtype: 'markdown',
@@ -3117,6 +3498,8 @@ async function sendOutboundImReply(binding, replyText, title = 'DCC Buddy 专员
     if (binding.platform === 'feishu') {
       const r = await fetch(binding.webhookUrl, {
         method: 'POST',
+        redirect: 'error',
+        signal: AbortSignal.timeout(8000),
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           msg_type: 'interactive',
@@ -3130,92 +3513,61 @@ async function sendOutboundImReply(binding, replyText, title = 'DCC Buddy 专员
     }
     const r = await fetch(binding.webhookUrl, {
       method: 'POST',
+      redirect: 'error',
+      signal: AbortSignal.timeout(8000),
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ msgtype: 'markdown', markdown: { content: replyText }, text: replyText }),
     });
-    return { delivered: r.ok, httpStatus: r.status };
+    return await webhookReceipt(binding.platform, r);
   } catch (err) {
     return { delivered: false, error: err instanceof Error ? err.message : String(err) };
   }
 }
 
-async function dispatchBotMessageToCueMesh(
-  bindingId,
-  inboundText,
-  senderName = 'IM Operator',
-  conversationId = 'conv_studio_01',
-) {
-  const list = await loadBotBindings();
-  const idx = list.findIndex((b) => b.id === bindingId);
-  if (idx < 0) throw new Error(`Bot binding not found: ${bindingId}`);
-  const binding = list[idx];
-
-  const formattedPrompt = `[${binding.platform.toUpperCase()} · ${binding.botName} · @${senderName}] ${inboundText}`;
-
-  let runData = null;
-  let sessionId = 'personal_voxy-lead';
-
+async function dispatchBotMessageToCueMesh(binding, inboundText, senderName, conversationId) {
+  const requestId = crypto.randomUUID();
+  const request = botTurnRequest(
+    binding, inboundText, senderName, conversationId, requestId, readStoredBotBindings,
+  );
   const personalResp = await fetch(`${CUEMESH_URL}/api/v1/personal/voxy-lead/runs`, {
     method: 'POST',
+    redirect: 'error',
+    signal: AbortSignal.timeout(8000),
     headers: {
       'Content-Type': 'application/json',
-      'Idempotency-Key': crypto.randomUUID(),
+      'Idempotency-Key': requestId,
     },
-    body: JSON.stringify({
-      content: formattedPrompt,
-      source: binding.platform || 'im',
-      context: {
-        kind: 'channel',
-        app: binding.platform || 'im',
-        attrs: {
-          bot_name: binding.botName,
-          sender: senderName,
-          conversation_id: conversationId,
-        },
-      },
-      options: {},
-    }),
+    body: JSON.stringify(request),
   });
-  if (personalResp.ok) {
-    runData = await personalResp.json();
-    sessionId = runData.personal_session_id || runData.session_id || sessionId;
-  } else {
+  if (!personalResp.ok) {
     throw new Error(`CueMesh personal run failed: HTTP ${personalResp.status}`);
   }
-
-  binding.sessionId = sessionId;
-  binding.lastRunId = runData.id;
-  binding.lastStatus = runData.status || 'queued';
-  binding.lastTriggeredAt = new Date().toISOString();
-  list[idx] = binding;
-  saveBotBindingsList(list);
-
-  if (binding.autoReply && binding.webhookUrl && runData?.id) {
-    (async () => {
-      for (let i = 0; i < 90; i += 1) {
-        await new Promise((r) => setTimeout(r, 1000));
-        try {
-          const check = await fetch(`${CUEMESH_URL}/api/v1/runs/${encodeURIComponent(runData.id)}`);
-          if (!check.ok) break;
-          const rState = await check.json();
-          if (rState.status === 'completed' && rState.output) {
-            await sendOutboundImReply(binding, rState.output, `${binding.botName} · 任务回执`);
-            break;
-          }
-          if (rState.status === 'failed' || rState.status === 'cancelled') break;
-        } catch {
-          break;
-        }
-      }
-    })();
+  const runData = await personalResp.json();
+  const target = recordBotTurn(
+    binding, runData, conversationId, requestId, readStoredBotBindings, saveBotBindingsList,
+  );
+  if (target) {
+    void followBotReply(target, {
+      readBindings: readStoredBotBindings,
+      readRun: async (id, remaining) => {
+        const check = await fetch(`${CUEMESH_URL}/api/v1/runs/${encodeURIComponent(id)}`, {
+          signal: AbortSignal.timeout(remaining),
+          redirect: 'error',
+        });
+        return check.ok ? check.json() : null;
+      },
+      deliver: (current, text) => sendOutboundImReply(current, text, `${current.botName} · 任务回执`),
+    }).catch(() => {
+      // Never retry a reply after an uncertain read or delivery.
+    });
   }
 
   return {
     ok: true,
     bindingId: binding.id,
-    agentId: binding.agentId,
+    agentId: runData.agent_id,
     platform: binding.platform,
-    sessionId,
+    sessionId: runData.session_id,
     runId: runData.id,
     status: runData.status,
   };
@@ -3606,17 +3958,779 @@ async function buildMergedPluginsList() {
 }
 
 // ============================================================================
+// 4.5. Persistent High-FPS Windows DWM Viewport Grabber + Headless Personal Agent MCP
+// ============================================================================
+
+let persistentGrabberProc = null;
+let persistentGrabberReady = false;
+let persistentGrabberBuffer = '';
+const persistentGrabberQueue = [];
+
+const PERSISTENT_DWM_PS_SCRIPT = `
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Drawing
+Add-Type -ReferencedAssemblies System.Drawing -TypeDefinition @"
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+
+public class DwmLiveWorker {
+  public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+  [StructLayout(LayoutKind.Sequential)]
+  public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
+
+  [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
+  [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr hWnd, IntPtr hdcBlt, uint nFlags);
+  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+  [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+  [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr dpiContext);
+
+  public static void EnablePerMonitorDpi() {
+    try { SetProcessDpiAwarenessContext(new IntPtr(-4)); } catch {}
+  }
+
+  private static readonly IntPtr HWND_BOTTOM = new IntPtr(1);
+  private const uint SWP_NOSIZE = 0x0001;
+  private const uint SWP_NOMOVE = 0x0002;
+  private const uint SWP_NOACTIVATE = 0x0010;
+  private const int SW_SHOWNOACTIVATE = 4;
+
+  private static bool IsTerminalOrHelperProcess(string procName) {
+    string p = (procName ?? "").ToLowerInvariant();
+    return p == "windowsterminal" || p == "conhost" || p == "cmd" || p == "pwsh" ||
+           p == "powershell" || p == "openconsole" || p == "mintty" || p == "wt" ||
+           p == "code" || p == "antigravity" || p == "msedge" || p == "chrome";
+  }
+
+  private static string DetectDccKind(string procName, string title) {
+    string p = (procName ?? "").ToLowerInvariant();
+    string t = (title ?? "").ToLowerInvariant();
+    if (IsTerminalOrHelperProcess(p)) return "";
+    if (t.Contains("dcc buddy") || t.Contains("dcc-mcp")) return "";
+    if (t.EndsWith(".exe") || t.Contains("output window") || t.Contains("console")) return "";
+    if (p == "blender") return "blender";
+    if (p == "maya") return "maya";
+    if (p.StartsWith("houdini") || p == "hindie") return "houdini";
+    if (p.Contains("unrealeditor") || p.Contains("ue4editor")) return "unreal";
+    if (p == "3dsmax") return "3dsmax";
+    if (p == "krita") return "krita";
+    if (p == "photoshop") return "photoshop";
+    if (p.StartsWith("nuke")) return "nuke";
+    return "";
+  }
+
+  private static bool MatchesDcc(string dcc, string procName, string title) {
+    string p = (procName ?? "").ToLowerInvariant();
+    string t = (title ?? "").ToLowerInvariant();
+    if (IsTerminalOrHelperProcess(p)) return false;
+    if (t.Contains("dcc buddy") || t.Contains("dcc-mcp")) return false;
+    if (t.EndsWith(".exe")) return false;
+    switch (dcc) {
+      case "maya": return p == "maya" || t.Contains("autodesk maya");
+      case "houdini": return p.StartsWith("houdini") || p == "hindie" || t.Contains("houdini");
+      case "blender": return p == "blender" || (t.Contains("blender") && !t.Contains("blender.exe"));
+      case "unreal": case "ue": case "ue5": return p.Contains("unrealeditor") || p.Contains("ue4editor") || t.Contains("unreal editor");
+      case "3dsmax": case "max": return p == "3dsmax" || t.Contains("3ds max");
+      case "krita": return p == "krita" || t.Contains("krita");
+      case "photoshop": return p == "photoshop" || t.Contains("photoshop");
+      case "nuke": return p.StartsWith("nuke") || t.Contains("nuke");
+      default: return !string.IsNullOrEmpty(dcc) && (p.Contains(dcc) || t.Contains(dcc));
+    }
+  }
+
+  public class Found {
+    public IntPtr Hwnd;
+    public int Pid;
+    public string Title;
+    public bool Iconic;
+    public int Width;
+    public int Height;
+    public long Score;
+  }
+
+  public static Found FindBestWindow(string dcc, int preferredPid) {
+    Found best = null;
+    var procNames = new Dictionary<int, string>();
+    foreach (var pr in Process.GetProcesses()) {
+      try { procNames[pr.Id] = pr.ProcessName; } catch {}
+    }
+    EnumWindows((hwnd, lp) => {
+      if (!IsWindowVisible(hwnd)) return true;
+      uint pidU;
+      GetWindowThreadProcessId(hwnd, out pidU);
+      int pid = (int)pidU;
+      if (pid <= 0) return true;
+      if (preferredPid > 0 && pid != preferredPid) return true;
+
+      var sb = new StringBuilder(256);
+      GetWindowText(hwnd, sb, 256);
+      string title = sb.ToString();
+      if (string.IsNullOrWhiteSpace(title)) return true;
+
+      string procName = procNames.ContainsKey(pid) ? procNames[pid] : "";
+      if (preferredPid <= 0 && !MatchesDcc(dcc, procName, title)) return true;
+
+      bool iconic = IsIconic(hwnd);
+      RECT rc;
+      GetWindowRect(hwnd, out rc);
+      int w = rc.Right - rc.Left;
+      int h = rc.Bottom - rc.Top;
+      if (!iconic && (w < 240 || h < 160)) return true;
+
+      string lowerTitle = title.ToLowerInvariant();
+      bool isConsole = lowerTitle.Contains("console") || lowerTitle.Contains("output window");
+      long area = iconic ? 120000L : (long)w * (long)h;
+      long score = area + (iconic ? 0L : 10000000L) + (isConsole ? 0L : 6000000L);
+      if (best == null || score > best.Score) {
+        best = new Found { Hwnd = hwnd, Pid = pid, Title = title, Iconic = iconic, Width = w, Height = h, Score = score };
+      }
+      return true;
+    }, IntPtr.Zero);
+    return best;
+  }
+
+  private static ImageCodecInfo GetJpegCodec() {
+    foreach (var c in ImageCodecInfo.GetImageEncoders()) {
+      if (c.FormatID == ImageFormat.Jpeg.Guid) return c;
+    }
+    return null;
+  }
+
+  public static string ListDccWindowsJson() {
+    var procNames = new Dictionary<int, string>();
+    foreach (var pr in Process.GetProcesses()) {
+      try { procNames[pr.Id] = pr.ProcessName; } catch {}
+    }
+    var byPid = new Dictionary<int, Found>();
+    var dccByPid = new Dictionary<int, string>();
+    EnumWindows((hwnd, lp) => {
+      if (!IsWindowVisible(hwnd)) return true;
+      uint pidU;
+      GetWindowThreadProcessId(hwnd, out pidU);
+      int pid = (int)pidU;
+      if (pid <= 0) return true;
+      var sb = new StringBuilder(256);
+      GetWindowText(hwnd, sb, 256);
+      string title = sb.ToString();
+      if (string.IsNullOrWhiteSpace(title)) return true;
+      string procName = procNames.ContainsKey(pid) ? procNames[pid] : "";
+      string dccKind = DetectDccKind(procName, title);
+      if (string.IsNullOrEmpty(dccKind)) return true;
+      bool iconic = IsIconic(hwnd);
+      RECT rc;
+      GetWindowRect(hwnd, out rc);
+      int w = rc.Right - rc.Left;
+      int h = rc.Bottom - rc.Top;
+      if (!iconic && (w < 300 || h < 200)) return true;
+      long area = iconic ? 120000L : (long)w * (long)h;
+      long score = area + (iconic ? 0L : 10000000L);
+      if (!byPid.ContainsKey(pid) || score > byPid[pid].Score) {
+        byPid[pid] = new Found { Hwnd = hwnd, Pid = pid, Title = title, Iconic = iconic, Width = w, Height = h, Score = score };
+        dccByPid[pid] = dccKind;
+      }
+      return true;
+    }, IntPtr.Zero);
+    var sbJson = new StringBuilder();
+    sbJson.Append("{\\"ok\\":true,\\"windows\\":[");
+    bool first = true;
+    foreach (var kv in byPid) {
+      if (!first) sbJson.Append(",");
+      first = false;
+      var f = kv.Value;
+      string safeTitle = f.Title.Replace("\\\\", "\\\\\\\\").Replace("\\"", "\\\\\\"");
+      sbJson.Append("{\\"dcc\\":\\"" + dccByPid[kv.Key] + "\\",\\"pid\\":" + f.Pid + ",\\"iconic\\":" + (f.Iconic ? "true" : "false") + ",\\"width\\":" + f.Width + ",\\"height\\":" + f.Height + ",\\"title\\":\\"" + safeTitle + "\\"}");
+    }
+    sbJson.Append("]}");
+    return sbJson.ToString();
+  }
+
+  public static string HandleCommand(string cmd, string dcc, int preferredPid, int maxWidth, int quality) {
+    if (cmd == "list_windows") {
+      return ListDccWindowsJson();
+    }
+    var found = FindBestWindow(dcc, preferredPid);
+    if (found == null) return "{\\"found\\":false,\\"ok\\":false}";
+
+    string safeTitle = found.Title.Replace("\\\\", "\\\\\\\\").Replace("\\"", "\\\\\\"");
+    if (cmd == "wake_behind") {
+      ShowWindow(found.Hwnd, SW_SHOWNOACTIVATE);
+      SetWindowPos(found.Hwnd, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+      return "{\\"ok\\":true,\\"found\\":true,\\"pid\\":" + found.Pid + ",\\"title\\":\\"" + safeTitle + "\\"}";
+    }
+
+    if (found.Iconic) {
+      return "{\\"ok\\":false,\\"found\\":true,\\"iconic\\":true,\\"pid\\":" + found.Pid + ",\\"hwnd\\":" + found.Hwnd.ToInt64() + ",\\"title\\":\\"" + safeTitle + "\\"}";
+    }
+
+    int w = Math.Max(320, found.Width);
+    int h = Math.Max(200, found.Height);
+    using (var bmp = new Bitmap(w, h)) {
+      using (var g = Graphics.FromImage(bmp)) {
+        IntPtr hdc = g.GetHdc();
+        try {
+          if (!PrintWindow(found.Hwnd, hdc, 2)) {
+            PrintWindow(found.Hwnd, hdc, 0);
+          }
+        } finally {
+          g.ReleaseHdc(hdc);
+        }
+      }
+      int targetW = Math.Min(Math.Max(320, maxWidth), w);
+      int targetH = Math.Max(180, (int)Math.Round(h * (targetW / (double)w)));
+      using (var scaled = new Bitmap(bmp, targetW, targetH))
+      using (var ms = new MemoryStream()) {
+        var codec = GetJpegCodec();
+        if (codec != null) {
+          var ep = new EncoderParameters(1);
+          ep.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, (long)Math.Max(40, Math.Min(92, quality)));
+          scaled.Save(ms, codec, ep);
+        } else {
+          scaled.Save(ms, ImageFormat.Jpeg);
+        }
+        string b64 = Convert.ToBase64String(ms.ToArray());
+        return "{\\"ok\\":true,\\"found\\":true,\\"iconic\\":false,\\"pid\\":" + found.Pid + ",\\"hwnd\\":" + found.Hwnd.ToInt64() + ",\\"width\\":" + w + ",\\"height\\":" + h + ",\\"title\\":\\"" + safeTitle + "\\",\\"b64\\":\\"" + b64 + "\\"}";
+      }
+    }
+  }
+}
+"@
+[DwmLiveWorker]::EnablePerMonitorDpi()
+[Console]::Out.WriteLine("READY")
+[Console]::Out.Flush()
+while ($true) {
+  $line = [Console]::In.ReadLine()
+  if ($null -eq $line) { break }
+  try {
+    $req = $line | ConvertFrom-Json
+    $cmd = if ($req.cmd) { [string]$req.cmd } else { "grab" }
+    $dcc = if ($req.dcc) { [string]$req.dcc } else { "maya" }
+    $pidVal = if ($req.pid) { [int]$req.pid } else { 0 }
+    $mw = if ($req.maxWidth) { [int]$req.maxWidth } else { 1120 }
+    $q = if ($req.quality) { [int]$req.quality } else { 76 }
+    $out = [DwmLiveWorker]::HandleCommand($cmd, $dcc, $pidVal, $mw, $q)
+    [Console]::Out.WriteLine($out)
+    [Console]::Out.Flush()
+  } catch {
+    [Console]::Out.WriteLine('{"ok":false,"found":false}')
+    [Console]::Out.Flush()
+  }
+}
+`;
+
+function ensurePersistentGrabber() {
+  if (persistentGrabberProc && !persistentGrabberProc.killed) {
+    return;
+  }
+  persistentGrabberReady = false;
+  persistentGrabberBuffer = '';
+  const encoded = Buffer.from(PERSISTENT_DWM_PS_SCRIPT, 'utf16le').toString('base64');
+  const child = spawn(
+    'powershell.exe',
+    ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded],
+    { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] },
+  );
+  persistentGrabberProc = child;
+
+  const flushNext = () => {
+    if (!persistentGrabberReady || persistentGrabberQueue.length === 0) return;
+    const head = persistentGrabberQueue[0];
+    if (head.sent) return;
+    head.sent = true;
+    try {
+      child.stdin.write(`${JSON.stringify(head.payload)}\n`);
+    } catch (err) {
+      persistentGrabberQueue.shift();
+      head.reject(err);
+      flushNext();
+    }
+  };
+
+  child.stdout.on('data', (chunk) => {
+    persistentGrabberBuffer += chunk.toString('utf8');
+    let nlIdx;
+    while ((nlIdx = persistentGrabberBuffer.indexOf('\n')) >= 0) {
+      const line = persistentGrabberBuffer.slice(0, nlIdx).trim();
+      persistentGrabberBuffer = persistentGrabberBuffer.slice(nlIdx + 1);
+      if (!line) continue;
+      if (!persistentGrabberReady) {
+        if (line === 'READY') {
+          persistentGrabberReady = true;
+          flushNext();
+        }
+        continue;
+      }
+      const head = persistentGrabberQueue.shift();
+      if (head) {
+        clearTimeout(head.timer);
+        try {
+          head.resolve(JSON.parse(line));
+        } catch {
+          head.resolve({ ok: false, found: false });
+        }
+      }
+      flushNext();
+    }
+  });
+
+  child.on('exit', () => {
+    persistentGrabberProc = null;
+    persistentGrabberReady = false;
+    while (persistentGrabberQueue.length > 0) {
+      const head = persistentGrabberQueue.shift();
+      clearTimeout(head.timer);
+      head.resolve({ ok: false, found: false });
+    }
+  });
+}
+
+function invokePersistentGrabber(payload, timeoutMs = 4500) {
+  if (process.platform !== 'win32') {
+    return Promise.resolve({ ok: false, found: false });
+  }
+  return new Promise((resolve, reject) => {
+    ensurePersistentGrabber();
+    const item = {
+      payload,
+      sent: false,
+      resolve,
+      reject,
+      timer: setTimeout(() => {
+        const idx = persistentGrabberQueue.indexOf(item);
+        if (idx >= 0) persistentGrabberQueue.splice(idx, 1);
+        resolve({ ok: false, found: false, reason: 'grabber timeout' });
+      }, timeoutMs),
+    };
+    persistentGrabberQueue.push(item);
+    if (persistentGrabberReady && persistentGrabberQueue.length === 1 && persistentGrabberProc) {
+      item.sent = true;
+      try {
+        persistentGrabberProc.stdin.write(`${JSON.stringify(item.payload)}\n`);
+      } catch (err) {
+        persistentGrabberQueue.shift();
+        clearTimeout(item.timer);
+        reject(err);
+      }
+    }
+  });
+}
+
+const HEADLESS_MEMORY_DIR = path.join(os.homedir(), '.dcc-buddy', 'memory');
+const HEADLESS_MEMORY_FILE = path.join(HEADLESS_MEMORY_DIR, 'MEMORY.md');
+const headlessCallHistory = [];
+
+function readHeadlessMemoryText() {
+  try {
+    if (fs.existsSync(HEADLESS_MEMORY_FILE)) {
+      return fs.readFileSync(HEADLESS_MEMORY_FILE, 'utf8');
+    }
+  } catch {
+    // fall through
+  }
+  return [
+    '# DCC Buddy Creative Long-Term Memory (MEMORY.md)',
+    '',
+    '## Active Studio Pipeline Conventions',
+    '- Primary Maya Lookdev Rig: `Key_WarmSoftbox` + `Fill_CoolSilk` + `Rim_BrassStrip` (`Shrine Cabinet.ma`, Maya 2022 pid 50892)',
+    '- Hero Cameras: `CAM_Shrine_Reveal`, `CAM_Lamp_Study`',
+    '- Houdini FX Target: `Dynamics_take.hip` (frames 1..96, USD/Alembic cache handoff)',
+    '- Asset Units & Export Policy: Centimeters, Y-up, non-destructive scene edits with live viewport verification',
+    '- Storage Home: `DCC_BUDDY_HOME` (`~/.dcc-buddy/` -> `cuemesh/`, `feed/`, `profiles/`, `logs/`, `artifacts/`)',
+  ].join('\n');
+}
+
+function appendHeadlessMemoryNote(note, caller = 'external-agent') {
+  fs.mkdirSync(HEADLESS_MEMORY_DIR, { recursive: true });
+  const existing = readHeadlessMemoryText();
+  const stamp = new Date().toISOString().slice(0, 19).replace('T', ' ');
+  const next = `${existing.trimEnd()}\n- [${stamp} · via ${caller}] ${note.trim()}\n`;
+  fs.writeFileSync(HEADLESS_MEMORY_FILE, next, 'utf8');
+  return next;
+}
+
+async function callLiveDccMcpTool(dccApp, toolName, args = {}, preferredPid = null) {
+  const liveDccs = await discoverLiveDccs().catch(() => []);
+  const target =
+    (preferredPid
+      ? liveDccs.find((d) => String(d.name || '').includes(String(preferredPid)))
+      : null) ||
+    liveDccs.find((d) => String(d.dcc_app || '').toLowerCase() === String(dccApp || 'maya').toLowerCase());
+  if (!target?.endpoint_url) {
+    return { ok: false, error: `No live ${dccApp} MCP endpoint online` };
+  }
+  const initResp = await fetch(target.endpoint_url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'initialize',
+      params: {
+        protocolVersion: '2025-03-26',
+        capabilities: {},
+        clientInfo: { name: 'dcc-buddy-headless-mcp', version: '1.0.0' },
+      },
+    }),
+    signal: AbortSignal.timeout(4000),
+  });
+  const sid = initResp.headers.get('mcp-session-id');
+  const callResp = await fetch(target.endpoint_url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json, text/event-stream',
+      ...(sid ? { 'mcp-session-id': sid } : {}),
+    },
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'tools/call',
+      params: { name: toolName, arguments: args },
+    }),
+    signal: AbortSignal.timeout(6000),
+  });
+  const rawText = await callResp.text();
+  const payloadLine = rawText.trim().startsWith('{')
+    ? rawText.trim()
+    : (rawText.split('\n').find((l) => l.startsWith('data:')) || '').replace(/^data:\s*/, '');
+  const parsed = payloadLine ? JSON.parse(payloadLine) : { raw: rawText };
+  return {
+    ok: !parsed.error,
+    instance: target.name,
+    endpoint: target.endpoint_url,
+    result: parsed.result ?? parsed,
+  };
+}
+
+const HEADLESS_MCP_TOOLS = [
+  {
+    name: 'dcc_buddy_ask_personal_agent',
+    description:
+      'Delegate a creative or cross-DCC instruction from an external agent (WorkBuddy, Claude Code, Codex, Cursor) to DCC Buddy Personal Agent with long-term memory and live DCC control.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        prompt: { type: 'string', description: 'Natural-language creative or DCC request' },
+        dcc: { type: 'string', description: 'Optional target DCC app (maya, houdini, blender, unreal)' },
+        camera: { type: 'string', description: 'Optional camera name to switch to (e.g. CAM_Shrine_Reveal)' },
+        selectObjects: { type: 'array', items: { type: 'string' }, description: 'Optional scene objects to highlight' },
+        caller: { type: 'string', description: 'Calling agent identity (e.g. WorkBuddy)' },
+      },
+      required: ['prompt'],
+    },
+  },
+  {
+    name: 'dcc_buddy_recall_memory',
+    description:
+      'Retrieve DCC Buddy creative long-term memory (MEMORY.md, lighting rigs, export specs, project conventions) for use by external agents.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'Optional keyword filter across memory lines' },
+      },
+    },
+  },
+  {
+    name: 'dcc_buddy_save_memory',
+    description:
+      'Persist a creative preference, lookdev convention, or pipeline rule into DCC Buddy shared cross-device memory (MEMORY.md).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        note: { type: 'string', description: 'Concise studio memory note to persist' },
+      },
+      required: ['note'],
+    },
+  },
+  {
+    name: 'dcc_buddy_list_live_dccs',
+    description: 'Discover all currently running DCC hosts (Maya, Houdini, Blender, Unreal, etc.) with PIDs, scenes, and MCP endpoints.',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'dcc_buddy_inspect_dcc_scene',
+    description: 'Inspect live scene objects, lights, and cameras in a running DCC host with clickable dcc:// deep links.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        dcc: { type: 'string', description: 'Target DCC app (maya, houdini, blender, unreal)' },
+      },
+    },
+  },
+  {
+    name: 'dcc_buddy_capture_dcc_viewport',
+    description: 'Capture a live viewport frame from a running DCC host and return stream URL + window metadata for multimodal inspection.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        dcc: { type: 'string', description: 'Target DCC app (maya, houdini, blender, unreal)' },
+        pid: { type: 'number', description: 'Optional exact process PID' },
+      },
+    },
+  },
+  {
+    name: 'dcc_buddy_trigger_dcc_action',
+    description: 'Invoke a typed live DCC-MCP action (e.g. set_selection, look_through_camera, list_objects) directly on a live DCC host.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        dcc: { type: 'string', description: 'Target DCC app (maya, houdini, blender, unreal)' },
+        tool: { type: 'string', description: 'Typed DCC-MCP tool name (e.g. set_selection, look_through_camera)' },
+        arguments: { type: 'object', description: 'Arguments object passed to the typed DCC-MCP tool' },
+        pid: { type: 'number', description: 'Optional exact host PID' },
+      },
+      required: ['dcc', 'tool'],
+    },
+  },
+];
+
+function recordHeadlessCall(entry) {
+  headlessCallHistory.unshift(entry);
+  if (headlessCallHistory.length > 60) headlessCallHistory.length = 60;
+  appendTraceLog(
+    'headless',
+    `headless.${entry.tool}`,
+    `[${entry.caller}] ${entry.tool} (${entry.durationMs}ms): ${entry.summary}`,
+    entry,
+    entry.ok ? 'info' : 'error',
+    entry.caller,
+  );
+}
+
+function buildHeadlessSkillMarkdown() {
+  return `---
+name: dcc-buddy-personal-agent
+description: Delegate creative, lookdev, animation, and cross-DCC tasks (Maya, Houdini, Blender, Unreal) to DCC Buddy's Headless Personal Agent and read/write its shared creative long-term memory.
+---
+
+# DCC Buddy Headless Creative Personal Agent Skill
+
+Use this skill whenever an external coding or general assistant (**WorkBuddy**, **Claude Code**, **Codex CLI**, **Cursor**, **OpenCode**, **Gemini CLI**) needs to:
+1. Recall or update the artist's shared creative long-term memory (\`MEMORY.md\`, lighting conventions, units, export paths).
+2. Inspect live running DCC hosts (Maya, Houdini, Blender, Unreal Engine) and their scene objects.
+3. Delegate a natural-language creative action to DCC Buddy so the artist can watch it execute live inside DCC Buddy's sidebar viewport.
+
+## MCP Endpoint (Streamable HTTP)
+
+\`\`\`json
+{
+  "mcpServers": {
+    "dcc-buddy-personal-agent": {
+      "type": "http",
+      "url": "http://127.0.0.1:${PORT}/mcp/personal-agent"
+    }
+  }
+}
+\`\`\`
+
+## Available Tools
+${HEADLESS_MCP_TOOLS.map((t) => `- \`${t.name}\`: ${t.description}`).join('\n')}
+`;
+}
+
+async function handleHeadlessPersonalAgentMcp(req, res) {
+  const started = Date.now();
+  const callerHeader = String(req.headers['x-caller-agent'] || '').trim();
+  try {
+    const body = await readJsonBody(req);
+    const id = body?.id ?? null;
+    const method = String(body?.method || '');
+    const params = body?.params || {};
+    const caller = callerHeader || String(params?.clientInfo?.name || params?.arguments?.caller || 'External Agent');
+
+    if (method === 'initialize') {
+      res.writeHead(200, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Mcp-Session-Id': `headless_${Date.now().toString(36)}`,
+      });
+      res.end(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id,
+          result: {
+            protocolVersion: '2025-03-26',
+            capabilities: { tools: {} },
+            serverInfo: { name: 'dcc-buddy-personal-agent', version: '1.0.0' },
+          },
+        }),
+      );
+      return;
+    }
+
+    if (method === 'notifications/initialized') {
+      res.writeHead(202);
+      res.end();
+      return;
+    }
+
+    if (method === 'tools/list') {
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ jsonrpc: '2.0', id, result: { tools: HEADLESS_MCP_TOOLS } }));
+      return;
+    }
+
+    if (method === 'tools/call') {
+      const toolName = String(params?.name || '');
+      const args = params?.arguments || {};
+      let payload = null;
+      let summary = '';
+
+      if (toolName === 'dcc_buddy_recall_memory') {
+        const full = readHeadlessMemoryText();
+        const q = String(args.query || '').trim().toLowerCase();
+        const matchedLines = q
+          ? full.split(/\r?\n/).filter((l) => l.toLowerCase().includes(q))
+          : full.split(/\r?\n/);
+        payload = {
+          ok: true,
+          memoryFile: HEADLESS_MEMORY_FILE.replace(/\\/g, '/'),
+          query: q || null,
+          matchedCount: matchedLines.length,
+          content: matchedLines.join('\n'),
+        };
+        summary = `Recalled creative MEMORY.md (${matchedLines.length} lines${q ? `, filter="${q}"` : ''})`;
+      } else if (toolName === 'dcc_buddy_save_memory') {
+        const note = String(args.note || '').trim();
+        const updated = appendHeadlessMemoryNote(note, caller);
+        payload = { ok: true, memoryFile: HEADLESS_MEMORY_FILE.replace(/\\/g, '/'), bytes: Buffer.byteLength(updated, 'utf8'), savedNote: note };
+        summary = `Saved studio memory note: "${note.slice(0, 64)}"`;
+      } else if (toolName === 'dcc_buddy_list_live_dccs') {
+        const instances = await discoverLiveDccs().catch(() => []);
+        payload = { ok: true, count: instances.length, instances };
+        summary = `Returned ${instances.length} live DCC host(s)`;
+      } else if (toolName === 'dcc_buddy_inspect_dcc_scene') {
+        const dcc = String(args.dcc || 'maya').toLowerCase();
+        const items = await queryLiveDccSceneObjects(dcc).catch(() => []);
+        payload = { ok: true, dcc, objectCount: items.length, items: items.slice(0, 60) };
+        summary = `Inspected live ${dcc.toUpperCase()} scene (${items.length} objects)`;
+      } else if (toolName === 'dcc_buddy_capture_dcc_viewport') {
+        const dcc = String(args.dcc || 'maya').toLowerCase();
+        const pid = Number(args.pid || 0) || null;
+        const grabbed = await invokePersistentGrabber({ cmd: 'grab', dcc, pid, maxWidth: 960, quality: 72 });
+        payload = {
+          ok: Boolean(grabbed?.found),
+          dcc,
+          pid: grabbed?.pid || pid,
+          iconic: Boolean(grabbed?.iconic),
+          windowTitle: grabbed?.title || null,
+          width: grabbed?.width || null,
+          height: grabbed?.height || null,
+          streamUrl: `http://127.0.0.1:${PORT}/api/dcc/live-stream?dcc=${encodeURIComponent(dcc)}${pid ? `&pid=${pid}` : ''}&fps=8`,
+          hasImage: Boolean(grabbed?.b64),
+        };
+        summary = `Captured live ${dcc.toUpperCase()} viewport (${grabbed?.title || 'probe'})`;
+      } else if (toolName === 'dcc_buddy_trigger_dcc_action') {
+        const dcc = String(args.dcc || 'maya').toLowerCase();
+        const mcpTool = String(args.tool || '');
+        const pid = Number(args.pid || 0) || null;
+        payload = await callLiveDccMcpTool(dcc, mcpTool, args.arguments || {}, pid);
+        summary = `Executed live ${dcc}.${mcpTool} on ${payload.instance || dcc}`;
+      } else if (toolName === 'dcc_buddy_ask_personal_agent') {
+        const prompt = String(args.prompt || '').trim();
+        const dcc = String(args.dcc || 'maya').toLowerCase();
+        const [liveDccs, sceneItems] = await Promise.all([
+          discoverLiveDccs().catch(() => []),
+          queryLiveDccSceneObjects(dcc).catch(() => []),
+        ]);
+        const memory = readHeadlessMemoryText();
+        const executedActions = [];
+        if (args.camera) {
+          const camRes = await callLiveDccMcpTool(dcc, 'look_through_camera', { camera: String(args.camera) }).catch(() => null);
+          executedActions.push({ tool: `${dcc}.look_through_camera`, target: args.camera, ok: Boolean(camRes?.ok) });
+        }
+        if (Array.isArray(args.selectObjects) && args.selectObjects.length > 0) {
+          const selRes = await callLiveDccMcpTool(dcc, 'set_selection', { objects: args.selectObjects }).catch(() => null);
+          executedActions.push({ tool: `${dcc}.set_selection`, target: args.selectObjects, ok: Boolean(selRes?.ok) });
+        }
+        const requestId = `req_headless_${Date.now().toString(36)}`;
+        payload = {
+          ok: true,
+          requestId,
+          caller,
+          prompt,
+          liveDccCount: liveDccs.length,
+          liveDccs: liveDccs.map((d) => ({ name: d.name, dcc: d.dcc_app, scene: d.scene })),
+          sceneObjectCount: sceneItems.length,
+          executedActions,
+          memoryContextApplied: true,
+          memoryExcerpt: memory.split(/\r?\n/).slice(0, 8).join('\n'),
+          viewportStreamUrl: `http://127.0.0.1:${PORT}/api/dcc/live-stream?dcc=${encodeURIComponent(dcc)}&fps=8`,
+        };
+        summary = `Delegated "${prompt.slice(0, 56)}" (${sceneItems.length} ${dcc} objs, ${executedActions.length} live actions)`;
+      } else {
+        throw new Error(`Unknown headless personal-agent tool: ${toolName}`);
+      }
+
+      const durationMs = Date.now() - started;
+      recordHeadlessCall({
+        id: `hc_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+        caller,
+        tool: toolName,
+        ok: Boolean(payload?.ok !== false),
+        durationMs,
+        summary,
+        timestamp: new Date().toISOString(),
+      });
+
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id,
+          result: {
+            content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }],
+          },
+        }),
+      );
+      return;
+    }
+
+    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+    res.end(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id,
+        error: { code: -32601, message: `Unsupported MCP method: ${method}` },
+      }),
+    );
+  } catch (err) {
+    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+    res.end(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: null,
+        error: { code: -32000, message: err instanceof Error ? err.message : String(err) },
+      }),
+    );
+  }
+}
+
+// ============================================================================
 // 5. HTTP Server
 // ============================================================================
 
-function readJsonBody(req) {
+function readJsonBody(req, decoder) {
   return new Promise((resolve, reject) => {
     let raw = '';
     req.on('data', (chunk) => {
-      raw += chunk;
+      try {
+        raw += decoder ? decoder.decode(chunk, { stream: true }) : chunk;
+      } catch (err) {
+        reject(err);
+      }
     });
     req.on('end', () => {
       try {
+        if (decoder) raw += decoder.decode();
         resolve(raw ? JSON.parse(raw) : {});
       } catch (err) {
         reject(err);
@@ -3629,7 +4743,10 @@ function readJsonBody(req) {
 const server = http.createServer(async (req, res) => {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Accept, Authorization, Mcp-Session-Id');
+  res.setHeader(
+    'Access-Control-Allow-Headers',
+    'Content-Type, Accept, Authorization, Mcp-Session-Id, X-Caller-Agent',
+  );
 
   if (req.method === 'OPTIONS') {
     res.writeHead(204);
@@ -3643,6 +4760,67 @@ const server = http.createServer(async (req, res) => {
     res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
     res.end(JSON.stringify({ ok: true, service: 'dcc-buddy-studio-bridge' }));
     return;
+  }
+
+  // ============================================================================
+  // Headless Creative Personal Agent Service (Layer 3: MCP + Skill + External Hub)
+  // Callable by WorkBuddy, Claude Code, Codex CLI, OpenCode, Cursor, Gemini CLI
+  // ============================================================================
+  if (req.method === 'GET' && urlObj.pathname === '/api/headless/status') {
+    const liveDccs = await discoverLiveDccs().catch(() => []);
+    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+    res.end(
+      JSON.stringify({
+        ok: true,
+        service: 'dcc-buddy-personal-agent',
+        version: '1.0.0',
+        mcpEndpoint: `http://127.0.0.1:${PORT}/mcp/personal-agent`,
+        skillEndpoint: `http://127.0.0.1:${PORT}/api/headless/skill-md`,
+        transport: 'streamable-http',
+        toolsCount: HEADLESS_MCP_TOOLS.length,
+        tools: HEADLESS_MCP_TOOLS.map((t) => ({ name: t.name, description: t.description })),
+        liveDccCount: liveDccs.length,
+        recentCallCount: headlessCallHistory.length,
+        memoryFile: HEADLESS_MEMORY_FILE.replace(/\\/g, '/'),
+      }),
+    );
+    return;
+  }
+
+  if (req.method === 'GET' && urlObj.pathname === '/api/headless/calls') {
+    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+    res.end(
+      JSON.stringify({
+        ok: true,
+        calls: headlessCallHistory.slice(0, 40),
+      }),
+    );
+    return;
+  }
+
+  if (req.method === 'GET' && urlObj.pathname === '/api/headless/skill-md') {
+    res.writeHead(200, { 'Content-Type': 'text/markdown; charset=utf-8' });
+    res.end(buildHeadlessSkillMarkdown());
+    return;
+  }
+
+  if (urlObj.pathname === '/mcp/personal-agent') {
+    if (req.method === 'GET') {
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(
+        JSON.stringify({
+          ok: true,
+          name: 'dcc-buddy-personal-agent',
+          protocol: 'MCP Streamable HTTP (JSON-RPC 2.0)',
+          tools: HEADLESS_MCP_TOOLS.map((t) => t.name),
+        }),
+      );
+      return;
+    }
+    if (req.method === 'POST') {
+      await handleHeadlessPersonalAgentMcp(req, res);
+      return;
+    }
   }
 
   // Standard Streamable HTTP MCP Endpoints for Live Unreal Engine 5 & Unified Studio DCCs
@@ -3686,7 +4864,7 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (req.method === 'GET' && urlObj.pathname === '/api/live/dccs') {
-    const dccs = await discoverLiveDccs();
+    const dccs = blenderChatSources(await discoverDccSources());
     res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
     res.end(JSON.stringify(dccs));
     return;
@@ -3880,20 +5058,27 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (req.method === 'GET' && urlObj.pathname === '/api/bot-bindings') {
-    const bindings = await loadBotBindings();
-    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-    res.end(JSON.stringify({ bindings }));
+    try {
+      const bindings = publicBotBindings(await loadBotBindings());
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ bindings }));
+    } catch {
+      res.writeHead(503, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ error: 'Bot bindings unavailable' }));
+    }
     return;
   }
 
   if (req.method === 'POST' && urlObj.pathname === '/api/bot-bindings') {
     try {
-      const body = await readJsonBody(req);
-      const list = await loadBotBindings();
+      const patch = await readJsonBody(req);
+      const list = readStoredBotBindings();
+      const body = mergeBotBindingEdit(list, patch);
       const id = body.id || `bot_${body.platform || 'feishu'}_${Date.now().toString(36)}`;
       const platform = body.platform || 'feishu';
       const record = {
         id,
+        replyRevision: crypto.randomUUID(),
         agentId: body.agentId,
         platform,
         botName: (body.botName || `${platform.toUpperCase()} Bot`).trim(),
@@ -3904,7 +5089,7 @@ const server = http.createServer(async (req, res) => {
         verificationToken: (body.verificationToken || '').trim(),
         enabled: body.enabled !== false,
         autoReply: body.autoReply !== false,
-        callbackUrl: `http://127.0.0.1:${PORT}/api/bot-bindings/${id}/${platform}/webhook`,
+        callbackUrl: `http://127.0.0.1:${PORT}/api/bot-bindings/${encodeURIComponent(id)}/${platform}/webhook`,
         sessionId: body.sessionId || null,
         lastRunId: body.lastRunId || null,
         lastStatus: 'ready',
@@ -3915,20 +5100,29 @@ const server = http.createServer(async (req, res) => {
       else list.push(record);
       saveBotBindingsList(list);
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-      res.end(JSON.stringify({ binding: record, bindings: list }));
-    } catch (err) {
+      res.end(JSON.stringify({
+        binding: publicBotBinding(record),
+        bindings: publicBotBindings(await loadBotBindings()),
+      }));
+    } catch {
       res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
-      res.end(JSON.stringify({ error: err instanceof Error ? err.message : String(err) }));
+      res.end(JSON.stringify({ error: 'Bot binding update failed' }));
     }
     return;
   }
 
   if (req.method === 'DELETE' && urlObj.pathname.startsWith('/api/bot-bindings/')) {
-    const id = decodeURIComponent(urlObj.pathname.replace('/api/bot-bindings/', ''));
-    const list = (await loadBotBindings()).filter((b) => b.id !== id);
-    saveBotBindingsList(list);
-    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-    res.end(JSON.stringify({ ok: true, bindings: list }));
+    try {
+      const id = decodeURIComponent(urlObj.pathname.replace('/api/bot-bindings/', ''));
+      const list = readStoredBotBindings().filter((b) => b?.id !== id);
+      saveBotBindingsList(list);
+      const bindings = publicBotBindings(await loadBotBindings()).filter((b) => b.id !== id);
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ ok: true, bindings }));
+    } catch {
+      res.writeHead(503, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ ok: false, error: 'Bot binding removal failed' }));
+    }
     return;
   }
 
@@ -3936,10 +5130,14 @@ const server = http.createServer(async (req, res) => {
     /^\/api\/bot-bindings\/([^/]+)\/(test|feishu\/webhook|dingtalk\/webhook|wecom\/webhook)$/,
   );
   if (req.method === 'POST' && botWebhookMatch) {
-    const bindingId = decodeURIComponent(botWebhookMatch[1]);
     const action = botWebhookMatch[2];
     try {
-      const payload = await readJsonBody(req);
+      const binding = resolveBotCallback(
+        readStudioBotBindings(), decodeURIComponent(botWebhookMatch[1]), action,
+      );
+      // Network chunks can divide a single UTF-8 character in a conversation ID.
+      const payload = await readJsonBody(req, new TextDecoder('utf-8', { fatal: true }));
+      assertBotEventOrigin(binding, payload);
       if (payload.type === 'url_verification' && typeof payload.challenge === 'string') {
         res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({ challenge: payload.challenge }));
@@ -3947,7 +5145,7 @@ const server = http.createServer(async (req, res) => {
       }
       let text = payload.text || '';
       let sender = payload.sender || 'Studio TD';
-      let convId = payload.conversation_id || 'conv_im_live';
+      let convId = payload.conversation_id;
       if (action === 'feishu/webhook' && payload.event?.message?.content) {
         const parsedContent = JSON.parse(payload.event.message.content);
         text = parsedContent.text || text;
@@ -3959,16 +5157,22 @@ const server = http.createServer(async (req, res) => {
         sender = payload.senderNick || 'DingTalk User';
       }
       const dispatched = await dispatchBotMessageToCueMesh(
-        bindingId,
-        text || '请汇报你当前连接的真实 DCC 实例状态。',
+        binding,
+        text || (action === 'test' ? '请汇报你当前连接的真实 DCC 实例状态。' : ''),
         sender,
-        convId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 48),
+        convId ?? (action === 'test' ? 'conv_im_live' : null),
       );
+      // An admitted run cannot be withdrawn. Never select its session after a rebind.
+      if (!isBotBindingCurrent(binding, readStoredBotBindings)) {
+        res.writeHead(action === 'test' ? 409 : 202, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ ok: false, error: 'Bot binding changed' }));
+        return;
+      }
       res.writeHead(202, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify(dispatched));
-    } catch (err) {
+    } catch {
       res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
-      res.end(JSON.stringify({ ok: false, error: err instanceof Error ? err.message : String(err) }));
+      res.end(JSON.stringify({ ok: false, error: 'Bot dispatch failed' }));
     }
     return;
   }
@@ -4012,10 +5216,21 @@ const server = http.createServer(async (req, res) => {
     try {
       const body = await readJsonBody(req);
       const dcc = String(body.dcc || 'maya').toLowerCase();
+      const instanceId = typeof body.instanceId === 'string' && body.instanceId.trim()
+        ? body.instanceId.trim() : null;
       cachedDccDiscovery = null;
       const liveDccs = await discoverLiveDccs();
-      const objects = await queryLiveDccSceneObjects(dcc);
-      const matched = liveDccs.find((d) => d.dcc_app === dcc);
+      const matched = instanceId
+        ? liveDccs.find((d) => d.id === instanceId && d.dcc_app === dcc)
+        : liveDccs.find((d) => d.dcc_app === dcc);
+      if (instanceId && !matched) {
+        res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ ok: false, dcc, objects: [], error: 'Blender instance not found' }));
+        return;
+      }
+      const objects = instanceId && dcc === 'blender'
+        ? await blenderRows(blenderSceneHost((await discoverDccSources()).endpoints, instanceId))
+        : await queryLiveDccSceneObjects(dcc);
       const selectedPaths = objects.filter((o) => o.selected).map((o) => o.path);
       appendTraceLog(
         'dcc',
@@ -4028,6 +5243,7 @@ const server = http.createServer(async (req, res) => {
         JSON.stringify({
           ok: true,
           dcc,
+          ...(instanceId ? { instanceId } : {}),
           scene: matched?.scene || null,
           objects,
           selectedPaths,
@@ -4047,76 +5263,140 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  if (req.method === 'POST' && urlObj.pathname === '/api/dcc/wake-behind') {
+    try {
+      const body = await readJsonBody(req);
+      const dcc = String(body.dcc || 'maya')
+        .toLowerCase()
+        .replace(/[^a-z0-9_-]/g, '');
+      const pid = Number(body.pid || 0) || null;
+      const result = await invokePersistentGrabber({ cmd: 'wake_behind', dcc, pid });
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(
+        JSON.stringify({
+          ok: Boolean(result?.ok),
+          dcc,
+          pid: result?.pid || pid,
+          title: result?.title || null,
+          mode: 'wake-behind',
+          reason: result?.reason || null,
+        }),
+      );
+    } catch (err) {
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(
+        JSON.stringify({
+          ok: false,
+          reason: err instanceof Error ? err.message : String(err),
+        }),
+      );
+    }
+    return;
+  }
+
+  if (req.method === 'POST' && urlObj.pathname === '/api/buddy/emit') {
+    try {
+      const body = await readJsonBody(req);
+      const frame = body?.event ?? body;
+      if (!frame || typeof frame !== 'object' || typeof frame.type !== 'string') {
+        res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ ok: false, error: 'Missing buddy event frame' }));
+        return;
+      }
+      const candidates = [
+        process.env.AGENT_BUDDY_CLI,
+        path.join(os.homedir(), 'AppData', 'Local', 'dcc-mcp', 'bin', 'agent-buddy.exe'),
+        path.join(os.homedir(), 'AppData', 'Local', 'DCC Buddy', 'agent-buddy.exe'),
+        'agent-buddy',
+      ].filter(Boolean);
+      const bin = candidates.find((p) => p === 'agent-buddy' || fs.existsSync(p));
+      if (bin) {
+        const child = spawn(bin, ['emit', '--json', JSON.stringify(frame)], {
+          stdio: 'ignore',
+          windowsHide: true,
+        });
+        child.unref();
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ ok: true, emitted: Boolean(bin) }));
+    } catch (err) {
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ ok: false, error: err instanceof Error ? err.message : String(err) }));
+    }
+    return;
+  }
+
+  if (req.method === 'GET' && urlObj.pathname === '/api/dcc/live-stream') {
+    const dcc = String(urlObj.searchParams.get('dcc') || 'maya')
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]/g, '');
+    const pid = Number(urlObj.searchParams.get('pid') || 0) || null;
+    const targetFps = Math.min(60, Math.max(1, Number(urlObj.searchParams.get('fps') || 60)));
+    const maxWidth = Math.min(1440, Math.max(360, Number(urlObj.searchParams.get('w') || 1120)));
+    const quality = maxWidth <= 680 ? 70 : 75;
+    const intervalMs = Math.max(16, Math.round(1000 / targetFps));
+
+    res.writeHead(200, {
+      'Content-Type': 'multipart/x-mixed-replace; boundary=dccframe',
+      'Cache-Control': 'no-cache, no-store, must-revalidate',
+      Pragma: 'no-cache',
+      Connection: 'keep-alive',
+    });
+
+    let closed = false;
+    req.on('close', () => {
+      closed = true;
+    });
+
+    (async () => {
+      while (!closed) {
+        const started = Date.now();
+        try {
+          const parsed = await invokePersistentGrabber({
+            cmd: 'grab',
+            dcc,
+            pid,
+            maxWidth,
+            quality,
+          });
+          if (closed) break;
+          if (parsed?.found && parsed?.b64) {
+            const jpgBuf = Buffer.from(parsed.b64, 'base64');
+            res.write(
+              `--dccframe\r\nContent-Type: image/jpeg\r\nContent-Length: ${jpgBuf.length}\r\n\r\n`,
+            );
+            res.write(jpgBuf);
+            res.write('\r\n');
+          }
+        } catch {
+          // keep stream resilient across transient DWM contention
+        }
+        const elapsed = Date.now() - started;
+        const sleepMs = Math.max(1, intervalMs - elapsed);
+        await new Promise((r) => setTimeout(r, sleepMs));
+      }
+      if (!res.writableEnded) res.end();
+    })();
+    return;
+  }
+
   if (req.method === 'GET' && urlObj.pathname === '/api/dcc/live-frame') {
     const dcc = String(urlObj.searchParams.get('dcc') || 'maya')
       .toLowerCase()
       .replace(/[^a-z0-9_-]/g, '');
-    const procRegexMap = {
-      maya: '^(maya)$',
-      blender: '^(blender)$',
-      houdini: '^(houdini|houdinifx|houdinicore|hindie)$',
-      unreal: '^(UnrealEditor|UE4Editor)$',
-      '3dsmax': '^(3dsmax)$',
-      krita: '^(krita)$',
-      photoshop: '^(Photoshop)$',
-      nuke: '^(Nuke.*)$',
-      c4d: '^(Cinema 4D)$',
-      zbrush: '^(ZBrush)$',
-    };
-    const procPattern = procRegexMap[dcc] || `^(${dcc}.*)$`;
+    const pid = Number(urlObj.searchParams.get('pid') || 0) || null;
+    const maxWidth = Math.min(1440, Math.max(360, Number(urlObj.searchParams.get('w') || 1200)));
+    const quality = maxWidth <= 680 ? 72 : 78;
     try {
-      const psScript = `
-$ErrorActionPreference = 'Stop'
-$proc = Get-Process | Where-Object { $_.ProcessName -imatch '${procPattern}' -and $_.MainWindowHandle -ne 0 } | Select-Object -First 1
-if (-not $proc) {
-  Write-Output '{"found":false}'
-  exit 0
-}
-Add-Type -AssemblyName System.Drawing
-Add-Type @"
-using System;
-using System.Runtime.InteropServices;
-public class DwmGrab {
-  [StructLayout(LayoutKind.Sequential)]
-  public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
-  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
-  [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr hWnd, IntPtr hdcBlt, uint nFlags);
-  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
-}
-"@
-$hwnd = $proc.MainWindowHandle
-if ([DwmGrab]::IsIconic($hwnd)) {
-  Write-Output (@{ found = $true; iconic = $true; pid = $proc.Id; title = $proc.MainWindowTitle } | ConvertTo-Json -Compress)
-  exit 0
-}
-$rc = New-Object DwmGrab+RECT
-[DwmGrab]::GetWindowRect($hwnd, [ref]$rc) | Out-Null
-$w = [Math]::Max(320, $rc.Right - $rc.Left)
-$h = [Math]::Max(200, $rc.Bottom - $rc.Top)
-$bmp = New-Object System.Drawing.Bitmap($w, $h)
-$g = [System.Drawing.Graphics]::FromImage($bmp)
-$hdc = $g.GetHdc()
-[DwmGrab]::PrintWindow($hwnd, $hdc, 2) | Out-Null
-$g.ReleaseHdc($hdc)
-$g.Dispose()
-$targetW = [Math]::Min(1280, $w)
-$targetH = [int]($h * ($targetW / [double]$w))
-$scaled = New-Object System.Drawing.Bitmap($bmp, $targetW, $targetH)
-$bmp.Dispose()
-$ms = New-Object System.IO.MemoryStream
-$scaled.Save($ms, [System.Drawing.Imaging.ImageFormat]::Jpeg)
-$scaled.Dispose()
-$b64 = [Convert]::ToBase64String($ms.ToArray())
-$ms.Dispose()
-Write-Output (@{ found = $true; iconic = $false; pid = $proc.Id; title = $proc.MainWindowTitle; width = $w; height = $h; b64 = $b64 } | ConvertTo-Json -Compress)
-`;
-      const rawOut = execFileSync(
-        'powershell.exe',
-        ['-NoProfile', '-NonInteractive', '-Command', psScript],
-        { encoding: 'utf8', timeout: 3500, maxBuffer: 8 * 1024 * 1024 },
-      ).trim();
-      const parsed = JSON.parse(rawOut || '{"found":false}');
-      if (parsed.found && parsed.b64) {
+      const started = Date.now();
+      const parsed = await invokePersistentGrabber({
+        cmd: 'grab',
+        dcc,
+        pid,
+        maxWidth,
+        quality,
+      });
+      if (parsed?.found && parsed?.b64) {
         res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(
           JSON.stringify({
@@ -4125,9 +5405,11 @@ Write-Output (@{ found = $true; iconic = $false; pid = $proc.Id; title = $proc.M
             liveWindowFound: true,
             iconic: false,
             pid: parsed.pid,
+            hwnd: parsed.hwnd,
             windowTitle: parsed.title || dcc.toUpperCase(),
             width: parsed.width,
             height: parsed.height,
+            frameMs: Date.now() - started,
             source: 'win32_dwm',
             frameUrl: `data:image/jpeg;base64,${parsed.b64}`,
             capturedAt: new Date().toISOString(),
@@ -4160,13 +5442,15 @@ Write-Output (@{ found = $true; iconic = $false; pid = $proc.Id; title = $proc.M
         JSON.stringify({
           ok: true,
           dcc,
-          liveWindowFound: Boolean(parsed.found),
-          iconic: Boolean(parsed.iconic),
-          pid: parsed.pid || null,
-          windowTitle: parsed.title || `${dcc.toUpperCase()} (未检测到前台窗口 · 显示最近视口快照)`,
-          source: 'recent_snapshot',
+          liveWindowFound: Boolean(parsed?.found),
+          iconic: Boolean(parsed?.iconic),
+          pid: parsed?.pid || pid || null,
+          windowTitle:
+            parsed?.title ||
+            `${dcc.toUpperCase()} (${parsed?.iconic ? '窗口已最小化 · 点击后台唤醒' : '未检测到前台窗口 · 显示最近视口快照'})`,
+          source: parsed?.iconic ? 'win32_dwm' : 'recent_snapshot',
           snapshotName: fallbackName,
-          frameUrl: fallbackUrl,
+          frameUrl: parsed?.iconic ? null : fallbackUrl,
           capturedAt: new Date().toISOString(),
         }),
       );
@@ -4217,6 +5501,11 @@ using System.Runtime.InteropServices;
 public class WinSnap {
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
   [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+  [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr dpiContext);
+
+  public static void EnablePerMonitorDpi() {
+    try { SetProcessDpiAwarenessContext(new IntPtr(-4)); } catch {}
+  }
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
 }
 "@
@@ -5182,6 +6471,9 @@ function parseDccDeepLinkInput(body) {
     if (dcc === 'houdini' && target && !target.startsWith('/')) {
       target = `/${target}`;
     }
+    if (dcc === 'blender' && withoutScheme.indexOf('?') !== withoutScheme.lastIndexOf('?')) {
+      throw new Error('Invalid Blender object link');
+    }
     const qs = new URLSearchParams(queryPart);
     return {
       dcc,
@@ -5201,7 +6493,8 @@ function parseDccDeepLinkInput(body) {
 }
 
 async function executeDccDeepLink(body) {
-  const { dcc, target, frame, focusWindow } = parseDccDeepLinkInput(body);
+  const parsed = parseDccDeepLinkInput(body);
+  const { dcc, target, frame, focusWindow } = parsed;
   if (!target) {
     throw new Error('Deep-link target object or node path is required');
   }
@@ -5393,37 +6686,8 @@ except Exception as exc:
   }
 
   if (dcc === 'blender') {
-    const blInst = await resolveDccInstanceByTarget('blender');
-    if (!blInst) throw new Error('No online Blender instance found in DCC-MCP Gateway');
-    const py = `
-import bpy, json
-target = ${JSON.stringify(target)}
-for o in list(bpy.context.selected_objects):
-    o.select_set(False)
-obj = bpy.data.objects.get(target)
-if obj is None:
-    for cand in bpy.data.objects:
-        if target.lower() in cand.name.lower():
-            obj = cand
-            break
-if obj is not None:
-    obj.select_set(True)
-    bpy.context.view_layer.objects.active = obj
-    print(json.dumps({"ok": True, "dcc": "blender", "selected": [obj.name], "nodeType": obj.type, "detail": obj.name}))
-else:
-    print(json.dumps({"ok": False, "dcc": "blender", "staleScene": True, "selected": [], "detail": f"Blender 场景中未找到 {target}"}))
-`;
-    const res = await runBlenderPythonSmart(blInst.endpoint_url, py);
-    const txt = res?.result?.content?.[0]?.text || '';
-    const m = txt.match(/\{[\s\S]*\}/);
-    if (m) {
-      try {
-        return JSON.parse(m[0]);
-      } catch {
-        // Fall through
-      }
-    }
-    return { ok: false, dcc: 'blender', selected: [], detail: `Blender 选择未返回有效结果 (${target})` };
+    return activateBlenderObject(body.uri, (await discoverDccSources(true)).endpoints,
+      mcpJsonRpc, runBlenderPythonSmart);
   }
 
   if (dcc === 'unreal') {
@@ -5483,6 +6747,42 @@ async function queryLiveDccSceneObjects(dcc) {
   if (dcc === 'maya') {
     const mayaInst = await resolveDccInstanceByTarget('maya');
     if (!mayaInst) return [];
+    // Prefer typed MCP `list_objects` first so progressive-tool Maya hosts return live scene objects
+    // without requiring raw Python execution.
+    try {
+      const typedRes = await mcpJsonRpc(mayaInst.endpoint_url, 'tools/call', {
+        name: 'list_objects',
+        arguments: {},
+      }, 4500);
+      const parsed = JSON.parse(typedRes?.result?.content?.[0]?.text || '{}');
+      const objects = parsed?.context?.objects || parsed?.objects || [];
+      if (Array.isArray(objects) && objects.length > 0) {
+        const defaults = new Set(['persp', 'top', 'front', 'side', '|persp', '|top', '|front', '|side']);
+        return objects
+          .map((obj) => (typeof obj === 'string' ? obj : obj?.name || obj?.path || ''))
+          .filter((name) => name && !defaults.has(name))
+          .slice(0, 120)
+          .map((fp) => {
+            const shortName = String(fp).split('|').pop() || String(fp);
+            const low = shortName.toLowerCase();
+            const inferredType = low.startsWith('cam')
+              ? 'camera'
+              : /light|key_|fill_|rim_/.test(low)
+                ? 'light'
+                : 'mesh';
+            return {
+              name: shortName,
+              shortName,
+              path: String(fp),
+              type: inferredType,
+              selected: false,
+              uri: `dcc://maya/select/${encodeURIComponent(String(fp))}`,
+            };
+          });
+      }
+    } catch {
+      // Fall back to execute_python when typed list_objects is unavailable
+    }
     const py = `
 import maya.cmds as cmds
 from urllib.parse import quote
@@ -5593,19 +6893,9 @@ result = items
   }
 
   if (dcc === 'blender') {
-    const blInst = await resolveDccInstanceByTarget('blender');
+    const blInst = blenderSceneHost((await discoverDccSources()).endpoints);
     if (!blInst) return [];
-    const py = `
-import bpy, json
-from urllib.parse import quote
-sel_names = set(o.name for o in (bpy.context.selected_objects or []))
-items = [{"name": o.name, "shortName": o.name, "path": o.name, "type": o.type, "selected": o.name in sel_names, "uri": "dcc://blender/select/" + quote(o.name, safe="")} for o in list(bpy.data.objects)[:80]]
-print(json.dumps(items))
-`;
-    const res = await runBlenderPythonSmart(blInst.endpoint_url, py);
-    const txt = res?.result?.content?.[0]?.text || '[]';
-    const m = txt.match(/\[[\s\S]*\]/);
-    return m ? JSON.parse(m[0]) : [];
+    return blenderRows(blInst);
   }
 
   return [];
@@ -5688,6 +6978,7 @@ function resolveDccmcpBinary() {
   const candidates = [
     process.env.DCCMCP_BIN,
     path.join(localApp, 'dcc-mcp', 'bin', 'dccmcp.exe'),
+    path.join(localApp, 'DCC Buddy', 'dccmcp.exe'),
     path.join(localApp, 'dcc-mcp Desktop', 'dccmcp.exe'),
     path.join(WORKSPACE_ROOT, 'src-tauri', 'binaries', 'dccmcp-x86_64-pc-windows-msvc.exe'),
     path.join(home, '.local', 'bin', 'dccmcp.exe'),
@@ -6729,7 +8020,7 @@ async function curateRealFeedItems(prefs) {
         metrics: {
           stars,
           language: lang,
-          source: `${loadRuntimeConfig().agentName || 'Voxy'} Proposal`,
+          source: `${loadRuntimeConfig().agentName || 'DCC Buddy'} Proposal`,
         },
         actionKind: 'do_it',
         actionLabel: "Let's do it",
@@ -6834,7 +8125,7 @@ async function getLiveCuratedFeed({ force = false } = {}) {
         cached?.preferences?.prompt === prefs.prompt
       ) {
         const likedSet = new Set(prefs.likedIds || []);
-        const activeAgentName = loadRuntimeConfig().agentName || 'Voxy';
+        const activeAgentName = loadRuntimeConfig().agentName || 'DCC Buddy';
         return {
           ...cached,
           preferences: prefs,

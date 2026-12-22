@@ -5,6 +5,10 @@ import { Blocks, Bot, ChevronDown, Circle, ListChecks, PanelRight, Settings2, Us
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import CueMeshReports from './cuemesh/Reports';
 import AgentAvatar from './cuemesh/Avatar';
+import { useTranslation } from 'react-i18next';
+import { agentSkin, buddyName } from '../../lib/buddyIdentity';
+import { readCompanionSkin } from '../../lib/companionPreferences';
+import type { PersonaState } from '../../vendor/conversation/Persona';
 import CueMeshSettings from './cuemesh/Settings';
 import CueMeshInstances from './cuemesh/Instances';
 import CueMeshBots from './cuemesh/Bots';
@@ -25,8 +29,8 @@ import CueMeshThread, { type PendingTurn } from './cuemesh/Thread';
 import { applyApprovalEvents } from './cuemesh/approvalEvents';
 import { uncertainAssignmentOutcome } from './cuemesh/assignmentOutcome';
 import { watchRun } from './cuemesh/watchRun';
-import { isEventCursorError } from './cuemesh/eventCursor';
-import { activeSessionRuns, type RecoveredRun } from './cuemesh/recoverRun';
+import { eventPageLimit, isEventCursorError } from './cuemesh/eventCursor';
+import { activeSessionRuns, projectSubagentRun, stopDisplayedSubagent, type RecoveredRun } from './cuemesh/recoverRun';
 import HandoffControls from './cuemesh/HandoffControls';
 import { prepareSessionReplayPage, type ReplayState } from './cuemesh/sessionReplay';
 import type { StructuredApprovalDecision } from './cuemesh/structuredApproval.ts';
@@ -44,6 +48,9 @@ import {
   type QuickPanelSnapshotV1,
 } from '../tray/quickPanelContract';
 import './cuemesh/workbench.css';
+import '../../vendor/conversation/conversation.css';
+import '../../vendor/conversation/transcript.css';
+import '../../vendor/conversation/dialog.css';
 
 type Tab = 'chat' | 'overview' | 'reports' | 'settings' | 'team' | 'skill-review';
 const settingsSections = [
@@ -216,6 +223,7 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
   quickPanelLocation?: { id: number; location: CueMeshOpenLocation };
   onQuickPanelLocationHandled?: (id: number) => void;
 }) {
+  const { t } = useTranslation();
   const [remoteInstances, setRemoteInstances] = useState(loadInstances);
   const [activeInstance, setActiveInstance] = useState<Pick<RemoteInstance, 'id' | 'name'>>();
   const [connectingId, setConnectingId] = useState<string>();
@@ -239,6 +247,8 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
   const [conversationRevision, setConversationRevision] = useState(0);
   const [messages, setMessages] = useState<Message[]>([]);
   const [pending, setPending] = useState<PendingTurn>();
+  const [activity, setActivity] = useState<PersonaState>('idle');
+  const selectedSkin = useMemo(readCompanionSkin, []);
   const [activeRun, setActiveRun] = useState<string>();
   const [reconnectingRun, setReconnectingRun] = useState(false);
   const [runApproval, setRunApproval] = useState<RunApproval>();
@@ -294,6 +304,8 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
   const acpRefreshDeferred = useRef(new Set<number>());
   const nextAcpMutationId = useRef(0);
   const runMonitor = useRef<AbortController | null>(null);
+  const cancellingRun = useRef<string | undefined>(undefined);
+  const stoppingChildren = useRef(new Set<string>());
   const runControllers = useRef(new Set<AbortController>());
   const retainedRuns = useRef(new Map<string, Run[]>());
   const conversationEpoch = useRef(0);
@@ -302,7 +314,7 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
   const currentConnection = useRef<Connection | null>(null);
   const currentScopeKey = useRef('');
   const quickPanelContextRef = useRef<{ id: string; name: string } | undefined>(undefined);
-  const quickPanelRevision = useRef(0);
+  const quickPanelRevision = useRef(Date.now());
   const quickPanelSnapshot = useRef<QuickPanelSnapshotV1 | null>(null);
   const appliedQuickPanelLocation = useRef<number | undefined>(undefined);
   const authScopes = useRef(new Map<string, AuthScopeState>());
@@ -390,13 +402,13 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
     && ([item.title, item.id, agents.find((candidate) => candidate.id === item.agent_id)?.name]
       .some((value) => value?.toLowerCase().includes(query.trim().toLowerCase())) || !query.trim()));
   const sessionRuns = activeSessionRuns(liveRuns, sessionId);
-  const subagentData = useMemo(() => subagentSnapshotCurrent?.data && {
-    ...subagentSnapshotCurrent.data,
-    children: subagentSnapshotCurrent.data.children.map((child) => {
-      const active = activeSessionRuns(liveRuns, child.session_id)[0];
-      return active ? { ...child, run_id: active.id, status: active.status } : child;
-    }),
-  }, [liveRuns, subagentSnapshotCurrent?.data]);
+  const subagentData = subagentSnapshotCurrent?.data;
+  const personaState = runApproval ? 'waiting' : reconnectingRun ? 'idle' : activity;
+  useEffect(() => {
+    if (pending || (activity !== 'success' && activity !== 'failed')) return;
+    const timer = window.setTimeout(() => setActivity('idle'), activity === 'success' ? 2400 : 5000);
+    return () => window.clearTimeout(timer);
+  }, [pending, activity]);
   const quickPanelData = useMemo<QuickPanelSnapshotData | null>(() => {
     if (!quickPanelContext) return null;
     const contextState = connection ? runStatusError ? 'reconnecting' : 'connected' : 'offline';
@@ -422,7 +434,7 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
         const current = item.id === sessionId;
         const runs = activeSessionRuns(liveRuns, item.id);
         let state = quickPanelSessionState(runs, current && !!runApproval, current && runStatusError);
-        if (current && pending) state = 'running';
+        if (current && pending && !runApproval) state = 'running';
         const verifiedParent = parentSubagents?.connection === connection
           && parentSubagents.mainAgentId === mainAgent.id
           && parentSubagents.sessionId === item.id ? parentSubagents : undefined;
@@ -447,14 +459,17 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
       main_agent: {
         id: mainAgent.id,
         name: mainAgent.name?.trim() || mainAgent.id,
-        state: quickPanelAgentState(recentSessions, runStatusError),
+        avatar: mainAgent.avatar?.trim() || undefined,
+        skin: agentSkin(mainAgent, selectedSkin),
+        activity: activeSessionId ? personaState : 'idle',
+        state: activeSessionId && personaState === 'failed' ? 'error' : quickPanelAgentState(recentSessions, runStatusError),
         ...(activeSessionId ? { active_session_id: activeSessionId } : {}),
       },
       recent_sessions: recentSessions,
     };
   }, [connection, isMainAgent, isSubagentSession, knownSubagentSessionIds, liveRuns, mainAgent,
     parentSubagents, pending, quickPanelContext, runApproval, runStatusError, sessionId, sessions,
-    subagentData, workbuddyLocalAgentIds]);
+    subagentData, workbuddyLocalAgentIds, personaState, selectedSkin]);
 
   useEffect(() => {
     if (!quickPanelData) return;
@@ -878,7 +893,7 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
             applyApprovalEvents(value, [event], event.data.run_id!), current));
           if (prepared.approvalEvents.some(({ event_type }) => event_type === 'prompt.approval.resolved')) setApprovalPending(false);
         }
-        if (page.events.length >= 128) delay = 0;
+        if (page.events.length >= eventPageLimit) delay = 0;
       } catch (cause) {
         if (active && currentConnection.current === request && isEventCursorError(cause)) {
           setReplayCursorError({ connection: request, sessionId: id });
@@ -1086,6 +1101,7 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
       return;
     }
     conversationEpoch.current += 1;
+    setActivity('idle');
     setInstanceId(id);
     setExternalDccSelection(undefined);
   }
@@ -1103,6 +1119,7 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
     setExternalDccSelection(undefined);
     setMessages([]);
     setPending(undefined);
+    setActivity('idle');
     setActiveRun(undefined);
     setRunApproval(undefined);
     setApprovalPending(false);
@@ -1189,6 +1206,7 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
     const remote = remoteInstances.find((item) => item.id === id);
     if (id !== localInstanceId && !remote) return;
     conversationEpoch.current += 1;
+    setActivity('idle');
     runMonitor.current = null;
     updateReferenceFile(undefined);
     const attempt = ++connectionAttempt.current;
@@ -1230,7 +1248,8 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
         id: `cuemesh:${crypto.randomUUID()}`,
         name: id === localInstanceId ? '本机 CueMesh' : '远程 CueMesh',
       });
-      setAgents(directory.agents);
+      setAgents(directory.agents.map((item) => item.id === 'voxy-lead'
+        ? { ...item, name: buddyName(item.name) } : item));
       runIndexRevision.current += 1;
       setLiveRuns(retainedRuns.current.get(nextScope) ?? []);
       setRunsLoaded(false);
@@ -1315,7 +1334,14 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
   async function openSession(id: string) {
     if (!connection) return;
     const request = connection;
+    if (id === sessionId && pending) {
+      // Reselecting the live conversation must keep its watcher and approval controls.
+      setTab('chat');
+      setPanel('conversation');
+      return;
+    }
     const previousSessionId = sessionId;
+    setActivity('idle');
     const epoch = ++conversationEpoch.current;
     const isCurrent = () => epoch === conversationEpoch.current && currentConnection.current === request;
     const history = sessions.some((session) => session.id === id)
@@ -1400,6 +1426,7 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
     setRunApproval(undefined);
     const target = supportsDcc ? instances.find(({ id }) => id === instanceId) : undefined;
     const childReadScope = isSubagentSession ? subagentSnapshotCurrent?.data?.parent?.dcc_read_scope : undefined;
+    setActivity('thinking');
     setPending({ key, input: content, text: '',
       source: childReadScope?.app ?? target?.label ?? (instanceId && supportsDcc ? undefined : 'dcc-mcp-desktop') });
     let serverRunMayContinue = false;
@@ -1480,7 +1507,10 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
       runControllers.current.add(controller);
       if (inConversation()) runMonitor.current = controller;
       const run = await watchRun({
-        runId: queued.id, cursor: origin.event_cursor ?? -1, signal: controller.signal,
+        runId: queued.id, sessionId: id, cursor: origin.event_cursor ?? -1, signal: controller.signal,
+        onActivity: (state) => {
+          if (inConversation() && runMonitor.current === controller && cancellingRun.current !== queued.id) setActivity(state);
+        },
         load: (cursor) => Promise.all([
           read<Run>(request, { kind: 'run', id: queued.id }),
           read<SessionEventPage>(request, { kind: 'events', session_id: id, after: cursor }),
@@ -1507,6 +1537,7 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
         return;
       }
       terminalRunObserved = true;
+      if (inConversation()) setActivity(run.status === 'completed' ? 'success' : run.status === 'failed' ? 'failed' : 'idle');
       runIndexRevision.current += 1;
       forgetScopedRun(requestScope, queued.id);
       if (currentConnection.current === request) {
@@ -1529,6 +1560,7 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
       throw new Error(run.error || (run.status === 'failed' ? '运行失败' : '运行已取消'));
     } catch (cause) {
       const stillCurrent = inConversation();
+      if (stillCurrent && !terminalRunObserved) setActivity('failed');
       if (!createRunStarted && (cause === staleConversation || !stillCurrent)) {
         preserveDraft();
         throw new MessageNotSentError();
@@ -1551,12 +1583,22 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
       setPending((current) => current?.key === key ? undefined : current);
       if (ownMonitor) runControllers.current.delete(ownMonitor);
       if (runMonitor.current === ownMonitor) runMonitor.current = null;
+      if (cancellingRun.current === acceptedRunId) cancellingRun.current = undefined;
       removeSendFlight(key);
     }
   }
 
   async function cancel(id = activeRun ?? restoredRunId) {
-    if (connection && id) await read(connection, { kind: 'cancel_run', id }).catch((cause: unknown) => setError(errorMessage(cause)));
+    if (!connection || !id) return;
+    if (id === activeRun) {
+      cancellingRun.current = id;
+      setActivity('idle');
+    }
+    const epoch = conversationEpoch.current;
+    await read(connection, { kind: 'cancel_run', id }).catch((cause: unknown) => {
+      if (cancellingRun.current === id) cancellingRun.current = undefined;
+      if (epoch === conversationEpoch.current) setError(errorMessage(cause));
+    });
   }
 
   async function startSubagents(proposalId: string) {
@@ -1917,11 +1959,35 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
   const verifiedParent = ownedParentSession && parentSubagents?.connection === connection
     && parentSubagents.mainAgentId === mainAgent?.id && parentSubagents.sessionId === parentSessionId ? parentSubagents : undefined;
   const railSource = parentSessionId ? verifiedParent?.data : subagentData;
-  const railData = railSource && { ...railSource, children: railSource.children.map((child) => {
-    const active = activeSessionRuns(liveRuns, child.session_id)[0];
-    return active ? { ...child, run_id: active.id, status: active.status } : child;
-  }) };
+  const railReady = runsLoaded && !runStatusError && !subagentSnapshotCurrent?.error;
+  const railData = useMemo(() => railSource && {
+    ...railSource,
+    children: railSource.children.map(child => projectSubagentRun(child, railReady ? liveRuns : [])),
+  }, [railSource, railReady, liveRuns]);
   const railSessionId = parentSessionId ? verifiedParent?.sessionId : sessionId;
+  const railEpoch = conversationEpoch.current;
+  const railAttempt = connectionAttempt.current;
+  async function stopChild(id: string) {
+    const matches = railData?.children.filter(child => child.run_id === id);
+    if (!connection || !railSessionId || matches?.length !== 1 || stoppingChildren.current.has(id)) return;
+    const current = () => currentConnection.current === connection && currentScopeKey.current === scopeKey
+      && conversationEpoch.current === railEpoch && connectionAttempt.current === railAttempt;
+    stoppingChildren.current.add(id);
+    try {
+      const receipt = await stopDisplayedSubagent(connection, railSessionId, matches[0], current, read);
+      if (!current()) return;
+      if (!receipt) {
+        setError('无法确认子任务的运行状态，请刷新后核对。');
+        return;
+      }
+      runIndexRevision.current += 1;
+      setLiveRuns(rows => rows.map(run => run.id === id && run.status === matches[0].status ? receipt : run));
+    } catch (cause) {
+      if (current()) setError(errorMessage(cause));
+    } finally {
+      stoppingChildren.current.delete(id);
+    }
+  }
   const railActivity = railData && (railData.children.length > 0 || !!railData.proposal?.children.length
     || (!parentSessionId && !!subagentSnapshotCurrent?.error)) ? <>
     <SubagentActivity state={railData} agents={agents} compact selectedSessionId={sessionId}
@@ -1929,11 +1995,11 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
       error={parentSessionId ? undefined : subagentSnapshotCurrent?.error} locked={busy || approvalPending || studioRunning || !!connectingId}
       proposalLocked={locked || !!parentSessionId} navigationLocked={navigationLocked}
       onOpenSession={(id) => void perform(() => openSession(id))} onStartProposal={(id) => void startSubagents(id)}
-      onCancelRun={(id) => void cancel(id)} />
+      onCancelRun={(id) => void stopChild(id)} />
     {!!railData.proposal?.children.length && <SubagentActivity state={{ ...railData, children: [], parent: null }} agents={agents}
       locked={busy || approvalPending || studioRunning || !!connectingId} proposalLocked={locked || !!parentSessionId}
       navigationLocked={navigationLocked} onOpenSession={(id) => void perform(() => openSession(id))}
-      onStartProposal={(id) => void startSubagents(id)} onCancelRun={(id) => void cancel(id)} />}
+      onStartProposal={(id) => void startSubagents(id)} onCancelRun={(id) => void stopChild(id)} />}
   </> : undefined;
   const runningSubagentCount = railData?.children.filter(({ status }) => status?.toLowerCase() === 'running').length ?? 0;
   const subagentRail = <section className="cm-subagent-rail" aria-label="子智能体">
@@ -1970,7 +2036,7 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
       sessions={filtered}
       subagentSessionIds={knownSubagentSessionIds}
       sessionId={sessionId} query={query} locked={locked} navigationLocked={navigationLocked} connected={!!connection}
-      workingAgentIds={workingAgents}
+      workingAgentIds={workingAgents} activity={personaState}
       onDesktopNavigate={onDesktopNavigate}
       onSelectMainAgent={chooseMainAgent}
       onForkAgent={(target) => void forkToAgent(target)}
@@ -2025,14 +2091,15 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
       <header className="cm-chat-header">
         <div className="cm-conversation-identity">
           {tab === 'chat' && agent && <span className="cm-header-avatar">
-            <AgentAvatar avatar={agent.avatar} working={workingAgents.has(agent.id)} />
+            <AgentAvatar avatar={agent.avatar} identity={agent} state={personaState} working={workingAgents.has(agent.id)} />
           </span>}
           <div className="cm-chat-heading">
             <h2 className="cm-title-button">{tab === 'team' ? '团队'
               : tab === 'reports' ? '汇报' : tab === 'overview' ? '主 Agent 概览' : tab === 'settings' ? '工作区设置'
                 : tab === 'skill-review' ? 'Skill 草稿' : agent?.name || agent?.id || '对话'}</h2>
-            {tab === 'chat' && agent && <p className="cm-identity-detail" title={selected?.title ?? undefined}>
+            {tab === 'chat' && agent && <p className="cm-identity-detail" role="status" title={selected?.title ?? undefined}>
               {workbuddyLocal ? '本地连接器 · 仅文本提交，不提供实时回复'
+                : personaState !== 'idle' ? t(`personaStatus.${personaState}`)
                 : workingAgents.has(agent.id) ? '工作中' : selected?.title || (isMainAgent ? '主 Agent' : agent.description || '专用 Agent')}
             </p>}
           </div>
@@ -2145,6 +2212,7 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
             sessions: connection ? 'ready' : 'idle', runs: runsLoaded ? runStatusError ? 'error' : 'ready' : connection ? 'loading' : 'idle',
             skills: currentOverviewSkills?.status ?? 'idle', artifacts: 'idle' }}
           errors={{ skills: currentOverviewSkills?.error }} working={workingAgents.has(mainAgent.id)}
+          activity={isMainAgent ? personaState : 'idle'}
           integrations={overviewIntegrations?.connection === connection ? overviewIntegrations.data : { state: 'idle' }}
           onManageConnections={() => openSettings('connectors')}
           onChat={openPrimaryAgent} onClose={() => navigate('chat')}
@@ -2232,6 +2300,12 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
           </div>
         </div>}
         {tab === 'chat' && connection && !workbuddyLocal && (agent || sessionId) && <CueMeshThread key={`${scopeKey}:${agentId}:${conversationRevision}`} messages={displayedMessages} pending={pending ?? restoredPending}
+          renderAuthor={agent ? (running) => <span className="inline-flex min-w-0 items-center gap-2">
+            <AgentAvatar avatar={agent.avatar} identity={agent} size={running ? 36 : 28} animate={running && isMainAgent} state={personaState} history={!running} />
+            <span className="min-w-0 truncate">{agent.name || agent.id}</span>
+          </span> : undefined}
+          renderReference={sessionId ? id => <ReferencePreview key={`${scopeKey}:${sessionId}:${id}`}
+            connection={connection} sessionId={sessionId} id={id} /> : undefined}
           enabled={!locked && !acpOptionsLoading && enterpriseReady && canContinueSession
             && (!supportsDcc || !instanceId || !!selectedInstance)
             && supportsCueMeshConversation(agent, agentRuntime)}
@@ -2351,7 +2425,7 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
             removeLabel: '移除',
           }}
           controls={runControls} emptyLabel={agent?.name ?? 'CueMesh'}
-          emptyAvatar={<AgentAvatar avatar={agent?.avatar} working={!!agent && workingAgents.has(agent.id)} />} />}
+          emptyAvatar={<AgentAvatar avatar={agent?.avatar} identity={agent} />} />}
     </section>
   </AgentWorkspace>;
 }

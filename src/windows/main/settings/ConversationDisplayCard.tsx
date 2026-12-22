@@ -15,8 +15,8 @@ const DISPLAY_OPTIONS: Array<{
   },
   {
     id: 'minimal',
-    title: '极简折叠摘要（Codex 风格）',
-    badge: 'Codex + Dots 默认',
+    title: '极简折叠摘要',
+    badge: '研发工作台 默认',
     desc: '流式推理期间与完成后均默认折叠为单行无框摘要（如「已执行 3 项操作 ›」）；点击展开后展示搜索来源卡片与命令轨迹。',
   },
   {
@@ -49,7 +49,7 @@ export function ConversationDisplayCard({
             <span>思考过程与工具调度展示方式</span>
           </h2>
           <p className="mt-0.5 text-[11.5px] text-[var(--dcc-muted)]">
-            Muse / Grok Bots 默认采用聊天软件风格（隐藏执行过程、仅展示已读与输入中气泡）；Codex + Dots 默认展示可折叠搜索来源与命令轨迹。
+            Muse / Grok Bots 默认采用聊天软件风格（隐藏执行过程、仅展示已读与输入中气泡）；研发工作台 默认展示可折叠搜索来源与命令轨迹。
           </p>
         </div>
       </div>
