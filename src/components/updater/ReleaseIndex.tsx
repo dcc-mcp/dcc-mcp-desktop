@@ -8,6 +8,7 @@ import { boundedNote } from './selectReleaseNotes';
 
 interface Section {
   title: string;
+  key: string;
   text: string;
   items: number;
   depth: number;
@@ -23,27 +24,38 @@ type PositionedNode = MdastNode & { position?: { start: { offset?: number }; end
 
 // Serialize inline mdast back to display-only Markdown: preserve image alt text,
 // emphasis, inline code and escaped literals so CardLabel never misparses them.
+// Plain text (for category lookup) shares the same traversal without markers.
 const escapedLiteral = /[\\`*_{}[\]()#+\-.!|<>~]/g;
 
-function headingText(node: MdastNode): string {
+function headingText(node: MdastNode, plain: boolean): string {
   switch (node.type) {
-    case 'text':
-      return String(node.value ?? '').replace(escapedLiteral, '\\$&');
-    case 'inlineCode':
-      return '`' + String(node.value ?? '').replace(/`/g, '\\$&') + '`';
+    case 'text': {
+      const value = String(node.value ?? '');
+      return plain ? value : value.replace(escapedLiteral, '\\$&');
+    }
+    case 'inlineCode': {
+      const value = String(node.value ?? '');
+      return plain ? value : '`' + value.replace(/`/g, '\\$&') + '`';
+    }
     case 'image':
     case 'imageReference':
       return String(node.value ?? node.alt ?? '');
     case 'break':
       return ' ';
-    case 'strong':
-      return '**' + (node.children ?? []).map(headingText).join('') + '**';
-    case 'emphasis':
-      return '*' + (node.children ?? []).map(headingText).join('') + '*';
-    case 'delete':
-      return '~~' + (node.children ?? []).map(headingText).join('') + '~~';
+    case 'strong': {
+      const children = (node.children ?? []).map(child => headingText(child, plain)).join('');
+      return plain ? children : '**' + children + '**';
+    }
+    case 'emphasis': {
+      const children = (node.children ?? []).map(child => headingText(child, plain)).join('');
+      return plain ? children : '*' + children + '*';
+    }
+    case 'delete': {
+      const children = (node.children ?? []).map(child => headingText(child, plain)).join('');
+      return plain ? children : '~~' + children + '~~';
+    }
     default:
-      return 'children' in node ? node.children.map(headingText).join('') : '';
+      return 'children' in node ? node.children.map(child => headingText(child, plain)).join('') : '';
   }
 }
 
@@ -58,7 +70,7 @@ export function releaseSections(notes: string): Section[] {
   }
   const children = root.children;
   if (children.length > 400 || children.some((child) => child.position?.start.offset == null || child.position?.end.offset == null)) return [];
-  const headings: Array<{ title: string; depth: number; child: number; offset: number }> = [];
+  const headings: Array<{ title: string; key: string; depth: number; child: number; offset: number }> = [];
   let preamble = '';
   const hasDefinition = (node: PositionedNode): boolean => {
     if (node.type === 'definition' || node.type === 'footnoteDefinition') return true;
@@ -69,17 +81,18 @@ export function releaseSections(notes: string): Section[] {
     // documents that keep all definitions local to a single section.
     if (hasDefinition(child)) return [];
     if (child.type !== 'heading' || !child.depth || child.depth < 2 || child.depth > 4) continue;
-    const title = headingText(child).trim();
+    const title = headingText(child, false).trim();
+    const key = headingText(child, true).trim().replace(/\s+/g, ' ');
     if (!title || title.length > 120) return [];
     const offset = child.position!.start.offset!;
     if (!headings.length && offset > 0) {
       preamble = text.slice(0, child.position!.start.offset);
     }
-    headings.push({ title, depth: child.depth, child: index, offset });
+    headings.push({ title, key, depth: child.depth, child: index, offset });
   }
   if (headings.length < 2 || headings.length > 32) return [];
   const sections: Section[] = [];
-  if (preamble.trim()) sections.push({ title: '', text: preamble, items: 0, depth: 0 });
+  if (preamble.trim()) sections.push({ title: '', key: '', text: preamble, items: 0, depth: 0 });
   for (const [index, heading] of headings.entries()) {
     const endChild = index + 1 < headings.length ? headings[index + 1].child : children.length;
     const endOffset = index + 1 < headings.length
@@ -93,7 +106,7 @@ export function releaseSections(notes: string): Section[] {
     // A root list may be indented; only its direct items are top-level entries.
     const items = children.slice(heading.child + 1, endChild).reduce(
       (count, child) => count + (child.type === 'list' ? child.children.length : 0), 0);
-    sections.push({ title: heading.title, depth: heading.depth, items, text: text.slice(bodyStart, endOffset) });
+    sections.push({ title: heading.title, key: heading.key, depth: heading.depth, items, text: text.slice(bodyStart, endOffset) });
   }
   return sections;
 }
@@ -124,10 +137,10 @@ export function ReleaseIndex({ text, version }: { text: string; version: string 
   if (sections.length < 2) return <ReleaseNotesMarkdown text={text} labels={labels} />;
   const titled = sections.filter((section) => section.title);
   const titleDepth = titled.length ? Math.min(...titled.map((section) => section.depth)) : 4;
-  const titles = sections.map(({ title }) => {
+  const titles = sections.map(({ title, key }) => {
     if (!title) return t('desktopUpdate.overview');
-    const key = title.toLowerCase();
-    return Object.hasOwn(categories, key) ? t('desktopUpdate.' + categories[key]) : title;
+    const category = categories[key.toLowerCase()];
+    return category ? t('desktopUpdate.' + category) : title;
   });
   return (
     <div className="grid min-w-0 gap-3 sm:grid-cols-[minmax(140px,23%)_minmax(0,1fr)] sm:gap-5">

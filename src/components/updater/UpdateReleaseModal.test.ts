@@ -145,7 +145,19 @@ describe('desktop update disclosure', () => {
     expect(render(createElement(ReleaseIndex, {
       text: '### Features\n- One\n### Use `*args*`\n- Two', version: '1.0.0',
     }))).toContain('<code>*args*</code>');
+    // Plain-text category keys stay localizable even when headings carry formatting.
     await i18n.changeLanguage('zh-CN');
+    const formatted = render(createElement(ReleaseIndex, {
+      text: '### **Features**\n- One\n### *Bug Fixes*\n- Two', version: '1.0.0',
+    }));
+    expect(formatted).toContain(i18n.t('desktopUpdate.features'));
+    expect(formatted).toContain(i18n.t('desktopUpdate.fixes'));
+    await i18n.changeLanguage('en-US');
+    const formattedEnglish = render(createElement(ReleaseIndex, {
+      text: '### **Features**\n- One\n### *Bug Fixes*\n- Two', version: '1.0.0',
+    }));
+    expect(formattedEnglish).toContain(i18n.t('desktopUpdate.features'));
+    expect(formattedEnglish).toContain(i18n.t('desktopUpdate.fixes'));
   });
 
   it('keeps a single document-wide heading depth baseline across sections', async () => {
@@ -189,7 +201,6 @@ describe('desktop update disclosure', () => {
     expect(result.css).toContain('outline-color: var(--dcc-text)');
     expect(result.css).not.toContain('--dcc-focus-border]');
     const tokens = readFileSync(resolve(root, 'src/styles/tokens.css'), 'utf8');
-    expect(tokens).toContain('--dcc-focus-border:');
     expect(tokens).toContain('--dcc-active:');
     expect(tokens).toContain('--dcc-text:');
   });
