@@ -23,6 +23,11 @@ const mockPlugin = {
     }));
     builder.onResolve({ filter: /^@auroraview\/agent-ui$/ }, () => ({ path: 'workspace', namespace: 'mock' }));
     builder.onResolve({ filter: /^lucide-react$/ }, () => ({ path: 'icons', namespace: 'mock' }));
+    // Keep the real skill picker and overlay hook. The native workbench store
+    // otherwise pulls every desktop view into this isolated composer fixture.
+    builder.onResolve({ filter: /^\.\.\/stores\/useWorkbenchStore$/ }, () => ({
+      path: 'workbench', namespace: 'mock',
+    }));
     builder.onResolve({ filter: /^\.\/cuemesh\// }, (args) => {
       const name = args.path.split('/').at(-1);
       return childNames.has(name) ? { path: name, namespace: 'mock' } : undefined;
@@ -30,11 +35,13 @@ const mockPlugin = {
     builder.onLoad({ filter: /.*/, namespace: 'mock' }, ({ path }) => {
       const sources = {
         css: '',
+        workbench: `const state = {pushOverlayOcclusion() {}, popOverlayOcclusion() {}};
+          export const useWorkbenchStore = {getState: () => state};`,
         tauri: 'export const invoke = (...args) => globalThis.__desktopTestInvoke(...args);',
         workspace: `import React from 'react';
           export function AgentWorkspace({history, children, preview}) { return React.createElement('test-workspace', null, history, children, preview); }`,
         icons: `import React from 'react'; const Icon = () => React.createElement('i');
-          export {Icon as Blocks, Icon as Bot, Icon as ChevronDown, Icon as Circle, Icon as ListChecks,
+          export {Icon as Blocks, Icon as Bot, Icon as ChevronDown, Icon as Circle, Icon as Layers, Icon as ListChecks,
             Icon as PanelRight, Icon as Settings2, Icon as ShieldCheck, Icon as Sparkles, Icon as UsersRound, Icon as Waypoints};`,
         Thread: `import React, {useState} from 'react';
           export default function Thread({controls, activity, messages, pending, onSend, onCancel, canCancel, enabled, inputEnabled, targets, skills, draft, onDraftApplied}) {
