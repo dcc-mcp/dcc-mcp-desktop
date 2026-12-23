@@ -1,7 +1,9 @@
 import { CardMarkdown } from './CardMarkdown';
-import type { Root } from 'mdast';
+import type { Root, Parents, PhrasingContent } from 'mdast';
 import {
   Children,
+  createContext,
+  useContext,
   Fragment,
   isValidElement,
   memo,
@@ -80,7 +82,7 @@ import {
 import { ConversationGallery } from './ConversationGallery';
 import type { Picture } from '../vendor/conversation/images';
 import { useTranslation } from 'react-i18next';
-import { DccBrandLogo } from './DccBrandLogo';
+import { blenderObjectLink } from '../lib/blenderObjectLink.mjs';
 
 export interface RichMarkdownProps {
   content: string;
@@ -357,7 +359,7 @@ function safeUrlTransform(url: string): string {
 }
 
 /**
- * Normalize custom DCC Buddy inline markers (`[TRIGGER_CARD ...]` and bare `dcc://...` outside code)
+ * Normalize custom DCC Buddy inline markers (`[TRIGGER_CARD ...]`)
  * into clean CommonMark constructs before passing to the `react-markdown` + `remark-gfm` AST parser.
  */
 function preprocessMarkdownForAst(raw: string): string {
@@ -372,13 +374,6 @@ function preprocessMarkdownForAst(raw: string): string {
         (_m, id, name, sched, expr) =>
           `\n\`\`\`trigger-card\n${JSON.stringify({ id, name, schedule: sched, expr })}\n\`\`\`\n`,
       );
-      // Wrap bare dcc:// URIs (only when they include a concrete target node!) into explicit Markdown links
-      s = s.replace(/(^|[\s，。；：、])(dcc:\/\/[^\s)`'"<>，。；：、！？）】]+)/gi, (full, lead, uri) => {
-        const { dcc, target } = parseDccUriMeta(uri);
-        if (!target) return full;
-        const label = `${dcc} · ${target}`;
-        return `${lead}[${label}](${uri})`;
-      });
       // Wrap bare HTTP(S) URLs in CommonMark autolinks so remark-gfm never swallows adjacent CJK punctuation or prose.
       s = normalizeBareUrlsForMarkdown(s);
       return s;
@@ -402,28 +397,62 @@ function RenderGallery({ pictures, onZoomImage, onPinImageToBrowser, onQuoteImag
   </>} />;
 }
 
-function DccObjectToken({
-  uri,
-  label,
-  onDccDeepLink,
-}: {
-  uri: string;
+// Link only prose nodes. Decoded names must never be reparsed as Markdown.
+function remarkSceneLinks({ pending }: { pending: boolean }) {
+  return (tree: Root) => {
+    function visit(parent: Parents) {
+      if (parent.type === 'link' || parent.type === 'linkReference') return;
+      const nodes = parent.children;
+      for (let i = nodes.length - 1; i >= 0; i--) {
+        const node = nodes[i];
+        if ('children' in node) visit(node);
+        if (node.type !== 'text' || !/dcc:\/\//i.test(node.value)) continue;
+        const parts: PhrasingContent[] = [];
+        let cursor = 0;
+        for (const match of node.value.matchAll(/(?:^|[\s，。；：、（])(dcc:\/\/[^\s)\x60'"<>，。；：、！？）】]+)/gi)) {
+          const uri = match[1];
+          const end = match.index + match[0].length;
+          if (pending && /^dcc:\/\/blender\//i.test(uri) && end === node.value.length && node.position?.end.offset === tree.position?.end.offset) continue;
+          const { target } = parseDccUriMeta(uri);
+          if (!target) continue;
+          parts.push({ type: 'text', value: node.value.slice(cursor, end - uri.length) });
+          parts.push({ type: 'link', url: uri, children: [{ type: 'text', value: target }] });
+          cursor = end;
+        }
+        if (cursor) {
+          parts.push({ type: 'text', value: node.value.slice(cursor) });
+          nodes.splice(i, 1, ...parts);
+        }
+      }
+    }
+    visit(tree);
+  };
+}
+
+type SceneActions = Pick<RichMarkdownProps, 'onDccDeepLink' | 'onOpenFile'>;
+const SceneActionContext = createContext<SceneActions>({});
+
+function SceneLink({ title, label, action, destination, menu }: {
+  action: keyof SceneActions;
+  destination: string;
+  title: string;
   label: string;
-  onDccDeepLink?: (uri: string) => void;
+  menu?: React.MouseEventHandler<HTMLAnchorElement>;
 }) {
-  const { dcc, target } = parseDccUriMeta(uri);
-  const cleaned = stripLeadingSlopEmoji(label) || target || uri;
+  const dispatch = useContext(SceneActionContext)[action];
+  if (!dispatch) return <span>{label}</span>;
+  const open = () => dispatch(destination);
+  // Keep local references out of WebView navigation, downloads and external handlers.
   return (
-    <button
-      type="button"
-      onClick={() => onDccDeepLink?.(uri)}
-      title={`在 ${dcc.toUpperCase()} 中定位并高亮选中 ${target || cleaned}`}
-      className="mx-0.5 inline-flex items-center gap-1.5 rounded-[7px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] px-2 py-0.5 align-baseline font-mono-tabular text-[12px] font-medium leading-[1.45] text-[var(--dcc-text)] transition-colors hover:bg-[var(--dcc-active)]"
-    >
-      <DccBrandLogo dccApp={dcc} size={12.5} />
-      <span>{cleaned}</span>
-      <Crosshair size={10.5} className="text-[var(--dcc-muted)]" />
-    </button>
+    <a role="link" tabIndex={0} title={title} onClick={open} onContextMenu={menu}
+      onKeyDown={(event) => {
+        if (event.key === 'Enter' && !event.repeat) {
+          event.preventDefault();
+          open();
+        }
+      }}
+      className="cursor-pointer text-[var(--dcc-link)] underline decoration-1 underline-offset-2 [overflow-wrap:anywhere] hover:decoration-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--dcc-focus)]"
+    >{label}</a>
   );
 }
 
@@ -643,12 +672,13 @@ function ChatAlert({ kind, children }: { kind: string; children: ReactNode }) {
 
 // Keep the parser behind a memo boundary. Parent updates (including new callback
 // identities) must not parse an unchanged snapshot or an already sealed part.
-const MarkdownPart = memo(function MarkdownPart({ text, components }: {
+const MarkdownPart = memo(function MarkdownPart({ text, components, pending }: {
+  pending: boolean;
   text: string;
   components: Components;
 }) {
   return (
-    <ReactMarkdown remarkPlugins={[remarkGfm, remarkChatAlerts]} urlTransform={safeUrlTransform} components={components}>
+    <ReactMarkdown remarkPlugins={[remarkGfm, remarkChatAlerts, [remarkSceneLinks, { pending }]]} urlTransform={safeUrlTransform} components={components}>
       {text}
     </ReactMarkdown>
   );
@@ -669,6 +699,9 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
   const { t } = useTranslation();
   const openImageLabel = t('chat.openImage');
   const canOpenImage = Boolean(onZoomImage || onPinImageToBrowser);
+  const sceneActions = useMemo(() => ({
+    onDccDeepLink: props.onDccDeepLink, onOpenFile: props.onOpenFile,
+  }), [props.onDccDeepLink, props.onOpenFile]);
   const renderContent = useMarkdownSnapshot(content || '', streaming);
 
   // Keep renderers stable across token updates so media and focus survive streaming.
@@ -906,18 +939,7 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
           return <code className={className}>{children}</code>;
         }
 
-        if (/^dcc:\/\//i.test(inner) && !/[<>]/.test(inner)) {
-          const { target } = parseDccUriMeta(inner);
-          if (target) {
-            return (
-              <DccObjectToken
-                uri={inner}
-                label={target}
-                onDccDeepLink={(u) => cbRef.current.onDccDeepLink?.(u)}
-              />
-            );
-          }
-        }
+        if (/^dcc:/i.test(inner)) return <code>{children}</code>;
 
         const mediaPreview = !/[<>]/.test(inner) ? resolvePreviewableMediaUrl(inner) : null;
         if (mediaPreview) {
@@ -966,18 +988,16 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
         const cleanHref = sanitizeHyperlinkHref(href || '');
         const textLabel = flattenChildrenText(children);
 
-        if (/^dcc:\/\//i.test(cleanHref) && !/[<>]/.test(cleanHref)) {
-          const { target } = parseDccUriMeta(cleanHref);
-          if (target) {
-            return (
-              <DccObjectToken
-                uri={cleanHref}
-                label={textLabel}
-                onDccDeepLink={(u) => cbRef.current.onDccDeepLink?.(u)}
-              />
-            );
+        if (/^dcc:/i.test(cleanHref)) {
+          const { dcc, target } = parseDccUriMeta(cleanHref);
+          const scoped = dcc.toLowerCase() === 'blender' ? blenderObjectLink(cleanHref) : undefined;
+          const label = stripLeadingSlopEmoji(textLabel).replace(/^(?:点击(?:选中|定位|跳转到)|click to (?:select|focus))\s*/i, '');
+          if (!target || scoped === null || !/^dcc:\/\/[^/]+\/[^/]+\/[^?#]+/i.test(cleanHref)) {
+            return <span>{label || target || textLabel}</span>;
           }
-          if (target === null) return <span>{children}</span>;
+          return <SceneLink title={[dcc.toUpperCase(), scoped?.instanceId, target].filter(Boolean).join(' · ')}
+            label={label && label !== cleanHref ? label : target}
+            action="onDccDeepLink" destination={cleanHref} />;
         }
 
         // Extensible action-link protocols (`cmd://`, `exec://`, `app://`, `issue://`, `pr://`, `teach://`, and custom registered schemes)
@@ -1081,6 +1101,16 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
         // Parse `file://`, `vscode://file/`, `cursor://file/`, local, and relative `:line` links cleanly
         const parsedLinkFile = parseFileReference(cleanHref);
         if (parsedLinkFile) {
+          if (parsedLinkFile.mediaKind === 'model3d') {
+            const { path, basename, isEllipsisTruncated } = parsedLinkFile;
+            const label = textLabel && textLabel !== cleanHref ? textLabel : basename;
+            if (isEllipsisTruncated || /[\x00-\x1f\x7f]/.test(path) || /^file:\/\/(?!\/|localhost\/|[a-z]:\/)/i.test(cleanHref)) {
+              return <span>{label}</span>;
+            }
+            return <SceneLink title={path} label={label}
+              action="onOpenFile" destination={path}
+              menu={(event) => openFileActionMenu(event, path, basename)} />;
+          }
           const media = resolvePreviewableMediaUrl(cleanHref);
           if (media) {
             return (
@@ -1422,12 +1452,15 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
 
   return (
     <div className={`dcc-prose ${variant === 'user' ? 'dcc-prose-user' : 'dc-prose'}`} aria-busy={streaming}>
-      {parts.map((text, index) => (
-        <Fragment key={index}>
-          {index > 0 && '\n'}
-          <MarkdownPart text={text} components={components} />
-        </Fragment>
-      ))}
+      <SceneActionContext.Provider value={sceneActions}>
+        {parts.map((text, index) => (
+          <Fragment key={index}>
+            {index > 0 && '\n'}
+            <MarkdownPart text={text} components={components}
+              pending={streaming && index === parts.length - 1 && /dcc:\/\//i.test(text)} />
+          </Fragment>
+        ))}
+      </SceneActionContext.Provider>
 
       <FloatingLinkContextMenu
         menu={ctxMenu}

@@ -318,8 +318,8 @@ export function completeStreamingInlineMarkdown(text: string): string {
 
   if (openLinkDest) {
     const dest = tail.slice(openLinkDest.destStart);
-    // Complete unambiguous inline link/image destinations that have no spaces.
-    if (!/\s/.test(dest)) {
+    // Do not invent a closing delimiter for a host action or a local file.
+    if (!/\s/.test(dest) && /^<?(?:https?:\/\/|data:image\/)/i.test(dest)) {
       suffix += ')'.repeat(openLinkDest.parenDepth);
     }
   }
