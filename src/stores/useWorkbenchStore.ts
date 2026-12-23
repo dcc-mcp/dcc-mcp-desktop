@@ -1,3 +1,4 @@
+import { acceptedAgentRequest } from '../lib/turnReceipt';
 import { RunInputError } from '../api/runAdmission';
 import { startupAgents, type AssistantInventory } from '../lib/assistantReadiness';
 import {
@@ -219,6 +220,8 @@ import type {
 const RUN_TRACE_CACHE_KEY = 'dcc_buddy_run_traces_v1';
 
 interface CachedRunTrace {
+  agentRequestId?: string;
+  sessionId?: string;
   thoughtText: string;
   thoughtDurationSec: string;
   steps: ExecutionStep[];
@@ -250,6 +253,8 @@ function persistRunTrace(runId: string | undefined, trace: CachedRunTrace): void
       thoughtText: trace.thoughtText.slice(0, 16_000),
       thoughtDurationSec: trace.thoughtDurationSec,
       steps: trace.steps.slice(0, 32),
+      agentRequestId: trace.agentRequestId,
+      sessionId: trace.sessionId,
       modelUsed: trace.modelUsed,
       effortUsed: trace.effortUsed,
     };
@@ -559,6 +564,7 @@ export function parsePersistedMessagesToTurns(
         feedRefs: attrFeedRefs.length > 0 ? attrFeedRefs : parsed.feedRefs,
         dccRefs: attrDccRefs.length > 0 ? attrDccRefs : parsed.dccRefs,
         skillChips: attrSkillChips,
+        agentRequestId: msg.session_id && cached?.sessionId === msg.session_id ? cached.agentRequestId : undefined,
         modelUsed: cached?.modelUsed,
         effortUsed: cached?.effortUsed,
         thoughtText: cached?.thoughtText || '',
@@ -598,6 +604,7 @@ export function parsePersistedMessagesToTurns(
           imageRefs: [],
           dccRefs: [],
           skillChips: [],
+          agentRequestId: msg.session_id && cached?.sessionId === msg.session_id ? cached.agentRequestId : undefined,
           modelUsed: cached?.modelUsed,
           effortUsed: cached?.effortUsed,
           thoughtText: cached?.thoughtText || '',
@@ -626,6 +633,7 @@ export function parsePersistedMessagesToTurns(
           if (matchedTurn.steps.length === 0 && cached.steps.length > 0) {
             matchedTurn.steps = cached.steps;
           }
+          if (msg.session_id && cached.sessionId === msg.session_id) matchedTurn.agentRequestId = cached.agentRequestId;
           matchedTurn.modelUsed = matchedTurn.modelUsed || cached.modelUsed;
           matchedTurn.effortUsed = matchedTurn.effortUsed || cached.effortUsed;
         }
@@ -1560,11 +1568,13 @@ function applyLiveCueMeshEventsToTurn(
 ): ChatTurn {
   let md = tr.replyMarkdown;
   let modelUsed = tr.modelUsed;
+  let agentRequestId = tr.agentRequestId;
   let effortUsed = tr.effortUsed;
   let thought = tr.thoughtText;
   let steps: ExecutionStep[] = [...tr.steps];
 
   for (const ev of events) {
+    if (ev.event_type === 'prompt.started') agentRequestId = undefined;
     if (ev.event_type === 'prompt.delta' && ev.data.delta) {
       md += ev.data.delta;
     } else if (ev.event_type === 'prompt.thought.delta' && ev.data.delta) {
@@ -1773,6 +1783,7 @@ function applyLiveCueMeshEventsToTurn(
         durationMs: elapsedSec ? `${elapsedSec}s` : step.durationMs,
       };
     } else if (ev.event_type === 'prompt.options.accepted') {
+      if (ev.data.run_id === tr.runId && tr.runId) agentRequestId = acceptedAgentRequest(ev);
       modelUsed = ev.data.model || modelUsed;
       effortUsed = ev.data.effort || effortUsed;
       const receiptLine = `Runtime confirmed: provider=${ev.data.provider || 'acp'}, model=${modelUsed}, reasoning_effort=${effortUsed}`;
@@ -1802,6 +1813,7 @@ function applyLiveCueMeshEventsToTurn(
   return {
     ...tr,
     replyMarkdown: md,
+    agentRequestId,
     modelUsed,
     effortUsed,
     thoughtText: thought,
@@ -2263,19 +2275,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   cuemeshRuntimeDiscoveryPending: false,
   leadAgentId: initialLeadId,
   activeAgentId: initialPrefs.activeAgentId ?? initialBootstrapCache.activeAgentId ?? 'voxy-lead',
-  modelCatalog: {
-    source: 'default',
-    models: [{ value: 'default', label: 'Loading CueMesh ACP…' }],
-    currentModel: 'default',
-    efforts: [
-      { value: 'low', label: 'Low' },
-      { value: 'medium', label: 'Medium' },
-      { value: 'high', label: 'High' },
-    ],
-    currentEffort: 'medium',
-    tiers: ['standard', 'fast'],
-    currentTier: 'standard',
-  },
+  modelCatalog: { ...pendingCatalog(), source: 'default' },
   modelCatalogRequestId: 0,
   pendingModelWrite: null,
   runtimeChangePending: false,
@@ -5274,6 +5274,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
               durationMs: st.durationMs || `${totalSec}s`,
             }));
             persistRunTrace(run.id, {
+              agentRequestId: tr.agentRequestId, sessionId: t.cuemeshSessionId,
               thoughtText: nextThought,
               thoughtDurationSec: totalSec,
               steps: finishedSteps,
@@ -7229,6 +7230,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
                   ? lt.thoughtDurationSec
                   : existing.thoughtDurationSec,
               steps: lt.steps.length > 0 ? lt.steps : existing.steps,
+              agentRequestId: lt.agentRequestId ?? (lt.runId === existing.runId ? existing.agentRequestId : undefined),
               modelUsed: lt.modelUsed || existing.modelUsed,
               effortUsed: lt.effortUsed || existing.effortUsed,
             };
@@ -7309,6 +7311,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
                   const cleanOut = (finalRun.output || '').trim();
                   const resolvedReply = cleanOut || tr.replyMarkdown;
                   persistRunTrace(remoteRunId, {
+                    agentRequestId: tr.agentRequestId, sessionId: t.cuemeshSessionId,
                     thoughtText: tr.thoughtText,
                     thoughtDurationSec: totalSec,
                     steps: tr.steps,

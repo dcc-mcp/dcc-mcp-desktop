@@ -50,7 +50,30 @@ export interface WorkspaceLayoutConfig {
   sidebarWidthPx: number;
 }
 
-export type WorkspaceLayoutOverrides = Partial<WorkspaceLayoutConfig>;
+type SidebarSection = 'showWork' | 'showFeed' | 'showSpacesShelf' | 'showSideChats'
+  | 'showExternalSessions' | 'showCodeReview' | 'showDccGatewayStrip' | 'showUtilities';
+export type WorkspaceLayoutOverrides = Partial<WorkspaceLayoutConfig> & {
+  minimalSidebar?: boolean;
+  minimalSections?: Partial<Record<SidebarSection, boolean>>;
+};
+
+export function personalSidebar(overrides: WorkspaceLayoutOverrides) {
+  const normal = resolveEffectiveLayoutConfig('muse', overrides);
+  const minimal = overrides.minimalSidebar === true;
+  const visible = (key: SidebarSection, fallback: boolean) =>
+    minimal ? overrides.minimalSections?.[key] === true : fallback;
+  return {
+    minimal,
+    showWork: visible('showWork', true),
+    showFeed: visible('showFeed', true),
+    showUtilities: visible('showUtilities', true),
+    showSpacesShelf: visible('showSpacesShelf', normal.showSpacesShelf),
+    showSideChats: visible('showSideChats', normal.showSideChats),
+    showExternalSessions: visible('showExternalSessions', normal.showExternalSessions),
+    showCodeReview: visible('showCodeReview', normal.showCodeReview),
+    showDccGatewayStrip: visible('showDccGatewayStrip', normal.showDccGatewayStrip),
+  };
+}
 
 export interface WorkspaceModePreset {
   id: WorkspaceModeId;

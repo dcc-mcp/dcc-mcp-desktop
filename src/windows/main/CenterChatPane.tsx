@@ -1,3 +1,5 @@
+import { cuemeshClient } from '../../api/cuemeshClient';
+import { requestDetails } from '../../lib/turnReceipt';
 import { isBusyActivity } from '../../lib/assistantExecution';
 import { AgentInputModalityBadge } from '@auroraview/agent-ui/composer-controls';
 import { useConversationScroll } from '../../hooks/useConversationScroll';
@@ -207,6 +209,20 @@ const TurnItem = memo(function TurnItem({
 }) {
   const { t } = useTranslation();
   const appearance = useWorkbenchStore(useShallow((state) => selectTurnAppearance(state, turn, sessionId)));
+  const copyReceipt = async () => {
+    const owner = useWorkbenchStore.getState().activeThreadId;
+    try {
+      const payload = await requestDetails(cuemeshClient, turn, sessionId);
+      const state = useWorkbenchStore.getState();
+      if (state.activeThreadId !== owner ||
+          !state.threads.some(thread => thread.id === owner && thread.cuemeshSessionId === sessionId &&
+            thread.turns.some(row => row.id === turn.id && row.runId === turn.runId))) return;
+      await navigator.clipboard.writeText(payload);
+      state.showToast(t('chat.receiptCopied'));
+    } catch {
+      useWorkbenchStore.getState().showToast(t('chat.receiptFailed'));
+    }
+  };
   const phase = turn.errorText ? 'failed' : outcome ?? appearance.state;
   const busy = turn.streaming && isBusyActivity(phase);
   const livePortrait = latestPortrait && (turn.streaming || !!outcome);
@@ -983,12 +999,8 @@ const TurnItem = memo(function TurnItem({
               <button
                 type="button"
                 data-testid="turn-copy-request-id"
-                onClick={() => {
-                  const idToCopy = turn.runId || sessionId;
-                  void navigator.clipboard.writeText(idToCopy).catch(() => undefined);
-                  showToast(`已复制 Request ID: ${idToCopy}`);
-                }}
-                title={`点击复制 Request ID (${turn.runId || sessionId}) 便于模型与链路排障`}
+                onClick={() => void copyReceipt()}
+                title={t('chat.copyReceipt')}
                 className="inline-flex h-6 items-center gap-1 whitespace-nowrap rounded-md px-1.5 font-mono-tabular text-[10.5px] text-[var(--dcc-muted)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
               >
                 <span>ID {(turn.runId || sessionId).slice(-8)}</span>
@@ -1036,24 +1048,12 @@ const TurnItem = memo(function TurnItem({
                     type="button"
                     onClick={() => {
                       setMoreMenuOpen(false);
-                      const payload = JSON.stringify(
-                        {
-                          request_id: turn.runId || turn.id,
-                          session_id: sessionId || null,
-                          agent_id: turn.agentId,
-                          model: turn.modelUsed || null,
-                          effort: turn.effortUsed || null,
-                        },
-                        null,
-                        2,
-                      );
-                      void navigator.clipboard.writeText(payload).catch(() => undefined);
-                      showToast('已复制会话 Request ID / Session ID 调试信息');
+                      void copyReceipt();
                     }}
                     className="flex w-full items-center gap-2 whitespace-nowrap rounded-[8px] px-2.5 py-1.5 text-left transition-colors hover:bg-[var(--dcc-hover)]"
                   >
                     <Copy size={13} className="shrink-0 text-[var(--dcc-secondary)]" />
-                    <span>复制 Request / Session ID</span>
+                    <span>{t('chat.copyReceipt')}</span>
                   </button>
                   <button
                     type="button"
