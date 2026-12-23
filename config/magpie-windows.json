@@ -1,0 +1,29 @@
+{
+  "repository": "yetone/magpie-releases",
+  "manifestRevision": "2f4f650b5bfebb1e9178f2c589f6a397a0f3516f",
+  "sourceRevision": "0e2949605325681fb2f820b735280ebf508e5da3",
+  "version": "0.1.6829",
+  "releasePublicKey": "3XuYQEohIRDF+zxGQry1iXGZ1cfKYFX3vsST6GSSbYQ=",
+  "target": "x86_64-pc-windows-msvc",
+  "bundle": {
+    "asset": "magpie-cli-windows-amd64.exe",
+    "sha256": "619db5062eab1ba0325c6ca7b4c328849ed2b47df2b4fd6526c2b88c31042274"
+  },
+  "reuseOnly": {
+    "asset": "magpie-windows-amd64.exe",
+    "sha256": "8c33a79445bc00dd6d839de431c61a77f6d6965605e549f44af04ac7df4a6902"
+  },
+  "previous": [
+    {
+      "version": "0.1.6816",
+      "manifestRevision": "fe27409e80513f455dffde1354eb584dabaa20f0",
+      "sourceRevision": "66d890abc9c9d2c48cb895e379dd27a10f0d0b39",
+      "cli": "f982af65ce14a858f66d2e31d4fdd359053da13029639a72e6ce65f8030b503b",
+      "desktop": "72a54f9cbba95decaf5c324595a170e0001687954933eba20bdf8a4826c4d3ee"
+    }
+  ],
+  "notices": {
+    "LICENSE": "79d2c8444715d4bc453ec4f8a0aaf2051a4c1ee5ac08f5bd2e5848aef87c7572",
+    "THIRD_PARTY_NOTICES": "b192accc30a159993cc7d6b907de4ef0a03665a3ede6d29adac24bd1376feb84"
+  }
+}

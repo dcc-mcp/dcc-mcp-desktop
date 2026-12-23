@@ -25,8 +25,7 @@ on:
         type: string
 
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
 
 concurrency:
   group: release-${{ github.ref }}-${{ github.event.inputs.channel || github.event_name }}
@@ -34,26 +33,28 @@ concurrency:
 
 jobs:
   release-please:
-    name: Release Please (version PR & tag)
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    name: Release Please (version PR only)
+    needs: plan
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.plan.outputs.release_pr == ''
+    permissions:
+      contents: write
+      pull-requests: write
     runs-on: ubuntu-latest
-    outputs:
-      release_created: ${{ steps.rp.outputs.release_created }}
-      tag_name: ${{ steps.rp.outputs.tag_name }}
-      version: ${{ steps.rp.outputs.version }}
     steps:
-      - uses: googleapis/release-please-action@v4
-        id: rp
+      - uses: googleapis/release-please-action@5c625bfb5d1ff62eadeeb3772007f7f66fdcf071 # v4
         with:
-          token: ${{ secrets.RELEASE_PLEASE_TOKEN || secrets.PERSONAL_ACCESS_TOKEN || github.token }}
+          token: ${{ secrets.PERSONAL_ACCESS_TOKEN || github.token }}
           target-branch: main
+          skip-github-release: true
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
 
   plan:
     name: Resolve release plan
-    needs: [release-please]
-    if: always()
+    # GitHub only lists private drafts for callers with push access.
+    permissions:
+      contents: write
+      pull-requests: read
     runs-on: ubuntu-latest
     outputs:
       should_build: ${{ steps.resolve.outputs.should_build }}
@@ -62,87 +63,24 @@ jobs:
       tag: ${{ steps.resolve.outputs.tag }}
       checkout_ref: ${{ steps.resolve.outputs.checkout_ref }}
       manifest_name: ${{ steps.resolve.outputs.manifest_name }}
-      prerelease: ${{ steps.resolve.outputs.prerelease }}
+      release_pr: ${{ steps.resolve.outputs.release_pr }}
+      draft_id: ${{ steps.resolve.outputs.draft_id }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Determine release mode
         id: resolve
-        shell: bash
         env:
+          GH_TOKEN: ${{ github.token }}
           CUSTOM_TAG: ${{ inputs.tag }}
           REQUESTED_CHANNEL: ${{ inputs.channel }}
-          RELEASE_PLEASE_TAG: ${{ needs.release-please.outputs.tag_name }}
-        run: |
-          set -euo pipefail
-          pkg_ver="$(node -p "require('./package.json').version")"
-          should_build="false"
-          should_publish="false"
-          channel="stable"
-          tag="v${pkg_ver}"
-          checkout_ref="${GITHUB_SHA}"
-          manifest_name="latest.json"
-          prerelease="false"
-
-          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
-            should_build="true"
-            should_publish="true"
-            channel="stable"
-            tag="${GITHUB_REF_NAME}"
-            checkout_ref="${GITHUB_SHA}" # Pin the tag-push payload, not a later tag lookup.
-          elif [[ "${{ needs.release-please.outputs.release_created }}" == "true" ]]; then
-            should_build="true"
-            should_publish="true"
-            channel="stable"
-            tag="${RELEASE_PLEASE_TAG}"
-            checkout_ref="refs/tags/${tag}"
-          elif [[ "${GITHUB_EVENT_NAME}" == "schedule" ]]; then
-            should_build="true"
-            should_publish="true"
-            channel="nightly"
-            tag="nightly"
-            manifest_name="latest-nightly.json"
-            prerelease="true"
-          elif [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
-            should_build="true"
-            channel="${REQUESTED_CHANNEL:-nightly}"
-            custom_tag="${CUSTOM_TAG}"
-            if [[ "${channel}" == "nightly" ]]; then
-              should_publish="true"
-              tag="${custom_tag:-nightly}"
-              manifest_name="latest-nightly.json"
-              prerelease="true"
-            elif [[ "${channel}" == "stable" ]]; then
-              should_publish="true"
-              tag="${custom_tag:-v${pkg_ver}}"
-              checkout_ref="refs/tags/${tag}" # A manual stable rebuild also uses the actual tagged revision.
-            else
-              should_publish="false"
-              tag="${custom_tag:-v${pkg_ver}}"
-            fi
-          fi
-
-          # Validate before writing GITHUB_OUTPUT or passing any tag to checkout/gh.
-          if [[ "${channel}" == nightly ]]; then
-            [[ "${tag}" == nightly ]] || { echo 'Nightly must use the rolling nightly tag.' >&2; exit 1; }
-          else
-            node --input-type=module -e 'import {releaseVersion} from "./scripts/ci/release-notes.mjs"; releaseVersion(process.argv[1]);' -- "${tag}"
-          fi
-
-          {
-            echo "should_build=${should_build}"
-            echo "should_publish=${should_publish}"
-            echo "channel=${channel}"
-            echo "tag=${tag}"
-            echo "checkout_ref=${checkout_ref}"
-            echo "manifest_name=${manifest_name}"
-            echo "prerelease=${prerelease}"
-          } >> "${GITHUB_OUTPUT}"
-          echo "Resolved release plan: build=${should_build} publish=${should_publish} channel=${channel} tag=${tag} manifest=${manifest_name}"
+        run: node scripts/ci/release-draft.mjs plan
 
   prepare-notes:
     name: Prepare release notes from the release checkout
     needs: plan
-    if: needs.plan.outputs.should_build == 'true'
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.should_build == 'true' }}
     runs-on: ubuntu-latest
     outputs:
       commit: ${{ steps.prepare.outputs.commit }}
@@ -164,13 +102,14 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: prepared-release-notes-${{ github.run_attempt }}
+          retention-days: 7
           path: prepared-notes.json
           if-no-files-found: error
 
   build:
     name: Build (${{ matrix.platform }})
     needs: [plan, prepare-notes]
-    if: needs.plan.outputs.should_build == 'true'
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.prepare-notes.result == 'success' && needs.plan.outputs.should_build == 'true' }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -196,10 +135,10 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.prepare-notes.outputs.commit }}
-      - uses: loonghao/vx@v0.9.39
+      - uses: vx-org/vx@b642d13c7df30fba2f90bb4b3a71b880553e9dab
         with:
-          version: "0.9.34"
-          cache-key-prefix: "vx-tools-v0.9.34"
+          version: "0.9.40"
+          cache-key-prefix: "vx-tools-v0.9.40"
           setup: "true"
       - name: Ensure target Rust toolchain on macOS cross-arch
         if: matrix.platform == 'x86_64-apple-darwin'
@@ -213,6 +152,29 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file \
             libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev xdg-utils
+      - name: Import Apple Developer ID certificate
+        if: runner.os == 'macOS'
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${APPLE_CERTIFICATE:-}" ]]; then
+            echo "No Apple certificate configured; this build will be ad-hoc signed."
+            exit 0
+          fi
+          certificate_path="$RUNNER_TEMP/developer-id.p12"
+          keychain_path="$RUNNER_TEMP/dcc-buddy-signing.keychain-db"
+          printf '%s' "$APPLE_CERTIFICATE" | base64 --decode > "$certificate_path"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$keychain_path"
+          security set-keychain-settings -lut 21600 "$keychain_path"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$keychain_path"
+          security import "$certificate_path" -k "$keychain_path" -P "$APPLE_CERTIFICATE_PASSWORD" \
+            -T /usr/bin/codesign -T /usr/bin/security
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$keychain_path"
+          security list-keychains -d user -s "$keychain_path" $(security list-keychains -d user | tr -d '"')
+          rm -f "$certificate_path"
       - name: Check version contract
         shell: bash
         run: |
@@ -222,37 +184,79 @@ jobs:
             vx node scripts/ci/check-version.mjs "${{ needs.plan.outputs.tag }}"
           fi
       - name: Build signed Tauri bundles
+        shell: bash
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           NO_STRIP: "true"
           APPIMAGE_EXTRACT_AND_RUN: "1"
-        run: vx just desktop-bundle ${{ matrix.platform }} ${{ matrix.bundles }}
+        run: |
+          # GitHub injects unset secrets as empty strings. Tauri reads an empty
+          # APPLE_SIGNING_IDENTITY as an explicit identity and runs codesign -s "",
+          # which fails. Unset all Apple variables so credential-free builds stay
+          # ad-hoc; keep them when a Developer ID identity is configured.
+          if [[ -z "${APPLE_SIGNING_IDENTITY:-}" ]]; then
+            unset APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID
+          fi
+          vx just desktop-bundle ${{ matrix.platform }} ${{ matrix.bundles }}
       - name: Start all pinned sidecars on the target OS
         if: matrix.platform != 'x86_64-apple-darwin'
         run: vx node scripts/ci/smoke-sidecars.mjs ${{ matrix.platform }}
       - name: Verify bundle outputs & updater signatures
         run: vx just verify-bundle ${{ matrix.validation }} ${{ matrix.platform }}
+      - name: Verify macOS Developer ID signature and Gatekeeper acceptance
+        if: runner.os == 'macOS'
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+        run: |
+          if [[ "${APPLE_SIGNING_IDENTITY:-}" == "Developer ID Application"* ]]; then
+            vx just verify-macos-gatekeeper "src-tauri/target/${{ matrix.platform }}/release/bundle" dev.dcc-mcp.desktop
+          else
+            echo "No Developer ID identity configured; skipping Gatekeeper gate (ad-hoc build)."
+          fi
       - name: Stage normalized platform release artifacts & SHA-256 sums
         run: vx node scripts/ci/stage-platform-artifacts.mjs ${{ matrix.platform }} staged-release
       - name: Upload platform artifacts
         uses: actions/upload-artifact@v4
         with:
           name: desktop-${{ matrix.platform }}
+          overwrite: true
+          retention-days: 7
           path: staged-release/${{ matrix.platform }}/*
           if-no-files-found: error
 
   publish:
     name: Publish multi-platform release & updater manifest
+    permissions:
+      contents: write
+      pull-requests: read
+    concurrency:
+      group: desktop-publish-${{ needs.plan.outputs.channel }}
+      cancel-in-progress: false
+    env:
+      CHANNEL: ${{ needs.plan.outputs.channel }}
+      TAG: ${{ needs.plan.outputs.tag }}
+      MANIFEST: ${{ needs.plan.outputs.manifest_name }}
     outputs:
       manifest_sha256: ${{ steps.readback.outputs.manifest_sha256 }}
     needs: [plan, prepare-notes, build]
-    if: needs.plan.outputs.should_build == 'true'
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.prepare-notes.result == 'success' && needs.build.result == 'success' && needs.plan.outputs.should_build == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.prepare-notes.outputs.commit }}
+      # Manual retries may point to an older tag that lacks the draft tooling.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: release-tools
+          persist-credentials: false
+          sparse-checkout: scripts/ci
       - name: Download the separately prepared release notes
         uses: actions/download-artifact@v4
         with:
@@ -281,80 +285,78 @@ jobs:
           cat release-artifacts/*/SHA256SUMS-*.txt | sort -k2 > release-artifacts/SHA256SUMS.txt
           cat release-artifacts/SHA256SUMS.txt
       - name: Create signed Tauri v2 updater manifest (${{ needs.plan.outputs.manifest_name }})
-        env:
-          TAG: ${{ needs.plan.outputs.tag }}
-          CHANNEL: ${{ needs.plan.outputs.channel }}
-          MANIFEST: ${{ needs.plan.outputs.manifest_name }}
         run: |
           node scripts/ci/create-updater-manifest.mjs release-artifacts "$TAG" "$GITHUB_REPOSITORY" --prepared release-inputs/prepared-notes.json --output "$MANIFEST"
           node scripts/ci/prepared-release-notes.mjs verify "$CHANNEL" "$TAG" release-inputs/prepared-notes.json "release-artifacts/$MANIFEST" "$GITHUB_REPOSITORY"
+          test -s "release-artifacts/$MANIFEST"
+          test "$(find release-artifacts -type f \( -iname '*.msi' -o -iname '*.dmg' -o -iname '*.AppImage' -o -iname '*.deb' \) | wc -l)" -ge 1
       - name: Upload updater manifest workflow artifact
         uses: actions/upload-artifact@v4
         with:
           name: desktop-updater-manifest-${{ github.run_attempt }}
+          retention-days: 7
           path: |
             release-artifacts/${{ needs.plan.outputs.manifest_name }}
             release-artifacts/SHA256SUMS.txt
           if-no-files-found: error
-      - name: Flatten release assets for GitHub Releases upload
-        if: needs.plan.outputs.should_publish == 'true'
+      - name: Check every staged checksum and signed updater target
         run: |
-          mkdir -p publish-flat
-          find release-artifacts -maxdepth 2 -type f -exec cp -f {} publish-flat/ \;
-          ls -lh publish-flat/
-      - name: Remove stale rolling nightly tag/release before refresh
-        if: needs.plan.outputs.should_publish == 'true' && needs.plan.outputs.channel == 'nightly'
+          mkdir publish-flat
+          find release-artifacts -maxdepth 2 -type f -exec cp -t publish-flat/ -- {} +
+          test "$(find release-artifacts -type f | wc -l)" -eq "$(find publish-flat -type f | wc -l)"
+          (cd publish-flat && sha256sum --check --strict SHA256SUMS.txt)
+          node release-tools/scripts/ci/verify-release-assets.mjs "$MANIFEST"
+      - name: Stage assets on the private draft
+        id: stage
+        if: needs.plan.outputs.should_publish == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release delete "${{ needs.plan.outputs.tag }}" --yes --cleanup-tag || true
-      - name: Upload GitHub Release draft
-        if: needs.plan.outputs.should_publish == 'true'
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ needs.plan.outputs.tag }}
-          target_commitish: ${{ needs.prepare-notes.outputs.commit }}
-          name: ${{ needs.plan.outputs.channel == 'nightly' && 'DCC Buddy Nightly Preview' || format('DCC Buddy {0}', needs.plan.outputs.tag) }}
-          draft: true
-          prerelease: ${{ needs.plan.outputs.prerelease == 'true' }}
-          # With no body input this preserves the existing release-please/manual body.
-          # Regenerate technical notes only for a new, empty release below, not on retries.
-          generate_release_notes: false
-          files: publish-flat/*
-          fail_on_unmatched_files: true
-      - name: Read back the exact release manifest and verify bytes, notes and assets
+          DRAFT_ID: ${{ needs.plan.outputs.draft_id }}
+          RELEASE_PR: ${{ needs.plan.outputs.release_pr }}
+        run: node release-tools/scripts/ci/release-draft.mjs stage
+      - name: Read back the exact draft manifest and verify bytes, notes and assets
         id: readback
         if: needs.plan.outputs.should_publish == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
+          DRAFT_ID: ${{ steps.stage.outputs.id }}
         run: |
-          tag="${{ needs.plan.outputs.tag }}"
-          manifest="${{ needs.plan.outputs.manifest_name }}"
-          gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets,body > release-metadata.json
+          gh api "repos/$GITHUB_REPOSITORY/releases/$DRAFT_ID" > release-metadata.json
+          jq -e '.draft == true' release-metadata.json
           jq '[.assets[].name]' release-metadata.json > asset-names.json
-          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern "$manifest" --output downloaded-manifest.json
-          cmp -- "release-artifacts/$manifest" downloaded-manifest.json
-          node scripts/ci/prepared-release-notes.mjs verify "${{ needs.plan.outputs.channel }}" "$tag" release-inputs/prepared-notes.json downloaded-manifest.json "$GITHUB_REPOSITORY"
+          asset_id=$(jq -er --arg name "$MANIFEST" '.assets[] | select(.name == $name) | .id' release-metadata.json)
+          gh api -H 'Accept: application/octet-stream' "repos/$GITHUB_REPOSITORY/releases/assets/$asset_id" > downloaded-manifest.json
+          cmp -- "release-artifacts/$MANIFEST" downloaded-manifest.json
+          node scripts/ci/prepared-release-notes.mjs verify "$CHANNEL" "$TAG" release-inputs/prepared-notes.json downloaded-manifest.json "$GITHUB_REPOSITORY"
           node scripts/ci/verify-updater-manifest.mjs downloaded-manifest.json asset-names.json
           echo "manifest_sha256=$(sha256sum downloaded-manifest.json | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
-      - name: Publish verified GitHub Release
-        if: needs.plan.outputs.should_publish == 'true'
+      - name: Publish the verified draft once
+        if: ${{ success() && !cancelled() && needs.plan.outputs.should_publish == 'true' && steps.readback.outcome == 'success' }}
         env:
           GH_TOKEN: ${{ github.token }}
+          DRAFT_ID: ${{ steps.stage.outputs.id }}
+        run: node release-tools/scripts/ci/release-draft.mjs publish
+
+  mark-released:
+    name: Mark the merged version PR as tagged
+    needs: [plan, publish]
+    if: ${{ always() && needs.publish.result == 'success' && needs.plan.outputs.should_publish == 'true' && needs.plan.outputs.release_pr != '' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Complete the Release Please label transition after publication
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_PR: ${{ needs.plan.outputs.release_pr }}
         run: |
-          tag="${{ needs.plan.outputs.tag }}"
-          jq -j '.body // ""' release-metadata.json > technical-notes.md
-          if ! grep -q '[^[:space:]]' technical-notes.md; then
-            gh api --method POST "repos/${GITHUB_REPOSITORY}/releases/generate-notes" \
-              -f "tag_name=${tag}" -f "target_commitish=$(git rev-parse HEAD)" --jq '.body' > technical-notes.md
-          fi
-          node scripts/ci/release-notes.mjs github-body release-inputs/prepared-notes.json technical-notes.md > release-body.md
-          gh release edit "${tag}" --notes-file release-body.md --draft=false --prerelease=${{ needs.plan.outputs.prerelease }}
+          gh pr edit "$RELEASE_PR" --repo "$GITHUB_REPOSITORY" --add-label 'autorelease: tagged' --remove-label 'autorelease: pending'
 
   public-feed:
     name: Check the public Desktop update channel (read only)
     needs: [plan, prepare-notes, publish]
-    if: needs.publish.result == 'success' && needs.plan.outputs.should_publish == 'true'
+    if: always() && needs.plan.result == 'success' && needs.prepare-notes.result == 'success' && needs.publish.result == 'success' && needs.plan.outputs.should_publish == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 3
     permissions:

@@ -34,8 +34,10 @@ static WAKEUP_APP_HANDLE: OnceLock<AppHandle<Wry>> = OnceLock::new();
 pub enum SingleInstanceBootstrap {
     /// Proceed with starting Tauri and attach this `DesktopLifecycleState` to `app.manage(...)`.
     Primary(Arc<DesktopLifecycleState>),
-    /// Existing instance was woken up (or newer version is already active); exit `0` immediately.
+    /// Existing instance acknowledged the wakeup request; exit `0` immediately.
     DelegatedToRunningPeer,
+    /// Keep the existing instance intact but report why activation could not be requested.
+    PeerWakeupFailed(String),
 }
 
 pub struct DesktopLifecycleState {
@@ -112,7 +114,7 @@ pub fn desktop_election_policy() -> ElectionPolicy {
     }
 }
 
-fn is_isolated_mode() -> bool {
+pub(crate) fn is_isolated_mode() -> bool {
     std::env::var(DESKTOP_ISOLATED_ENV)
         .ok()
         .is_some_and(|raw| matches!(raw.trim(), "1" | "true" | "TRUE" | "yes" | "YES"))
@@ -147,17 +149,28 @@ pub fn bootstrap_single_instance() -> SingleInstanceBootstrap {
         }
         Ok(BootstrapOutcome::Adopted(_)) | Ok(BootstrapOutcome::YieldToNewer(_)) => {
             let transport = IpcKitControlTransport::new();
-            let _ = transport.request_wakeup(
+            peer_wakeup_outcome(transport.request_wakeup(
                 &layout.control_endpoint,
                 Some("show_main".to_string()),
                 Duration::from_millis(900),
-            );
-            SingleInstanceBootstrap::DelegatedToRunningPeer
+            ))
         }
         Err(_) => {
             // Never brick desktop startup if a transient filesystem permission error occurs in temp/runtime dir.
             SingleInstanceBootstrap::Primary(Arc::new(DesktopLifecycleState::new(None)))
         }
+    }
+}
+
+fn peer_wakeup_outcome(result: sidecarkit::Result<bool>) -> SingleInstanceBootstrap {
+    match result {
+        Ok(true) => SingleInstanceBootstrap::DelegatedToRunningPeer,
+        Ok(false) => SingleInstanceBootstrap::PeerWakeupFailed(
+            "The running DCC Buddy instance rejected the window activation request.".into(),
+        ),
+        Err(error) => SingleInstanceBootstrap::PeerWakeupFailed(format!(
+            "Could not request window activation from the running DCC Buddy instance: {error}"
+        )),
     }
 }
 
@@ -209,6 +222,10 @@ pub fn shutdown_all_subsystems<R: Runtime>(app: &AppHandle<R>, reason: ShutdownR
         }
     }
 
+    // Remove our discovery entry before shutting down transport dependencies.
+    #[cfg(windows)]
+    dcc_mcp_desktop::embedded_assistant::shutdown(app);
+
     // Step 1: Close embedded native child WebView2 before parent window / profile teardown.
     crate::browser_webview::destroy_embedded_browser(app);
 
@@ -223,6 +240,9 @@ pub fn shutdown_all_subsystems<R: Runtime>(app: &AppHandle<R>, reason: ShutdownR
     }
     if let Some(gateway) = app.try_state::<Arc<crate::sidecar::SidecarManager<R>>>() {
         gateway.shutdown();
+    }
+    if let Some(magpie) = app.try_state::<Arc<crate::magpie::MagpieManager<R>>>() {
+        magpie.shutdown();
     }
     if let Some(sessions) = app.try_state::<Arc<crate::agent_workspace::AgentSessionManager>>() {
         sessions.stop_all();
@@ -353,6 +373,22 @@ fn evict_legacy_pre_sidecarkit_peers() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn peer_wakeup_acknowledgment_is_required_for_successful_delegation() {
+        assert!(matches!(
+            peer_wakeup_outcome(Ok(true)),
+            SingleInstanceBootstrap::DelegatedToRunningPeer
+        ));
+        assert!(matches!(
+            peer_wakeup_outcome(Ok(false)),
+            SingleInstanceBootstrap::PeerWakeupFailed(message) if message.contains("rejected")
+        ));
+        assert!(matches!(
+            peer_wakeup_outcome(Err(sidecarkit::SidecarError::Transport("timeout".into()))),
+            SingleInstanceBootstrap::PeerWakeupFailed(message) if message.contains("timeout")
+        ));
+    }
 
     #[test]
     fn desktop_service_spec_parses_package_version() {

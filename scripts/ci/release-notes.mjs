@@ -34,7 +34,7 @@ async function directoryExists(dir) {
 
 // Match the whole heading token, including any prerelease/build identifiers.
 // A different H2 (including Unreleased) always ends the selected section.
-export function changelogSection(changelog, version) {
+export function changelogSection(changelog, version, byteLimit = notesLimit) {
   const lines = [];
   let active = false;
   for (const line of changelog.split(/\r?\n/)) {
@@ -47,9 +47,9 @@ export function changelogSection(changelog, version) {
     } else if (active) lines.push(line);
   }
   const text = lines.join('\n').trim();
-  if (Buffer.byteLength(text) <= notesLimit) return text;
+  if (Buffer.byteLength(text) <= byteLimit) return text;
   // Older technical changelogs may be long. Clip the excerpt, never an authored note.
-  return Buffer.from(text).subarray(0, notesLimit - 3).toString('utf8').replace(/\uFFFD$/, '').trimEnd() + '…';
+  return Buffer.from(text).subarray(0, byteLimit - 3).toString('utf8').replace(/\uFFFD$/, '').trimEnd() + '…';
 }
 
 export async function resolveReleaseNotes(tag, { root = process.cwd(), changelog = path.join(root, 'CHANGELOG.md') } = {}) {
