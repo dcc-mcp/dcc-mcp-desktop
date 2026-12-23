@@ -6760,7 +6760,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         }
       }
       const res = link && isTauriRuntime()
-        ? (link.ref ? await activateNativeBlenderObject(link) : await activateLegacyBlenderScope(link))
+        ? (link.ref ? await activateNativeBlenderObject(link, current) : await activateLegacyBlenderScope(link, current))
         : await cuemeshClient.executeDccDeepLink(
           typeof uriOrParams === 'string' ? { uri: uriOrParams, focusWindow: true } : uriOrParams,
         );

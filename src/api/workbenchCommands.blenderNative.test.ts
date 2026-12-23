@@ -28,7 +28,14 @@ const link = {
 afterEach(() => vi.restoreAllMocks());
 
 describe('native Blender chat route', () => {
-  it('uses the typed instance-scoped tools and preserves a selection-only receipt', async () => {
+  const selection = { success: true, context: { selected: ['Cube'], active_object: 'Cube' } };
+  const frame = {
+    success: true, context: { framed: true, object_name: 'Cube' },
+    postcondition: { method: 'viewport_readback', verified: true, expected: { object_name: 'Cube' },
+      actual: { object_name: 'Cube', view_location: [0, 2, 0], view_distance: 6 } },
+  };
+
+  it('uses the typed instance-scoped tools and checks the viewport readback', async () => {
     vi.stubGlobal('window', { __TAURI_INTERNALS__: {} });
     vi.mocked(loadDccSkill).mockResolvedValue({});
     vi.mocked(callDccTool)
@@ -36,10 +43,7 @@ describe('native Blender chat route', () => {
         success: true,
         context: { selected: ['Cube'], active_object: 'Cube' },
       })
-      .mockResolvedValueOnce({
-        success: true,
-        context: { framed: true },
-      });
+      .mockResolvedValueOnce(frame);
 
     const result = await activateNativeBlenderObject(link);
 
@@ -59,6 +63,66 @@ describe('native Blender chat route', () => {
       })],
     ]);
     expect(result).toMatchObject({ ok: true, instanceId: link.instanceId, selected: ['Cube'], framed: true });
+  });
+
+  it.each([
+    { success: true, context: { framed: true } },
+    { ...frame, postcondition: { ...frame.postcondition, verified: false } },
+    { ...frame, postcondition: { ...frame.postcondition, actual: { ...frame.postcondition.actual, object_name: 'Other' } } },
+    { ...frame, postcondition: { ...frame.postcondition, actual: { ...frame.postcondition.actual, view_distance: 0 } } },
+    { ...frame, postcondition: { ...frame.postcondition, actual: { ...frame.postcondition.actual, view_location: [NaN, 0, 1] } } },
+    { isError: true, structuredContent: frame },
+  ])('keeps selection but does not report unverified framing (%#)', async result => {
+    vi.stubGlobal('window', { __TAURI_INTERNALS__: {} });
+    vi.mocked(loadDccSkill).mockResolvedValue({});
+    vi.mocked(callDccTool).mockResolvedValueOnce(selection).mockResolvedValueOnce(result);
+    expect(await activateNativeBlenderObject(link)).toMatchObject({ ok: true, selected: ['Cube'], framed: false });
+  });
+
+  it.each([{}, { instance_id: 'other' }, { instance_id: link.instanceId, dcc_type: 'maya' }])(
+    'rejects a mismatched or missing local instance receipt (%#)', async identity => {
+      vi.stubGlobal('window', { __TAURI_INTERNALS__: {} });
+      vi.mocked(loadDccSkill).mockResolvedValue({});
+      vi.mocked(callDccTool).mockResolvedValueOnce({
+        source: 'local_mcp', dcc_type: 'blender', backend_tool: 'blender_objects__set_selection',
+        success: true, result: { structuredContent: selection }, ...identity,
+      });
+      expect((await activateNativeBlenderObject(link)).ok).toBe(false);
+      expect(callDccTool).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('discards framing from another instance without losing the confirmed selection', async () => {
+    vi.stubGlobal('window', { __TAURI_INTERNALS__: {} });
+    vi.mocked(loadDccSkill).mockResolvedValue({});
+    const localReply = { source: 'local_mcp', dcc_type: 'blender', success: true };
+    vi.mocked(callDccTool).mockResolvedValueOnce({
+      ...localReply, instance_id: link.instanceId, backend_tool: 'blender_objects__set_selection',
+      result: { structuredContent: selection },
+    }).mockResolvedValueOnce({
+      ...localReply, instance_id: 'other', backend_tool: 'blender_objects__frame_selected',
+      result: { structuredContent: frame },
+    });
+    expect(await activateNativeBlenderObject(link)).toMatchObject({ ok: true, selected: ['Cube'], framed: false });
+  });
+
+  it('stops between asynchronous steps after the owner changes', async () => {
+    vi.stubGlobal('window', { __TAURI_INTERNALS__: {} });
+    let current = true;
+    vi.mocked(loadDccSkill).mockImplementationOnce(async () => {
+      current = false;
+      return {};
+    });
+    expect((await activateNativeBlenderObject(link, () => current)).ok).toBe(false);
+    expect(callDccTool).not.toHaveBeenCalled();
+    current = true;
+    vi.mocked(loadDccSkill).mockResolvedValue({});
+    vi.mocked(callDccTool).mockImplementationOnce(async () => {
+      current = false;
+      return selection;
+    });
+    expect((await activateNativeBlenderObject(link, () => current)).framed).not.toBe(true);
+    expect(callDccTool).toHaveBeenCalledTimes(1);
   });
 
   it('never frames after a guarded selection rejection', async () => {

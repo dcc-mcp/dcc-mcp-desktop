@@ -1269,6 +1269,17 @@ function unwrapToolResult(value: Record<string, unknown>): Record<string, unknow
     : value;
 }
 
+function matchesBlenderReceipt(reply: Record<string, unknown>, instanceId: string, tool: string) {
+  if (reply.success === false || reply.isError === true || record(reply.result).isError === true) return false;
+  if (reply.source === 'local_mcp') {
+    return reply.success === true && reply.instance_id === instanceId &&
+      reply.dcc_type === 'blender' && reply.backend_tool === tool;
+  }
+  return (reply.instance_id === undefined || reply.instance_id === instanceId) &&
+    (reply.dcc_type === undefined || reply.dcc_type === 'blender') &&
+    (reply.backend_tool === undefined || reply.backend_tool === tool);
+}
+
 function selectionReceipt(value: Record<string, unknown>, instanceId: string, target: string): DccDeepLinkResult {
   const payload = unwrapToolResult(value);
   const context = payload.context && typeof payload.context === 'object'
@@ -1276,7 +1287,8 @@ function selectionReceipt(value: Record<string, unknown>, instanceId: string, ta
     : payload;
   const selected = context.selected;
   const active = context.active_object;
-  const success = payload.success === true && Array.isArray(selected) &&
+  const success = matchesBlenderReceipt(value, instanceId, 'blender_objects__set_selection') &&
+    payload.success === true && Array.isArray(selected) &&
     selected.length === 1 && selected[0] === target && active === target;
   return {
     ok: success,
@@ -1291,7 +1303,14 @@ function selectionReceipt(value: Record<string, unknown>, instanceId: string, ta
 // Legacy scene readers emit `scope`-only links. Resolve their exact registered
 // Blender endpoint through the owned gateway and verify the legacy scope inside
 // that instance, without passing scope as a typed selection reference.
-export async function activateLegacyBlenderScope(link: BlenderObjectLink): Promise<DccDeepLinkResult> {
+function inactiveBlenderTarget(link: BlenderObjectLink): DccDeepLinkResult {
+  return { ok: false, dcc: 'blender', instanceId: link.instanceId, selected: [],
+    detail: 'The Blender target is no longer current.' };
+}
+
+export async function activateLegacyBlenderScope(
+  link: BlenderObjectLink, current: () => boolean = () => true,
+): Promise<DccDeepLinkResult> {
   if (!isTauriRuntime() || !link.scope) {
     throw new Error('Legacy Blender scope routing requires DCC Buddy Desktop');
   }
@@ -1328,6 +1347,7 @@ export async function activateLegacyBlenderScope(link: BlenderObjectLink): Promi
       ['execute_python', 'blender_scripting__execute_python'].includes(tool.name) &&
       Object.hasOwn(tool.inputSchema?.properties ?? {}, 'code'));
     if (script.length !== 1) throw new Error('No unique Blender script tool');
+    if (!current()) return inactiveBlenderTarget(link);
     scriptTool = script[0].name;
     const reply = await rpc(endpoint, 'tools/call', {
       name: scriptTool,
@@ -1340,6 +1360,7 @@ export async function activateLegacyBlenderScope(link: BlenderObjectLink): Promi
       detail: 'The legacy Blender selection tool is unavailable.', staleScene: false,
     };
   }
+  if (!current()) return inactiveBlenderTarget(link);
   if (!receipt.ok || !link.frame) return receipt;
   try {
     const framing = await rpc(endpoint, 'tools/call', {
@@ -1357,20 +1378,44 @@ export async function activateLegacyBlenderScope(link: BlenderObjectLink): Promi
   }
 }
 
-export async function activateNativeBlenderObject(link: BlenderObjectLink): Promise<DccDeepLinkResult> {
+function record(value: unknown): Record<string, unknown> {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
+}
+
+// A successful dispatch alone cannot confirm the active 3D View changed.
+function verifiedBlenderFrame(reply: Record<string, unknown>, link: BlenderObjectLink): boolean {
+  const { target, instanceId } = link;
+  const payload = unwrapToolResult(reply);
+  const context = record(payload.context);
+  const proof = record(payload.postcondition);
+  const actual = record(proof.actual);
+  const location = actual.view_location;
+  return matchesBlenderReceipt(reply, instanceId, 'blender_objects__frame_selected') &&
+    payload.success === true && context.framed === true && context.object_name === target &&
+    proof.method === 'viewport_readback' && proof.verified === true &&
+    record(proof.expected).object_name === target && actual.object_name === target &&
+    Array.isArray(location) && location.length === 3 && location.every(Number.isFinite) &&
+    typeof actual.view_distance === 'number' && Number.isFinite(actual.view_distance) && actual.view_distance > 0;
+}
+
+export async function activateNativeBlenderObject(
+  link: BlenderObjectLink, current: () => boolean = () => true,
+): Promise<DccDeepLinkResult> {
   if (!isTauriRuntime()) {
     throw new Error('Native Blender routing requires DCC Buddy Desktop');
   }
   const expected = link.ref;
   if (!expected) {
-    return activateLegacyBlenderScope(link);
+    return activateLegacyBlenderScope(link, current);
   }
   try {
-    await loadDccSkill({
+    const loaded = await loadDccSkill({
       dcc_type: 'blender',
       instance_id: link.instanceId,
       skill_name: 'blender-objects',
     });
+    if (!current()) return inactiveBlenderTarget(link);
+    if (loaded.success === false || loaded.isError === true) throw new Error('Object tools unavailable');
   } catch {
     return {
       ok: false, dcc: 'blender', instanceId: link.instanceId, selected: [],
@@ -1396,6 +1441,7 @@ export async function activateNativeBlenderObject(link: BlenderObjectLink): Prom
     };
   }
   const receipt = selectionReceipt(selection, link.instanceId, link.target);
+  if (!current()) return inactiveBlenderTarget(link);
   if (!receipt.ok || !link.frame) return receipt;
   try {
     const framing = await callDccTool({
@@ -1407,14 +1453,8 @@ export async function activateNativeBlenderObject(link: BlenderObjectLink): Prom
         expected_selection_ref: expected,
       },
     });
-    const payload = unwrapToolResult(framing);
-    const context = payload.context && typeof payload.context === 'object'
-      ? payload.context as Record<string, unknown>
-      : payload;
-    return {
-      ...receipt,
-      framed: payload.success === true && context.framed === true,
-    };
+    if (!current()) return inactiveBlenderTarget(link);
+    return { ...receipt, framed: verifiedBlenderFrame(framing, link) };
   } catch {
     return { ...receipt, framed: false };
   }
