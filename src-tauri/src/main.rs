@@ -21,6 +21,7 @@ mod external_sessions;
 #[cfg(windows)]
 use dcc_mcp_desktop::embedded_assistant;
 use dcc_mcp_desktop::startup_diagnostic;
+use desktop_lifecycle::{DesktopLifecycleState, StartupPhase};
 mod feed_engine;
 mod lan_diagnostics;
 mod live_call;
@@ -189,8 +190,61 @@ fn show_startup_progress<R: tauri::Runtime>(app: &AppHandle<R>) {
     };
     if matches!(window.is_visible(), Ok(false)) && window.show().is_ok() {
         state.update_fallback(|fallback| fallback.progress_shown = true);
+        if let Some(lifecycle) = app.try_state::<Arc<DesktopLifecycleState>>() {
+            lifecycle.mark_window_visible(app, true);
+        }
         startup_milestone("main startup progress visible");
     }
+}
+
+/// Decide the close-request visibility transition. A visible window is handed to the
+/// frontend (`ask` / `minimize_to_tray` / `quit_app`), so visibility stays true until it
+/// actually hides; only a hide or a failed frontend notification clears the flag.
+fn handle_close_requested<R: tauri::Runtime>(window: &tauri::Window<R>) {
+    let hidden = if window.is_visible().unwrap_or(false) {
+        if window.emit("desktop://close-requested", ()).is_err() {
+            window.hide().is_ok()
+        } else {
+            false
+        }
+    } else {
+        window.hide().is_ok()
+    };
+    if hidden {
+        if let Some(lifecycle) = window
+            .app_handle()
+            .try_state::<Arc<DesktopLifecycleState>>()
+        {
+            lifecycle.mark_window_visible(window.app_handle(), false);
+        }
+    }
+}
+
+/// Publish `Ready` only after window reveal and background starts have completed.
+/// A hidden tray-resident window stays healthy at `WindowRevealed`, and a disabled
+/// Buddy is ready as soon as the window reveal succeeds. Called both from reveal and
+/// from `buddy://status` so a slow daemon spawn still advances the phase.
+fn complete_startup_ready<R: tauri::Runtime>(app: &AppHandle<R>, buddy_disabled: bool) {
+    if let Some(lifecycle) = app.try_state::<Arc<DesktopLifecycleState>>() {
+        lifecycle.complete_startup_ready(app, buddy_disabled);
+    }
+}
+
+/// Route a completed frontend hide through the native window so lifecycle visibility
+/// stays in sync with the actual window state.
+#[tauri::command]
+fn hide_main_window<R: tauri::Runtime>(window: tauri::Window<R>) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err("only the main window can be hidden to the tray".to_string());
+    }
+    window.hide().map_err(|error| error.to_string())?;
+    if let Some(lifecycle) = window
+        .app_handle()
+        .try_state::<Arc<DesktopLifecycleState>>()
+    {
+        lifecycle.mark_window_visible(window.app_handle(), false);
+    }
+    Ok(())
 }
 
 fn reveal_main_window<R: tauri::Runtime>(app: &AppHandle<R>, signal: StartupSignal) {
@@ -205,6 +259,7 @@ fn reveal_main_window<R: tauri::Runtime>(app: &AppHandle<R>, signal: StartupSign
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .progress_shown;
+    let mut reveal_failed = false;
     if let Some(window) = app
         .get_window("main")
         .filter(|w| !shown && matches!(w.is_visible(), Ok(false)))
@@ -217,9 +272,32 @@ fn reveal_main_window<R: tauri::Runtime>(app: &AppHandle<R>, signal: StartupSign
             });
             let _ = window.set_focus();
         } else {
+            reveal_failed = true;
             startup_milestone("main window show failed");
         }
     }
+    let window = app
+        .get_window("main")
+        .is_some_and(|w| w.is_visible().unwrap_or(false));
+    if let Some(lifecycle) = app.try_state::<Arc<DesktopLifecycleState>>() {
+        // `shown` means the user hid the startup progress window to the tray; that
+        // hidden state is healthy and must not overwrite visibility with false.
+        if !shown {
+            lifecycle.mark_window_visible(app, window);
+        }
+        // A hidden tray-resident window (`shown`) is healthy once reveal has not failed.
+        // Only an actual show failure or a missing/invisible main window is unready.
+        if reveal_failed || (!shown && !window) {
+            desktop_lifecycle::report_unready_startup(
+                app,
+                "main window is not visible after reveal",
+            );
+            lifecycle.report_startup_failure(app);
+        } else {
+            lifecycle.reveal_startup_phase(app);
+        }
+    }
+    complete_startup_ready(app, sidecar::buddy::is_buddy_disabled_by_env());
     // The single startup receiver reaches this point once, including on error
     // or watchdog timeout. No auxiliary WebView is created just by releasing it.
     app.state::<DeferredWebviews>().0.add_permits(1);
@@ -251,6 +329,13 @@ fn await_startup_reveal<R: tauri::Runtime>(
             Ok(signal) => signal,
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 startup_milestone("main window watchdog expired");
+                if let Some(lifecycle) = app.try_state::<Arc<DesktopLifecycleState>>() {
+                    lifecycle.set_startup_phase(&app, StartupPhase::WindowWatchdog);
+                    desktop_lifecycle::report_unready_startup(
+                        &app,
+                        "main window reveal did not complete within the startup budget",
+                    );
+                }
                 app.state::<StartupRevealState>()
                     .update_fallback(|fallback| fallback.expired = true);
                 // A late frontend signal can still win before document load.
@@ -275,15 +360,32 @@ fn start_gateway_in_background<R: tauri::Runtime>(
     tauri::async_runtime::spawn_blocking(move || manager.start())
 }
 
+fn buddy_status_needs_readiness_report(status: &sidecar::BuddySidecarStatus) -> bool {
+    status.mode != "disabled" && status.state != sidecar::SidecarState::Running
+}
+
 fn start_buddy_in_background<R: tauri::Runtime>(
+    app: AppHandle<R>,
     manager: Arc<sidecar::BuddySidecarManager<R>>,
     lifecycle: Arc<desktop_lifecycle::DesktopLifecycleState>,
 ) -> tauri::async_runtime::JoinHandle<Result<sidecar::BuddySidecarStatus, String>> {
     tauri::async_runtime::spawn_blocking(move || {
         let res = manager.start_or_adopt();
-        if let Ok(ref st) = res {
-            let owned = !st.adopted && st.mode == "bundled";
-            lifecycle.register_sidecar(sidecar::BUDDY_SIDECAR, "", st.pid, owned);
+        match &res {
+            Ok(st) => {
+                let owned = !st.adopted && st.mode == "bundled";
+                lifecycle.register_sidecar(sidecar::BUDDY_SIDECAR, "", st.pid, owned);
+                if buddy_status_needs_readiness_report(st) {
+                    desktop_lifecycle::report_unready_startup(
+                        &app,
+                        &format!("agent-buddy daemon not running: {:?}", st.state),
+                    );
+                }
+            }
+            Err(error) => desktop_lifecycle::report_unready_startup(
+                &app,
+                &format!("agent-buddy handshake failed: {error}"),
+            ),
         }
         res
     })
@@ -445,6 +547,7 @@ fn run() {
             std::process::exit(1);
         }
     };
+    startup_milestone("single-instance election acquired");
 
     // Tauri can create configured WebViews before setup. Gate both windows and
     // background writers after single-instance election and before building the app.
@@ -453,8 +556,15 @@ fn run() {
         &context.package_info().version.to_string(),
     ) {
         Ok(profile) => profile,
-        Err(error) => return startup_blocked(&error),
+        Err(error) => {
+            desktop_lifecycle::report_unready_startup_on_bootstrap(
+                StartupPhase::ProfileOpen.as_str(),
+                &error.to_string(),
+            );
+            return startup_blocked(&error);
+        }
     };
+    startup_milestone("profile_open complete");
     startup_milestone(&format!(
         "disk migration complete schema={} steps={}",
         migration_report.current_schema_version,
@@ -544,16 +654,7 @@ fn run() {
                         }
                         api.prevent_close();
                         window.state::<Arc<voice::VoiceManager>>().stop_all();
-                        // If the main window is visible, notify the frontend so the user's
-                        // close preference ('ask' | 'minimize_to_tray' | 'quit_app') is honored;
-                        // if already hidden or frontend is unreachable, hide to tray safely.
-                        if window.is_visible().unwrap_or(false) {
-                            if window.emit("desktop://close-requested", ()).is_err() {
-                                let _ = window.hide();
-                            }
-                        } else {
-                            let _ = window.hide();
-                        }
+                        handle_close_requested(window);
                     }
                     _ => {}
                 }
@@ -561,6 +662,7 @@ fn run() {
         })
         .setup(move |app| {
             startup_milestone("tauri setup entered");
+            lifecycle_state.set_startup_phase(app.handle(), StartupPhase::SetupEntered);
             desktop_lifecycle::attach_app_handle(app.handle(), &lifecycle_state);
 
             let script_runtime =
@@ -571,23 +673,40 @@ fn run() {
             let manager = Arc::new(sidecar::SidecarManager::new(app.handle().clone()));
             app.manage(Arc::clone(&manager));
             manager.ensure_guardian();
+            lifecycle_state.set_startup_phase(app.handle(), StartupPhase::GatewayStarting);
             let lifecycle_for_gw = Arc::clone(&lifecycle_state);
+            let app_for_gw = app.handle().clone();
             let gw_task = start_gateway_in_background(manager);
             let _initial_start = tauri::async_runtime::spawn(async move {
-                if let Ok(Ok(ref st)) = gw_task.await {
-                    let owned = st.mode != "external" && st.mode != "stopped";
-                    lifecycle_for_gw.register_sidecar("dcc-mcp-gateway", "", st.pid, owned);
+                match gw_task.await {
+                    Ok(Ok(ref st)) => {
+                        let owned = st.mode != "external" && st.mode != "stopped";
+                        lifecycle_for_gw.register_sidecar("dcc-mcp-gateway", "", st.pid, owned);
+                    }
+                    Ok(Err(error)) => desktop_lifecycle::report_unready_startup(
+                        &app_for_gw,
+                        &format!("gateway startup failed: {error}"),
+                    ),
+                    Err(error) => desktop_lifecycle::report_unready_startup(
+                        &app_for_gw,
+                        &format!("gateway startup task failed: {error}"),
+                    ),
                 }
             });
 
+            lifecycle_state.set_startup_phase(app.handle(), StartupPhase::BuddyStarting);
             let buddy_manager = Arc::new(sidecar::BuddySidecarManager::new(app.handle().clone()));
             app.manage(Arc::clone(&buddy_manager));
-            let _initial_buddy =
-                start_buddy_in_background(buddy_manager, Arc::clone(&lifecycle_state));
+            let _initial_buddy = start_buddy_in_background(
+                app.handle().clone(),
+                Arc::clone(&buddy_manager),
+                Arc::clone(&lifecycle_state),
+            );
 
             let cuemesh_manager =
                 Arc::new(cuemesh_host::CueMeshHostManager::new(app.handle().clone()));
             app.manage(Arc::clone(&cuemesh_manager));
+            lifecycle_state.set_startup_phase(app.handle(), StartupPhase::CueMeshStarting);
             let _initial_cuemesh = start_cuemesh_in_background(cuemesh_manager);
             app.manage(Arc::new(magpie::MagpieManager::new(app.handle().clone())));
             #[cfg(windows)]
@@ -608,7 +727,13 @@ fn run() {
                 window_frame::install_webview2_recovery(&window);
                 window_frame::fit_window_to_monitor(&window);
             }
+            lifecycle_state.set_startup_phase(app.handle(), StartupPhase::WindowConfigured);
             await_startup_reveal(app.handle(), startup_receiver);
+            // `Ready` is published by `complete_startup_ready` only when reveal and
+            // background starts have both finished; its invariants are enforced in
+            // `DesktopLifecycleState` so it can never precede an active window or daemon.
+            complete_startup_ready(app.handle(), buddy_manager.is_disabled());
+
             Ok(())
         })
         .invoke_handler(restrict_invoke(tauri::generate_handler![
@@ -652,6 +777,7 @@ fn run() {
             commands::list_installed_marketplace_skills,
             commands::install_marketplace_skill,
             commands::open_main_window,
+            hide_main_window,
             commands::open_main_cuemesh_location,
             commands::quit_app,
             commands::list_agent_profiles,
@@ -769,7 +895,10 @@ fn run() {
         ]))
         .build(context)
         .unwrap_or_else(|error| {
-            startup_diagnostic(&format!("tauri setup failed: {error}"));
+            desktop_lifecycle::report_unready_startup_on_bootstrap(
+                StartupPhase::Failed.as_str(),
+                &format!("tauri setup failed: {error}"),
+            );
             panic!("error while building dcc-mcp-desktop: {error}");
         });
 
@@ -1436,6 +1565,408 @@ mod startup_lifecycle_tests {
         assert_eq!(status.state, sidecar::SidecarState::Failed);
         assert_eq!(status.last_error.as_deref(), Some(error.as_str()));
         assert_eq!(manager.stop().state, sidecar::SidecarState::Stopped);
+    }
+
+    #[test]
+    fn close_requested_keeps_window_visible_until_the_frontend_hides_it() {
+        use tauri::Listener;
+        let (builder, _receiver) = register_startup_reveal(tauri::test::mock_builder());
+        let app = builder
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let lifecycle = Arc::new(DesktopLifecycleState::new(None));
+        app.manage(Arc::clone(&lifecycle));
+        lifecycle.set_startup_phase(app.handle(), StartupPhase::WindowRevealed);
+        lifecycle.mark_window_visible(app.handle(), true);
+        let close_notified = Arc::new(AtomicBool::new(false));
+        let captured = Arc::clone(&close_notified);
+        app.listen("desktop://close-requested", move |_| {
+            captured.store(true, Ordering::SeqCst);
+        });
+        let window = tauri::WindowBuilder::new(&app, "main").build().unwrap();
+        assert!(window.is_visible().unwrap_or(false));
+        lifecycle.mark_daemon_ready(app.handle(), true, false);
+        handle_close_requested(&window);
+        assert!(close_notified.load(Ordering::SeqCst));
+        assert!(lifecycle.startup_snapshot().window_visible);
+        hide_main_window(window).unwrap();
+        assert!(!lifecycle.startup_snapshot().window_visible);
+        assert_eq!(
+            lifecycle.startup_snapshot().phase,
+            StartupPhase::WindowRevealed.as_str()
+        );
+        crate::tray::show_main_window(app.handle());
+        assert!(lifecycle.startup_snapshot().window_visible);
+        assert_eq!(
+            lifecycle.startup_snapshot().phase,
+            StartupPhase::Ready.as_str()
+        );
+    }
+
+    #[test]
+    fn reveal_accepts_a_hidden_tray_resident_window_and_reports_real_failures() {
+        use tauri::Listener;
+        let (builder, _receiver) = register_startup_reveal(tauri::test::mock_builder());
+        let app = builder
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let lifecycle = Arc::new(DesktopLifecycleState::new(None));
+        app.manage(Arc::clone(&lifecycle));
+        app.manage(DeferredWebviews(tokio::sync::Semaphore::new(1)));
+        let unready = Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));
+        let captured = Arc::clone(&unready);
+        app.listen("desktop://startup-unready", move |event| {
+            if let Ok(payload) = serde_json::from_str::<serde_json::Value>(event.payload()) {
+                captured.lock().unwrap().push(payload);
+            }
+        });
+
+        // User hid the startup progress window: no main window exists in the mock
+        // runtime, but this is a healthy hidden instance, not a startup failure.
+        app.state::<StartupRevealState>()
+            .update_fallback(|fallback| fallback.progress_shown = true);
+        reveal_main_window(app.handle(), StartupSignal::Committed);
+        assert_eq!(
+            lifecycle.startup_snapshot().phase,
+            StartupPhase::WindowRevealed.as_str()
+        );
+        assert!(unready.lock().unwrap().is_empty());
+
+        // A missing main window without a user hide is still reported as unready.
+        app.state::<StartupRevealState>()
+            .update_fallback(|fallback| fallback.progress_shown = false);
+        reveal_main_window(app.handle(), StartupSignal::Committed);
+        assert_eq!(
+            lifecycle.startup_snapshot().phase,
+            StartupPhase::Failed.as_str()
+        );
+        assert_eq!(unready.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn disabled_buddy_status_does_not_report_startup_unready() {
+        let mut status = sidecar::BuddySidecarStatus {
+            state: sidecar::SidecarState::Stopped,
+            mode: "disabled".to_string(),
+            ..sidecar::BuddySidecarStatus::disabled("test-endpoint".to_string())
+        };
+        assert!(!buddy_status_needs_readiness_report(&status));
+        status.state = sidecar::SidecarState::Running;
+        assert!(!buddy_status_needs_readiness_report(&status));
+        status.mode = "bundled".to_string();
+        status.state = sidecar::SidecarState::Stopped;
+        assert!(buddy_status_needs_readiness_report(&status));
+    }
+
+    #[test]
+    fn startup_ready_requires_reveal_and_daemon_and_updates_on_regressions() {
+        let (builder, _receiver) = register_startup_reveal(tauri::test::mock_builder());
+        let app = builder
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let lifecycle = Arc::new(DesktopLifecycleState::new(None));
+        app.manage(Arc::clone(&lifecycle));
+        app.manage(DeferredWebviews(tokio::sync::Semaphore::new(1)));
+
+        // Simulate the user having hidden the startup progress window to the tray:
+        // a hidden window is healthy, and reveal must not claim Ready before Buddy.
+        app.state::<StartupRevealState>()
+            .update_fallback(|fallback| fallback.progress_shown = true);
+        lifecycle.set_startup_phase(app.handle(), StartupPhase::WindowConfigured);
+        let window = tauri::WindowBuilder::new(app.handle(), "main")
+            .build()
+            .unwrap();
+        lifecycle.mark_window_visible(app.handle(), true);
+        reveal_main_window(app.handle(), StartupSignal::Committed);
+        assert_eq!(
+            lifecycle.startup_snapshot().phase,
+            StartupPhase::WindowRevealed.as_str()
+        );
+        assert!(!lifecycle.startup_snapshot().daemon_ready);
+        assert!(lifecycle.startup_snapshot().window_visible);
+        window.hide().unwrap();
+
+        // Once the daemon reports Running, the reveal path can complete startup.
+        lifecycle.mark_daemon_ready(app.handle(), true, false);
+        complete_startup_ready(app.handle(), false);
+        let ready = lifecycle.startup_snapshot();
+        assert_eq!(ready.phase, StartupPhase::Ready.as_str());
+        assert!(ready.window_visible);
+        assert!(ready.daemon_ready);
+
+        // A normal tray hide returns to the healthy hidden-resident phase without
+        // reporting failure, and a later daemon stop keeps that healthy phase.
+        lifecycle.mark_window_visible(app.handle(), false);
+        let after_hide = lifecycle.startup_snapshot();
+        assert_eq!(after_hide.phase, StartupPhase::WindowRevealed.as_str());
+        assert!(after_hide.daemon_ready);
+        assert!(!after_hide.window_visible);
+        lifecycle.mark_daemon_ready(app.handle(), false, false);
+        assert_eq!(
+            lifecycle.startup_snapshot().phase,
+            StartupPhase::WindowRevealed.as_str()
+        );
+
+        // Tray restoration through the real tray path re-enters Ready.
+        lifecycle.mark_window_visible(app.handle(), true);
+        lifecycle.mark_daemon_ready(app.handle(), true, false);
+        crate::tray::show_main_window(app.handle());
+        assert_eq!(
+            lifecycle.startup_snapshot().phase,
+            StartupPhase::Ready.as_str()
+        );
+    }
+
+    #[test]
+    fn late_reveal_after_watchdog_and_failed_startup_recovers_to_ready() {
+        let (builder, _receiver) = register_startup_reveal(tauri::test::mock_builder());
+        let app = builder
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let lifecycle = Arc::new(DesktopLifecycleState::new(None));
+        app.manage(Arc::clone(&lifecycle));
+        app.manage(DeferredWebviews(tokio::sync::Semaphore::new(1)));
+        let _window = tauri::WindowBuilder::new(app.handle(), "main")
+            .build()
+            .unwrap();
+        lifecycle.set_startup_phase(app.handle(), StartupPhase::WindowConfigured);
+        lifecycle.mark_window_visible(app.handle(), true);
+
+        // Watchdog fires while the daemon is already running and no further
+        // `buddy://status` emission will arrive.
+        lifecycle.set_startup_phase(app.handle(), StartupPhase::WindowWatchdog);
+        lifecycle.mark_daemon_ready(app.handle(), true, false);
+        reveal_main_window(app.handle(), StartupSignal::Committed);
+        assert_eq!(
+            lifecycle.startup_snapshot().phase,
+            StartupPhase::Ready.as_str()
+        );
+
+        // A startup failure followed by a successful tray reveal also recovers.
+        lifecycle.report_startup_failure(app.handle());
+        lifecycle.mark_window_visible(app.handle(), true);
+        crate::tray::show_main_window(app.handle());
+        assert_eq!(
+            lifecycle.startup_snapshot().phase,
+            StartupPhase::Ready.as_str()
+        );
+    }
+
+    #[test]
+    fn hidden_progress_reveal_does_not_commit_ready() {
+        let (builder, _receiver) = register_startup_reveal(tauri::test::mock_builder());
+        let app = builder
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let lifecycle = Arc::new(DesktopLifecycleState::new(None));
+        app.manage(Arc::clone(&lifecycle));
+        app.manage(DeferredWebviews(tokio::sync::Semaphore::new(1)));
+        lifecycle.set_startup_phase(app.handle(), StartupPhase::WindowConfigured);
+        app.state::<StartupRevealState>()
+            .update_fallback(|fallback| fallback.progress_shown = true);
+        reveal_main_window(app.handle(), StartupSignal::Committed);
+
+        // `window_visible` stayed false because the user hid the progress window.
+        lifecycle.mark_daemon_ready(app.handle(), true, false);
+        complete_startup_ready(app.handle(), false);
+        let snapshot = lifecycle.startup_snapshot();
+        assert_eq!(snapshot.phase, StartupPhase::WindowRevealed.as_str());
+        assert!(!snapshot.window_visible);
+        assert!(snapshot.daemon_ready);
+    }
+
+    #[test]
+    fn daemon_supervisor_loss_regresses_ready_to_revealed() {
+        let app = tauri::test::mock_app();
+        let lifecycle = Arc::new(DesktopLifecycleState::new(None));
+        app.manage(Arc::clone(&lifecycle));
+        lifecycle.set_startup_phase(app.handle(), StartupPhase::WindowConfigured);
+        lifecycle.mark_window_visible(app.handle(), true);
+        lifecycle.set_startup_phase(app.handle(), StartupPhase::Failed);
+
+        let running = sidecar::BuddySidecarStatus {
+            state: sidecar::SidecarState::Running,
+            mode: "bundled".to_string(),
+            ..sidecar::BuddySidecarStatus::disabled("test-endpoint".to_string())
+        };
+        sidecar::buddy::emit_buddy_status_for_test(app.handle(), &running);
+        assert_eq!(
+            lifecycle.startup_snapshot().phase,
+            StartupPhase::Ready.as_str()
+        );
+
+        // A stopped status from a supervised daemon must regress the phase so the
+        // snapshot never shows `ready` with `daemon_ready=false`.
+        let stopped = sidecar::BuddySidecarStatus::stopped_after_live_probe_failed(
+            "test-endpoint".to_string(),
+            Some("127.0.0.1:49888".to_string()),
+        );
+        sidecar::buddy::emit_buddy_status_for_test(app.handle(), &stopped);
+        let snapshot = lifecycle.startup_snapshot();
+        assert_eq!(snapshot.phase, StartupPhase::WindowRevealed.as_str());
+        assert!(!snapshot.daemon_ready);
+    }
+
+    #[test]
+    fn hiding_the_window_never_clears_a_failed_startup_phase() {
+        let (builder, _receiver) = register_startup_reveal(tauri::test::mock_builder());
+        let app = builder
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let lifecycle = Arc::new(DesktopLifecycleState::new(None));
+        app.manage(Arc::clone(&lifecycle));
+        lifecycle.set_startup_phase(app.handle(), StartupPhase::WindowRevealed);
+        let window = tauri::WindowBuilder::new(&app, "main").build().unwrap();
+        lifecycle.mark_window_visible(app.handle(), true);
+        lifecycle.report_startup_failure(app.handle());
+
+        hide_main_window(window).unwrap();
+        assert!(!lifecycle.startup_snapshot().window_visible);
+        assert_eq!(
+            lifecycle.startup_snapshot().phase,
+            StartupPhase::Failed.as_str()
+        );
+    }
+
+    #[test]
+    fn failed_daemon_probe_recovers_when_a_live_handshake_succeeds() {
+        let app = tauri::test::mock_app();
+        let lifecycle = Arc::new(DesktopLifecycleState::new(None));
+        app.manage(Arc::clone(&lifecycle));
+        lifecycle.set_startup_phase(app.handle(), StartupPhase::WindowConfigured);
+        lifecycle.mark_window_visible(app.handle(), true);
+        lifecycle.set_startup_phase(app.handle(), StartupPhase::Failed);
+
+        // A disabled Buddy status is not a live handshake and cannot clear the failure.
+        let disabled = sidecar::BuddySidecarStatus::disabled("test-endpoint".to_string());
+        sidecar::buddy::emit_buddy_status_for_test(app.handle(), &disabled);
+        assert_eq!(
+            lifecycle.startup_snapshot().phase,
+            StartupPhase::Failed.as_str()
+        );
+
+        // A verified Running handshake restores the reveal phase, then Ready.
+        let running = sidecar::BuddySidecarStatus {
+            state: sidecar::SidecarState::Running,
+            mode: "bundled".to_string(),
+            ..sidecar::BuddySidecarStatus::disabled("test-endpoint".to_string())
+        };
+        sidecar::buddy::emit_buddy_status_for_test(app.handle(), &running);
+        assert_eq!(
+            lifecycle.startup_snapshot().phase,
+            StartupPhase::Ready.as_str()
+        );
+        assert!(lifecycle.startup_snapshot().daemon_ready);
+    }
+
+    #[test]
+    fn async_daemon_ready_and_disabled_buddy_advance_startup_to_ready() {
+        let (builder, _receiver) = register_startup_reveal(tauri::test::mock_builder());
+        let app = builder
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let lifecycle = Arc::new(DesktopLifecycleState::new(None));
+        app.manage(Arc::clone(&lifecycle));
+        app.manage(DeferredWebviews(tokio::sync::Semaphore::new(1)));
+        lifecycle.set_startup_phase(app.handle(), StartupPhase::WindowConfigured);
+        app.state::<StartupRevealState>()
+            .update_fallback(|fallback| fallback.progress_shown = true);
+        // `show_startup_progress` already made the progress window visible.
+        lifecycle.mark_window_visible(app.handle(), true);
+
+        // Window reveals before the background Buddy start completes.
+        reveal_main_window(app.handle(), StartupSignal::Committed);
+        assert_eq!(
+            lifecycle.startup_snapshot().phase,
+            StartupPhase::WindowRevealed.as_str()
+        );
+
+        // A late Running status must advance the phase without another reveal.
+        let running = sidecar::BuddySidecarStatus {
+            state: sidecar::SidecarState::Running,
+            mode: "bundled".to_string(),
+            ..sidecar::BuddySidecarStatus::disabled("test-endpoint".to_string())
+        };
+        sidecar::buddy::emit_buddy_status_for_test(app.handle(), &running);
+        let ready = lifecycle.startup_snapshot();
+        assert_eq!(ready.phase, StartupPhase::Ready.as_str());
+        assert!(ready.daemon_ready);
+    }
+
+    #[test]
+    fn disabled_buddy_is_ready_without_fabricating_daemon_ready() {
+        let (builder, _receiver) = register_startup_reveal(tauri::test::mock_builder());
+        let app = builder
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let lifecycle = Arc::new(DesktopLifecycleState::new(None));
+        app.manage(Arc::clone(&lifecycle));
+        app.manage(DeferredWebviews(tokio::sync::Semaphore::new(1)));
+        lifecycle.set_startup_phase(app.handle(), StartupPhase::WindowConfigured);
+        app.state::<StartupRevealState>()
+            .update_fallback(|fallback| fallback.progress_shown = true);
+        lifecycle.mark_window_visible(app.handle(), true);
+        reveal_main_window(app.handle(), StartupSignal::Committed);
+
+        let disabled = sidecar::BuddySidecarStatus::disabled("test-endpoint".to_string());
+        sidecar::buddy::emit_buddy_status_for_test(app.handle(), &disabled);
+        let snapshot = lifecycle.startup_snapshot();
+        assert_eq!(snapshot.phase, StartupPhase::Ready.as_str());
+        assert!(!snapshot.daemon_ready);
+    }
+
+    #[test]
+    fn set_startup_phase_ready_never_fabricates_readiness_flags() {
+        let (builder, _receiver) = register_startup_reveal(tauri::test::mock_builder());
+        let app = builder
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let lifecycle = Arc::new(DesktopLifecycleState::new(None));
+        app.manage(Arc::clone(&lifecycle));
+        lifecycle.set_startup_phase(app.handle(), StartupPhase::Ready);
+        let snapshot = lifecycle.startup_snapshot();
+        assert_ne!(snapshot.phase, StartupPhase::Ready.as_str());
+        assert!(!snapshot.window_visible);
+        assert!(!snapshot.daemon_ready);
+
+        // Even with a real daemon handshake, `Ready` cannot skip `WindowRevealed`.
+        lifecycle.mark_daemon_ready(app.handle(), true, false);
+        lifecycle.complete_startup_ready(app.handle(), false);
+        assert_eq!(
+            lifecycle.startup_snapshot().phase,
+            StartupPhase::Electing.as_str()
+        );
+    }
+
+    #[test]
+    fn transitional_daemon_and_window_updates_do_not_fail_startup() {
+        use tauri::Listener;
+        let app = tauri::test::mock_app();
+        let lifecycle = Arc::new(DesktopLifecycleState::new(None));
+        app.manage(Arc::clone(&lifecycle));
+        let unready = Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));
+        let captured = Arc::clone(&unready);
+        app.listen("desktop://startup-unready", move |event| {
+            if let Ok(payload) = serde_json::from_str::<serde_json::Value>(event.payload()) {
+                captured.lock().unwrap().push(payload);
+            }
+        });
+
+        for phase in [
+            StartupPhase::SetupEntered,
+            StartupPhase::GatewayStarting,
+            StartupPhase::BuddyStarting,
+            StartupPhase::WindowConfigured,
+        ] {
+            lifecycle.set_startup_phase(app.handle(), phase);
+            lifecycle.mark_daemon_ready(app.handle(), false, false);
+            lifecycle.mark_window_visible(app.handle(), false);
+            let snapshot = lifecycle.startup_snapshot();
+            assert_eq!(snapshot.phase, phase.as_str());
+            assert!(!snapshot.daemon_ready);
+            assert!(!snapshot.window_visible);
+        }
+        assert!(unready.lock().unwrap().is_empty());
     }
 
     #[test]
