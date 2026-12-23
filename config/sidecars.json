@@ -3,23 +3,23 @@
     {
       "name": "dcc-mcp-server",
       "repository": "dcc-mcp/dcc-mcp-core",
-      "releaseTag": "v0.22.5",
+      "releaseTag": "v0.22.6",
       "targets": {
         "x86_64-pc-windows-msvc": {
           "asset": "dcc-mcp-server-windows-x86_64.exe",
-          "sha256": "6be59db71ca47f80dbd0017f21c72b4c9b1d01495377fd035bed79801f8ba249"
+          "sha256": "239d01d5607250337b4ba99762080ef64dc6a4857d35ad2a917679a9fb97e82d"
         },
         "aarch64-apple-darwin": {
           "asset": "dcc-mcp-server-macos-universal2",
-          "sha256": "045301548dfbd49e024e9c427f98a501916baf64aa8c53b649f3caa1a327633c"
+          "sha256": "08441f1ebfda02e89f8c5678895d54669d3e99a9c51ed9e9fc220cfc0da77f9d"
         },
         "x86_64-apple-darwin": {
           "asset": "dcc-mcp-server-macos-universal2",
-          "sha256": "045301548dfbd49e024e9c427f98a501916baf64aa8c53b649f3caa1a327633c"
+          "sha256": "08441f1ebfda02e89f8c5678895d54669d3e99a9c51ed9e9fc220cfc0da77f9d"
         },
         "x86_64-unknown-linux-gnu": {
           "asset": "dcc-mcp-server-linux-x86_64",
-          "sha256": "3854d3fdaf3d7784703bb8e449103ca0d3c7860036066ab478af9acd4a8ac57c"
+          "sha256": "36b8d01c68919827482128cac5b96bbdb769dea1f68b89028b095c031e80ba84"
         }
       }
     },
