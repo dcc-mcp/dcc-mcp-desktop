@@ -31,7 +31,7 @@ function readableText(text: string) {
 
 // Limit parser work as well as *output*: even 16 KiB could consist solely of syntax.
 // For exceptional delimiter density, preserve the original as escaped, plain text.
-function requiresPlainText(text: string) {
+export function requiresPlainText(text: string) {
   if ((text.match(/[<>*_~`\[\]|()!#\\]/g)?.length ?? 0) > 2000) return true;
   return text.split('\n').some((line) => {
     let quotes = 0, indent = 0;
@@ -54,7 +54,7 @@ function safeExcerpt(text: string) {
   return line ? excerpt(line.trim()) : '';
 }
 
-function prose(node: Nodes): string {
+export function prose(node: Nodes): string {
   switch (node.type) {
     case 'text':
     case 'inlineCode': return node.value;
@@ -67,9 +67,10 @@ function prose(node: Nodes): string {
 
 /** Enforce a budget before remark-rehype recursively builds/pads the DOM, and optionally
  * replace this same parsed tree with its first useful prose line for the collapsed banner. */
-function releaseDocument(options: { summary: boolean; text: string; labels: ReleaseMarkdownLabels }) {
+function releaseDocument(options: { summary: boolean; text: string; labels: ReleaseMarkdownLabels; titleDepth?: number }) {
   return (root: Root) => {
-    let count = 0, paddedCells = 0, firstHeading = '', firstCode = '', summary = '', firstLevel = 0;
+    let count = 0, paddedCells = 0, firstHeading = '', firstCode = '', summary = '';
+    let firstLevel = options.titleDepth ?? 0;
     const pending: [Nodes, number][] = [[root, 0]];
     let complex = false;
     while (pending.length) {
@@ -129,16 +130,17 @@ function components(labels: ReleaseMarkdownLabels): Components {
   };
 }
 
-interface MarkdownProps { text: string; labels?: ReleaseMarkdownLabels }
+interface MarkdownProps { text: string; labels?: ReleaseMarkdownLabels; titleDepth?: number }
 
 const inlineElements = ['em', 'strong', 'del', 'code', 'br', 'a', 'img'];
 
-function renderNotes({ text, labels = englishLabels }: MarkdownProps, summary: boolean, inline = false) {
+function renderNotes({ text, labels = englishLabels, titleDepth }: MarkdownProps,
+  summary: boolean, inline = false) {
   const bounded = boundedNote(text)?.text || '';
   if (requiresPlainText(bounded)) {
     return summary || inline ? safeExcerpt(bounded) : <><p>{labels.simplified}</p><pre><code>{bounded}</code></pre></>;
   }
-  return <ReactMarkdown remarkPlugins={[remarkGfm, [releaseDocument, { summary, text: bounded, labels }]]}
+  return <ReactMarkdown remarkPlugins={[remarkGfm, [releaseDocument, { summary, text: bounded, labels, titleDepth }]]}
     allowedElements={inline ? inlineElements : allowedElements} unwrapDisallowed components={components(labels)} urlTransform={() => ''}>
     {bounded}
   </ReactMarkdown>;

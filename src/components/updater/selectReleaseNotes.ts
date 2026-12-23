@@ -16,9 +16,16 @@ export function boundedNote(value: unknown) {
   const buffer = new Uint8Array(MAX_NOTE_BYTES);
   // encodeInto stops at a whole code point and never allocates an oversized copy.
   const { read, written } = new TextEncoder().encodeInto(value, buffer);
-  const lines = new TextDecoder().decode(buffer.subarray(0, written)).trim().split(/\r\n?|\n/);
+  // Keep leading indentation: `.trim()` would strip the indentation that turns
+  // the first line into an indented code block.
+  const decoded = new TextDecoder().decode(buffer.subarray(0, written));
+  // Drop leading blank lines before slicing so a run of newlines cannot consume
+  // the entire line budget and hide following content. Do not trim indentation,
+  // which is significant for indented code blocks.
+  const leading = decoded.match(/^(?:[ \t]*(?:\r\n?|\n))+/)?.[0].length ?? 0;
+  const lines = decoded.slice(leading).replace(/(?:\r\n?|\n)+$/g, '').split(/\r\n?|\n/);
   const text = lines.slice(0, MAX_LINES).join('\n');
-  return text ? { text, truncated: read < value.length || lines.length > MAX_LINES } : null;
+  return text.trim() ? { text, truncated: read < value.length || lines.length > MAX_LINES } : null;
 }
 
 export function selectReleaseNotes(

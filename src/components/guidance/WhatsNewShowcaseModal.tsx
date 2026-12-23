@@ -14,7 +14,8 @@ import {
 } from '../../services/showcaseRegistry';
 import { useGuidanceStore } from '../../stores/useGuidanceStore';
 import type { ShowcaseSchematicPreset } from '../../types/guidance';
-import { CardLabel, ReleaseNotesMarkdown } from '../updater/ReleaseNotesMarkdown';
+import { CardLabel } from '../updater/ReleaseNotesMarkdown';
+import { ReleaseIndex } from '../updater/ReleaseIndex';
 import { selectReleaseNotes } from '../updater/selectReleaseNotes';
 
 function FeatureSchematic({ preset }: { preset: ShowcaseSchematicPreset }) {
@@ -382,15 +383,7 @@ export function WhatsNewShowcaseModal() {
               </p>
             )}
             {markdownSelected.text ? (
-              <ReleaseNotesMarkdown
-                text={markdownSelected.text}
-                labels={{
-                  table: t('desktopUpdate.markdown.table'),
-                  complete: t('desktopUpdate.markdown.complete'),
-                  incomplete: t('desktopUpdate.markdown.incomplete'),
-                  simplified: t('desktopUpdate.markdown.simplified'),
-                }}
-              />
+              <ReleaseIndex key={version + i18n.language} text={markdownSelected.text} version={version || ''} />
             ) : (
               <div className="space-y-3">
                 <p className="text-[var(--dcc-muted)]">

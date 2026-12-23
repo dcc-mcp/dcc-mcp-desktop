@@ -42,6 +42,16 @@ test('release-note preference: exact, compatible language/script, labeled Englis
     text: 'Legacy version', fallback: true, truncated: false,
   });
   assert.deepEqual(selectReleaseNotes('ja-JP', null, '\n '), { text: '', fallback: false, truncated: false });
+  // A long run of leading blank lines must not consume the line budget and
+  // masquerade as non-empty content after truncation.
+  const leadingBlank = '\n'.repeat(256) + 'Actual notes';
+  assert.deepEqual(selectReleaseNotes('en-US', { 'en-US': leadingBlank, 'zh-CN': '中文说明' }, 'legacy'), {
+    text: 'Actual notes', language: 'en-US', fallback: false, truncated: false,
+  });
+  assert.deepEqual(selectReleaseNotes('en-US', null, '\n'.repeat(256)), {
+    text: '', fallback: false, truncated: false,
+  });
+  assert.equal(selectReleaseNotes('en-US', null, '\n\n    **literal**').text, '    **literal**');
 });
 
 test('caps protect display bytes and line count without splitting UTF-8 characters', () => {

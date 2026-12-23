@@ -616,6 +616,12 @@
     "autoInstallPaused": "自动检查已关闭，自动安装也已暂停。手动检查不会安装更新。",
     "whatsNew": "v{{version}} 更新内容",
     "emptyNotes": "此版本未提供更新说明。",
+    "releaseSections": "更新说明分区",
+    "overview": "概览",
+    "features": "新功能",
+    "fixes": "问题修复",
+    "performance": "性能改进",
+    "improvements": "改进",
     "shortenedNotes": "此处仅显示较长更新说明的前半部分。",
     "markdown": {
       "table": "更新说明表格",
