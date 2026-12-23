@@ -48,6 +48,7 @@ import {
 } from 'lucide-react';
 import { isLiveCallActive } from '@dcc-mcp/live-call/types';
 import { useLiveCallStore } from '../../stores/useLiveCallStore';
+import { captureCallBinding } from '../../lib/liveCallBinding';
 import { useOverlayOcclusion } from '../../lib/useOverlayOcclusion';
 import { isDraftThreadId } from '../../lib/threadLifecycle';
 import { extractTurnEditedFiles } from '../../lib/workbenchNavigation';
@@ -1227,12 +1228,15 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
     if (headerCallBusyRef.current || livePhase === 'connecting') return;
     headerCallBusyRef.current = true;
     try {
-      const liveDccSummary =
-        instances.length > 0
-          ? `Online DCC instances: ${instances
-              .map((inst) => `${inst.dccApp}${inst.scene ? ` (${inst.scene})` : ''}`)
-              .join(', ')}`
-          : 'No DCC instances currently connected';
+      if (callActive) {
+        await useLiveCallStore.getState().hangUp();
+        return;
+      }
+      const binding = captureCallBinding(useWorkbenchStore.getState);
+      if (!binding) {
+        showToast(t('chat.dccTargetUnavailable'));
+        return;
+      }
       let sessionId = activeThread?.cuemeshSessionId ?? null;
       if (
         !callActive &&
@@ -1245,6 +1249,7 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
         sessionId = materialized ?? null;
       }
       await toggleStoreLiveCall({
+        binding,
         agentId: activeThread?.agentId || leadAgentId || 'voxy-lead',
         sessionId,
         model: modelCatalog.currentModel || undefined,
@@ -1253,7 +1258,7 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
           modelCatalog.models.find((m) => m.value === modelCatalog.currentModel)?.label ||
           modelCatalog.currentModel ||
           undefined,
-        context: `Agent: ${agentDisplayName}. ${liveDccSummary}`,
+        context: `Agent: ${agentDisplayName}`,
       }).catch((err: unknown) => {
         showToast(err instanceof Error ? err.message : String(err));
       });
