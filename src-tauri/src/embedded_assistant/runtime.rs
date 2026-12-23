@@ -2,7 +2,7 @@
 
 #[cfg(test)]
 #[path = "runtime_input_tests.rs"]
-mod input_tests;
+pub(super) mod input_tests;
 
 use std::collections::BTreeMap;
 use std::path::Path;

@@ -10,6 +10,7 @@ use std::{
 
 use super::preview_activity::PendingTurn;
 use super::preview_assets::{mime, PreviewAssets};
+use super::preview_input::{InputScope, WebInput};
 use axum::http::{header, HeaderMap, HeaderValue, Method, Request, Response, StatusCode};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -24,9 +25,6 @@ use super::{
     Assistant, Envelope, Failure, Instance, Operation, AGENT_ID, HANDOFF_VERSION, VERSION,
 };
 
-#[cfg(test)]
-pub(super) const BUNDLE_SHA256: &str =
-    "95dbde75099682510d2cd11c6620d0e7527b91401cb42843efcd708fbd710f6a";
 const LABEL: &str = "assistant-preview";
 const SCHEME: &str = "dcc-assistant-preview";
 const ORIGIN: &str = "https://dcc-assistant-preview.localhost";
@@ -192,6 +190,7 @@ struct PreviewSession {
     authorization: Option<HeaderValue>,
     selected: Option<String>,
     pending: Option<PendingTurn>,
+    input: Option<InputScope>,
     idle_cursor: Option<(String, i64)>,
 }
 
@@ -212,6 +211,9 @@ struct ProgressRead {
     deny_unknown_fields
 )]
 enum Intent {
+    PostRunInput {
+        request: WebInput,
+    },
     Dictation {
         action: String,
         recording_id: String,
@@ -304,10 +306,11 @@ impl Preview {
                 if matches!(error, Failure::Unauthorized | Failure::Expired) {
                     *session = PreviewSession::default();
                 }
-                json_response(
-                    StatusCode::BAD_REQUEST,
-                    json!({"error": preview_error(error)}),
-                )
+                let status = match error {
+                    Failure::Conflict => StatusCode::CONFLICT,
+                    _ => StatusCode::BAD_REQUEST,
+                };
+                json_response(status, json!({"error": preview_error(error)}))
             }
         }
     }
@@ -373,6 +376,8 @@ impl Preview {
     }
 
     async fn read(&self, session: &mut PreviewSession) -> Result<Value, Failure> {
+        // Only a successful full snapshot may re-enable follow-ups.
+        session.input = None;
         let instance_id = self.instance.instance_id;
         if session.authorization.is_none() {
             return Ok(json!({"instanceId": instance_id, "connected": false,
@@ -444,11 +449,18 @@ impl Preview {
         let watermark = snapshot["after"]
             .as_i64()
             .ok_or(Failure::RuntimeIncompatible)?;
-        view["pending"] = session
+        let turn = session
             .pending
             .as_mut()
-            .ok_or(Failure::RuntimeIncompatible)?
-            .read(run, &page, watermark, user)?;
+            .ok_or(Failure::RuntimeIncompatible)?;
+        view["pending"] = turn.read(run, &page, watermark, user)?;
+        if turn.input_ready {
+            session.input =
+                InputScope::from_snapshot(session.selected.as_deref(), &snapshot, &view);
+        }
+        if session.input.is_some() {
+            view["canSubmitInput"] = json!(true);
+        }
         Ok(view)
     }
 
@@ -457,6 +469,7 @@ impl Preview {
         session: &mut PreviewSession,
         query: ProgressRead,
     ) -> Result<Value, Failure> {
+        session.input = None;
         self.require_selected(session, &query.session_id)?;
         let Some(turn) = session
             .pending
@@ -492,7 +505,14 @@ impl Preview {
         if session.authorization.is_none() {
             return Err(Failure::Unauthorized);
         }
+        let input = session.input.take();
         match intent {
+            Intent::PostRunInput { request } => {
+                let payload = input
+                    .ok_or(Failure::Conflict)?
+                    .payload(session.selected.as_deref(), request)?;
+                return self.call(session, Operation::PostRunInput, payload).await;
+            }
             Intent::Dictation {
                 action,
                 session_id,
@@ -692,7 +712,9 @@ async function request(path, data = {}) {
     body: JSON.stringify(data),
   });
   const result = await response.json();
-  if (!response.ok) throw new Error(result.error ?? 'Assistant preview unavailable.');
+  if (!response.ok) {
+    throw Object.assign(new Error(result.error ?? 'Assistant preview unavailable.'), {status: response.status});
+  }
   return result;
 }
 
@@ -712,6 +734,7 @@ connect.addEventListener('click', connectLocal);
 void connectLocal();
 
 const dispose = mountHostAssistant(root, root.dataset.instanceId, {
+  postRunInput: input => request('/dispatch', {type: 'postRunInput', request: input}),
   dictation: async intent => {
     if (intent?.type !== 'dictation') throw new Error('Invalid dictation request');
     return request('/dispatch', intent);
@@ -785,6 +808,67 @@ mod tests {
             json!({"type": "invoke", "command": "restart_app"})
         )
         .is_err());
+    }
+
+    #[tokio::test]
+    async fn preview_forwards_once_per_full_read_and_only_returns_a_public_receipt() {
+        let (runtime, scope) = super::super::runtime::input_tests::preview_fixture().await;
+        let grants = Grants::default();
+        let instance = scope.instance.clone();
+        let gateway = scope.gateway.clone();
+        grants.entries.lock().unwrap().insert(
+            "test-grant".into(),
+            Arc::new(Grant {
+                dictation: Default::default(),
+                peer: Default::default(),
+                progress: Default::default(),
+                scope,
+                runtime: Mutex::new(runtime),
+                expires_at: String::new(),
+            }),
+        );
+        let preview = Preview {
+            assistant: Arc::new(Assistant {
+                host: String::new(),
+                gateway,
+                pairing: Mutex::new(()),
+                grants,
+            }),
+            instance,
+            assets: PreviewAssets::default(),
+            closed: AtomicBool::new(false),
+            session: Mutex::new(PreviewSession {
+                authorization: Some("Bearer test-grant".parse().unwrap()),
+                selected: Some("s".into()),
+                ..PreviewSession::default()
+            }),
+        };
+        let read = preview
+            .handle(local_request(Method::POST, "/read", json!({})))
+            .await;
+        assert_eq!(read.status(), StatusCode::OK);
+        let view: Value = serde_json::from_slice(read.body()).unwrap();
+        assert_eq!(view["canSubmitInput"], true);
+        let follow_up = || {
+            local_request(
+                Method::POST,
+                "/dispatch",
+                json!({
+            "type":"postRunInput", "request":{"sessionId":"s", "runKey":"r", "attempt":2,
+            "method":"POST", "path":"/api/v1/runs/r/inputs",
+            "body":{"content":"more", "idempotency_key":"key-1"}}}),
+            )
+        };
+        let response = preview.handle(follow_up()).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            serde_json::from_slice::<Value>(response.body()).unwrap(),
+            json!({"run_id":"r","outcome":"queued","reason":"pending_approval"})
+        );
+        assert_eq!(
+            preview.handle(follow_up()).await.status(),
+            StatusCode::CONFLICT
+        );
     }
 
     #[test]
@@ -945,6 +1029,16 @@ mod tests {
             let document = String::from_utf8(preview.document()).unwrap();
             assert!(document.contains("data-surface=\"maya\""));
             assert!(MOUNT.contains("surface: root.dataset.surface"));
+            assert!(MOUNT.contains("postRunInput:"));
+            let denied = read(
+                Method::POST,
+                "/dispatch",
+                json!({"type":"postRunInput","request":{"sessionId":"s","runKey":"r",
+                    "method":"POST","path":"/api/v1/runs/r/inputs","attempt":1,
+                    "body":{"content":"more","idempotency_key":"key"}}}),
+            )
+            .await;
+            assert_eq!(denied.status(), StatusCode::CONFLICT);
             if verify_archive {
                 assert!(preview.assets.files.contains_key("/host.js"));
                 assert!(preview

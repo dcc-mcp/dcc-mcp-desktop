@@ -15,6 +15,7 @@ mod presentation;
 pub mod preview;
 mod preview_activity;
 mod preview_assets;
+mod preview_input;
 mod run_input;
 mod runtime;
 #[cfg(test)]

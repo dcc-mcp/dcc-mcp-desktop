@@ -63,6 +63,9 @@ async fn fixture() -> (Runtime, Scope, Arc<Mock>) {
         .route("/sessions/s/messages", get(|| async {
             Json(json!({"messages":[], "event_cursor":-1}))
         }))
+        .route("/sessions/s/events.json", get(|| async {
+            Json(json!({"events":[], "next_after":-1}))
+        }))
         .route("/runs/r", get(|State(m): State<Arc<Mock>>, headers: HeaderMap| async move {
             assert_eq!(headers["authorization"], "Bearer test-bearer");
             *m.gets.lock().unwrap() += 1;
@@ -125,6 +128,11 @@ async fn fixture() -> (Runtime, Scope, Arc<Mock>) {
         inspections: Default::default(),
     };
     (runtime, scope, mock)
+}
+
+pub(in crate::embedded_assistant) async fn preview_fixture() -> (Runtime, Scope) {
+    let (runtime, scope, _) = fixture().await;
+    (runtime, scope)
 }
 
 fn input() -> Value {
