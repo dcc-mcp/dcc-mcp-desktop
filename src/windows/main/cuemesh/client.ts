@@ -304,6 +304,7 @@ export interface DccInstance {
   id: string;
   app: string;
   label: string;
+  host_pid?: number | null;
   gateway_id?: string | null;
   version?: string | null;
   instance_type?: 'gui' | 'standalone' | null;

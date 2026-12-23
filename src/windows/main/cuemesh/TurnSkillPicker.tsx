@@ -123,7 +123,7 @@ export default function TurnSkillPicker({
   return <details className="cm-turn-skill-picker" data-mode={mode} data-disabled={disabled || undefined}>
     <summary aria-label={`本轮 Skill 指导：${summary}`}>
       <Sparkles size={14} aria-hidden="true" />
-      <span className="cm-turn-skill-trigger-label">Skills</span>
+      <span className="cm-turn-skill-trigger-label">智能体工作流</span>
       <span className="cm-turn-skill-summary" aria-live="polite">{summary}</span>
       <ChevronDown className="cm-turn-skill-chevron" size={13} aria-hidden="true" />
     </summary>

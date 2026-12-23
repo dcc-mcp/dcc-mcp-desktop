@@ -24,6 +24,8 @@ import SubagentActivity from './cuemesh/SubagentActivity';
 import StructuredApproval from './cuemesh/StructuredApproval.tsx';
 import TurnSkillPicker, { MAX_TURN_SKILLS } from './cuemesh/TurnSkillPicker';
 import { useTurnSkills } from './cuemesh/useTurnSkills';
+import { DccSkillPicker } from './cuemesh/DccSkillPicker';
+import { confirmDccSkill, liveSkillTargets, resolveDccChoice, type DccChoice } from './cuemesh/dccTurnSkills';
 import { ForkRetries } from './cuemesh/forkRetries';
 import CueMeshThread, { type PendingTurn } from './cuemesh/Thread';
 import { applyApprovalEvents } from './cuemesh/approvalEvents';
@@ -303,6 +305,8 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
   const [acpMutationRevision, setAcpMutationRevision] = useState(0);
   const [instances, setInstances] = useState<DccInstance[]>([]);
   const [instanceId, setInstanceId] = useState<string>();
+  const [selectedDccSkill, setSelectedDccSkill] = useState<DccChoice>();
+  useEffect(() => { setSelectedDccSkill(undefined); }, [connection, agentId, sessionId]);
   const [externalDccSelection, setExternalDccSelection] = useState<string>();
   const [referenceFile, setReferenceFile] = useState<File>();
   const [subagentSnapshot, setSubagentSnapshot] = useState<{ connection: Connection; sessionId: string; data?: SubagentState; error?: string }>();
@@ -1419,6 +1423,15 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
       setError('当前无法发送，请检查连接和任务状态后重试。');
       throw new MessageNotSentError();
     }
+    let requestedDccSkill: DccChoice | undefined;
+    try {
+      requestedDccSkill = resolveDccChoice(content, selectedDccSkill,
+        supportsDcc ? liveSkillTargets(instances) : [], instanceId);
+    } catch (error) {
+      setError(error instanceof Error ? error.message : '请重新选择 DCC 技能。');
+      throw new MessageNotSentError();
+    }
+    const boundId = requestedDccSkill?.target.id ?? instanceId;
     const reference = referenceFile;
     if (reference && (enterprise || imageCapability === 'unsupported')) {
       setError('当前 Agent 不支持参考图，请移除图片后重试。');
@@ -1450,7 +1463,7 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
     let terminalRunObserved = false;
     setError('');
     setRunApproval(undefined);
-    const target = supportsDcc ? instances.find(({ id }) => id === instanceId) : undefined;
+    const target = supportsDcc ? instances.find(({ id }) => id === boundId) : undefined;
     const childReadScope = isSubagentSession ? subagentSnapshotCurrent?.data?.parent?.dcc_read_scope : undefined;
     setActivity('thinking');
     setPending({ key, input: content, text: '',
@@ -1480,10 +1493,21 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
       }
       const context: Message['context'] = isSubagentSession
         ? undefined
-        : instanceId && supportsDcc
-          ? await read<NonNullable<Message['context']>>(request, { kind: 'dcc_context', instance_id: instanceId })
+        : boundId && supportsDcc
+          ? await read<NonNullable<Message['context']>>(request, { kind: 'dcc_context', instance_id: boundId })
           : { kind: 'runtime', app: 'dcc-mcp-desktop', captured_at: new Date().toISOString() };
       assertCurrent();
+      if (requestedDccSkill) {
+        const {target, name} = requestedDccSkill;
+        if (context?.kind !== 'dcc' || context.app !== target.app
+          || context.attrs?.gateway_session !== target.id || context.attrs?.dcc_lock !== target.id
+          || (context.attrs.pid !== undefined && context.attrs.pid !== target.host_pid)) {
+          throw new Error('技能和会话不在同一个实例，本轮未发送。');
+        }
+        await confirmDccSkill(request, requestedDccSkill, assertCurrent);
+        assertCurrent();
+        context.attrs = { ...context.attrs, pid: target.host_pid, requested_dcc_skill: name };
+      }
       if (!id) {
         const session = await read<Session>(request, { kind: 'create_session', agent_id: requestAgentId });
         id = session.id;
@@ -1526,6 +1550,7 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
       if (inConversation()) {
         updateReferenceFile(undefined);
         turnSkills.select(undefined);
+        setSelectedDccSkill(undefined);
         setActiveRun(queued.id);
       }
       const controller = new AbortController();
@@ -2120,6 +2145,12 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
     </span>}
     {turnSkills.catalog && <TurnSkillPicker allowedSkillIds={turnSkills.catalog.ids} skillLabels={turnSkills.catalog.labels}
       selection={turnSkills.selection} disabled={locked} onChange={turnSkills.select} />}
+    {supportsDcc && connection && <DccSkillPicker connection={connection} current={instanceId}
+      instances={instances} choice={selectedDccSkill} disabled={locked || acpOptionsLoading}
+      onChoose={choice => {
+        if (choice && choice.target.id !== instanceId) selectCueMeshInstance(choice.target.id);
+        setSelectedDccSkill(choice);
+      }} />}
     {((!enterprise && imageCapability !== 'unsupported') || referenceFile) && <ReferencePicker file={referenceFile}
       capability={providerManaged ? imageCapability
         : enterprise || agent?.capabilities.acp !== 'supported' ? 'unsupported' : imageCapability} locked={locked}

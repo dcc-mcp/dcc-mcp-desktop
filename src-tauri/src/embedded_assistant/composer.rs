@@ -105,7 +105,10 @@ impl TurnContext {
             || self.reference_session_ids.len() > MAX_ITEMS
             || self.attachments.len() > MAX_ITEMS
             || self.skill_ids.len() > 1
-            || (inspection.is_none() && self.skill_ids.iter().any(|id| id != skill))
+            || (inspection.is_none()
+                && self.skill_ids.iter().any(|id| {
+                    id != skill && super::skill_reads::selected(&instance.dcc_type, id).is_none()
+                }))
             || self
                 .attachments
                 .iter()

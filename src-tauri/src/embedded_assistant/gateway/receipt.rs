@@ -61,7 +61,10 @@ impl Scope {
         let inspected = slug
             .strip_prefix(&self.full_slug(""))
             .is_some_and(|tool| super::super::inspection::allowed_tool(instance, tool));
-        if !allowed && !inspected {
+        let requested = slug
+            .strip_prefix(&self.full_slug(""))
+            .is_some_and(|tool| super::super::skill_reads::allowed_tool(&instance.dcc_type, tool));
+        if !allowed && !inspected && !requested {
             return Err(Failure::Unauthorized);
         }
         if !project_studio_output(reply) {
