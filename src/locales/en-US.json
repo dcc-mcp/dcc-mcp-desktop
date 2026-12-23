@@ -616,6 +616,12 @@
     "autoInstallPaused": "Paused while automatic checks are off. Manual checks do not install updates.",
     "whatsNew": "What’s new in v{{version}}",
     "emptyNotes": "No release notes were provided for this version.",
+    "releaseSections": "Release note sections",
+    "overview": "Overview",
+    "features": "New features",
+    "fixes": "Bug fixes",
+    "performance": "Performance",
+    "improvements": "Improvements",
     "shortenedNotes": "Long release notes are shortened here.",
     "markdown": {
       "table": "Release notes table",
