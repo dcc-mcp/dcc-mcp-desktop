@@ -404,7 +404,13 @@
     },
     "ecosystemScope": "ツールとランタイムの更新を管理します。デスクトップアプリの更新は専用の設定で管理します。",
     "manageDesktop": "デスクトップの更新を確認",
-    "ecosystemError": "コンポーネントの更新リクエストに失敗しました。ランタイムへの接続を確認してから、もう一度お試しください。"
+    "ecosystemError": "コンポーネントの更新リクエストに失敗しました。ランタイムへの接続を確認してから、もう一度お試しください。",
+    "releaseSections": "リリースノートのセクション",
+    "overview": "概要",
+    "features": "新機能",
+    "fixes": "不具合の修正",
+    "performance": "パフォーマンス",
+    "improvements": "改善"
   },
   "liveCall": {
     "phaseIdle": "ライブ通話",

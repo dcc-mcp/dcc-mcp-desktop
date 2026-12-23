@@ -404,7 +404,13 @@
     },
     "ecosystemScope": "Manage tool and runtime updates here. The desktop app uses its own update settings.",
     "manageDesktop": "Review desktop updates",
-    "ecosystemError": "The component update request failed. Check the connection to your runtime and try again."
+    "ecosystemError": "The component update request failed. Check the connection to your runtime and try again.",
+    "releaseSections": "Release note sections",
+    "overview": "Overview",
+    "features": "New features",
+    "fixes": "Bug fixes",
+    "performance": "Performance",
+    "improvements": "Improvements"
   },
   "liveCall": {
     "phaseIdle": "Live call",
