@@ -7,7 +7,8 @@ import tailwindcss from 'tailwindcss';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import i18n from '../../i18n';
 import { useDesktopUpdaterStore as updater } from '../../services/desktopUpdater';
-import { releaseSections } from './ReleaseIndex';
+import { ReleaseIndex, releaseSections } from './ReleaseIndex';
+import { ReleaseNotesMarkdown } from './ReleaseNotesMarkdown';
 import { UpdateReleaseModal } from './UpdateReleaseModal';
 import { DesktopUpdateIndicator } from './DesktopUpdateIndicator';
 
@@ -29,6 +30,50 @@ describe('desktop update disclosure', () => {
     expect(releaseSections('### Intro\n[doc]: https://example.org')).toEqual([]);
   });
 
+  it('preserves Markdown block structure without repeating section headings', async () => {
+    expect(releaseSections('### Features\n\n    **literal**\n\n### Fixes\n- Stable').map(s => s.text))
+      .toEqual(['\n\n    **literal**\n\n', '\n- Stable']);
+    // Use English so source headings and localized category titles are identical.
+    await i18n.changeLanguage('en-US');
+    const note = readFileSync(resolve(process.cwd(), 'release-notes/0.1.16/en-US.md'), 'utf8');
+    const rendered = render(createElement(ReleaseIndex, { text: note, version: '0.1.16' }));
+    expect(rendered.match(/Chat and permissions/g)).toHaveLength(2);
+    expect(rendered.match(/New features/g)).toHaveLength(2);
+    expect(rendered.match(/Bug fixes/g)).toHaveLength(2);
+    expect(rendered.match(/<h[4-6]\b/g)).toHaveLength(5);
+    expect(rendered).not.toMatch(/<h[4-6][^>]*>\s*<h[4-6]\b/);
+    expect(rendered).toContain('<h4');
+    expect(rendered).toContain('<h5');
+    expect(rendered).not.toContain('<h6');
+    expect(rendered).not.toContain('### ');
+    // Preamble before the first heading is preserved as an overview section.
+    const preamble = render(createElement(ReleaseIndex, {
+      text: 'Release overview text.\n\n### Features\n- One\n\n### Fixes\n- Two', version: '1.0.0',
+    }));
+    expect(preamble).toContain('Release overview text.');
+    expect(preamble).toContain(i18n.t('desktopUpdate.overview'));
+    await i18n.changeLanguage('zh-CN');
+  });
+
+  it('falls back to full rendering when a reference definition is shared across sections', () => {
+    const defined = '### Features\n- [Agent][doc]\n\n [doc]: https://example.invalid\n\n### Fixes\n- Stable';
+    expect(releaseSections(defined)).toEqual([]);
+    const resolved = render(createElement(ReleaseIndex, { text: defined, version: '1.0.0' }));
+    expect(resolved).toContain('Agent');
+    expect(resolved).not.toContain('[Agent][doc]');
+    expect(releaseSections('### Intro\n[doc]: https://example.org')).toEqual([]);
+    expect(releaseSections('### Features\n- One[^a]\n\n[^a]: footnote\n\n### Fixes\n- Two')).toEqual([]);
+    // Headings inside list items stay within their parent section.
+    const nested = '### Features\n- Parent\n\n  ### Nested\n\n  Child text\n\n### Fixes\n- Stable';
+    expect(releaseSections(nested).map(({ title, items }) => [title, items]))
+      .toEqual([['Features', 1], ['Fixes', 1]]);
+    // Indented root lists count their direct items only.
+    expect(releaseSections('### Features\n  - One\n  - Two\n### Fixes\n- Stable').map(s => s.items))
+      .toEqual([2, 1]);
+    expect(releaseSections('### Features\n- One\n  - Detail\n### Fixes\n- Two').map(s => s.items))
+      .toEqual([1, 1]);
+  });
+
   it.each(['zh-CN', 'en-US', 'ja-JP'])('localizes the index without activating links or changing policy (%s)', async locale => {
     await i18n.changeLanguage(locale);
     updater.setState({ phase: 'available', updateModalOpen: true, currentVersion: '1.0.0',
@@ -42,16 +87,6 @@ describe('desktop update disclosure', () => {
     expect(output).not.toMatch(/dcc:|install-update|<a /);
   });
 
-  it('renders active section styles and a focusable outline on the current nav button', () => {
-    updater.setState({ phase: 'available', updateModalOpen: true, currentVersion: '1.0.0',
-      availableVersion: '1.1.0', notesI18n: { 'en-US': '### Features\n- One\n### Bug Fixes\n- Two' },
-      directUpgradeSupported: false });
-    const output = render(createElement(UpdateReleaseModal));
-    expect(output).toContain('aria-current="location"');
-    expect(output).toContain('aria-[current=location]:bg-[var(--dcc-active)]');
-    expect(output).toContain('focus-visible:outline-[var(--dcc-focus-border)]');
-  });
-
   it('emits active-index and focus-ring styles with the configured Tailwind version', async () => {
     const root = resolve(process.cwd());
     const source = readFileSync(resolve(root, 'src/components/updater/ReleaseIndex.tsx'), 'utf8');
@@ -62,9 +97,9 @@ describe('desktop update disclosure', () => {
     expect(result.css).toContain('background-color: var(--dcc-active)');
     expect(result.css).toContain('.focus-visible\\:outline:focus-visible {');
     expect(result.css).toContain('outline-style: solid');
-    expect(result.css).toContain('.focus-visible\\:outline-\\[var\\(--dcc-focus-border\\)\\]:focus-visible {');
-    expect(result.css).toContain('outline-color: var(--dcc-focus-border)');
-    expect(result.css).not.toContain('--dcc-focus]');
+    expect(result.css).toContain('.focus-visible\\:outline-\\[var\\(--dcc-text\\)\\]:focus-visible {');
+    expect(result.css).toContain('outline-color: var(--dcc-text)');
+    expect(result.css).not.toContain('--dcc-focus-border]');
     const tokens = readFileSync(resolve(root, 'src/styles/tokens.css'), 'utf8');
     expect(tokens).toContain('--dcc-focus-border:');
   });

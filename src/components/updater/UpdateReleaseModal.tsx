@@ -128,7 +128,7 @@ export function UpdateReleaseModal() {
         data-testid="desktop-update-modal"
         onClick={(event) => event.stopPropagation()}
         style={{ boxShadow: 'var(--dcc-shadow-pop)' }}
-        className="dcc-scroll-thin max-h-[calc(100vh-32px)] w-full max-w-[560px] overflow-y-auto [overflow-wrap:anywhere] rounded-[16px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] text-[var(--dcc-text)]"
+        className="dcc-scroll-thin max-h-[calc(100vh-32px)] w-full max-w-[880px] overflow-y-auto [overflow-wrap:anywhere] rounded-[16px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] text-[var(--dcc-text)]"
       >
         {/* Clean Brand Header — single clear hierarchy, no competing pill noise */}
         <header className="flex items-start justify-between gap-3 border-b border-[var(--dcc-divider)] px-3 sm:px-6 py-4">
