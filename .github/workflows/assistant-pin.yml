@@ -85,6 +85,19 @@ jobs:
             echo "ci_run_id=$INPUT_RUN_ID"
           } >> "$GITHUB_OUTPUT"
 
+      - name: Read conversation sources at the verified archive revision
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: dcc-mcp/dcc-assistant
+          ref: ${{ steps.pin.outputs.upstream_commit }}
+          path: assistant-source
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /package.json
+            /LICENSE
+            /src/conversation/
+
       - name: Select and validate the exact base commit
         id: base
         env:
@@ -152,6 +165,10 @@ jobs:
           fi
           git checkout -b "$branch" "$BASE_SHA"
           test "$(git rev-parse HEAD)" = "$BASE_SHA"
+          test "$(git -C assistant-source rev-parse HEAD)" = "$UPSTREAM_COMMIT"
+          git -C assistant-source ls-files -s -- LICENSE package.json src/conversation | awk '$1 != "100644" {exit 1}'
+          vx node scripts/vendor-conversation.mjs assistant-source
+          vx node scripts/vendor-conversation.mjs assistant-source --check
           cat > docs/assistant-build-pin.json <<JSON
           {
             "schema": "dcc-mcp/assistant-build-pin/v1",
@@ -170,7 +187,7 @@ jobs:
           }
           JSON
           cp "$RUNNER_TEMP/assistant-preview.json" src-tauri/src/embedded_assistant/preview-current.json
-          git add docs/assistant-build-pin.json src-tauri/src/embedded_assistant/preview-current.json
+          git add docs/assistant-build-pin.json src-tauri/src/embedded_assistant/preview-current.json src/vendor/conversation
           if git diff --cached --quiet; then
             echo "Pinned build $VERSION is already on $BASE_SHA; nothing to propose."
             exit 0

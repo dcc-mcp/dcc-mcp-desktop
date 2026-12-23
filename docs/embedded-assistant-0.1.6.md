@@ -1,6 +1,6 @@
 # DCC Buddy web 0.1.6
 
-The [reviewed main build](https://github.com/dcc-mcp/dcc-assistant/actions/runs/50572466406)
+The [reviewed main build](https://github.com/dcc-mcp/dcc-assistant/actions/runs/51216754418)
 contains 112 files. Its [source record](assistant-build-pin.json) and
 [105 public asset hashes](../src-tauri/src/embedded_assistant/preview-current.json)
 pin the same ZIP. The [earlier build](../src-tauri/src/embedded_assistant/preview-preferences.json)
@@ -13,8 +13,10 @@ run key, attempt and input capability. A progress read, session switch or write
 invalidates that view. The broker rechecks the live attempt before sending and
 returns a scoped receipt. A missing receipt never triggers an automatic retry.
 
-The pin workflow proposes both files together after validating the protected
-upstream push. For manual review, pass the independently verified archive and
+The pin workflow proposes the source record, native inventory and shared
+conversation files together after validating the protected upstream push.
+For manual review, run `vx node scripts/vendor-conversation.mjs <checkout>`
+on the exact source revision and repeat with `--check`. Pass the verified archive and
 digest to `scripts/packaging/stage_assistant_web.py` with a fresh staging directory
 and `--preview-pin <new-file>`. Confirm the source record and run the Windows
 preview tests with `DCC_BUDDY_ASSISTANT_PREVIEW_ZIP` pointing to the same archive.
