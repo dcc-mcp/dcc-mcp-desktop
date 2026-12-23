@@ -19,6 +19,8 @@ function navigationLabels(index: 0 | 1 | 2) {
     failed: pick('任务刷新失败，请检查服务连接。', 'Could not refresh tasks. Check the connection.', 'タスクを更新できません。接続を確認してください。'),
     expand: pick('展开侧栏', 'Show sidebar', 'サイドバーを開く'),
     collapse: pick('收起侧栏', 'Hide sidebar', 'サイドバーを閉じる'),
+    minimal: pick('极简模式', 'Minimal mode', 'シンプルモード'),
+    utilities: pick('底部工具', 'Footer tools', 'フッターツール'),
     home: pick('对话', 'Chats', 'チャット'),
     mainChat: pick('主对话', 'Main chat', 'メインチャット'),
     newChat: pick('新对话', 'New chat', '新しいチャット'),

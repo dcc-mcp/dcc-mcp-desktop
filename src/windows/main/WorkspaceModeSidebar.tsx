@@ -61,6 +61,7 @@ import {
 import { AssistantAvatar } from '../../components/AssistantAvatar';
 import { resolveMuseMicroStatus } from '../../components/VoxyMascot';
 import i18n from '../../i18n';
+import { personalSidebar } from '../../config/workspaceModes';
 import { useNavigationLabels } from './navigationLabels';
 import { useShallow } from 'zustand/react/shallow';
 import { isBusyActivity } from '../../lib/assistantExecution';
@@ -195,9 +196,11 @@ function MuseCount({ children }: { children: ReactNode }) {
 
 function SidebarCustomizeItems({ onClose }: { onClose: () => void }) {
   const nav = useNavigationLabels();
-  const { workspaceMode, layoutOverrides, updateLayoutOverride, setRailView } = useWorkbenchStore();
-  const layout = resolveEffectiveLayoutConfig(workspaceMode, layoutOverrides);
+  const { layoutOverrides, updateLayoutOverride, setRailView } = useWorkbenchStore();
+  const layout = personalSidebar(layoutOverrides);
   const items = [
+    ['minimal', nav.minimal],
+    ...(layout.minimal ? [['showWork', nav.work], ['showFeed', nav.feed], ['showUtilities', nav.utilities]] as const : []),
     ['showExternalSessions', nav.external],
     ['showCodeReview', nav.assay],
     ['showSpacesShelf', nav.spaces],
@@ -216,7 +219,12 @@ function SidebarCustomizeItems({ onClose }: { onClose: () => void }) {
           tabIndex={-1}
           aria-checked={layout[key]}
           data-testid={`sidebar-toggle-${key}`}
-          onClick={() => updateLayoutOverride({ [key]: !layout[key] })}
+          onClick={() => {
+            if (key === 'minimal') updateLayoutOverride({ minimalSidebar: !layout.minimal });
+            else if (layout.minimal) {
+              updateLayoutOverride({ minimalSections: { ...layoutOverrides.minimalSections, [key]: !layout[key] } });
+            } else updateLayoutOverride({ [key]: !layout[key] });
+          }}
           className={museRow()}
         >
           <span className="min-w-0 flex-1 truncate">{label}</span>
@@ -295,6 +303,8 @@ function SidebarMoreItems({
     },
     { view: 'automations', label: nav.automations, icon: CalendarClock, count: automations.length },
   ];
+  const minimal = useWorkbenchStore(s => !studio && s.layoutOverrides.minimalSidebar);
+  if (minimal) items.push({ view: 'settings', label: nav.settings, icon: Settings });
   if (showCodeReview) items.push({ view: 'assay', label: nav.assay, icon: GitPullRequest });
 
   return (
@@ -920,6 +930,7 @@ export function WorkspaceModeSidebar() {
   }
 
   const effectiveLayout = resolveEffectiveLayoutConfig(workspaceMode, layoutOverrides);
+  const sidebar = personalSidebar(layoutOverrides);
 
   // When collapsed, shrink into a narrow 52-56px icon rail when the separate ActivityRail is not mounted
   // so users keep 1-click navigation while maximizing preview canvas area.
@@ -928,7 +939,7 @@ export function WorkspaceModeSidebar() {
       return <GrokBotsMiniRail onExpand={toggleSidebar} />;
     }
     if (workspaceMode === 'muse' && !effectiveLayout.showIconRail) {
-      return <MuseCompactRail onExpand={toggleSidebar} showCodeReview={effectiveLayout.showCodeReview} />;
+      return <MuseCompactRail onExpand={toggleSidebar} sidebar={sidebar} />;
     }
     return null;
   }
@@ -967,11 +978,7 @@ export function WorkspaceModeSidebar() {
   return (
     <MuseSidebar
       widthStyle={widthStyle}
-      showSpacesShelf={effectiveLayout.showSpacesShelf}
-      showSideChats={effectiveLayout.showSideChats}
-      showExternalSessions={effectiveLayout.showExternalSessions}
-      showCodeReview={effectiveLayout.showCodeReview}
-      showGatewayStrip={effectiveLayout.showDccGatewayStrip}
+      sidebar={sidebar}
       onCollapse={toggleSidebar}
     />
   );
@@ -1401,23 +1408,12 @@ function useHistoryScroll() {
   };
 }
 
-function MuseSidebar({
-  widthStyle,
-  showSpacesShelf,
-  showSideChats,
-  showExternalSessions,
-  showCodeReview,
-  showGatewayStrip,
-  onCollapse,
-}: {
+function MuseSidebar({ widthStyle, sidebar, onCollapse }: {
   widthStyle: { width: string };
-  showSpacesShelf: boolean;
-  showSideChats: boolean;
-  showExternalSessions: boolean;
-  showCodeReview: boolean;
-  showGatewayStrip: boolean;
+  sidebar: ReturnType<typeof personalSidebar>;
   onCollapse: () => void;
 }) {
+  const { showSpacesShelf, showSideChats, showExternalSessions, showCodeReview, showDccGatewayStrip: showGatewayStrip } = sidebar;
   const nav = useNavigationLabels();
   const {
     railView, theme, runtimeConfig, personalMemory, cuemeshAgents, leadAgentId, threads,
@@ -1521,7 +1517,7 @@ function MuseSidebar({
           <SquarePen size={16} strokeWidth={1.7} className="shrink-0" />
           <span className="min-w-0 flex-1 truncate">{nav.newChat}</span>
         </button>
-        <button
+        {sidebar.showWork && <button
           type="button"
           data-testid="sidebar-work-nav-btn"
           onClick={openCollaboration}
@@ -1530,8 +1526,8 @@ function MuseSidebar({
           <Users size={16} strokeWidth={1.7} className="shrink-0" />
           <span className="min-w-0 flex-1 truncate">{nav.work}</span>
           {needsYouCount > 0 && <MuseCount>{needsYouCount}</MuseCount>}
-        </button>
-        <button
+        </button>}
+        {sidebar.showFeed && <button
           type="button"
           data-testid="sidebar-nav-feed"
           onClick={() => navigate('feed')}
@@ -1541,7 +1537,7 @@ function MuseSidebar({
           <Compass size={16} strokeWidth={1.7} className="shrink-0" />
           <span className="min-w-0 flex-1 truncate">{nav.feed}</span>
           {feedItems.length > 0 && <MuseCount>{feedItems.length}</MuseCount>}
-        </button>
+        </button>}
         <MaterialDestinations />
         <SidebarMenuTrigger showCodeReview={showCodeReview} />
       </nav>
@@ -1571,7 +1567,7 @@ function MuseSidebar({
 
       <div data-testid="muse-sidebar-scroll" onScroll={onHistoryScroll}
         className="dcc-history-scroll min-h-0 flex-1 overflow-y-auto pb-2 pl-2">
-        <SidebarOnboardingChecklistCard />
+        {!sidebar.minimal && <SidebarOnboardingChecklistCard />}
         {showExternalSessions && <UnifiedExternalTimeline onOpened={() => setRailView('home')} />}
         {showSpacesShelf && <MuseSpaces />}
         <MuseHistory
@@ -1597,8 +1593,8 @@ function MuseSidebar({
         onDelete={(id) => void deleteThread(id)}
       />
 
-      <QuietUpdateCorner expanded />
-      <div className="flex min-h-12 shrink-0 items-center gap-0.5 border-t border-[var(--dcc-divider)] px-2">
+      {sidebar.showUtilities && <QuietUpdateCorner expanded />}
+      {(showGatewayStrip || sidebar.showUtilities) && <div className="flex min-h-12 shrink-0 items-center gap-0.5 border-t border-[var(--dcc-divider)] px-2">
         {showGatewayStrip ? (
           <button
             type="button"
@@ -1613,6 +1609,7 @@ function MuseSidebar({
         ) : (
           <span className="min-w-0 flex-1 truncate px-1.5 text-[12px] text-[var(--dcc-muted)]">v{getBundledAppVersion()}</span>
         )}
+        {sidebar.showUtilities && <>
         <div className="[@media(pointer:coarse)]:hidden"><SidebarMenuTrigger customize /></div>
         <button
           type="button"
@@ -1634,7 +1631,8 @@ function MuseSidebar({
           {theme === 'dark' ? <Sun size={15} /> : <Moon size={15} />}
         </button>
         <SidebarGuidanceHelpButton />
-      </div>
+        </>}
+      </div>}
     </aside>
   );
 }
@@ -1644,7 +1642,8 @@ function MuseSidebar({
  * maximizing right-pane DCC preview and conversation canvas space while keeping
  * one-click access to personal chat, live DCC viewport, feed, and expand.
  */
-function MuseCompactRail({ onExpand, showCodeReview }: { onExpand: () => void; showCodeReview: boolean }) {
+function MuseCompactRail({ onExpand, sidebar }: { onExpand: () => void; sidebar: ReturnType<typeof personalSidebar> }) {
+  const { showCodeReview } = sidebar;
   const nav = useNavigationLabels();
   const {
     railView,
@@ -1720,7 +1719,7 @@ function MuseCompactRail({ onExpand, showCodeReview }: { onExpand: () => void; s
           <SquarePen size={15} />
         </button>
 
-        <button
+        {sidebar.showWork && <button
           type="button"
           data-testid="compact-rail-work"
           onClick={openCollaboration}
@@ -1732,7 +1731,7 @@ function MuseCompactRail({ onExpand, showCodeReview }: { onExpand: () => void; s
           {needsYouCount > 0 && (
             <span className="absolute right-1 top-1 size-1.5 rounded-full bg-[var(--dcc-deferred)]" />
           )}
-        </button>
+        </button>}
 
         <button type="button" data-testid="compact-rail-files" title={nav.files}
           aria-label={nav.files} className={railBtn(false)} onClick={() => navigate('files')}>
@@ -1741,7 +1740,7 @@ function MuseCompactRail({ onExpand, showCodeReview }: { onExpand: () => void; s
 
         <div className="my-0.5 h-[1px] w-5 bg-[var(--dcc-divider)]" />
 
-        {(instances.length > 0 || runningDccWindows.length > 0) && <button
+        {sidebar.showDccGatewayStrip && (instances.length > 0 || runningDccWindows.length > 0) && <button
           type="button"
           data-testid="compact-rail-dcc-viewport"
           onClick={() => {
@@ -1779,7 +1778,7 @@ function MuseCompactRail({ onExpand, showCodeReview }: { onExpand: () => void; s
           </button>
         )}
 
-        <button
+        {sidebar.showFeed && <button
           type="button"
           onClick={() => navigate('feed')}
           title={nav.feed}
@@ -1788,7 +1787,7 @@ function MuseCompactRail({ onExpand, showCodeReview }: { onExpand: () => void; s
           className={railBtn(railView === 'feed')}
         >
           <Compass size={15.5} />
-        </button>
+        </button>}
 
         <button
           type="button"
@@ -1802,7 +1801,7 @@ function MuseCompactRail({ onExpand, showCodeReview }: { onExpand: () => void; s
         </button>
       </div>
 
-      <div className="flex flex-col items-center gap-1.5 border-t border-[var(--dcc-divider)] pt-2">
+      {sidebar.showUtilities && <div className="flex flex-col items-center gap-1.5 border-t border-[var(--dcc-divider)] pt-2">
         <button
           type="button"
           onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
@@ -1823,7 +1822,7 @@ function MuseCompactRail({ onExpand, showCodeReview }: { onExpand: () => void; s
         >
           <Settings size={14.5} />
         </button>
-      </div>
+      </div>}
     </aside>
   );
 }

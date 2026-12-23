@@ -407,6 +407,7 @@ export interface ChatTurn {
   /** Optional structural row kind; `'fresh-start'` renders an engine-reset divider. */
   kind?: 'turn' | 'fresh-start';
   runId?: string;
+  agentRequestId?: string;
   seq?: number;
   agentId: string;
   source?: string;

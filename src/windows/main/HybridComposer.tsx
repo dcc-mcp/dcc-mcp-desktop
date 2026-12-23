@@ -237,6 +237,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
     detectedAgents,
     leadAgentId,
     modelCatalog,
+    bootstrapPhase,
     permissionMode,
     skills,
     instances,
@@ -1319,17 +1320,13 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
     runtimeConfig?.selectedRuntimeId ??
     runtimeConfig?.backend ??
     'claude-code';
+  const starting = bootstrapPhase !== 'ready';
+  const declaredModel = cuemeshAgents.find(agent =>
+    agent.id === (activeThread?.agentId || activeAgentId || leadAgentId))?.model?.trim();
   const resolvedCurrentModelLabel =
-    modelCatalog.source === 'default' && modelCatalog.currentModel === 'default'
-      ? activeBackend === 'codex'
-        ? 'Auto (Codex)'
-        : activeBackend === 'claude-code'
-          ? 'Auto (Claude Code)'
-          : 'Auto (Runtime unavailable)'
-      : (currentModelObj?.label || modelCatalog.currentModel).replace(
-          /\s*\(Default Alias\)/i,
-          '',
-        );
+    modelCatalog.source === 'default'
+      ? (declaredModel && declaredModel !== 'default' ? declaredModel : t(starting ? 'chat.loadingModels' : 'chat.noModels'))
+      : (currentModelObj?.label || modelCatalog.currentModel || t('chat.loadingModels')).replace(/\s*\(Default Alias\)/i, '');
   const runtimeStatuses = useMemo(
     () =>
       new Map(
@@ -1397,9 +1394,11 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
           id,
           name: id === leadAgentId ? agentDisplayName : agent?.name || id,
           avatar: agent?.avatar,
+          source: normalizeExternalSourceId(
+            id.startsWith('workbuddy-') ? 'workbuddy' : id === 'codex-app-server' ? 'codex' : id,
+          ),
         };
-      })
-      .slice(0, 8);
+      });
   }, [cuemeshAgents, leadAgentId, agentDisplayName]);
 
   const currentEffortObj =
@@ -2852,14 +2851,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
                     size={13.5}
                   />
                   <span className="dcc-toolbar-model-label min-w-0 max-w-[136px] truncate font-medium">
-                    {(() => {
-                      const customActive = cuemeshAgents.find(
-                        (a) =>
-                          a.id === (activeThread?.agentId || activeAgentId) &&
-                          (a.tags || []).includes('custom-runtime'),
-                      );
-                      return customActive?.name || customActive?.id || resolvedCurrentModelLabel;
-                    })()}
+                    {resolvedCurrentModelLabel}
                   </span>
                   <ChevronDown size={11.5} className="shrink-0 opacity-70" />
                 </button>
@@ -2872,7 +2864,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
                   align="start"
                    estimatedWidth={500}
                   estimatedHeight={340}
-                   className="dcc-composer-popover w-[min(500px,calc(100vw-16px))] overflow-y-auto rounded-[13px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-2 text-[12px]"
+                   className="dcc-composer-popover dcc-scroll-thin max-h-[calc(100vh-32px)] w-[min(500px,calc(100vw-24px))] overflow-y-auto rounded-[13px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-2 text-[12px]"
                 >
                     {/* Built-in runtime directory. Every item is backed by a CueMesh agent and ACP route. */}
                     <div className="mb-1.5 space-y-1 rounded-[9px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] p-1.5">
@@ -2961,8 +2953,8 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
                       <span className="font-mono-tabular text-[10px] text-[var(--dcc-muted)]">内嵌 WebView2</span>
                     </button>
 
-                    <div className="grid min-w-0 grid-cols-[58px_minmax(0,1fr)_150px] gap-2">
-                    <div className="dcc-scroll-thin flex max-h-[300px] min-w-0 flex-col items-center gap-1 overflow-y-auto border-r border-[var(--dcc-divider)] pr-2">
+                    <div className="grid min-w-0 grid-cols-[68px_minmax(0,1fr)] gap-2">
+                    <div className="dcc-scroll-thin row-span-2 flex max-h-[min(420px,60vh)] min-w-0 flex-col items-center gap-1 overflow-y-auto border-r border-[var(--dcc-divider)] pr-2">
                       <div className="px-1 pb-1 text-[10px] font-medium text-[var(--dcc-muted)]">Agent</div>
                       {modelPickerAgents.map((agent) => {
                         const selected = agent.id === (activeThread?.agentId || activeAgentId || leadAgentId);
@@ -2971,16 +2963,18 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
                             key={agent.id}
                             type="button"
                             title={agent.name}
-                            aria-label={`选择 Agent ${agent.name}`}
+                            aria-label={t('chat.pickAgent', { name: agent.name })}
                             aria-pressed={selected}
                             onClick={() => { if (!selected) void selectAgent(agent.id); }}
-                            className={`grid w-full place-items-center gap-0.5 rounded-[8px] px-1 py-1 transition-colors ${
+                            className={`grid w-full shrink-0 place-items-center gap-0.5 rounded-[8px] px-1 py-1 transition-colors [@media(pointer:coarse)]:min-h-11 ${
                               selected
                                 ? 'bg-[var(--dcc-active)] text-[var(--dcc-text)] ring-1 ring-[var(--dcc-border-strong)]'
                                 : 'text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
                             }`}
                           >
-                            <AssistantAvatar avatar={agent.avatar} size={24} history />
+                            {agent.id === leadAgentId || (agent.avatar && externalSourceLabel(agent.source) === agent.source)
+                              ? <AssistantAvatar avatar={agent.avatar} size={24} history />
+                              : <ExternalSourceIcon source={agent.source} size={22} />}
                             <span className="w-full truncate text-center text-[9px]">{agent.name}</span>
                           </button>
                         );
@@ -3079,13 +3073,13 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
                           autoFocus
                           value={modelSearchQuery}
                           onChange={(e) => setModelSearchQuery(e.target.value)}
-                          placeholder={`搜索全部 ${modelCatalog.models.length} 个模型…`}
+                          placeholder={t('chat.searchModels', { total: modelCatalog.models.length })}
                           className="h-[28px] w-full rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] pl-7 pr-2 text-[11.5px] text-[var(--dcc-text)]"
                         />
                       </div>
                     </div>
 
-                    <div className="max-h-[300px] space-y-1.5 overflow-y-auto pr-0.5">
+                    <div className="dcc-scroll-thin max-h-[min(244px,34vh)] space-y-1.5 overflow-y-auto pr-0.5">
                       {groupedModels.primary.length > 0 && (
                         <div className="space-y-0.5">
                           <div className="flex items-center justify-between px-2 py-0.5 text-[10.5px] font-medium text-[var(--dcc-muted)]">
@@ -3174,34 +3168,15 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
 
                       {groupedModels.total === 0 && (
                         <div className="py-4 text-center text-[11.5px] text-[var(--dcc-muted)]">
-                          未匹配到模型
+                          {modelCatalog.models.length ? t('chat.noMatchingModels') : t(starting || modelCatalog.source !== 'default' ? 'chat.loadingModels' : 'chat.noModels')}
                         </div>
                       )}
                     </div>
                     </div>
 
-                    <div className="min-w-0 border-l border-[var(--dcc-divider)] pl-2">
-                      <div className="flex items-center justify-between px-1 pb-1.5 text-[10.5px] font-medium text-[var(--dcc-muted)]">
-                        <span>思考强度</span>
-                        <span className="font-mono-tabular text-[var(--dcc-text)]">
-                          {Math.min(100, activeEffortMeta.level * 20)}%
-                        </span>
-                      </div>
-                      <div className="mb-2 grid grid-cols-5 gap-1 px-1">
-                        {[1, 2, 3, 4, 5].map((seg) => {
-                          const lit = activeEffortMeta.level >= seg;
-                          const tone =
-                            activeEffortMeta.level >= 5
-                              ? 'bg-[var(--dcc-deferred)]'
-                              : activeEffortMeta.level >= 4
-                                ? 'bg-[var(--dcc-running)]'
-                                : activeEffortMeta.level >= 3
-                                  ? 'bg-[var(--dcc-brand-cyan)]'
-                                  : 'bg-[var(--dcc-text)]';
-                          return <span key={seg} className={`h-[5px] rounded-full ${lit ? tone : 'bg-[var(--dcc-divider)]'}`} />;
-                        })}
-                      </div>
-                      <div className="space-y-0.5">
+                    {modelCatalog.efforts.length > 0 && <div className="col-start-2 min-w-0 border-t border-[var(--dcc-divider)] pt-2">
+                      <div className="mb-1 px-1 text-xs font-medium text-[var(--dcc-secondary)]">{t('chat.effort')}</div>
+                      <div className="grid grid-cols-[repeat(auto-fit,minmax(min(108px,100%),1fr))] gap-1">
                         {modelCatalog.efforts.map((ef) => {
                           const selected = ef.value === modelCatalog.currentEffort;
                           const meta = getEffortMeta(ef.value);
@@ -3226,7 +3201,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
                           );
                         })}
                       </div>
-                    </div>
+                    </div>}
                     </div>
                 </AnchoredPopover>
               </div>
