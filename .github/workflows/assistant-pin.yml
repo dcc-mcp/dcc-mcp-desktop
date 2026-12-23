@@ -74,7 +74,7 @@ jobs:
           test "$(cut -c67- "release-input/$archive.sha256")" = "$archive"
           test "$(cut -c1-64 "release-input/$archive.sha256")" = "$INPUT_SHA256"
           (cd release-input && echo "$INPUT_SHA256  $archive" | sha256sum --check --status)
-          python3 -B scripts/packaging/stage_assistant_web.py "release-input/$archive" "$INPUT_SHA256" staged-web
+          python3 -B scripts/packaging/stage_assistant_web.py "release-input/$archive" "$INPUT_SHA256" staged-web --preview-pin "$RUNNER_TEMP/assistant-preview.json"
           test -f staged-web/index.html
           test -f staged-web/host.js
           {
@@ -169,7 +169,8 @@ jobs:
             "policy": "exact-pin-only; never resolve latest; pull request only; no auto-merge"
           }
           JSON
-          git add docs/assistant-build-pin.json
+          cp "$RUNNER_TEMP/assistant-preview.json" src-tauri/src/embedded_assistant/preview-current.json
+          git add docs/assistant-build-pin.json src-tauri/src/embedded_assistant/preview-current.json
           if git diff --cached --quiet; then
             echo "Pinned build $VERSION is already on $BASE_SHA; nothing to propose."
             exit 0

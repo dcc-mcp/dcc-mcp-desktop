@@ -1,0 +1,15 @@
+{
+  "schema": "dcc-mcp/assistant-build-pin/v1",
+  "upstream_repository": "dcc-mcp/dcc-assistant",
+  "upstream_commit": "56de7efb95895610d6482db2ace62e659efc2d50",
+  "upstream_ci_run": "50572466406",
+  "version": "0.1.6",
+  "archive": "dcc-assistant-web-0.1.6.zip",
+  "sha256": "afc980dd44fa295091cb3eee6cfcbaf0ad87d5cf807bc92252e3597e9d5e59d8",
+  "shared_component": {
+    "name": "@auroraview/agent-ui",
+    "version": "0.7.0",
+    "resolved": "https://github.com/try-auroraview/auroraview-agent-ui/releases/download/v0.7.0/auroraview-agent-ui-0.7.0.tgz"
+  },
+  "policy": "exact-pin-only; never resolve latest; pull request only; no auto-merge"
+}
