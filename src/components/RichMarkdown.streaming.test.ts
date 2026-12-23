@@ -250,10 +250,44 @@ describe('RichMarkdown stream', () => {
     const uri = 'dcc://blender/select/%E6%A8%A1%E5%9E%8B?instance=first&ref=' + 'a'.repeat(64);
     const onDccDeepLink = vi.fn();
     render('对象：' + uri + '。', { streaming, onDccDeepLink });
-    const button = tree.root.findByProps({ title: '在 BLENDER 中定位并高亮选中 模型' });
+    const button = tree.root.findByType('a');
     expect(onDccDeepLink).not.toHaveBeenCalled();
+    expect(button.type).toBe('a');
+    expect(button.props.role).toBe('link');
+    expect(button.children).toEqual(['模型']);
     button.props.onClick();
     expect(onDccDeepLink).toHaveBeenCalledWith(uri);
+  });
+
+  it.each([true, false])('keeps duplicate object names scoped and scene files inline (streaming=%s)', streaming => {
+    const uri = (key: string) => 'dcc://blender/select/TwinTarget?instance=' + key + '&ref=' + key.repeat(64);
+    const onDccDeepLink = vi.fn();
+    const onOpenFile = vi.fn();
+    render('[A 模型](' + uri('a') + ') 和 [点击选中 TwinTarget](' + uri('b') +
+      ') · [布景.blend](file:///D:/shots/%E5%B8%83%E6%99%AF.blend)', { streaming, onDccDeepLink, onOpenFile });
+    const links = tree.root.findAllByType('a');
+    expect(links.map((link: { children: string[] }) => link.children.join(''))).toEqual(['A 模型', 'TwinTarget', '布景.blend']);
+    expect(onDccDeepLink).not.toHaveBeenCalled();
+    expect(onOpenFile).not.toHaveBeenCalled();
+    links[1].props.onKeyDown({ key: 'Enter', preventDefault: vi.fn() });
+    links[0].props.onClick();
+    links[2].props.onClick();
+    expect(onDccDeepLink.mock.calls).toEqual([[uri('b')], [uri('a')]]);
+    expect(onOpenFile.mock.calls).toEqual([['D:/shots/布景.blend']]);
+  });
+
+  it('keeps incomplete, ambiguous, and code references inert', () => {
+    const uri = 'dcc://blender/select/Cube?instance=a&ref=' + 'a'.repeat(64);
+    const onDccDeepLink = vi.fn();
+    for (const content of ['[A](' + uri, '[A](' + uri + '&instance=b)', '[A](dcc://blender/select/Cube)',
+      '\x60' + uri + '\x60', '~~~\n' + uri + '\n~~~', uri]) {
+      render(content, { streaming: true, onDccDeepLink });
+      tick(200);
+      expect(tree.root.findAllByProps({ role: 'link' })).toHaveLength(0);
+    }
+    render('[A](' + uri + ')', { streaming: true, onDccDeepLink });
+    tick(200);
+    expect(tree.root.findAllByProps({ role: 'link' })).toHaveLength(1);
   });
 
   it('does not starve an uninterrupted stream or split a complex tail', () => {
