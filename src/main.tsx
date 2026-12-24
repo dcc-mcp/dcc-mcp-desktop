@@ -174,6 +174,8 @@ function prepareStorage(): boolean {
 }
 
 const container = document.getElementById('root');
+const storageRecoveryOptions = { preWriteFailure: false };
+const storageReady = container ? prepareStorage() : false;
 if (container && resolveWorkbenchEntrySurface() === 'monitor') {
   void Promise.all([
     import('./styles/tokens.css'),
@@ -197,7 +199,7 @@ if (container && resolveWorkbenchEntrySurface() === 'monitor') {
       ),
     );
   });
-} else if (container && prepareStorage()) {
+} else if (container && storageReady) {
   installTelemetryBridge();
   installUiAuditBridge();
   installAppContractBridge();
@@ -237,13 +239,13 @@ if (container && resolveWorkbenchEntrySurface() === 'monitor') {
           ),
         );
       })
-      .catch((error) => reportStartupFailure(error, 'storageFailure'));
+      .catch((error) => reportStartupFailure(error, 'storageFailure', storageRecoveryOptions));
   } else {
     void loadWorkspace(() => import('./windows/main/DesktopApp'))
       .then(({ mountDesktop }) => {
         renderMs = navigationMs();
         mountDesktop(container, revealMainWindow);
       })
-      .catch((error) => reportStartupFailure(error, 'storageFailure'));
+      .catch((error) => reportStartupFailure(error, 'storageFailure', storageRecoveryOptions));
   }
 }

@@ -54,7 +54,6 @@ fn restrict_invoke(
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, OnceLock};
-use std::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, RunEvent, WindowEvent, Wry};
 
@@ -95,7 +94,7 @@ async fn probe_compatible_release(required_version: Option<String>) -> NativeRec
         required_version.as_deref(),
         compatibility.required_version.as_deref(),
     );
-    match probe_native_compatible_release(running, floor.as_deref()).await {
+    match probe_native_compatible_release(running, floor.clone()).await {
         NativeProbeOutcome::Verified(_, url) => {
             let version = stable_version_from_release_url(&url).unwrap_or_default();
             let release = NativeCompatibleRelease {
@@ -482,6 +481,11 @@ fn start_portable_launcher() -> Result<bool, String> {
         .creation_flags(0x08000000)
         .spawn()
         .map_err(|error| format!("Unable to start the desktop launcher: {error}"))?;
+    // The launcher checks this file after the profile gate fails and surfaces
+    // the native recovery message to the user.
+    if let Ok(message) = std::fs::read_to_string(recovery_message_path()) {
+        startup_diagnostic(&message);
+    }
     Ok(true)
 }
 
@@ -498,14 +502,16 @@ fn startup_blocked(error: &str) {
         running,
         Some(error),
     );
-    let probe = block_on_probe(probe_native_compatible_release(
-        running,
-        compatibility.required_version.as_deref(),
-    ));
+    let required_version = compatibility.required_version.clone();
+    let probe = block_on_startup_probe(move || async move {
+        probe_native_compatible_release(running, required_version.clone()).await
+    });
     let (missing_manifest, verified_version, download_url) = match probe {
         NativeProbeOutcome::Verified(version, url) => (false, Some(version), Some(url)),
         NativeProbeOutcome::NoCompatiblePackage => (true, None, None),
-        NativeProbeOutcome::Unavailable => (false, None, None),
+        // Offline guidance and the official Releases link still apply when the
+        // native probe cannot run before the Tauri runtime is available.
+        NativeProbeOutcome::Unavailable => (true, None, None),
     };
     let preserved_notice = if compatibility.downgrade_detected {
         "Your existing data is untouched."
@@ -531,20 +537,30 @@ fn recovery_message_path() -> std::path::PathBuf {
 
 /// Drive the single-shot async manifest probe during launcher startup, where no
 /// Tokio runtime exists yet (the Tauri command itself awaits it on the async runtime).
-fn block_on_probe<F: std::future::Future>(future: F) -> F::Output {
-    fn noop(_: *const ()) {}
-    fn clone(ptr: *const ()) -> RawWaker {
-        RawWaker::new(ptr, &VTABLE)
-    }
-    static VTABLE: RawWakerVTable = RawWakerVTable::new(clone, noop, noop, noop);
-    let waker = unsafe { Waker::from_raw(RawWaker::new(std::ptr::null(), &VTABLE)) };
-    let mut context = Context::from_waker(&waker);
-    let mut future = std::pin::pin!(future);
-    loop {
-        match future.as_mut().poll(&mut context) {
-            Poll::Ready(output) => return output,
-            Poll::Pending => std::thread::sleep(Duration::from_millis(5)),
-        }
+/// Async `reqwest` needs a reactor and timer, so a plain future poll would panic.
+fn block_on_startup_probe<F, Fut>(probe: F) -> NativeProbeOutcome
+where
+    F: FnOnce() -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = NativeProbeOutcome> + Send + 'static,
+{
+    match std::thread::Builder::new()
+        .name("startup-recovery-probe".into())
+        .spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|error| error.to_string())?;
+            Ok::<NativeProbeOutcome, String>(runtime.block_on(probe()))
+        }) {
+        Ok(handle) => match handle.join() {
+            Ok(Ok(output)) => output,
+            Ok(Err(error)) => {
+                startup_diagnostic(&format!("startup recovery probe unavailable: {error}"));
+                NativeProbeOutcome::Unavailable
+            }
+            Err(_) => NativeProbeOutcome::Unavailable,
+        },
+        Err(_) => NativeProbeOutcome::Unavailable,
     }
 }
 
@@ -614,12 +630,16 @@ fn select_native_compatible_release(
     let Some(version) = manifest.version.as_deref().map(str::trim) else {
         return NativeProbeOutcome::NoCompatiblePackage;
     };
+    if version.contains(['-', '+']) {
+        return NativeProbeOutcome::NoCompatiblePackage;
+    }
     let clean = version.trim_start_matches(['v', 'V']);
     let Some(parsed) = SimpleSemver::parse(clean).filter(|v| v.pre.is_none()) else {
         return NativeProbeOutcome::NoCompatiblePackage;
     };
     if SimpleSemver::parse(running).is_some_and(|r| parsed <= r)
         || required_version
+            .filter(|floor| !floor.contains(['-', '+']))
             .and_then(SimpleSemver::parse)
             .is_some_and(|floor| parsed < floor)
     {
@@ -678,7 +698,13 @@ fn release_tag_from_asset_url(url: &str) -> Option<&str> {
     {
         return None;
     }
+    if tag.contains('+') {
+        return None;
+    }
     let clean = tag.trim_start_matches(['v', 'V']);
+    if clean.contains('-') {
+        return None;
+    }
     dcc_mcp_desktop::app_migration::SimpleSemver::parse(clean)
         .filter(|parsed| parsed.pre.is_none())
         .map(|_| tag)
@@ -690,12 +716,13 @@ fn stable_version_from_release_url(url: &str) -> Option<String> {
 }
 
 async fn probe_native_compatible_release(
-    running: &str,
-    required_version: Option<&str>,
+    running: &'static str,
+    required_version: Option<String>,
 ) -> NativeProbeOutcome {
     let Some(platform) = stable_platform_key() else {
         return NativeProbeOutcome::Unavailable;
     };
+    let required_version = required_version.as_deref();
     let Ok(client) = reqwest::Client::builder()
         .https_only(true)
         .user_agent("dcc-buddy-startup-recovery")
@@ -741,13 +768,14 @@ fn format_native_recovery_message(
         if let Some(url) = download_url {
             message.push_str(&format!("\nDownload: {url}"));
         }
-    } else if required_version.is_none() {
-        message.push_str("\nMinimum compatible version: unknown; do not install an older release.");
     }
     if missing_manifest {
         message.push_str(
-            &format!("\n\nA verified compatible package is not published yet.\nOfficial releases: {OFFICIAL_RELEASES_URL}"),
+            &format!("\n\nA verified compatible package is not available yet.\nOfficial releases: {OFFICIAL_RELEASES_URL}"),
         );
+    } else if required_version.is_none() && verified_version.is_none() {
+        message
+            .push_str("\n\nMinimum compatible version: unknown; do not install an older release.");
     }
     message
 }
@@ -802,18 +830,28 @@ fn is_virtual_monitor_launch(args: impl IntoIterator<Item = std::ffi::OsString>)
 fn portable_gate_blocked(error: &str) {
     startup_diagnostic(error);
     eprintln!("{error}");
-    let _ = std::fs::write(
-        recovery_message_path(),
-        format_native_recovery_message(
-            env!("CARGO_PKG_VERSION"),
-            error,
-            None,
-            None,
-            None,
-            false,
-            "No profile files or settings were modified by this blocked startup.",
-        ),
+    let running = env!("CARGO_PKG_VERSION");
+    let compatibility = dcc_mcp_desktop::app_migration::inspect_profile_compatibility(
+        &migration_paths(),
+        running,
+        Some(error),
     );
+    let preserved_notice = if compatibility.downgrade_detected {
+        "Your existing data is untouched."
+    } else {
+        "No profile files or settings were modified by this blocked startup."
+    };
+    let message = format_native_recovery_message(
+        running,
+        error,
+        compatibility.required_version.as_deref(),
+        None,
+        None,
+        true,
+        preserved_notice,
+    );
+    startup_diagnostic(&message);
+    let _ = std::fs::write(recovery_message_path(), &message);
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -2321,7 +2359,7 @@ mod startup_lifecycle_tests {
             "No profile files or settings were modified by this blocked startup.",
         );
         assert!(missing.contains("v0.1.17"));
-        assert!(missing.contains("Minimum compatible version: unknown"));
+        assert!(missing.contains("A verified compatible package is not available yet."));
         assert!(missing.contains(OFFICIAL_RELEASES_URL));
         assert!(missing.contains("No profile files or settings were modified"));
 
@@ -2338,7 +2376,34 @@ mod startup_lifecycle_tests {
         assert!(verified.contains("Minimum compatible version: v0.1.18 or newer."));
         assert!(verified.contains("releases/tag/v0.1.16"));
         assert!(verified.contains("Your existing data is untouched."));
-        assert!(!verified.contains("is not published yet"));
+        assert!(!verified.contains("is not available yet"));
+        assert!(!verified.contains("Official releases:"));
+
+        let unavailable_with_floor = format_native_recovery_message(
+            "0.1.17",
+            "Newer DCC Buddy data detected. Startup stopped.",
+            Some("0.1.18"),
+            None,
+            None,
+            true,
+            "Your existing data is untouched.",
+        );
+        assert!(unavailable_with_floor.contains("Minimum compatible version: v0.1.18 or newer."));
+        assert!(unavailable_with_floor.contains(OFFICIAL_RELEASES_URL));
+    }
+
+    #[test]
+    fn startup_probe_runs_async_reqwest_without_a_tokio_runtime() {
+        // The launcher calls startup_blocked before Tauri initializes its runtime.
+        // A raw-waker poll of an async reqwest future panics there; the startup
+        // probe must provide a reactor and timer on a runtime-free thread.
+        let outcome = block_on_startup_probe(|| {
+            probe_native_compatible_release("0.1.17", Some("0.1.18".into()))
+        });
+        assert!(matches!(
+            outcome,
+            NativeProbeOutcome::Unavailable | NativeProbeOutcome::NoCompatiblePackage
+        ));
     }
 
     #[test]
@@ -2416,6 +2481,33 @@ mod startup_lifecycle_tests {
         assert_eq!(
             select_native_compatible_release(&prerelease, "windows-x86_64", "0.1.17", None),
             NativeProbeOutcome::NoCompatiblePackage,
+        );
+
+        // Only exact major.minor.patch strings pass; SimpleSemver alone strips
+        // `+build` and tolerates a trailing `-`.
+        for version in ["0.1.18+meta", "0.1.18-", "v0.1.18+build"] {
+            let loose: NativeStableManifest = serde_json::from_value(serde_json::json!({
+                "version": version,
+                "platforms": { "windows-x86_64": { "signature": "c2ln", "url": asset } }
+            }))
+            .unwrap();
+            assert_eq!(
+                select_native_compatible_release(&loose, "windows-x86_64", "0.1.17", None),
+                NativeProbeOutcome::NoCompatiblePackage,
+                "rejected version: {version}",
+            );
+        }
+        assert_eq!(
+            select_native_compatible_release(
+                &manifest,
+                "windows-x86_64",
+                "0.1.17",
+                Some("0.1.18+meta"),
+            ),
+            NativeProbeOutcome::Verified(
+                "0.1.18".into(),
+                "https://github.com/dcc-mcp/dcc-mcp-desktop/releases/tag/v0.1.18".into(),
+            ),
         );
         assert_eq!(
             max_compatible_version(Some("0.1.17"), Some("0.1.19")),

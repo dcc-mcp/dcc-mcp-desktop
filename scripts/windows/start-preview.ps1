@@ -223,6 +223,11 @@ try {
         Remove-Item Env:DCC_BUDDY_PORTABLE_RESERVATION -ErrorAction SilentlyContinue
     }
     if ($gate.ExitCode -ne 0) {
+        $recoveryPath = Join-Path $env:DCC_BUDDY_HOME 'startup-recovery.txt'
+        if (Test-Path -LiteralPath $recoveryPath -PathType Leaf) {
+            $recovery = (Get-Content -LiteralPath $recoveryPath -Raw).Trim()
+            if ($recovery) { throw $recovery }
+        }
         throw 'DCC Buddy could not prepare this profile. Keep your data, use the latest build, and check free space and access permissions.'
     }
     $env:CUEMESH_AUTO_UPGRADE = 'off'

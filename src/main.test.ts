@@ -225,6 +225,7 @@ it('reveals a startup error without claiming that the workspace committed', asyn
     await import('./main');
     await vi.dynamicImportSettled();
     expect(recoveryRender).toHaveBeenCalledOnce();
+    expect(recoveryRender.mock.calls[0][0].props.preWriteFailure).toBe(false);
     expect(invoke).toHaveBeenCalledWith('complete_startup', { failed: true });
     expect(emit).not.toHaveBeenCalledWith('startup-progress', expect.objectContaining({ stage: 'ready' }));
   } finally {
