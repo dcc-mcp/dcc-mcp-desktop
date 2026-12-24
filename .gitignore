@@ -1,0 +1,17 @@
+node_modules/
+dist/
+.vite/
+*.log
+*.tsbuildinfo
+.DS_Store
+src-tauri/target/
+src-tauri/binaries/*
+!src-tauri/binaries/.gitkeep
+*.pdb
+*.dSYM/
+.cargo-target-msvc/
+__pycache__/
+.audit-output/
+.assay/
+.assay.local.toml
+.assay-receipt*.json

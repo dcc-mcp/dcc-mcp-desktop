@@ -1,0 +1,8216 @@
+import { acceptedAgentRequest } from '../lib/turnReceipt';
+import { RunInputError } from '../api/runAdmission';
+import { startupAgents, type AssistantInventory } from '../lib/assistantReadiness';
+import {
+  appendReply, hasPersistedReply, mergeTimelinePages, recordPrompt, retainTimelinePrefix, updateLiveHistory,
+} from '../lib/personalTimeline';
+import { sessionImageIds } from '../lib/conversationMedia';
+import { matchesBlenderObject, sceneHosts, sceneReadback, sceneSource } from '../lib/sceneOutliner';
+import { blenderObjectLink } from '../lib/blenderObjectLink.mjs';
+import { publishedPictures } from '../vendor/conversation/images';
+import { hostPolicy } from '../vendor/conversation/HostTheme';
+import { agentSkin, BUDDY_NAME, buddyName, buddyWindowTitle } from '../lib/buddyIdentity';
+import type { PersonaState } from '../vendor/conversation/Persona';
+import { readCompanionSkin, WORKBENCH_PREFS } from '../lib/companionPreferences';
+import { isVoxySkin } from '../types/workbench';
+import { create } from 'zustand';
+import { resolveAgentHostSurface } from '@auroraview/agent-ui';
+import {
+  cuemeshClient,
+  isUnsupportedSessionApiError,
+  type CueMeshPendingApproval,
+  type CueMeshPromptEvent,
+  type CueMeshRawMessage,
+  type CueMeshRawSession,
+} from '../api/cuemeshClient';
+import { listMagpieArtifacts } from '../api/artifactsClient';
+import { getNeedsYouInbox } from '../api/cuemeshNextClient';
+import {
+  DEFAULT_WORKSPACE_MODE,
+  normalizeWorkspaceModeId,
+  resolveEffectiveLayoutConfig,
+  resolvePersonalSessionId,
+  resolveWorkspaceModePreset,
+  type BotSectionGroup,
+  type WorkspaceLayoutOverrides,
+  type WorkspaceModeId,
+} from '../config/workspaceModes';
+import type { MagpieArtifactSummary } from '../types/artifacts';
+import { normalizeDccKey, resolveDccReferenceMeta } from '../components/DccBrandLogo';
+import {
+  captureDccBinding, captureDccRun, liveDccInstances, resolveDccRun, sameDccTarget,
+} from '../lib/dccRunTarget';
+import { loadEmulatorPrefs } from '../lib/emulatorPrefs';
+import { loadOrchestrationPolicy } from '../lib/orchestrationPolicy';
+import {
+  isIncompatibleModelBackendPair,
+  isWrapperAgentId,
+  pickCompatibleModel,
+  resolveExecutionBackend,
+} from '../lib/modelCompatibility';
+import { buildRunOptions, resolveDispatchCatalog } from '../lib/runOptions';
+import { deferToIdle, runStages } from '../lib/stagedRefresh';
+import { endSpan, logTelemetry, startSpan } from '../lib/telemetryLogger';
+import { normalizeWorkspaceFileRequest } from '../lib/fileUri';
+import {
+  classifyBuddyToolDispatch,
+  emitBuddyToolEnd,
+  emitBuddyToolStart,
+  type ActiveBuddyDispatch,
+} from '../lib/buddyDispatchBridge';
+import {
+  createNavHistory,
+  pushNavHistory,
+  stepNavHistory,
+  type NavHistoryEntry,
+} from '../lib/workbenchNavigation';
+import {
+  createDraftThreadId,
+  isDraftThreadId,
+  isRawSessionIdTitle,
+  shouldSuppressRepeatStop,
+  updateThreadTurns,
+} from '../lib/threadLifecycle';
+import { planPostRunRefresh } from '../lib/eventInvalidation';
+import {
+  selectEvictableThreadIds,
+  touchRecentThreadOrder,
+} from '../lib/threadDetailRetention';
+import { ThreadPrefetchManager } from '../lib/threadPrefetch';
+import { useExternalSessionsStore } from './useExternalSessionsStore';
+import {
+  resolveCueMeshOrigin,
+  resolveLocalStudioBridgeOrigin,
+  normalizeWorkspaceMediaUrl,
+  resolveWorkspaceStreamUrl,
+} from '../platform/platformAdapter';
+
+/**
+ * Parameterized surface identity resolver:
+ * - Default desktop control plane -> `'desktop'`
+ * - Embedded DCC Copilot (`?surface=auroraview&dcc=<app>`, `?surface=dcc-dock&dcc=<app>`, or `?dccHost=<app>`)
+ *   -> normalized DCC key (or neutral `'dcc'` when unspecified; zero hardcoded Maya assumptions).
+ */
+export function resolveWorkbenchHost(search = typeof window === 'undefined' ? '' : window.location?.search ?? '') {
+  const surface = resolveAgentHostSurface(search);
+  return {
+    ...surface,
+    // The Studio policy accepts only declared aliases. The gateway also
+    // understands legacy catalog labels and uses its own routing key.
+    hostId: surface.isEmbeddedDcc ? surface.dccApp ?? undefined : undefined,
+    dccApp: surface.dccApp ? normalizeDccKey(surface.dccApp) : null,
+  };
+}
+
+export function resolveCurrentSurfaceSource(): string {
+  const surface = resolveWorkbenchHost();
+  if (surface.isEmbeddedDcc) {
+    return surface.dccApp || 'dcc';
+  }
+  return 'desktop';
+}
+import {
+  discoverLiveDccs,
+  deregisterGatewayDccEndpoint,
+  emitBuddyEvent,
+  getEcosystemStatus,
+  activateLegacyBlenderScope,
+  activateNativeBlenderObject,
+  hasNativeBlenderTarget,
+  isTauriRuntime,
+  hydrateSkill,
+  invokeNativeDeleteBotBinding,
+  invokeNativeDispatchFeedToChannels,
+  invokeNativeGetFeed,
+  invokeNativeListBotBindings,
+  invokeNativeRefreshFeed,
+  invokeNativeSaveBotBinding,
+  invokeNativeToggleFeedLike,
+  invokeNativeUpdateFeedPreferences,
+  listProgressiveSkills,
+  listRunningDccWindows,
+  provisionAgent,
+  registerGatewayDccEndpoint,
+  scanLocalAgents,
+  startEcosystemService,
+  togglePetWindow,
+  triggerP0CaptureGate,
+  ensureMagpieWeb,
+} from '../api/workbenchCommands';
+import {
+  DEFAULT_FEED_TOPIC_TAGS,
+  mergeFeedItemsWithCache,
+  normalizeFeedPreferences,
+} from '../utils/feedManager';
+import { speakCompanionReply } from '../api/voiceClient';
+import i18n, { getLocaleMeta, normalizeLocaleCode, setAppLocale } from '../i18n';
+import type { DetectedAgent, IngressMode } from '../types/agent';
+import type { ReasoningDisplayMode } from '../types/ecosystem';
+import {
+  getBuiltInRuntimeOption,
+  planRuntimeSwitch,
+  runtimeAgentId,
+  runtimeIdForAgent,
+} from '../lib/runtimeCatalog';
+import type {
+  ActivePersonalLane,
+  AgentDccAffinity,
+  AttachedFeedRef,
+  AttachedFileRef,
+  AttachedImageRef,
+  NativeClipboardFileRef,
+  AttachedThreadRef,
+  BotChannelBinding,
+  BuddyInstance,
+  ChatFontPreset,
+  ChatSkinId,
+  ChatTurn,
+  ComposerVoiceMeta,
+  CueMeshAgentProfile,
+  CueMeshBotJob,
+  CueMeshRuntimeEntry,
+  RuntimeDiscoveryEntry,
+  DccAdapterInstallResult,
+  DccInstanceBinding,
+  DccRunIntent,
+  DccDeepLinkResult,
+  DccSceneObjectItem,
+  DccSetupStatus,
+  EcosystemStatus,
+  ExecutionStep,
+  ExternalAgentMemoryItem,
+  FeedCuratedItem,
+  FeedDispatchReport,
+  FeedLayoutMode,
+  FeedPreferences,
+  FeedSubscriptionConfig,
+  FeedTopicTag,
+  HydratedSkill,
+  ImBotPlatform,
+  InputModality,
+  LoadedWorkspaceFile,
+  OraPhase,
+  PersonalAgentBackend,
+  PersonalEpisodeSummary,
+  PersonalMemoryGauge,
+  PersonalMemoryOverview,
+  ProactiveRuntimeConfig,
+  QueuedPrompt,
+  QuickPromptPhrase,
+  RailViewId,
+  RemoteMcpRegistryEntry,
+  ReplyLanguageMode,
+  RightTab,
+  RunningDccWindow,
+  SessionModelCatalog,
+  SkillStub,
+  SnapshotGateCheck,
+  StudioAutomationJob,
+  StudioPluginEntry,
+  StudioRuntimeConfig,
+  TraceLogEntry,
+  UiLocale,
+  VoiceEngineId,
+  VoxySkin,
+  WorkbenchThread,
+  WorkspaceFileItem,
+  WorkspaceGitDiff,
+} from '../types/workbench';
+
+const RUN_TRACE_CACHE_KEY = 'dcc_buddy_run_traces_v1';
+
+interface CachedRunTrace {
+  agentRequestId?: string;
+  sessionId?: string;
+  thoughtText: string;
+  thoughtDurationSec: string;
+  steps: ExecutionStep[];
+  modelUsed?: string;
+  effortUsed?: string;
+}
+
+function loadRunTraceMap(): Record<string, CachedRunTrace> {
+  try {
+    const raw = localStorage.getItem(RUN_TRACE_CACHE_KEY);
+    if (!raw) return {};
+    return JSON.parse(raw) as Record<string, CachedRunTrace>;
+  } catch {
+    return {};
+  }
+}
+
+function persistRunTrace(runId: string | undefined, trace: CachedRunTrace): void {
+  if (!runId) return;
+  try {
+    const current = loadRunTraceMap();
+    const keys = Object.keys(current);
+    if (keys.length >= 60) {
+      for (const oldKey of keys.slice(0, keys.length - 59)) {
+        delete current[oldKey];
+      }
+    }
+    current[runId] = {
+      thoughtText: trace.thoughtText.slice(0, 16_000),
+      thoughtDurationSec: trace.thoughtDurationSec,
+      steps: trace.steps.slice(0, 32),
+      agentRequestId: trace.agentRequestId,
+      sessionId: trace.sessionId,
+      modelUsed: trace.modelUsed,
+      effortUsed: trace.effortUsed,
+    };
+    localStorage.setItem(RUN_TRACE_CACHE_KEY, JSON.stringify(current));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+interface PersistedPrefs {
+  workspaceMode?: WorkspaceModeId;
+  layoutOverrides?: WorkspaceLayoutOverrides;
+  pinnedBotIds?: string[];
+  hiddenBotIds?: string[];
+  botSections?: BotSectionGroup[];
+  skin?: VoxySkin;
+  theme?: 'dark' | 'light';
+  brightness?: number;
+  chatSkin?: ChatSkinId;
+  chatFont?: ChatFontPreset;
+  reasoningDisplayMode?: ReasoningDisplayMode;
+  locale?: UiLocale;
+  voiceEngine?: VoiceEngineId;
+  openAiApiKey?: string;
+  leadAgentId?: string;
+  activeAgentId?: string;
+  permissionMode?: 'auto' | 'approval';
+  agentAffinities?: Record<string, AgentDccAffinity>;
+  topBannerCustomText?: string;
+  topBannerVisible?: boolean;
+  customQuickPrompts?: QuickPromptPhrase[];
+}
+
+function loadPrefs(): PersistedPrefs {
+  try {
+    const raw = localStorage.getItem(WORKBENCH_PREFS);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as PersistedPrefs;
+    if (!isVoxySkin(parsed.skin)) {
+      delete parsed.skin;
+    }
+    return parsed;
+  } catch {
+    return {};
+  }
+}
+
+function savePrefs(prefs: PersistedPrefs): void {
+  try {
+    const current = loadPrefs();
+    localStorage.setItem(WORKBENCH_PREFS, JSON.stringify({ ...current, ...prefs }));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+const rememberedBrowsedUrls = new Set<string>();
+
+function recordBrowsedPageInAgentMemory(
+  url: string,
+  title: string,
+  agentId: string,
+): void {
+  const trimmed = url.trim();
+  if (
+    !trimmed ||
+    !/^https?:\/\//i.test(trimmed) ||
+    /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?\/api\/v1\/runtime/i.test(trimmed)
+  ) {
+    return;
+  }
+  if (rememberedBrowsedUrls.has(trimmed)) {
+    return;
+  }
+  rememberedBrowsedUrls.add(trimmed);
+  if (rememberedBrowsedUrls.size > 200) {
+    const first = rememberedBrowsedUrls.values().next().value;
+    if (first) rememberedBrowsedUrls.delete(first);
+  }
+  const cleanTitle = (title || trimmed).trim().slice(0, 120);
+  void cuemeshClient
+    .updatePersonalMemory({
+      agentId: agentId || 'voxy-lead',
+      action: 'remember',
+      topic: 'browsed-web',
+      source: 'embedded-browser',
+      content: `Browsed page: ${cleanTitle} (${trimmed})`,
+    })
+    .catch(() => {
+      // Best-effort Muse-style browsing memory; never block navigation.
+    });
+}
+
+export function applyDocumentAppearance(
+  theme: 'dark' | 'light',
+  brightness: number,
+  chatSkin: ChatSkinId = 'muse-calm',
+  chatFont: ChatFontPreset = 'codex-sans',
+  workspaceMode: WorkspaceModeId = DEFAULT_WORKSPACE_MODE,
+): void {
+  if (typeof document === 'undefined') return;
+  const root = document.documentElement;
+  const themeChanged =
+    root.getAttribute('data-theme') !== theme ||
+    root.getAttribute('data-chat-skin') !== chatSkin ||
+    root.getAttribute('data-workspace-mode') !== workspaceMode;
+
+  if (themeChanged) {
+    root.classList.add('dcc-theme-switching');
+  }
+
+  if (root.getAttribute('data-theme') !== theme) {
+    root.setAttribute('data-theme', theme);
+  }
+  if (root.getAttribute('data-chat-skin') !== chatSkin) {
+    root.setAttribute('data-chat-skin', chatSkin);
+  }
+  if (root.getAttribute('data-chat-font') !== chatFont) {
+    root.setAttribute('data-chat-font', chatFont);
+  }
+  if (root.getAttribute('data-workspace-mode') !== workspaceMode) {
+    root.setAttribute('data-workspace-mode', workspaceMode);
+  }
+  const nextBright = brightness.toFixed(2);
+  if (root.style.getPropertyValue('--dcc-bright') !== nextBright) {
+    root.style.setProperty('--dcc-bright', nextBright);
+  }
+
+  if (themeChanged) {
+    // Force a single synchronous style flush while transitions are disabled so
+    // the entire palette flips in one frame (<16ms) without repaint storms.
+    void root.offsetHeight;
+    if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+      window.requestAnimationFrame(() => {
+        root.classList.remove('dcc-theme-switching');
+      });
+    } else {
+      root.classList.remove('dcc-theme-switching');
+    }
+  }
+}
+
+function formatClock(iso?: string): string {
+  if (!iso) {
+    return new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  }
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
+
+const METADATA_HEADER_RE =
+  /^\[(?:Enabled Plugins|Target Live DCC Instances|DCC-MCP Live Online Instances|Explicitly Mentioned DCC Targets|STRICT DCC TARGET ROUTING|STRICT SKILL ROUTING|STRICT THREAD REFERENCE ROUTING|Official DCC-MCP Provisioning & Setup Diagnosis|Referenced Feed Item|Referenced Past Conversation|Requested Skills|Attached Workspace File|Uploaded Reference Image|Pinned DCC Target|Scheduled Automation|Target DCC|Proactive Check-In)[^\]]*\]/i;
+
+function extractPersistedTurnAttachments(raw: string): {
+  cleanText: string;
+  dccRefs: string[];
+  feedRefs: AttachedFeedRef[];
+} {
+  let s = raw.trim();
+  const dccRefs: string[] = [];
+  const feedRefs: AttachedFeedRef[] = [];
+
+  for (let guard = 0; guard < 16; guard += 1) {
+    if (s.startsWith('> Quoted context:')) {
+      const nextDouble = s.indexOf('\n\n');
+      if (nextDouble < 0) break;
+      s = s.slice(nextDouble + 2).trim();
+      continue;
+    }
+    if (!METADATA_HEADER_RE.test(s)) break;
+    const closeIdx = s.indexOf(']');
+    if (closeIdx < 0) break;
+    const header = s.slice(1, closeIdx);
+    if (/^Explicitly Mentioned DCC Targets:/i.test(header)) {
+      const payload = header.replace(/^Explicitly Mentioned DCC Targets:\s*/i, '');
+      for (const item of payload.split(';')) {
+        const label = item.split('(')[0]?.trim();
+        if (label) dccRefs.push(label);
+      }
+    } else if (/^Referenced Feed Item:/i.test(header)) {
+      const payload = header.replace(/^Referenced Feed Item:\s*/i, '');
+      const parts = Object.fromEntries(
+        payload
+          .split('|')
+          .map((seg) => {
+            const eq = seg.indexOf('=');
+            if (eq < 0) return null;
+            return [
+              seg.slice(0, eq).trim(),
+              seg.slice(eq + 1).trim().replace(/^"|"$/g, ''),
+            ];
+          })
+          .filter((pair): pair is [string, string] => Boolean(pair)),
+      );
+      feedRefs.push({
+        id: parts.id || `feed_${feedRefs.length}`,
+        title: parts.title || 'Feed Item',
+        linkText: parts.source || parts.title || 'Source',
+        linkUrl: parts.url || '',
+        topicTag: parts.topic || 'Feed',
+        sourceKind: parts.kind || 'github',
+        summary: parts.summary || '',
+      });
+    }
+    s = s.slice(closeIdx + 1).trim();
+    if (/^Official DCC-MCP Provisioning & Setup Diagnosis/i.test(header)) {
+      const nextDouble = s.indexOf('\n\n');
+      if (nextDouble >= 0) {
+        s = s.slice(nextDouble + 2).trim();
+      } else {
+        s = s.replace(/^(?:-\s+[^\n]+\n?)+/, '').trim();
+      }
+    }
+    if (s.startsWith('```')) {
+      const endFence = s.indexOf('```', 3);
+      if (endFence >= 0) {
+        s = s.slice(endFence + 3).trim();
+      }
+    }
+  }
+
+  return {
+    cleanText: s || raw.trim(),
+    dccRefs,
+    feedRefs,
+  };
+}
+
+export function stripLeadingMetadataBlocks(raw: string): string {
+  return extractPersistedTurnAttachments(raw).cleanText;
+}
+
+function extractRunIdFromMsg(msg: CueMeshRawMessage): string | undefined {
+  if (msg.run_id) return msg.run_id;
+  const m = String(msg.id || '').match(/^msg_(run_[A-Za-z0-9_-]+)_(?:user|assistant)$/);
+  return m?.[1];
+}
+
+export function parsePersistedMessagesToTurns(
+  messages: CueMeshRawMessage[],
+  agentId: string,
+): ChatTurn[] {
+  const turns: ChatTurn[] = [];
+  const turnIdxByRunId = new Map<string, number>();
+  let fallbackUnpairedIdx: number | null = null;
+  const traceMap = loadRunTraceMap();
+
+  for (const msg of messages) {
+    const resolvedRunId = extractRunIdFromMsg(msg);
+    if (msg.role === 'user') {
+      const parsed = extractPersistedTurnAttachments(msg.content);
+      let displayUserText = parsed.cleanText;
+      const proactiveMatch = displayUserText.match(/^\[Proactive Check-in\s*·\s*([^\]]+)\]/);
+      const autonomyMatch = displayUserText.match(
+        /^\[Self-Directed Autonomous Execution\s*·\s*([^\]]+)\]/,
+      );
+      const scheduleMatch = displayUserText.match(/^\[Scheduled Task\s*·\s*([^\]]+)\]/);
+      const steerMatch = displayUserText.match(
+        /^\[(?:实时插话纠偏|并行实时沟通)\s*·\s*[^\]]+\][\s\S]*?(?:用户最新实时调整指令|用户实时插话)：([\s\S]*?)(?:\n\n请|$)/,
+      );
+      if (proactiveMatch) {
+        const reason = proactiveMatch[1].trim();
+        displayUserText = reason.startsWith('world_delta:')
+          ? `⚡ 环境变化主动感知 (${reason.replace(/^world_delta:/, '').slice(0, 48)})`
+          : reason.includes('manual')
+            ? '⚡ 手动触发主动巡检'
+            : '⚡ 后台定时主动巡检';
+      } else if (autonomyMatch) {
+        displayUserText = `✦ 自主推进待办：${autonomyMatch[1].trim()}`;
+      } else if (scheduleMatch) {
+        displayUserText = `⏰ 定时任务：${scheduleMatch[1].trim()}`;
+      } else if (steerMatch) {
+        displayUserText = `⚡ ${steerMatch[1].trim()}`;
+      }
+      const attrDccRefs = Array.isArray(msg.context?.attrs?.dcc_refs)
+        ? (msg.context!.attrs!.dcc_refs as unknown[]).map((x) => String(x)).filter(Boolean)
+        : [];
+      const attrFeedRefs = Array.isArray(msg.context?.attrs?.feed_refs)
+        ? (msg.context!.attrs!.feed_refs as AttachedFeedRef[])
+        : [];
+      const attrSkillChips = Array.isArray(msg.context?.attrs?.skill_chips)
+        ? (msg.context!.attrs!.skill_chips as unknown[]).map((x) => String(x)).filter(Boolean)
+        : [];
+      const rawModality = msg.context?.attrs?.input_modality;
+      const hydratedModality: InputModality | undefined =
+        rawModality === 'voice_dictation' ||
+        rawModality === 'voice_live_call' ||
+        rawModality === 'text'
+          ? rawModality
+          : msg.context?.kind === 'voice'
+            ? 'voice_dictation'
+            : undefined;
+      const cached = resolvedRunId ? traceMap[resolvedRunId] : undefined;
+      const newTurn: ChatTurn = {
+        id: msg.id,
+        runId: resolvedRunId,
+        seq: msg.seq,
+        agentId,
+        source: msg.context?.origin_source || msg.context?.app,
+        inputModality: hydratedModality,
+        userText: displayUserText,
+        fileRefs: [],
+        imageRefs: [],
+        referenceImageIds: sessionImageIds(msg.context?.attrs),
+        userPictures: publishedPictures(msg.images),
+        feedRefs: attrFeedRefs.length > 0 ? attrFeedRefs : parsed.feedRefs,
+        dccRefs: attrDccRefs.length > 0 ? attrDccRefs : parsed.dccRefs,
+        skillChips: attrSkillChips,
+        agentRequestId: msg.session_id && cached?.sessionId === msg.session_id ? cached.agentRequestId : undefined,
+        modelUsed: cached?.modelUsed,
+        effortUsed: cached?.effortUsed,
+        thoughtText: cached?.thoughtText || '',
+        thoughtDurationSec: cached?.thoughtDurationSec || '0.0',
+        steps: cached?.steps || [],
+        steeredNotes: [],
+        replyMarkdown: '',
+        streaming: false,
+        timestamp: formatClock(msg.created_at),
+      };
+      const idx = turns.length;
+      recordPrompt(newTurn);
+      turns.push(newTurn);
+      if (resolvedRunId) {
+        turnIdxByRunId.set(resolvedRunId, idx);
+      }
+      fallbackUnpairedIdx = idx;
+    } else if (msg.role === 'assistant') {
+      const cached = resolvedRunId ? traceMap[resolvedRunId] : undefined;
+      const fallback = fallbackUnpairedIdx === null ? undefined : turns[fallbackUnpairedIdx];
+      const targetIdx = resolvedRunId
+        ? turnIdxByRunId.get(resolvedRunId) ?? (fallback?.runId ? null : fallbackUnpairedIdx)
+        : fallbackUnpairedIdx;
+
+      const reply = {
+        id: msg.id, seq: msg.seq, content: msg.content, pictures: publishedPictures(msg.images),
+      };
+      if (targetIdx === null || targetIdx === undefined || !turns[targetIdx]) {
+        if (resolvedRunId) turnIdxByRunId.set(resolvedRunId, turns.length);
+        turns.push({
+          id: msg.id,
+          runId: resolvedRunId,
+          seq: msg.seq,
+          agentId,
+          userText: '',
+          fileRefs: [],
+          imageRefs: [],
+          dccRefs: [],
+          skillChips: [],
+          agentRequestId: msg.session_id && cached?.sessionId === msg.session_id ? cached.agentRequestId : undefined,
+          modelUsed: cached?.modelUsed,
+          effortUsed: cached?.effortUsed,
+          thoughtText: cached?.thoughtText || '',
+          thoughtDurationSec: cached?.thoughtDurationSec || '0.0',
+          steps: cached?.steps || [],
+          steeredNotes: [],
+          replyMarkdown: '',
+          streaming: false,
+          timestamp: formatClock(msg.created_at),
+        });
+        appendReply(turns[turns.length - 1], reply);
+      } else {
+        const matchedTurn = turns[targetIdx];
+        appendReply(matchedTurn, reply);
+        if (!matchedTurn.runId && resolvedRunId) {
+          turnIdxByRunId.set(resolvedRunId, targetIdx);
+          matchedTurn.runId = resolvedRunId;
+        }
+        if (cached) {
+          if (!matchedTurn.thoughtText && cached.thoughtText) {
+            matchedTurn.thoughtText = cached.thoughtText;
+          }
+          if (matchedTurn.thoughtDurationSec === '0.0' && cached.thoughtDurationSec) {
+            matchedTurn.thoughtDurationSec = cached.thoughtDurationSec;
+          }
+          if (matchedTurn.steps.length === 0 && cached.steps.length > 0) {
+            matchedTurn.steps = cached.steps;
+          }
+          if (msg.session_id && cached.sessionId === msg.session_id) matchedTurn.agentRequestId = cached.agentRequestId;
+          matchedTurn.modelUsed = matchedTurn.modelUsed || cached.modelUsed;
+          matchedTurn.effortUsed = matchedTurn.effortUsed || cached.effortUsed;
+        }
+      }
+    }
+  }
+  return turns;
+}
+
+function deriveSessionTitle(raw: CueMeshRawSession, turns: ChatTurn[], fallbackTitle: string): string {
+  if (raw.title && raw.title.trim()) {
+    const cleanRaw = stripLeadingMetadataBlocks(raw.title);
+    if (cleanRaw) return cleanRaw.length > 38 ? `${cleanRaw.slice(0, 38)}…` : cleanRaw;
+  }
+  const firstUser = turns.find((t) => t.userText.trim().length > 0)?.userText.trim();
+  if (firstUser) {
+    const stripped = stripLeadingMetadataBlocks(firstUser).replace(/^\[[^\]]+\]\s*/, '');
+    if (stripped) {
+      return stripped.length > 38 ? `${stripped.slice(0, 38)}…` : stripped;
+    }
+  }
+  return `${fallbackTitle} · ${raw.id.slice(-6)}`;
+}
+
+export function resolveAgentDisplayName(state: {
+  runtimeConfig?: StudioRuntimeConfig | null;
+  personalMemory?: PersonalMemoryOverview | null;
+  cuemeshAgents?: CueMeshAgentProfile[];
+  leadAgentId?: string;
+}): string {
+  const leadId = state.leadAgentId || 'voxy-lead';
+  const catalog = state.cuemeshAgents?.find((agent) => agent.id === leadId);
+  for (const value of [state.runtimeConfig?.agentName, state.personalMemory?.identity_name, catalog?.name]) {
+    const name = buddyName(value);
+    if (name !== BUDDY_NAME) return name;
+  }
+  return BUDDY_NAME;
+}
+
+const activeRunControllers = new Map<string, AbortController>();
+const pendingStops = new Set<string>();
+// The composer can show Stop before CueMesh assigns a run ID. Keep each
+// request separate, including two personal turns started in the same tick.
+let nextLocalTurn = 0;
+type PendingTurn = {
+  threadId: string;
+  sessionId: string;
+  submitted: boolean;
+  stopped: boolean;
+};
+const admitting = new Map<string, PendingTurn>();
+
+/** Recover only an unaccepted submission, without overwriting a subsequent edit. */
+function recoverRejectedInput(
+  current: WorkbenchState,
+  submitted: WorkbenchState,
+  owner: WorkbenchThread,
+  revision: number,
+): Partial<WorkbenchState> {
+  const id = owner.id;
+  if (!current.threads.some(thread => thread.id === id && thread.agentId === owner.agentId &&
+      thread.cuemeshSessionId === owner.cuemeshSessionId) || (current.composerRevision[id] ?? 0) !== revision) return {};
+  const text = submitted.composerText;
+  const stored = current.draftsByThreadId[id];
+  if (stored && stored !== text) return {};
+  const draftsByThreadId = text ? { ...current.draftsByThreadId, [id]: text } : current.draftsByThreadId;
+  if (current.activeThreadId !== id) return { draftsByThreadId };
+  if (current.composerText || current.quotedSelection || current.pendingFiles.length ||
+      current.pendingImages.length || current.pendingFeedRefs.length || current.pendingThreadRefs.length ||
+      current.pendingDccRefs.length || current.pendingSkillIds.length) return {};
+  return {
+    draftsByThreadId,
+    composerText: text,
+    composerVoiceMeta: submitted.composerVoiceMeta,
+    quotedSelection: submitted.quotedSelection,
+    pendingFiles: submitted.pendingFiles,
+    pendingImages: submitted.pendingImages,
+    pendingFeedRefs: submitted.pendingFeedRefs,
+    pendingThreadRefs: submitted.pendingThreadRefs,
+    pendingDccRefs: submitted.pendingDccRefs,
+    pendingDccBindings: submitted.pendingDccBindings,
+    pendingSkillIds: submitted.pendingSkillIds,
+  };
+}
+
+function withdrawTurn(threadId: string, turnId: string) {
+  useWorkbenchStore.setState(state => ({
+    threads: state.threads.map(thread => thread.id !== threadId ? thread :
+      updateThreadTurns(thread, thread.turns.map(turn => turn.id === turnId
+        ? { ...turn, streaming: false } : turn))),
+  }));
+  settleOraPhase();
+}
+
+const readError = Symbol('watcher read error');
+type ProjectedTurn = ChatTurn & { [readError]?: boolean };
+const hasReadError = (turn: ProjectedTurn) => Boolean(turn[readError]);
+// A delayed lanes snapshot must not reattach an already stopped/settled watcher.
+const retiredPersonalRuns = new Set<string>();
+function isSuppressed(runId: string) {
+  return pendingStops.has(runId) || retiredPersonalRuns.has(runId);
+}
+
+function retirePersonalRun(runId: string) {
+  retiredPersonalRuns.add(runId);
+  if (retiredPersonalRuns.size > 256) retiredPersonalRuns.delete(retiredPersonalRuns.values().next().value!);
+}
+
+// The pet window also displays the last ORAV phase when its avatar is idle.
+// Publish the transition once, including when an aborted watcher no longer owns it.
+function settleOraPhase() {
+  const state = useWorkbenchStore.getState();
+  if (activeRunControllers.size || state.oraPhase === 'idle' ||
+      state.threads.some(thread => thread.turns.some(turn => turn.streaming && !turn.runId))) return;
+  useWorkbenchStore.setState({ oraPhase: 'idle' });
+  void emitBuddyEvent({ type: 'orav', phase: 'idle' });
+}
+
+// Cancel and preempt share the same immediate, run-scoped local cleanup.
+// An aborted watcher returns a synthetic cancellation, never a server receipt.
+function suspendRun(runId: string, sessionId: string) {
+  pendingStops.add(runId);
+  bumpApprovalSessionEpoch(sessionId);
+  const controller = activeRunControllers.get(runId);
+  activeRunControllers.delete(runId);
+  controller?.abort();
+  useWorkbenchStore.setState(s => ({
+    activeLanes: s.activeLanes.filter(lane => lane.run_id !== runId),
+    runActivity: new Map([...s.runActivity].filter(([key]) => key !== runId)),
+    lastResult: s.lastResult?.runId === runId ? undefined : s.lastResult,
+    pendingApprovalsBySession: clearApprovalsForRun(s.pendingApprovalsBySession, sessionId, runId),
+    threads: s.threads.map(thread => thread.cuemeshSessionId !== sessionId ? thread :
+      updateThreadTurns(thread, thread.turns.map(turn => turn.runId === runId
+        ? { ...turn, streaming: false } : turn))),
+  }));
+  settleOraPhase();
+}
+
+async function confirmPersonalStop(runId: string) {
+  // A successful POST only acknowledges the request. If confirmation is
+  // unavailable, let the next authoritative poll reattach a still-live lane.
+  const run = await cuemeshClient.getRun(runId).catch(() => null);
+  if (run?.id === runId && run.session_id === 'personal_voxy-lead' &&
+      ['completed', 'failed', 'cancelled'].includes(run.status)) {
+    retirePersonalRun(runId);
+  }
+}
+
+// All local, steered, remote, and scheduled runs share one owner and cleanup path.
+// The live projection is deliberately separate from persisted steps and messages.
+async function watchWorkbenchRun(
+  params: Omit<Parameters<typeof cuemeshClient.watchSessionRun>[0], 'signal' | 'onActivity'>,
+) {
+  const { runId, sessionId } = params;
+  activeRunControllers.get(runId)?.abort();
+  const controller = new AbortController();
+  activeRunControllers.set(runId, controller);
+  const ownsRun = () => activeRunControllers.get(runId) === controller;
+  const finish = (status: string) => {
+    if (!ownsRun() || controller.signal.aborted) return;
+    bumpApprovalSessionEpoch(sessionId);
+    if (sessionId === 'personal_voxy-lead' && ['completed', 'failed', 'cancelled'].includes(status)) {
+      retirePersonalRun(runId);
+    }
+    if (status !== 'completed' && status !== 'failed') return;
+    const store = useWorkbenchStore.getState();
+    const active = store.threads.find((thread) => thread.id === store.activeThreadId);
+    if (active?.cuemeshSessionId !== sessionId || active.turns.at(-1)?.runId !== runId) return;
+    const state = status === 'completed' ? 'success' : 'failed';
+    const lastResult = { sessionId, runId, state } as const;
+    useWorkbenchStore.setState({ lastResult });
+    setTimeout(() => {
+      if (useWorkbenchStore.getState().lastResult === lastResult) {
+        useWorkbenchStore.setState({ lastResult: undefined });
+      }
+    }, state === 'success' ? 2400 : 5000);
+  };
+  const ownedBuddyToolIds = new Map<string, { sessionKey: string; dccApp: string | null }>();
+  const clearOwnedBuddyDispatches = (outcome: 'done' | 'failed' | 'cancelled') => {
+    if (ownedBuddyToolIds.size === 0) return;
+    const keysToDrop = Array.from(ownedBuddyToolIds.keys());
+    for (const [toolId, info] of ownedBuddyToolIds.entries()) {
+      emitBuddyToolEnd(info.sessionKey, outcome, undefined, info.dccApp);
+      ownedBuddyToolIds.delete(toolId);
+    }
+    useWorkbenchStore.setState((current) => {
+      const next = { ...current.activeBuddyDispatches };
+      let changed = false;
+      for (const toolId of keysToDrop) {
+        if (next[toolId] && next[toolId].status === 'running') {
+          delete next[toolId];
+          changed = true;
+        }
+      }
+      return changed ? { activeBuddyDispatches: next } : current;
+    });
+  };
+  const syncBuddyFromEvents = (events: readonly CueMeshPromptEvent[]) => {
+    for (const ev of events) {
+      const raw = (ev.data || {}) as Record<string, unknown>;
+      const toolId = typeof raw.tool_id === 'string' && raw.tool_id.trim() ? raw.tool_id.trim() : '';
+      if (!toolId) continue;
+      if (ev.event_type === 'prompt.tool.started' || ev.event_type === 'prompt.tool.updated') {
+        const descriptor = classifyBuddyToolDispatch({
+          tool_id: toolId,
+          tool_name: typeof raw.tool_name === 'string' ? raw.tool_name : undefined,
+          title: typeof raw.title === 'string' ? raw.title : undefined,
+          tool_transport: typeof raw.tool_transport === 'string' ? raw.tool_transport : undefined,
+          kind: typeof raw.kind === 'string' ? raw.kind : undefined,
+          status: typeof raw.status === 'string' ? raw.status : undefined,
+          dcc_app: typeof raw.dcc_app === 'string' ? raw.dcc_app : undefined,
+        });
+        if (!descriptor) continue;
+        const progressVal = typeof raw.progress === 'number' && Number.isFinite(raw.progress)
+          ? Math.max(0, Math.min(1, raw.progress))
+          : undefined;
+        const focusXVal = typeof raw.focus_x === 'number' && Number.isFinite(raw.focus_x)
+          ? Math.max(0.08, Math.min(0.92, raw.focus_x))
+          : undefined;
+        const focusYVal = typeof raw.focus_y === 'number' && Number.isFinite(raw.focus_y)
+          ? Math.max(0.12, Math.min(0.88, raw.focus_y))
+          : undefined;
+        const lookAtXVal = typeof raw.look_at_x === 'number' && Number.isFinite(raw.look_at_x)
+          ? Math.max(0.05, Math.min(0.95, raw.look_at_x))
+          : undefined;
+        const lookAtYVal = typeof raw.look_at_y === 'number' && Number.isFinite(raw.look_at_y)
+          ? Math.max(0.05, Math.min(0.95, raw.look_at_y))
+          : undefined;
+        const impressionVal = typeof raw.impression === 'string' && raw.impression.trim() ? raw.impression.trim() : undefined;
+        const modifierVal = typeof raw.modifier === 'string' && raw.modifier.trim() ? raw.modifier.trim() : undefined;
+        const subdLevelVal = typeof raw.subd_level === 'number' && Number.isFinite(raw.subd_level) ? raw.subd_level : undefined;
+        const wireframeVal = typeof raw.wireframe === 'boolean' ? raw.wireframe : undefined;
+        const clickRayVal = typeof raw.click_ray === 'boolean' ? raw.click_ray : undefined;
+        const thoughtVal = typeof raw.thought === 'string' && raw.thought.trim() ? raw.thought.trim() : undefined;
+        const sessionKey = `desktop:${sessionId}:${toolId}`;
+        ownedBuddyToolIds.set(toolId, { sessionKey, dccApp: descriptor.dccApp });
+        emitBuddyToolStart(sessionKey, descriptor, `desktop:${sessionId}`, progressVal);
+        const now = Date.now();
+        useWorkbenchStore.setState((current) => {
+          const prev = current.activeBuddyDispatches[toolId];
+          return {
+            activeBuddyDispatches: {
+              ...current.activeBuddyDispatches,
+              [toolId]: {
+                sessionId,
+                toolId,
+                toolName: typeof raw.tool_name === 'string' ? raw.tool_name : descriptor.label,
+                toolKind: descriptor.toolKind,
+                role: descriptor.role,
+                dccApp: descriptor.dccApp,
+                skin: descriptor.skin,
+                gesture: descriptor.gesture,
+                label: descriptor.label,
+                status: 'running',
+                progress: progressVal ?? prev?.progress,
+                focusX: focusXVal ?? prev?.focusX,
+                focusY: focusYVal ?? prev?.focusY,
+                lookAtX: lookAtXVal ?? prev?.lookAtX,
+                lookAtY: lookAtYVal ?? prev?.lookAtY,
+                impression: impressionVal ?? prev?.impression,
+                modifier: modifierVal ?? prev?.modifier,
+                subdLevel: subdLevelVal ?? prev?.subdLevel,
+                wireframe: wireframeVal ?? prev?.wireframe,
+                clickRay: clickRayVal ?? prev?.clickRay,
+                thought: thoughtVal ?? prev?.thought,
+                startedAt: prev?.startedAt ?? now,
+                updatedAt: now,
+              },
+            },
+          };
+        });
+      } else if (
+        ev.event_type === 'prompt.tool.completed' ||
+        ev.event_type === 'prompt.tool.failed' ||
+        ev.event_type === 'prompt.tool.cancelled'
+      ) {
+        const info = ownedBuddyToolIds.get(toolId);
+        if (!info) continue;
+        ownedBuddyToolIds.delete(toolId);
+        const cancelled = ev.event_type === 'prompt.tool.cancelled';
+        // A tool failure is an intermediate event. The run-level receipt is
+        // the source of truth for whether the user-facing task failed.
+        const outcome: 'done' | 'failed' | 'cancelled' = cancelled ? 'cancelled' : 'done';
+        const detail = typeof raw.title === 'string' ? raw.title : undefined;
+        emitBuddyToolEnd(info.sessionKey, outcome, detail, info.dccApp);
+        if (cancelled) {
+          useWorkbenchStore.setState((current) => {
+            if (!current.activeBuddyDispatches[toolId]) return current;
+            const next = { ...current.activeBuddyDispatches };
+            delete next[toolId];
+            return { activeBuddyDispatches: next };
+          });
+        } else {
+          const settledAt = Date.now();
+          useWorkbenchStore.setState((current) => {
+            const existing = current.activeBuddyDispatches[toolId];
+            if (!existing) return current;
+            return {
+              activeBuddyDispatches: {
+                ...current.activeBuddyDispatches,
+                [toolId]: {
+                  ...existing,
+                  label: detail || existing.label,
+                  status: 'done',
+                  progress: 1,
+                  updatedAt: settledAt,
+                },
+              },
+            };
+          });
+          setTimeout(() => {
+            useWorkbenchStore.setState((current) => {
+              const curr = current.activeBuddyDispatches[toolId];
+              if (!curr || curr.updatedAt !== settledAt) return current;
+              const next = { ...current.activeBuddyDispatches };
+              delete next[toolId];
+              return { activeBuddyDispatches: next };
+            });
+          }, 2400);
+        }
+      }
+    }
+  };
+  try {
+    const result = await cuemeshClient.watchSessionRun({
+      ...params,
+      onEvents: (events, cursor) => {
+        if (ownsRun() && !controller.signal.aborted) {
+          syncBuddyFromEvents(events);
+          params.onEvents(events, cursor);
+        }
+      },
+      signal: controller.signal,
+      onActivity: (state) => {
+        if (!ownsRun() || controller.signal.aborted) return;
+        useWorkbenchStore.setState((current) => {
+          const runActivity = new Map(current.runActivity);
+          // An explicit idle while draining terminal pages suppresses the optimistic
+          // thinking fallback. Remove the entry only when the watcher relinquishes it.
+          runActivity.set(runId, { sessionId, state });
+          return { runActivity };
+        });
+      },
+    });
+    if (!ownsRun() || controller.signal.aborted) return;
+    finish(result.status);
+    return result;
+  } catch (error) {
+    if (!ownsRun() || controller.signal.aborted) return;
+    // A failed read ends the local projection, not necessarily the server run.
+    bumpApprovalSessionEpoch(sessionId);
+    useWorkbenchStore.setState((state) => ({
+      pendingApprovalsBySession: clearApprovalsForRun(state.pendingApprovalsBySession, sessionId, runId),
+      threads: state.threads.map((thread) => thread.cuemeshSessionId !== sessionId ? thread
+        : updateThreadTurns(thread, thread.turns.map((turn) => turn.runId !== runId ? turn : {
+          ...turn, [readError]: true, streaming: false, errorText: error instanceof Error ? error.message : String(error),
+        }))),
+    }));
+    throw error;
+  } finally {
+    clearOwnedBuddyDispatches(controller.signal.aborted ? 'cancelled' : 'done');
+    if (ownsRun()) {
+      activeRunControllers.delete(runId);
+      useWorkbenchStore.setState(current => {
+        if (!current.runActivity.has(runId)) return current;
+        const runActivity = new Map(current.runActivity);
+        runActivity.delete(runId);
+        return { runActivity };
+      });
+      settleOraPhase();
+    }
+  }
+}
+
+const inflightDraftMaterializations = new Map<string, Promise<string | null>>();
+const pendingDraftSubmissions = new Set<string>();
+const sessionFreshDividers = new Map<string, ChatTurn[]>();
+let recentThreadVisitOrder: string[] = [];
+const sessionPrefetcher = new ThreadPrefetchManager(async (sessionId, signal) => {
+  const hist = await cuemeshClient.getSessionMessages(sessionId, signal).catch(() => null);
+  return signal.aborted ? null : hist;
+});
+
+function mergeFreshDividers(sessionId: string, turns: ChatTurn[]): ChatTurn[] {
+  const dividers = sessionFreshDividers.get(sessionId);
+  if (!dividers || dividers.length === 0) return turns;
+  const existingIds = new Set(turns.map((t) => t.id));
+  const missing = dividers.filter((d) => !existingIds.has(d.id));
+  return missing.length > 0 ? [...turns, ...missing] : turns;
+}
+
+export interface WorkbenchState {
+  // Navigation & layout
+  railView: RailViewId;
+  navHistory: NavHistoryEntry[];
+  navHistoryIndex: number;
+  sidebarCollapsed: boolean;
+  rightPaneCollapsed: boolean;
+
+  // Local companion appearance never changes the agent's protocol role.
+  skin: VoxySkin;
+  theme: 'dark' | 'light';
+  brightness: number;
+  chatSkin: ChatSkinId;
+  // Workspace Interaction Mode (`muse` default | `grok-bots` | `studio`) & Mode-Specific Sidebar State
+  workspaceMode: WorkspaceModeId;
+  layoutOverrides: WorkspaceLayoutOverrides;
+  pinnedBotIds: string[];
+  hiddenBotIds: string[];
+  botSections: BotSectionGroup[];
+  spacesArtifacts: MagpieArtifactSummary[];
+  spacesLoading: boolean;
+  goalsPanelOpen: boolean;
+
+  // Appearance & Personalization
+  chatFont: ChatFontPreset;
+  reasoningDisplayMode: ReasoningDisplayMode;
+  locale: UiLocale;
+  oraPhase: OraPhase;
+  runActivity: ReadonlyMap<string, { sessionId: string; state: PersonaState }>;
+  lastResult?: { sessionId: string; runId: string; state: 'success' | 'failed' };
+  petWindowOpen: boolean;
+
+  // Voice & TTS
+  voiceEngine: VoiceEngineId;
+  openAiApiKey: string;
+  autoSpeakReplies: boolean;
+  voiceListening: boolean;
+
+  // Real CueMesh Multi-Agent Hierarchy & Runtimes
+  cuemeshOnline: boolean;
+  liveRosterRevision?: number;
+  cuemeshError: string | null;
+  cuemeshAgents: CueMeshAgentProfile[];
+  cuemeshRuntimes: CueMeshRuntimeEntry[];
+  assistantInventory?: AssistantInventory;
+  preferredAssistantId?: string;
+  cuemeshRuntimeDiscovery: RuntimeDiscoveryEntry[];
+  cuemeshRuntimeDiscoveryPending: boolean;
+  leadAgentId: string;
+  activeAgentId: string;
+  modelCatalog: SessionModelCatalog;
+  pendingModelWrite: string | null;
+  runtimeChangePending: boolean;
+  modelCatalogRequestId: number;
+  permissionMode: 'auto' | 'approval';
+  persistentMode: boolean;
+  composerStatusOpen: boolean;
+
+  // Specialist Agent Creator & IM Bot Bindings (Feishu / DingTalk / WeCom)
+  specialistModalOpen: boolean;
+  botDrawerAgentId: string | null;
+  botBindings: BotChannelBinding[];
+  cuemeshBots: CueMeshBotJob[];
+
+  // Real Ecosystem, Plugins, Skills, DCC Instances
+  ecosystem: EcosystemStatus | null;
+  detectedAgents: DetectedAgent[];
+  plugins: StudioPluginEntry[];
+  remoteRegistryPlugins: RemoteMcpRegistryEntry[];
+  activePluginDetailId: string | null;
+  skills: SkillStub[];
+  hydratedSkills: Record<string, HydratedSkill>;
+  instances: BuddyInstance[];
+  runningDccWindows: RunningDccWindow[];
+  activeBoundDccId: string | null;
+  activeDccBinding?: DccInstanceBinding;
+
+  // Real CueMesh Sessions & Streaming Turns (ZERO mock seed threads!)
+  threads: WorkbenchThread[];
+  activeThreadId: string | null;
+  sidebarQuery: string;
+  pendingApprovalsBySession: Record<string, CueMeshPendingApproval[]>;
+  resolvingApprovalIds: Record<string, boolean>;
+
+  // Composer State & Real File/Context Pickers
+  composerText: string;
+  composerVoiceMeta: ComposerVoiceMeta | null;
+  composerFocusSeq: number;
+  composerFocusConsumedSeq: number;
+  draftsByThreadId: Record<string, string>;
+  voiceDraftsByThreadId: Record<string, ComposerVoiceMeta>;
+  // Images resolved asynchronously by a turn action (e.g. generated-image handoff)
+  // are staged against their originating thread/revision and only committed to
+  // the active composer when that draft is still current. This prevents a slow
+  // resolution from polluting a different thread's draft after a switch.
+  //
+  // `composerRevision` records USER EDITS ONLY (advanced by setComposerText).
+  // Applying a staged handoff is not a user edit and MUST NOT advance it,
+  // otherwise a second pending handoff staged against the same revision is
+  // mistaken for a stale draft and silently dropped. Handoff application and
+  // user-edit invalidation are therefore tracked separately.
+  stagedImageHandoffs: Array<{ threadId: string; revision: number; image: AttachedImageRef; prompt: string }>;
+  composerRevision: Record<string, number>;
+  quotedSelection: string | null;
+  pendingFiles: AttachedFileRef[];
+  pendingImages: AttachedImageRef[];
+  pendingFeedRefs: AttachedFeedRef[];
+  pendingThreadRefs: AttachedThreadRef[];
+  pendingDccRefs: string[];
+  pendingDccBindings: Record<string, DccInstanceBinding>;
+  pendingSkillIds: string[];
+  queuedPrompts: QueuedPrompt[];
+  filePickerOpen: boolean;
+  workspaceFiles: WorkspaceFileItem[];
+  loadedFiles: Record<string, LoadedWorkspaceFile>;
+  gitDiff: WorkspaceGitDiff;
+
+  // Right Multi-Tab Pane (Real Diff, Real Code, Built-in Native Browser, Live DCC Stage, Render Slides)
+  rightTabs: RightTab[];
+  activeRightTabId: string;
+  autoFollowDccViewport: boolean;
+  browserAddressInput: string;
+  lightboxImageUrl: string | null;
+
+  // Agent DCC + Version Affinity (Auto Software-Agnostic vs Pinned App+Version)
+  agentAffinities: Record<string, AgentDccAffinity>;
+
+  // Live DCC Scene Outliner & Deep-Links (dcc://<app>/select/<target>)
+  sceneOutlinerDcc: string;
+  sceneOutlinerObjects: DccSceneObjectItem[];
+  sceneOutlinerRequestId: number;
+  sceneOutlinerLoading: boolean;
+  activeSelectedSceneUri: string | null;
+  selectingSceneUri: string | null;
+
+  // Official DCC-MCP Provisioning & Setup Drawer
+  dccSetupTargetId: string | null;
+  dccSetupStatuses: Record<string, DccSetupStatus>;
+  dccSetupLoading: boolean;
+  dccSetupInstalling: boolean;
+  dccSetupLastResult: DccAdapterInstallResult | null;
+
+  // Real Persistent Cron / Interval Automations
+  automations: StudioAutomationJob[];
+
+  // Gemini-style Top Festival / Milestone Banner & Custom Quick Prompts
+  topBannerCustomText: string;
+  topBannerVisible: boolean;
+  customQuickPrompts: QuickPromptPhrase[];
+  pluginsCategoryFilter: string;
+  customizeSection: 'plugins' | 'skills' | 'mcp' | 'runtimes';
+  needsYouCount: number;
+  runtimeConfig: StudioRuntimeConfig | null;
+
+  // Personal Agent Infinite Timeline, Shared Memory & Prompt-Curated Feed
+  personalHasMore: boolean;
+  personalHistoryLoading: boolean;
+  personalEarliestSeq: number | null;
+  personalTotalMessages: number;
+  personalEpisodes: PersonalEpisodeSummary[];
+  personalMemoryGauge: PersonalMemoryGauge | null;
+  personalMemory: PersonalMemoryOverview | null;
+  externalMemories: ExternalAgentMemoryItem[];
+  feedItems: FeedCuratedItem[];
+  feedPreferences: FeedPreferences;
+  feedFetchedAt: string | null;
+  feedLoading: boolean;
+  feedFromCache: boolean;
+  feedInheritedFromLegacy: boolean;
+  feedFreshCount: number;
+  feedDispatching: boolean;
+  feedLastDispatchReport: FeedDispatchReport | null;
+
+  // Personal Agent Floating Profile Card & Unified Audit Trace Logs
+  agentProfileOpen: boolean;
+  agentProfileTab: 'activity' | 'backend' | 'identity' | 'logs';
+  activeLanes: ActivePersonalLane[];
+  traceLogs: TraceLogEntry[];
+  traceLogFile: string;
+  traceLogCategory: string;
+
+  // Active explicit MCP/CUA buddy dispatches (dispatch-only; cleared on idle/cancel)
+  activeBuddyDispatches: Record<string, ActiveBuddyDispatch>;
+
+  // Toast & P0 Gate Telemetry
+  toastMessage: string | null;
+  lastCaptureAckMs: number | null;
+  snapshotGates: SnapshotGateCheck[];
+
+  // Actions
+  setRailView: (view: RailViewId) => void;
+  navigateBack: () => Promise<void>;
+  navigateForward: () => Promise<void>;
+  setWorkspaceMode: (mode: WorkspaceModeId, options?: { applyDefaults?: boolean }) => void;
+  updateLayoutOverride: (patch: WorkspaceLayoutOverrides) => void;
+  resetLayoutOverrides: () => void;
+  refreshSpacesArtifacts: () => Promise<void>;
+  setGoalsPanelOpen: (open: boolean) => void;
+  togglePinBot: (agentId: string) => void;
+  toggleHideBot: (agentId: string) => void;
+  createBotSection: (name: string, initialBotId?: string) => void;
+  moveBotToSection: (agentId: string, sectionId: string | null) => void;
+  toggleBotSectionCollapsed: (sectionId: string) => void;
+  deleteBotSection: (sectionId: string) => void;
+  updateAgentProfileDetails: (
+    agentId: string,
+    profile: { name: string; avatar: string; description: string; instructions: string },
+  ) => Promise<void>;
+  toggleSidebar: () => void;
+  toggleRightPane: () => void;
+  setSkin: (skin: VoxySkin) => void;
+  setTheme: (theme: 'dark' | 'light') => void;
+  setBrightness: (value: number) => void;
+  setChatSkin: (chatSkin: ChatSkinId) => void;
+  setChatFont: (chatFont: ChatFontPreset) => void;
+  setReasoningDisplayMode: (mode: ReasoningDisplayMode) => void;
+  setLocale: (locale: UiLocale) => void;
+  setVoiceEngine: (engine: VoiceEngineId) => void;
+  setOpenAiApiKey: (key: string) => void;
+  setAutoSpeakReplies: (enabled: boolean) => void;
+  setVoiceListening: (listening: boolean) => void;
+  setPermissionMode: (mode: 'auto' | 'approval') => void;
+  setPersistentMode: (enabled: boolean) => void;
+  setComposerStatusOpen: (open: boolean) => void;
+  showToast: (msg: string) => void;
+
+  // Multi-Agent & CueMesh Session Actions
+  bootstrapEcosystem: () => Promise<void>;
+  refreshLiveDccs: () => Promise<void>;
+  refreshLiveDccsAndFiles: () => Promise<void>;
+  selectAgent: (agentId: string) => Promise<void>;
+  setLeadAgent: (agentId: string) => Promise<void>;
+  selectRuntime: (runtimeId: PersonalAgentBackend) => Promise<void>;
+  selectModelOption: (modelValue: string) => Promise<void>;
+  selectEffortOption: (effortValue: string) => Promise<void>;
+  selectTierOption: (tierValue: 'standard' | 'fast') => Promise<void>;
+  createNewThread: (agentId?: string) => Promise<string | null>;
+  dispatchCodingTaskFromPersonal: (opts?: {
+    prompt?: string;
+    title?: string;
+    projectDir?: string;
+    // When a historical turn is dispatched, keep the current composer draft and
+    // its pending attachments untouched. Composer-origin dispatch sends `prompt`
+    // and its own attachments and omits this flag.
+    preserveDraft?: boolean;
+  }) => Promise<string | null>;
+  openCodeReviewDiffTab: () => void;
+  materializeDraftThread: (draftThreadId?: string) => Promise<string | null>;
+  startFreshSession: (threadId?: string) => Promise<void>;
+  retryFailedTurn: (turnId: string) => Promise<void>;
+  selectThread: (threadId: string, options?: { focusComposer?: boolean }) => Promise<void>;
+  prefetchThread: (threadId: string) => void;
+  cancelPrefetchThread: (threadId: string) => void;
+  setSidebarQuery: (q: string) => void;
+  togglePinThread: (threadId: string) => void;
+  renameThread: (threadId: string, title: string) => Promise<void>;
+  deleteThread: (threadId: string) => Promise<void>;
+  archiveThread: (threadId: string) => Promise<void>;
+  forkThread: (threadId: string) => Promise<void>;
+  cleanupEmptyThreads: () => Promise<number>;
+  attachThreadRef: (sessionId: string, title?: string) => Promise<void>;
+  removePendingThreadRef: (sessionId: string) => void;
+  refreshSessionApprovals: (sessionId: string) => Promise<void>;
+  upsertPendingApproval: (approval: CueMeshPendingApproval) => void;
+  removePendingApproval: (sessionId: string, approvalId: string) => void;
+  resolvePendingApproval: (
+    sessionId: string,
+    runId: string,
+    approvalId: string,
+    optionId: string,
+  ) => Promise<void>;
+
+  // Specialist Agent Creation & Feishu/DingTalk Bot Actions
+  bootstrapPhase: 'starting' | 'syncing' | 'ready';
+  exitingState: 'idle' | 'quitting';
+  setExitingState: (next: 'idle' | 'quitting') => void;
+  overlayOcclusionCount: number;
+  pushOverlayOcclusion: () => void;
+  popOverlayOcclusion: () => void;
+  importModalOpen: boolean;
+  draftProjectDir: string;
+  draftGitBranch: string;
+  draftWorktreePath: string;
+  setImportModalOpen: (open: boolean) => void;
+  setDraftProjectContext: (patch: {
+    projectDir?: string;
+    gitBranch?: string;
+    worktreePath?: string;
+  }) => void;
+  updateActiveThreadProject: (patch: {
+    projectDir?: string;
+    gitBranch?: string;
+    worktreePath?: string;
+  }) => Promise<void>;
+  refreshSessionsList: () => Promise<void>;
+  setSpecialistModalOpen: (open: boolean) => void;
+  setBotDrawerAgentId: (agentId: string | null) => void;
+  createSpecialistAgent: (input: {
+    templateId: string;
+    name: string;
+    avatar: VoxySkin;
+    description: string;
+    instructions: string;
+    bindPlatform?: ImBotPlatform | 'none';
+    botName?: string;
+    webhookUrl?: string;
+    appId?: string;
+    secretSign?: string;
+  }) => Promise<CueMeshAgentProfile | null>;
+  saveBotBinding: (
+    binding: Partial<BotChannelBinding> & { agentId: string; platform: ImBotPlatform; botName: string },
+  ) => Promise<void>;
+  deleteBotBinding: (bindingId: string) => Promise<void>;
+  testBotChannelMessage: (bindingId: string, text: string, sender?: string) => Promise<void>;
+  delegateToSpecialist: (specialistAgentId: string, promptText: string) => Promise<void>;
+
+  // Composer, File Picker & Streaming Run Actions
+  setComposerText: (text: string, voice?: ComposerVoiceMeta) => void;
+  setComposerVoiceMeta: (meta: ComposerVoiceMeta | null) => void;
+  stageImageHandoff: (entry: { threadId: string; revision: number; image: AttachedImageRef; prompt: string }) => void;
+  // Returns how the handoff resolved so callers can report accurately:
+  // 'applied' when images/prompt were committed to the active draft,
+  // 'staged' when the originating thread is not currently active (it will be
+  // applied on switching back), 'discarded' when the draft was edited after
+  // staging or nothing was pending for this thread.
+  flushStagedImageHandoffs: (threadId: string) => 'applied' | 'staged' | 'discarded';
+  setQuotedSelection: (text: string | null) => void;
+  setFilePickerOpen: (open: boolean) => void;
+  searchFiles: (query: string, signal?: AbortSignal) => Promise<WorkspaceFileItem[]>;
+  attachWorkspaceFile: (item: WorkspaceFileItem, signal?: AbortSignal) => Promise<void>;
+  attachNativeFileList: (files: FileList | readonly File[]) => Promise<void>;
+  attachNativeFilePaths: (files: NativeClipboardFileRef[]) => Promise<void>;
+  removePendingFile: (id: string) => void;
+  removePendingImage: (id: string) => void;
+  removePendingFeedRef: (id: string) => void;
+  togglePendingDccRef: (dccId: string) => void;
+  setActiveBoundDccId: (dccId: string | null) => void;
+  togglePendingSkill: (skillId: string) => Promise<void>;
+  sendPrompt: (
+    overrideText?: string,
+    retryPayload?: {
+      quotedText?: string;
+      fileRefs?: AttachedFileRef[];
+      imageRefs?: AttachedImageRef[];
+      feedRefs?: AttachedFeedRef[];
+      dccRefs?: string[];
+      dccRun?: DccRunIntent;
+      skillChips?: string[];
+    },
+    // History dispatch sends an explicit prompt but must not consume the current
+    // draft's pending files/images/references that the user did not attach.
+    opts?: { preservePendingInputs?: boolean; queuedDccRun?: DccRunIntent },
+  ) => Promise<void>;
+  cancelActiveRun: () => Promise<void>;
+  cancelLaneRun: (runId: string) => Promise<void>;
+  refreshActiveLanes: () => Promise<void>;
+  steerActiveTurn: (
+    note?: string,
+    mode?: 'preempt' | 'steer',
+    opts?: {
+      targetThreadId?: string;
+      fallbackComposerText?: string;
+      onAborted?: () => void;
+    },
+  ) => Promise<void>;
+  enqueueComposerPrompt: () => void;
+  editQueuedPrompt: (id: string) => void;
+  removeQueuedPrompt: (id: string) => void;
+  forkTurnToThread: (turnId: string, targetAgentId?: string) => Promise<void>;
+  toggleTurnReaction: (turnId: string, emoji: string) => void;
+
+  // Right Pane & Companion Actions
+  selectRightTab: (tabId: string) => void;
+  closeRightTab: (tabId: string) => void;
+  openFileInRightPane: (filePath: string, title?: string) => Promise<void>;
+  openMarkdownEditorTab: (params: {
+    path: string;
+    title?: string;
+    scope: 'personal-memory' | 'workspace';
+  }) => Promise<void>;
+  openMediaInRightPane: (
+    url: string,
+    title?: string,
+    mediaKind?: 'image' | 'video',
+  ) => void;
+  openPresentationInRightPane: (url: string, title?: string) => void;
+  openDccLiveViewportTab: (
+    dccApp: string,
+    title?: string,
+    pid?: number,
+    options?: { autoFollow?: boolean },
+  ) => void;
+  openPrivateDisplayTab: () => void;
+  setAutoFollowDccViewport: (enabled: boolean) => void;
+  snapLocalDccWindow: (
+    dccApp: string,
+    mode?: 'snap-side-by-side' | 'focus-dcc',
+  ) => Promise<void>;
+  openBrowserTab: (url?: string, title?: string) => void;
+  openMagpieTab: () => void;
+  openReportTab: (title: string, markdown: string) => void;
+  openNewLauncherTab: () => void;
+  openSlideshowTab: () => void;
+  captureBrowserImageToChat: (imageUrl: string, label?: string) => Promise<void>;
+  setLightboxImageUrl: (url: string | null) => void;
+  navigateActiveBrowserTab: (url: string) => void;
+  setBrowserAddressInput: (val: string) => void;
+  openStandalonePet: () => Promise<void>;
+  runP0CaptureVerification: () => Promise<void>;
+  toggleAgentProvision: (agentId: string, mode: IngressMode, enabled: boolean) => Promise<void>;
+  startService: (serviceId: string) => Promise<void>;
+
+  // Agent Affinity, Live Scene Outliner, dcc:// Deep-Link & Automations Actions
+  setAgentDccAffinity: (agentId: string, affinity: AgentDccAffinity) => void;
+  refreshSceneOutliner: (dcc?: string, forceRefresh?: boolean, instanceId?: string) => Promise<void>;
+  triggerDccDeepLink: (uriOrParams: string | { uri?: string; dcc?: string; target?: string }) => Promise<DccDeepLinkResult | null>;
+  openDccSetupDrawer: (dccId: string | null) => Promise<void>;
+  refreshDccSetupStatus: (dccId: string) => Promise<DccSetupStatus | null>;
+  configureDccHostApp: (params: {
+    dcc: string;
+    executablePath?: string;
+    customEndpointUrl?: string;
+    transport?: 'mcp' | 'ue_http';
+  }) => Promise<void>;
+  runOfficialDccAdapterInstall: (params: {
+    dcc: string;
+    dccPath?: string;
+    execute?: boolean;
+  }) => Promise<DccAdapterInstallResult | null>;
+  setReplyLanguage: (lang: ReplyLanguageMode) => Promise<void>;
+  refreshAutomations: () => Promise<void>;
+  saveAutomationJob: (params: {
+    id?: string;
+    name: string;
+    agentId: string;
+    targetDcc?: string | null;
+    scheduleExpr: string;
+    scheduleLabel?: string;
+    prompt: string;
+    notifyBotBindingId?: string | null;
+    enabled?: boolean;
+  }) => Promise<boolean>;
+  toggleAutomationJob: (id: string, enabled: boolean) => Promise<void>;
+  runAutomationJobNow: (id: string) => Promise<void>;
+  deleteAutomationJob: (id: string) => Promise<void>;
+  setTopBannerCustomText: (text: string) => void;
+  setTopBannerVisible: (visible: boolean) => void;
+  addCustomQuickPrompt: (label: string, prompt: string) => void;
+  removeCustomQuickPrompt: (id: string) => void;
+  setPluginsCategoryFilter: (cat: string) => void;
+  setCustomizeSection: (sec: 'plugins' | 'skills' | 'mcp' | 'runtimes') => void;
+  refreshNeedsYouCount: () => Promise<void>;
+  refreshRuntimeConfig: () => Promise<void>;
+  saveRuntimeConfig: (patch: Partial<StudioRuntimeConfig>) => Promise<void>;
+
+  // Plugins Marketplace & Built-in DCC-MCP Plugin Actions
+  setActivePluginDetailId: (pluginId: string | null) => void;
+  searchRemoteMcpPlugins: (query: string) => Promise<void>;
+  installPlugin: (pluginId: string) => Promise<void>;
+  installRemoteMcpPlugin: (entry: RemoteMcpRegistryEntry) => Promise<void>;
+  uninstallPlugin: (pluginId: string) => Promise<void>;
+  togglePluginEnabled: (pluginId: string, enabled: boolean, boundAgentIds?: string[]) => Promise<void>;
+  savePluginConfiguration: (
+    pluginId: string,
+    params: { endpoint?: string; secretValue?: string; boundAgentIds?: string[] },
+  ) => Promise<void>;
+
+  // Personal Agent Infinite Timeline, Shared Memory & Feed Actions
+  syncPersonalTimeline: () => Promise<void>;
+  loadOlderPersonalTurns: () => Promise<void>;
+  refreshPersonalMemory: () => Promise<void>;
+  compactNowPersonalTimeline: () => Promise<void>;
+  importExternalMemory: (item: ExternalAgentMemoryItem) => Promise<void>;
+  loadFeed: (force?: boolean) => Promise<void>;
+  refreshFeedWithPrompt: (prompt: string, topics?: string[]) => Promise<void>;
+  setFeedLayout: (layout: FeedLayoutMode) => Promise<void>;
+  saveFeedTopicTags: (
+    topicTags: FeedTopicTag[],
+    options?: { refresh?: boolean },
+  ) => Promise<void>;
+  resetFeedTopicTags: () => Promise<void>;
+  updateFeedSubscriptions: (patch: Partial<FeedSubscriptionConfig>) => Promise<void>;
+  dispatchFeedToChannels: (options?: {
+    channelIds?: string[];
+    topicFilter?: string;
+    limit?: number;
+  }) => Promise<FeedDispatchReport | null>;
+  refreshBotBindings: () => Promise<void>;
+  toggleLikeFeedItem: (item: FeedCuratedItem) => Promise<void>;
+  discussFeedItemInChat: (item: FeedCuratedItem) => Promise<void>;
+  setAgentProfileOpen: (
+    open: boolean,
+    tab?: 'activity' | 'backend' | 'identity' | 'logs',
+  ) => void;
+  setAgentProfileTab: (tab: 'activity' | 'backend' | 'identity' | 'logs') => void;
+  switchAgentBackend: (backend: PersonalAgentBackend) => Promise<void>;
+  updateProactiveSettings: (patch: Partial<ProactiveRuntimeConfig>) => Promise<void>;
+  triggerProactiveCheckIn: (reason?: string) => Promise<void>;
+  createAutonomyTask: (params: {
+    title: string;
+    goal: string;
+    trigger_kind?: string;
+  }) => Promise<void>;
+  runAutonomyTask: (taskId: string) => Promise<void>;
+  deleteAutonomyTask: (taskId: string) => Promise<void>;
+  updateFederationConfig: (params: {
+    node_label?: string;
+    node_role?: string;
+    cloud_upstream_url?: string;
+    auto_sync_enabled?: boolean;
+    auto_sync_interval_sec?: number;
+    join_pairing_token?: string;
+    rotate_secret?: boolean;
+  }) => Promise<void>;
+  syncWithCloudNow: () => Promise<void>;
+  refreshTraceLogs: (category?: string, q?: string) => Promise<void>;
+  clearAllTraceLogs: () => Promise<void>;
+  openArtifactTab: (options?: {
+    artifactId?: string;
+    gatewayReviewId?: string;
+    title?: string;
+  }) => void;
+  openSessionTab: (options: {
+    sessionId: string;
+    parentSessionId?: string;
+    agentId?: string;
+    label?: string;
+    role?: string;
+    model?: string;
+    effort?: string;
+    title?: string;
+  }) => void;
+}
+
+const initialPrefs = loadPrefs();
+
+function applyLiveCueMeshEventsToTurn(
+  tr: ChatTurn,
+  events: CueMeshPromptEvent[],
+  elapsedSec?: string,
+): ChatTurn {
+  let md = tr.replyMarkdown;
+  let modelUsed = tr.modelUsed;
+  let agentRequestId = tr.agentRequestId;
+  let effortUsed = tr.effortUsed;
+  let thought = tr.thoughtText;
+  let steps: ExecutionStep[] = [...tr.steps];
+
+  for (const ev of events) {
+    if (ev.event_type === 'prompt.started') agentRequestId = undefined;
+    if (ev.event_type === 'prompt.delta' && ev.data.delta) {
+      md += ev.data.delta;
+    } else if (ev.event_type === 'prompt.thought.delta' && ev.data.delta) {
+      thought += ev.data.delta;
+    } else if (ev.event_type === 'prompt.reply.promote_to_thought') {
+      const promoted = (ev.data.delta || md).trim();
+      if (promoted && !thought.includes(promoted)) {
+        thought = thought ? `${thought.trimEnd()}\n\n${promoted}\n\n` : `${promoted}\n\n`;
+      }
+      md = '';
+    } else if (
+      ev.event_type === 'prompt.tool.started' ||
+      ev.event_type === 'prompt.tool.updated'
+    ) {
+      const extractStepFile = (
+        raw: Record<string, unknown>,
+        tool?: string,
+      ): ExecutionStep['file'] | undefined => {
+        const direct = raw.file as Record<string, unknown> | undefined;
+        const locations = Array.isArray(raw.locations) ? (raw.locations as Array<Record<string, unknown>>) : [];
+        const isEditTool = Boolean(tool && /write|edit|patch|replace|create_file|save/i.test(tool));
+        const candidatePath =
+          (typeof direct?.path === 'string' && direct.path.trim()) ||
+          (isEditTool && typeof raw.file_path === 'string' && raw.file_path.trim()) ||
+          (isEditTool && typeof raw.path === 'string' && raw.path.trim()) ||
+          (isEditTool && typeof locations[0]?.path === 'string' && String(locations[0].path).trim()) ||
+          '';
+        if (!candidatePath) return undefined;
+        const fileName =
+          (typeof direct?.name === 'string' && direct.name.trim()) ||
+          candidatePath.split(/[\\/]/).pop() ||
+          candidatePath;
+        const addedRaw = direct?.added ?? raw.added;
+        const removedRaw = direct?.removed ?? raw.removed;
+        const added = typeof addedRaw === 'number' && Number.isFinite(addedRaw) ? Math.max(0, addedRaw) : undefined;
+        const removed = typeof removedRaw === 'number' && Number.isFinite(removedRaw) ? Math.max(0, removedRaw) : undefined;
+        return {
+          id: (typeof direct?.id === 'string' && direct.id) || candidatePath,
+          name: fileName,
+          path: candidatePath,
+          tag: direct?.tag === 'M+' ? 'M+' : '</>',
+          added,
+          removed,
+        };
+      };
+      const extractGeneratedImage = (
+        raw: Record<string, unknown>,
+        tool?: string,
+        fallbackLabel?: string,
+        defaultStatus: 'generating' | 'done' | 'failed' = 'generating',
+      ): ExecutionStep['generatedImage'] | undefined => {
+        const direct = raw.generated_image as Record<string, unknown> | undefined;
+        const isImgTool = Boolean(
+          direct ||
+            (tool && /generate_image|text_to_image|nano_banana|image_gen|create_concept_art/i.test(tool)),
+        );
+        if (!isImgTool) return undefined;
+        const statusRaw = String(direct?.status || raw.status || defaultStatus).toLowerCase();
+        const status: 'generating' | 'done' | 'failed' =
+          statusRaw === 'failed'
+            ? 'failed'
+            : statusRaw === 'done' || statusRaw === 'completed' || typeof (direct?.imageUrl ?? direct?.image_url ?? raw.image_url) === 'string'
+              ? 'done'
+              : 'generating';
+        const imageUrlRaw = direct?.imageUrl ?? direct?.image_url ?? raw.image_url;
+        return {
+          prompt:
+            (typeof direct?.prompt === 'string' && direct.prompt.trim()) ||
+            (typeof raw.prompt === 'string' && raw.prompt.trim()) ||
+            fallbackLabel ||
+            'Concept design sheet',
+          status,
+          model:
+            (typeof direct?.model === 'string' && direct.model) ||
+            (typeof raw.model === 'string' && raw.model) ||
+            'Antigravity · Gemini Image',
+          aspectRatio:
+            (typeof direct?.aspectRatio === 'string' && direct.aspectRatio) ||
+            (typeof direct?.aspect_ratio === 'string' && direct.aspect_ratio) ||
+            '16:9',
+          progressPct:
+            typeof direct?.progressPct === 'number'
+              ? direct.progressPct
+              : typeof direct?.progress_pct === 'number'
+                ? direct.progress_pct
+                : typeof raw.progress_pct === 'number'
+                  ? raw.progress_pct
+                  : status === 'done'
+                    ? 100
+                    : 55,
+          stageLabel:
+            (typeof direct?.stageLabel === 'string' && direct.stageLabel) ||
+            (typeof direct?.stage_label === 'string' && direct.stage_label) ||
+            fallbackLabel,
+          imageUrl: typeof imageUrlRaw === 'string' && imageUrlRaw.trim() ? imageUrlRaw.trim() : undefined,
+          width: typeof direct?.width === 'number' ? direct.width : undefined,
+          height: typeof direct?.height === 'number' ? direct.height : undefined,
+          targetDcc:
+            (typeof direct?.targetDcc === 'string' && direct.targetDcc) ||
+            (typeof direct?.target_dcc === 'string' && direct.target_dcc) ||
+            (typeof raw.dcc_app === 'string' && raw.dcc_app) ||
+            'blender',
+        };
+      };
+      const stepId = `tool_${ev.data.tool_id || ev.seq}`;
+      const label = ev.data.title || ev.data.tool_name || 'Tool call';
+      const canonicalToolName =
+        typeof ev.data.tool_name === 'string' && ev.data.tool_name.trim()
+          ? ev.data.tool_name.trim()
+          : undefined;
+      const rawEv = ev.data as Record<string, unknown>;
+      const stepFile = extractStepFile(rawEv, canonicalToolName);
+      const stepImage = extractGeneratedImage(rawEv, canonicalToolName, label, 'generating');
+      const buddyInfo = classifyBuddyToolDispatch({
+        tool_id: ev.data.tool_id,
+        tool_name: canonicalToolName,
+        title: label,
+        tool_transport: typeof rawEv.tool_transport === 'string' ? rawEv.tool_transport : undefined,
+        kind: typeof rawEv.kind === 'string' ? rawEv.kind : undefined,
+        dcc_app: typeof rawEv.dcc_app === 'string' ? rawEv.dcc_app : undefined,
+      });
+      const stepToolKind: ExecutionStep['toolKind'] = stepImage
+        ? 'image_gen'
+        : buddyInfo
+          ? buddyInfo.toolKind
+          : 'native';
+      const idx = steps.findIndex((st) => st.id === stepId);
+      if (idx >= 0) {
+        steps[idx] = {
+          ...steps[idx],
+          text: label,
+          toolName: canonicalToolName ?? steps[idx].toolName,
+          toolKind: stepToolKind ?? steps[idx].toolKind,
+          dccApp: buddyInfo?.dccApp ?? steps[idx].dccApp,
+          file: stepFile ?? steps[idx].file,
+          generatedImage: stepImage ?? steps[idx].generatedImage,
+          status: 'running',
+        };
+      } else {
+        steps.push({
+          id: stepId,
+          status: 'running',
+          text: label,
+          toolName: canonicalToolName,
+          toolKind: stepToolKind,
+          dccApp: buddyInfo?.dccApp ?? undefined,
+          file: stepFile,
+          generatedImage: stepImage,
+        });
+      }
+    } else if (ev.event_type === 'prompt.tool.completed' || ev.event_type === 'prompt.tool.failed'
+      || ev.event_type === 'prompt.tool.cancelled') {
+      if (!ev.data.tool_id) continue;
+      const index = steps.findIndex((step) => step.id === `tool_${ev.data.tool_id}`);
+      if (index < 0) continue;
+      const step = steps[index];
+      const rawData = ev.data as Record<string, unknown>;
+      const directFile = rawData.file as Record<string, unknown> | undefined;
+      const completedFile =
+        directFile && typeof directFile.path === 'string' && directFile.path.trim()
+          ? {
+              id: (typeof directFile.id === 'string' && directFile.id) || directFile.path,
+              name:
+                (typeof directFile.name === 'string' && directFile.name) ||
+                directFile.path.split(/[\\/]/).pop() ||
+                directFile.path,
+              tag: (directFile.tag === 'M+' ? 'M+' : '</>') as '</>' | 'M+',
+              path: directFile.path,
+              added: typeof directFile.added === 'number' ? Math.max(0, directFile.added) : undefined,
+              removed: typeof directFile.removed === 'number' ? Math.max(0, directFile.removed) : undefined,
+            }
+          : step.file;
+      const directImg = rawData.generated_image as Record<string, unknown> | undefined;
+      const failedStep = ev.data.status === 'failed' || ev.event_type === 'prompt.tool.failed';
+      const completedImage =
+        directImg || step.generatedImage
+          ? {
+              ...(step.generatedImage ?? {
+                prompt: step.text,
+                status: 'done' as const,
+              }),
+              ...(typeof directImg?.prompt === 'string' ? { prompt: directImg.prompt } : {}),
+              ...(typeof directImg?.model === 'string' ? { model: directImg.model } : {}),
+              ...(typeof directImg?.stageLabel === 'string'
+                ? { stageLabel: directImg.stageLabel }
+                : typeof directImg?.stage_label === 'string'
+                  ? { stageLabel: directImg.stage_label }
+                  : {}),
+              ...(typeof (directImg?.imageUrl ?? directImg?.image_url ?? rawData.image_url) === 'string'
+                ? { imageUrl: String(directImg?.imageUrl ?? directImg?.image_url ?? rawData.image_url) }
+                : {}),
+              ...(typeof directImg?.width === 'number' ? { width: directImg.width } : {}),
+              ...(typeof directImg?.height === 'number' ? { height: directImg.height } : {}),
+              ...(typeof (directImg?.targetDcc ?? directImg?.target_dcc) === 'string'
+                ? { targetDcc: String(directImg?.targetDcc ?? directImg?.target_dcc) }
+                : {}),
+              progressPct: failedStep ? step.generatedImage?.progressPct ?? 0 : 100,
+              status: (failedStep ? 'generating' : 'done') as 'generating' | 'done' | 'failed',
+            }
+          : undefined;
+      steps[index] = {
+        ...step,
+        file: completedFile,
+        generatedImage: completedImage,
+        status: failedStep ? 'running' : 'done',
+        durationMs: elapsedSec ? `${elapsedSec}s` : step.durationMs,
+      };
+    } else if (ev.event_type === 'prompt.options.accepted') {
+      if (ev.data.run_id === tr.runId && tr.runId) agentRequestId = acceptedAgentRequest(ev);
+      modelUsed = ev.data.model || modelUsed;
+      effortUsed = ev.data.effort || effortUsed;
+      const receiptLine = `Runtime confirmed: provider=${ev.data.provider || 'acp'}, model=${modelUsed}, reasoning_effort=${effortUsed}`;
+      if (!thought.includes(receiptLine)) {
+        thought = thought ? `${thought.trimEnd()}\n\n${receiptLine}\n\n` : `${receiptLine}\n\n`;
+      }
+    } else if (ev.event_type === 'personal.context.assembled') {
+      const memLine =
+        ev.data.summary ||
+        '5-Layer Personal Context Assembled (IDENTITY + SOUL + MEMORY + Recall + Episodes + Rolling Tail)';
+      if (!thought.includes(memLine)) {
+        thought = thought ? `${memLine}\n\n${thought}` : `${memLine}\n\n`;
+      }
+      if (!steps.some((st) => st.id === 'step_mem_layers')) {
+        steps = [
+          {
+            id: 'step_mem_layers',
+            status: 'done',
+            text: memLine,
+          },
+          ...steps,
+        ];
+      }
+    }
+  }
+
+  return {
+    ...tr,
+    replyMarkdown: md,
+    agentRequestId,
+    modelUsed,
+    effortUsed,
+    thoughtText: thought,
+    steps,
+    thoughtDurationSec: elapsedSec ?? tr.thoughtDurationSec,
+  };
+}
+const approvalSessionEpochs = new Map<string, number>();
+
+function getApprovalSessionEpoch(sessionId: string): number {
+  return approvalSessionEpochs.get(sessionId) ?? 0;
+}
+
+function bumpApprovalSessionEpoch(sessionId: string): number {
+  const next = getApprovalSessionEpoch(sessionId) + 1;
+  approvalSessionEpochs.set(sessionId, next);
+  return next;
+}
+
+function applyApprovalEventsToMap(
+  current: Record<string, CueMeshPendingApproval[]>,
+  sessionId: string,
+  events: CueMeshPromptEvent[],
+): Record<string, CueMeshPendingApproval[]> {
+  let nextMap: Record<string, CueMeshPendingApproval[]> | null = null;
+  const ensureList = () => {
+    if (!nextMap) {
+      nextMap = { ...current };
+    }
+    return [...(nextMap[sessionId] ?? [])];
+  };
+
+  for (const ev of events) {
+    if (ev.event_type === 'prompt.approval.requested') {
+      const approvalId = ev.data.approval_id?.trim();
+      const runId = ev.data.run_id?.trim();
+      if (!approvalId || !runId || isSuppressed(runId)) continue;
+      const options = Array.isArray(ev.data.options)
+        ? ev.data.options.filter(
+            (opt): opt is { id: string; label: string; kind?: string | null } =>
+              Boolean(opt && typeof opt.id === 'string' && typeof opt.label === 'string'),
+          )
+        : [];
+      const item: CueMeshPendingApproval = {
+        approval_id: approvalId,
+        session_id: ev.data.session_id?.trim() || sessionId,
+        run_id: runId,
+        title: ev.data.title?.trim() || 'Permission required',
+        detail: ev.data.detail?.trim() || '',
+        expires_at: ev.data.expires_at,
+        options,
+      };
+      const list = ensureList().filter((a) => a.approval_id !== approvalId);
+      list.push(item);
+      nextMap![sessionId] = list;
+    } else if (ev.event_type === 'prompt.approval.resolved') {
+      const approvalId = ev.data.approval_id?.trim();
+      if (!approvalId) continue;
+      const existing = nextMap ? nextMap[sessionId] : current[sessionId];
+      if (existing && existing.some((a) => a.approval_id === approvalId)) {
+        const filtered = ensureList().filter((a) => a.approval_id !== approvalId);
+        nextMap![sessionId] = filtered;
+      }
+    }
+  }
+
+  if (nextMap) {
+    bumpApprovalSessionEpoch(sessionId);
+  }
+  return nextMap ?? current;
+}
+
+function clearApprovalsForRun(
+  current: Record<string, CueMeshPendingApproval[]>,
+  sessionId: string,
+  runId: string,
+): Record<string, CueMeshPendingApproval[]> {
+  const existing = current[sessionId];
+  if (!existing || !existing.some((a) => a.run_id === runId)) {
+    return current;
+  }
+  bumpApprovalSessionEpoch(sessionId);
+  return {
+    ...current,
+    [sessionId]: existing.filter((a) => a.run_id !== runId),
+  };
+}
+
+const initialWorkspaceMode: WorkspaceModeId =
+  normalizeWorkspaceModeId(initialPrefs.workspaceMode) ?? DEFAULT_WORKSPACE_MODE;
+const initialLayoutOverrides: WorkspaceLayoutOverrides = initialPrefs.layoutOverrides ?? {};
+const initialEffectiveLayout = resolveEffectiveLayoutConfig(
+  initialWorkspaceMode,
+  initialLayoutOverrides,
+);
+const initialTheme = initialPrefs.theme ?? 'dark';
+const initialBrightness = initialPrefs.brightness ?? 1;
+const initialChatSkin: ChatSkinId =
+  initialPrefs.chatSkin ?? initialEffectiveLayout.recommendedChatSkin;
+const initialChatFont: ChatFontPreset = initialPrefs.chatFont ?? 'codex-sans';
+const initialReasoningDisplayMode: ReasoningDisplayMode =
+  initialPrefs.reasoningDisplayMode === 'hidden' ||
+  initialPrefs.reasoningDisplayMode === 'minimal' ||
+  initialPrefs.reasoningDisplayMode === 'steps_only' ||
+  initialPrefs.reasoningDisplayMode === 'expanded'
+    ? initialPrefs.reasoningDisplayMode
+    : initialEffectiveLayout.recommendedReasoningMode;
+const initialLocale = normalizeLocaleCode(initialPrefs.locale ?? i18n.language ?? 'zh-CN');
+applyDocumentAppearance(
+  initialTheme,
+  initialBrightness,
+  initialChatSkin,
+  initialChatFont,
+  initialWorkspaceMode,
+);
+if (i18n.language !== initialLocale) {
+  void setAppLocale(initialLocale);
+}
+
+const initialDesktopWide =
+  typeof window === 'undefined' ? true : window.innerWidth >= 1080;
+const initialCachedFeed = cuemeshClient.readLocalFeedCache();
+const initialFeedPrefs = cuemeshClient.readLocalFeedPrefs();
+const initialLocalBindings = cuemeshClient.readLocalBotBindings();
+
+const BOOTSTRAP_CACHE_KEY = 'dcc_buddy_bootstrap_cache_v1';
+
+interface BootstrapCacheSnapshot {
+  leadAgentId?: string;
+  activeAgentId?: string;
+  agents?: CueMeshAgentProfile[];
+  threads?: Array<Omit<WorkbenchThread, 'turns' | 'running'>>;
+}
+
+function readBootstrapCache(): BootstrapCacheSnapshot {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = window.localStorage.getItem(BOOTSTRAP_CACHE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as BootstrapCacheSnapshot;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeBootstrapCache(data: BootstrapCacheSnapshot): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(BOOTSTRAP_CACHE_KEY, JSON.stringify(data));
+  } catch {
+    // Ignore quota errors.
+  }
+}
+
+function isScreenTabId(id: string): boolean {
+  return id === 'tab-screen' || id === 'tab-private-display' || id.startsWith('tab-dcc-viewport-');
+}
+
+function canonicalizeScreenTabs(tabs: RightTab[], next: RightTab): RightTab[] {
+  const existing = tabs.find((tab) => isScreenTabId(tab.id));
+  const canonical = { ...(existing ?? {}), ...next, id: 'tab-screen' } as RightTab;
+  if (next.monitorSource === 'virtual') {
+    delete canonical.dccApp;
+    delete canonical.dccPid;
+  }
+  return [...tabs.filter((tab) => !isScreenTabId(tab.id)), canonical];
+}
+
+const initialBootstrapCache = readBootstrapCache();
+const initialLeadId = initialPrefs.leadAgentId ?? initialBootstrapCache.leadAgentId ?? 'voxy-lead';
+const initialLead = Array.isArray(initialBootstrapCache.agents)
+  ? initialBootstrapCache.agents.find((agent) => agent.id === initialLeadId) : undefined;
+const hostProfile = hostPolicy(resolveWorkbenchHost().hostId)?.defaultProfile ?? 'fold';
+const initialCachedThreads: WorkbenchThread[] = Array.isArray(initialBootstrapCache.threads)
+  ? initialBootstrapCache.threads.slice(0, 20).map((t) => ({
+      ...t,
+      running: false,
+      turns: [],
+    }))
+  : [];
+
+const initialNav = createNavHistory({
+  railView: 'home',
+  threadId: initialCachedThreads[0]?.id ?? null,
+});
+
+/** Save and restore provenance together with the draft. Keep non-voice navigation unchanged. */
+function composerForThread(s: WorkbenchState, next: string | null, mode: 'voice' | 'select' | 'discard' = 'voice') {
+  const previous = s.activeThreadId;
+  if (previous === next) return {};
+  if (
+    mode !== 'select' &&
+    !s.composerText &&
+    !s.composerVoiceMeta &&
+    !(next && s.draftsByThreadId[next]) &&
+    !(next && s.voiceDraftsByThreadId[next])
+  ) {
+    return {};
+  }
+  const draftsByThreadId = { ...s.draftsByThreadId };
+  const voiceDraftsByThreadId = { ...s.voiceDraftsByThreadId };
+  if (previous) {
+    const keep = mode !== 'discard' && s.composerText;
+    if (keep) draftsByThreadId[previous] = s.composerText;
+    else delete draftsByThreadId[previous];
+    if (keep && s.composerVoiceMeta) voiceDraftsByThreadId[previous] = s.composerVoiceMeta;
+    else delete voiceDraftsByThreadId[previous];
+  }
+  const composerText = next ? draftsByThreadId[next] ?? '' : '';
+  const composerVoiceMeta = next && composerText ? voiceDraftsByThreadId[next] ?? null : null;
+  if (next) delete voiceDraftsByThreadId[next];
+  return { composerText, composerVoiceMeta, draftsByThreadId, voiceDraftsByThreadId };
+}
+
+/** A new draft must not inherit a session-scoped option or a different agent's model. */
+function wrapperBackendOverride(
+  state: Pick<WorkbenchState, 'cuemeshRuntimes' | 'runtimeConfig'>,
+  agentId: string,
+): PersonalAgentBackend | undefined {
+  if (!isWrapperAgentId(agentId)) return undefined;
+  const resolved = resolveExecutionBackend({
+    agentId,
+    runtimes: state.cuemeshRuntimes,
+    runtimeConfigBackend: state.runtimeConfig?.backend,
+  });
+  return resolved === 'codex' || resolved === 'claude-code' ? resolved : undefined;
+}
+
+function clearStaleWrapperProtocols(
+  runtimes: CueMeshRuntimeEntry[],
+  agentId: string,
+): CueMeshRuntimeEntry[] {
+  return runtimes.map((row) => {
+    if (row.agent_id !== agentId || !row.entrypoints) return row;
+    const entrypoints = { ...row.entrypoints };
+    let changed = false;
+    for (const key of ['acp', 'model'] as const) {
+      const entry = entrypoints[key];
+      if (entry?.protocol) {
+        const { protocol: _stale, ...rest } = entry;
+        entrypoints[key] = rest;
+        changed = true;
+      }
+    }
+    return changed ? { ...row, entrypoints } : row;
+  });
+}
+
+function isThreadModelBackendIncompatible(
+  state: WorkbenchState,
+  thread?: WorkbenchThread,
+): boolean {
+  const recipient = thread?.agentId || state.activeAgentId || state.leadAgentId;
+  const profile = state.cuemeshAgents.find((agent) => agent.id === recipient);
+  const effectiveCatalog = resolveDispatchCatalog(state.modelCatalog, profile?.model);
+  const model = effectiveCatalog?.currentModel ?? state.modelCatalog.currentModel;
+  const backend = resolveExecutionBackend({
+    agentId: recipient,
+    runtimes: state.cuemeshRuntimes,
+    catalogBackend: state.modelCatalog.preferenceScope?.backend,
+    runtimeConfigBackend: state.runtimeConfig?.backend,
+  });
+  return isIncompatibleModelBackendPair(model, backend);
+}
+
+async function refreshDraftModels(draft: WorkbenchThread, previousAgentId: string): Promise<void> {
+  const { getState: read, setState: write } = useWorkbenchStore;
+  // A materialization or dispatch may still be in flight while the user switches
+  // threads. Never reset the active thread's pending model catalog for a draft
+  // that is no longer selected — doing so would strand the new thread unsendable.
+  if (read().activeThreadId !== draft.id) return;
+  const state = read();
+  const { modelCatalog, modelCatalogRequestId } = state;
+  if (draft.agentId === previousAgentId && modelCatalog.models.length && modelCatalog.source !== 'acp_options' &&
+      cuemeshClient.isCurrentModelCatalog(modelCatalog, draft.agentId)) return;
+  const requestId = modelCatalogRequestId + 1;
+  write({ modelCatalogRequestId: requestId, modelCatalog: pendingCatalog() });
+  const catalog = await cuemeshClient
+    .discoverModelCatalog(draft.agentId, undefined, wrapperBackendOverride(state, draft.agentId))
+    .catch(() => null);
+  if (catalog && read().activeThreadId === draft.id && read().modelCatalogRequestId === requestId) {
+    write({ modelCatalog: catalog });
+  }
+}
+
+function pendingCatalog(): SessionModelCatalog {
+  return { source: 'run_options', models: [], currentModel: '', efforts: [], currentEffort: '',
+    tiers: [], currentTier: 'standard' };
+}
+
+function dispatchCatalog(state: WorkbenchState, thread?: WorkbenchThread): SessionModelCatalog | null {
+  const recipient = thread?.agentId || state.activeAgentId || state.leadAgentId;
+  const profile = state.cuemeshAgents.find(agent => agent.id === recipient);
+  if (profile?.can_chat === false) {
+    state.showToast(i18n.t('composer.chatUnsupported'));
+    return null;
+  }
+  if (state.runtimeChangePending || state.pendingModelWrite === recipient) {
+    state.showToast(i18n.t('composer.modelPending'));
+    return null;
+  }
+  const catalog = resolveDispatchCatalog(state.modelCatalog, profile?.model);
+  if (!catalog || !cuemeshClient.isCurrentModelCatalog(state.modelCatalog, recipient, thread?.cuemeshSessionId)) {
+    state.showToast(i18n.t('composer.modelUnavailable'));
+    return null;
+  }
+  const selectedBackend = resolveExecutionBackend({
+    agentId: recipient,
+    runtimes: state.cuemeshRuntimes,
+    catalogBackend: catalog.preferenceScope?.backend,
+    runtimeConfigBackend: state.runtimeConfig?.backend,
+  });
+  if (isIncompatibleModelBackendPair(catalog.currentModel, selectedBackend)) {
+    state.showToast(i18n.t('composer.modelBackendMismatch'));
+    return null;
+  }
+  return catalog;
+}
+
+export const PRESENTATION_EXT_RE = /\.(?:pptx?|potx|odp)$/i;
+const LOCAL_API_MEDIA_RE = /^(?:https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?)?\/api\/(?:media|image-preview)(?:[/?#]|$)/i;
+const RELATIVE_DIRECT_RESOURCE_RE = /^\/(?:api\/(?:media|image-preview)(?:[/?#]|$)|artifacts\/)/i;
+const VIDEO_EXT_RE = /\.(?:mp4|webm|mov|m4v)(?:$|[?#])/i;
+
+function resolveDirectResourcePathTarget(url: string): string {
+  if (/^data:/i.test(url)) return '';
+  try {
+    const parsed = new URL(url, 'http://127.0.0.1');
+    const queryPath = parsed.searchParams.get('path');
+    if (queryPath) return queryPath.replace(/\\/g, '/');
+    try {
+      return decodeURIComponent(parsed.pathname).replace(/\\/g, '/');
+    } catch {
+      return parsed.pathname.replace(/\\/g, '/');
+    }
+  } catch {
+    return url.split(/[?#]/)[0].replace(/\\/g, '/');
+  }
+}
+
+function resolveDirectResourceUrl(rawUrl: string): {
+  isRemoteOrData: boolean;
+  isRelativeDirect: boolean;
+  cleanUrl: string;
+  targetPath: string;
+  resolvedUrl: string;
+} {
+  const isRemoteOrData = /^https?:\/\//i.test(rawUrl) || rawUrl.startsWith('data:');
+  const isRelativeDirect = RELATIVE_DIRECT_RESOURCE_RE.test(rawUrl);
+  const cleanUrl =
+    isRemoteOrData || isRelativeDirect
+      ? rawUrl
+      : normalizeWorkspaceFileRequest(rawUrl).path || rawUrl;
+  const targetPath =
+    isRemoteOrData || isRelativeDirect
+      ? resolveDirectResourcePathTarget(cleanUrl)
+      : cleanUrl.replace(/\\/g, '/');
+  const bridgeOrigin = !isRemoteOrData ? resolveLocalStudioBridgeOrigin() : null;
+  const resolvedUrl = isRemoteOrData
+    ? cleanUrl
+    : isRelativeDirect
+      ? `${bridgeOrigin || ''}${cleanUrl}`
+      : bridgeOrigin
+        ? `${bridgeOrigin}/api/media?path=${encodeURIComponent(cleanUrl)}`
+        : resolveWorkspaceStreamUrl(cleanUrl);
+  return { isRemoteOrData, isRelativeDirect, cleanUrl, targetPath, resolvedUrl };
+}
+
+function resolveDirectResourceTitle(targetPath: string, fallback: string): string {
+  const name = targetPath.split(/[?#]/)[0].split('/').filter(Boolean).pop();
+  return name || fallback;
+}
+
+/**
+ * Classify explicit direct media/presentation URLs without intercepting local
+ * relative, ellipsis-truncated, or filesystem workspace paths.
+ */
+export function classifyDirectResourceUrl(rawInput: string): 'presentation' | 'media' | null {
+  const trimmed = rawInput.trim();
+  if (!trimmed) return null;
+  if (/^data:image\//i.test(trimmed)) return 'media';
+  if (LOCAL_API_MEDIA_RE.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed, 'http://127.0.0.1');
+      const targetPath = (parsed.searchParams.get('path') || parsed.pathname).replace(/\\/g, '/');
+      if (PRESENTATION_EXT_RE.test(targetPath)) return 'presentation';
+    } catch {
+      return 'media';
+    }
+    return 'media';
+  }
+  if (/^https?:\/\//i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      if (PRESENTATION_EXT_RE.test(parsed.pathname)) return 'presentation';
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+// The canonical lazy launcher tab. Kept as a factory so a closed Magpie tab
+// can be rebuilt with the exact same shape on reopen.
+function magpieLauncherTab(): RightTab {
+  return {
+    id: 'tab-magpie',
+    fav: '✦',
+    favBg: '#27231e',
+    title: 'Magpie',
+    kind: 'newtab',
+  };
+}
+
+export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
+  railView: 'home',
+  navHistory: initialNav.entries,
+  navHistoryIndex: initialNav.index,
+  sidebarCollapsed: initialDesktopWide ? !initialEffectiveLayout.defaultSidebarOpen : true,
+  rightPaneCollapsed: !initialEffectiveLayout.defaultRightPaneOpen,
+
+  workspaceMode: initialWorkspaceMode,
+  layoutOverrides: initialLayoutOverrides,
+  pinnedBotIds: Array.isArray(initialPrefs.pinnedBotIds)
+    ? initialPrefs.pinnedBotIds
+    : ['voxy-lead'],
+  hiddenBotIds: Array.isArray(initialPrefs.hiddenBotIds) ? initialPrefs.hiddenBotIds : [],
+  botSections: Array.isArray(initialPrefs.botSections) ? initialPrefs.botSections : [],
+  spacesArtifacts: [],
+  spacesLoading: false,
+  goalsPanelOpen: false,
+
+  skin: initialPrefs.skin ?? readCompanionSkin(true, agentSkin(initialLead, hostProfile)),
+  theme: initialTheme,
+  brightness: initialBrightness,
+  chatSkin: initialChatSkin,
+  chatFont: initialChatFont,
+  reasoningDisplayMode: initialReasoningDisplayMode,
+  locale: initialLocale,
+  oraPhase: 'idle',
+  runActivity: new Map(),
+  petWindowOpen: false,
+
+  voiceEngine: initialPrefs.voiceEngine ?? 'codex-openai',
+  openAiApiKey: initialPrefs.openAiApiKey ?? '',
+  autoSpeakReplies: false,
+  voiceListening: false,
+
+  cuemeshOnline: false,
+  cuemeshError: null,
+  cuemeshAgents: Array.isArray(initialBootstrapCache.agents)
+    ? initialBootstrapCache.agents.map((agent) =>
+        agent.id === 'voxy-lead' ? { ...agent, name: buddyName(agent.name) } : agent)
+    : [],
+  cuemeshRuntimes: [],
+  preferredAssistantId: initialPrefs.activeAgentId ?? initialPrefs.leadAgentId,
+  cuemeshRuntimeDiscovery: [],
+  cuemeshRuntimeDiscoveryPending: false,
+  leadAgentId: initialLeadId,
+  activeAgentId: initialPrefs.activeAgentId ?? initialBootstrapCache.activeAgentId ?? 'voxy-lead',
+  modelCatalog: { ...pendingCatalog(), source: 'default' },
+  modelCatalogRequestId: 0,
+  pendingModelWrite: null,
+  runtimeChangePending: false,
+  permissionMode: initialPrefs.permissionMode ?? 'auto',
+  persistentMode: (() => {
+    try {
+      return (
+        typeof window !== 'undefined' &&
+        (window.localStorage.getItem('dcc.execution.continuous') === '1' ||
+          window.localStorage.getItem('dcc.codex.continuous') === '1')
+      );
+    } catch {
+      return false;
+    }
+  })(),
+  composerStatusOpen: false,
+
+  specialistModalOpen: false,
+  botDrawerAgentId: null,
+  botBindings: initialLocalBindings,
+  cuemeshBots: [],
+
+  ecosystem: null,
+  detectedAgents: [],
+  plugins: [],
+  remoteRegistryPlugins: [],
+  activePluginDetailId: null,
+  skills: [],
+  hydratedSkills: {},
+  instances: [],
+  runningDccWindows: [],
+  activeBoundDccId: null,
+
+  threads: initialCachedThreads,
+  activeThreadId: initialCachedThreads[0]?.id ?? null,
+  sidebarQuery: '',
+  pendingApprovalsBySession: {},
+  resolvingApprovalIds: {},
+
+  composerText: '',
+  composerVoiceMeta: null,
+  composerFocusSeq: 0,
+  composerFocusConsumedSeq: 0,
+  draftsByThreadId: {},
+  voiceDraftsByThreadId: {},
+  stagedImageHandoffs: [],
+  composerRevision: {},
+  quotedSelection: null,
+  pendingFiles: [],
+  pendingImages: [],
+  pendingFeedRefs: [],
+  pendingThreadRefs: [],
+  pendingDccRefs: [],
+  pendingDccBindings: {},
+  pendingSkillIds: [],
+  queuedPrompts: [],
+  filePickerOpen: false,
+  workspaceFiles: [],
+  loadedFiles: {},
+  gitDiff: {
+    branch: 'main',
+    totalAdded: 0,
+    totalRemoved: 0,
+    files: [],
+    patchPreview: '',
+  },
+
+  rightTabs: [
+    {
+      id: 'tab-diff',
+      fav: '±',
+      favBg: '#1c2c24',
+      title: 'Changes',
+      kind: 'diff',
+    },
+    magpieLauncherTab(),
+    {
+      id: 'tab-newtab',
+      fav: '+',
+      favBg: '#23252d',
+      title: '新标签页',
+      kind: 'newtab',
+    },
+  ],
+  activeRightTabId: 'tab-diff',
+  autoFollowDccViewport: true,
+  browserAddressInput: resolveCueMeshOrigin(),
+  lightboxImageUrl: null,
+
+  agentAffinities: initialPrefs.agentAffinities ?? {
+    'voxy-lead': { mode: 'auto' },
+    'codex-lead': { mode: 'auto' },
+    'maya-cloth-rig': { mode: 'pinned', dccApp: 'maya', version: '2027' },
+    'houdini-fx-fracture': { mode: 'pinned', dccApp: 'houdini', version: '21.0' },
+    'unreal-assembly-light': { mode: 'pinned', dccApp: 'unreal', version: '5.7.4' },
+  },
+
+  sceneOutlinerDcc: 'maya',
+  sceneOutlinerObjects: [],
+  sceneOutlinerRequestId: 0,
+  sceneOutlinerLoading: false,
+  activeSelectedSceneUri: null,
+  selectingSceneUri: null,
+
+  dccSetupTargetId: null,
+  dccSetupStatuses: {},
+  dccSetupLoading: false,
+  dccSetupInstalling: false,
+  dccSetupLastResult: null,
+
+  automations: [],
+
+  topBannerCustomText: initialPrefs.topBannerCustomText ?? '',
+  bootstrapPhase: 'starting',
+  exitingState: 'idle',
+  overlayOcclusionCount: 0,
+  activeBuddyDispatches: {},
+  importModalOpen: false,
+  draftProjectDir: '',
+  draftGitBranch: '',
+  draftWorktreePath: '',
+  topBannerVisible: false,
+  customQuickPrompts: initialPrefs.customQuickPrompts ?? [],
+  pluginsCategoryFilter: 'all',
+  customizeSection: 'plugins',
+  needsYouCount: 0,
+  runtimeConfig: null,
+
+  personalHasMore: false,
+  personalHistoryLoading: false,
+  personalEarliestSeq: null,
+  personalTotalMessages: 0,
+  personalEpisodes: [],
+  personalMemoryGauge: null,
+  personalMemory: null,
+  externalMemories: [],
+  feedItems: initialCachedFeed.items,
+  feedPreferences: initialFeedPrefs,
+  feedFetchedAt: initialCachedFeed.fetchedAt,
+  feedLoading: false,
+  feedFromCache: initialCachedFeed.items.length > 0,
+  feedInheritedFromLegacy: false,
+  feedFreshCount: 0,
+  feedDispatching: false,
+  feedLastDispatchReport: null,
+
+  agentProfileOpen: false,
+  agentProfileTab: 'activity',
+  activeLanes: [],
+  traceLogs: [],
+  traceLogFile: '',
+  traceLogCategory: 'all',
+
+  toastMessage: null,
+  lastCaptureAckMs: null,
+  snapshotGates: [],
+
+  setRailView: (railView) =>
+    set((s) => {
+      const nextNav = pushNavHistory(
+        { entries: s.navHistory, index: s.navHistoryIndex },
+        { railView, threadId: s.activeThreadId || null },
+      );
+      return {
+        railView,
+        navHistory: nextNav.entries,
+        navHistoryIndex: nextNav.index,
+      };
+    }),
+
+  navigateBack: async () => {
+    const s = get();
+    const stepped = stepNavHistory({ entries: s.navHistory, index: s.navHistoryIndex }, -1);
+    if (!stepped) return;
+    set({
+      navHistory: stepped.state.entries,
+      navHistoryIndex: stepped.state.index,
+      railView: stepped.entry.railView,
+    });
+    if (
+      stepped.entry.railView === 'home' &&
+      stepped.entry.threadId &&
+      stepped.entry.threadId !== get().activeThreadId &&
+      get().threads.some((t) => t.id === stepped.entry.threadId)
+    ) {
+      // Do not restore the pre-load snapshot: selectThread's own nav push is a
+      // no-op here, and an older completion must not overwrite newer navigation.
+      await get().selectThread(stepped.entry.threadId);
+    }
+  },
+
+  navigateForward: async () => {
+    const s = get();
+    const stepped = stepNavHistory({ entries: s.navHistory, index: s.navHistoryIndex }, 1);
+    if (!stepped) return;
+    set({
+      navHistory: stepped.state.entries,
+      navHistoryIndex: stepped.state.index,
+      railView: stepped.entry.railView,
+    });
+    if (
+      stepped.entry.railView === 'home' &&
+      stepped.entry.threadId &&
+      stepped.entry.threadId !== get().activeThreadId &&
+      get().threads.some((t) => t.id === stepped.entry.threadId)
+    ) {
+      // Do not restore the pre-load snapshot: selectThread's own nav push is a
+      // no-op here, and an older completion must not overwrite newer navigation.
+      await get().selectThread(stepped.entry.threadId);
+    }
+  },
+
+  setWorkspaceMode: (workspaceMode, options) => {
+    const applyDefaults = options?.applyDefaults !== false;
+    const preset = resolveWorkspaceModePreset(workspaceMode);
+    const canonicalMode = preset.id;
+    const nextOverrides: WorkspaceLayoutOverrides = applyDefaults ? {} : get().layoutOverrides;
+    const effective = resolveEffectiveLayoutConfig(canonicalMode, nextOverrides);
+    const nextChatSkin = applyDefaults ? effective.recommendedChatSkin : get().chatSkin;
+    const nextReasoning = applyDefaults
+      ? effective.recommendedReasoningMode
+      : get().reasoningDisplayMode;
+
+    savePrefs({
+      workspaceMode: canonicalMode,
+      layoutOverrides: nextOverrides,
+      chatSkin: nextChatSkin,
+      reasoningDisplayMode: nextReasoning,
+    });
+    applyDocumentAppearance(
+      get().theme,
+      get().brightness,
+      nextChatSkin,
+      get().chatFont,
+      canonicalMode,
+    );
+
+    const isWide = typeof window === 'undefined' ? true : window.innerWidth >= 1080;
+    set({
+      workspaceMode: canonicalMode,
+      layoutOverrides: nextOverrides,
+      chatSkin: nextChatSkin,
+      reasoningDisplayMode: nextReasoning,
+      sidebarCollapsed: isWide ? !effective.defaultSidebarOpen : true,
+      rightPaneCollapsed: !effective.defaultRightPaneOpen,
+    });
+    get().showToast(`已切换至「${preset.name}」交互模式`);
+  },
+
+  updateLayoutOverride: (patch) => {
+    const nextOverrides: WorkspaceLayoutOverrides = {
+      ...get().layoutOverrides,
+      ...patch,
+    };
+    savePrefs({ layoutOverrides: nextOverrides });
+    const effective = resolveEffectiveLayoutConfig(get().workspaceMode, nextOverrides);
+    const nextState: Partial<WorkbenchState> = { layoutOverrides: nextOverrides };
+    if (typeof patch.defaultSidebarOpen === 'boolean') {
+      nextState.sidebarCollapsed = !patch.defaultSidebarOpen;
+    }
+    if (typeof patch.defaultRightPaneOpen === 'boolean') {
+      nextState.rightPaneCollapsed = !patch.defaultRightPaneOpen;
+    }
+    if (patch.recommendedChatSkin) {
+      nextState.chatSkin = patch.recommendedChatSkin;
+      savePrefs({ chatSkin: patch.recommendedChatSkin });
+      applyDocumentAppearance(
+        get().theme,
+        get().brightness,
+        patch.recommendedChatSkin,
+        get().chatFont,
+        get().workspaceMode,
+      );
+    }
+    void effective;
+    set(nextState);
+  },
+
+  resetLayoutOverrides: () => {
+    const mode = get().workspaceMode;
+    get().setWorkspaceMode(mode, { applyDefaults: true });
+  },
+
+  refreshSpacesArtifacts: async () => {
+    set({ spacesLoading: true });
+    try {
+      const list = await listMagpieArtifacts({ limit: 24 });
+      set({ spacesArtifacts: list, spacesLoading: false });
+    } catch {
+      set({ spacesLoading: false });
+    }
+  },
+
+  setGoalsPanelOpen: (goalsPanelOpen) => set({ goalsPanelOpen }),
+
+  togglePinBot: (agentId) => {
+    const current = get().pinnedBotIds;
+    const exists = current.includes(agentId);
+    const pinnedBotIds = exists
+      ? current.filter((id) => id !== agentId)
+      : [...current, agentId];
+    savePrefs({ pinnedBotIds });
+    set({ pinnedBotIds });
+  },
+
+  toggleHideBot: (agentId) => {
+    if (agentId === get().leadAgentId) {
+      get().showToast('主个人智能体不可隐藏');
+      return;
+    }
+    const current = get().hiddenBotIds;
+    const exists = current.includes(agentId);
+    const hiddenBotIds = exists
+      ? current.filter((id) => id !== agentId)
+      : [...current, agentId];
+    savePrefs({ hiddenBotIds });
+    set({ hiddenBotIds });
+    get().showToast(exists ? '已在侧边栏恢复显示该 Bot' : '已从侧边栏隐藏（历史与定时任务保留）');
+  },
+
+  createBotSection: (rawName, initialBotId) => {
+    const name = rawName.trim();
+    if (!name) return;
+    const id = `sec_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const existing = get().botSections.map((sec) =>
+      initialBotId
+        ? { ...sec, botIds: sec.botIds.filter((bid) => bid !== initialBotId) }
+        : sec,
+    );
+    const botSections: BotSectionGroup[] = [
+      ...existing,
+      { id, name, botIds: initialBotId ? [initialBotId] : [], collapsed: false },
+    ];
+    savePrefs({ botSections });
+    set({ botSections });
+    get().showToast(`已创建分组「${name}」`);
+  },
+
+  moveBotToSection: (agentId, sectionId) => {
+    const botSections = get().botSections.map((sec) => {
+      const cleaned = sec.botIds.filter((id) => id !== agentId);
+      if (sectionId && sec.id === sectionId) {
+        return { ...sec, botIds: [...cleaned, agentId] };
+      }
+      return { ...sec, botIds: cleaned };
+    });
+    savePrefs({ botSections });
+    set({ botSections });
+  },
+
+  toggleBotSectionCollapsed: (sectionId) => {
+    const botSections = get().botSections.map((sec) =>
+      sec.id === sectionId ? { ...sec, collapsed: !sec.collapsed } : sec,
+    );
+    savePrefs({ botSections });
+    set({ botSections });
+  },
+
+  deleteBotSection: (sectionId) => {
+    const botSections = get().botSections.filter((sec) => sec.id !== sectionId);
+    savePrefs({ botSections });
+    set({ botSections });
+  },
+
+  updateAgentProfileDetails: async (agentId, profile) => {
+    try {
+      await cuemeshClient.updateAgentProfile(agentId, profile);
+      const agents = await cuemeshClient.listAgents().catch(() => get().cuemeshAgents);
+      set({ cuemeshAgents: agents });
+      if (agentId === get().leadAgentId && profile.name.trim()) {
+        await get().saveRuntimeConfig({ agentName: profile.name.trim() });
+      }
+      get().showToast(`已保存 ${profile.name || agentId} 角色配置`);
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : String(err));
+    }
+  },
+
+  toggleSidebar: () => set((s) => ({ sidebarCollapsed: !s.sidebarCollapsed })),
+  toggleRightPane: () => set((s) => ({ rightPaneCollapsed: !s.rightPaneCollapsed })),
+
+  setSkin: (skin) => {
+    savePrefs({ skin });
+    set({ skin });
+    void emitBuddyEvent({ type: 'skin_changed', skin });
+  },
+
+  setTheme: (theme) => {
+    savePrefs({ theme });
+    applyDocumentAppearance(
+      theme,
+      get().brightness,
+      get().chatSkin,
+      get().chatFont,
+      get().workspaceMode,
+    );
+    if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+      window.requestAnimationFrame(() => set({ theme }));
+    } else {
+      set({ theme });
+    }
+  },
+
+  setBrightness: (brightness) => {
+    const clamped = Math.max(0.85, Math.min(1.15, brightness));
+    savePrefs({ brightness: clamped });
+    applyDocumentAppearance(
+      get().theme,
+      clamped,
+      get().chatSkin,
+      get().chatFont,
+      get().workspaceMode,
+    );
+    set({ brightness: clamped });
+  },
+
+  setChatSkin: (chatSkin) => {
+    savePrefs({ chatSkin });
+    applyDocumentAppearance(
+      get().theme,
+      get().brightness,
+      chatSkin,
+      get().chatFont,
+      get().workspaceMode,
+    );
+    if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+      window.requestAnimationFrame(() => set({ chatSkin }));
+    } else {
+      set({ chatSkin });
+    }
+  },
+
+  setChatFont: (chatFont) => {
+    savePrefs({ chatFont });
+    applyDocumentAppearance(
+      get().theme,
+      get().brightness,
+      get().chatSkin,
+      chatFont,
+      get().workspaceMode,
+    );
+    set({ chatFont });
+  },
+
+  setReasoningDisplayMode: (reasoningDisplayMode) => {
+    savePrefs({ reasoningDisplayMode });
+    set({ reasoningDisplayMode });
+  },
+
+  setLocale: (rawLocale) => {
+    const locale = normalizeLocaleCode(rawLocale);
+    savePrefs({ locale });
+    void setAppLocale(locale);
+    set({ locale });
+    void emitBuddyEvent({ type: 'locale_changed', locale });
+    const meta = getLocaleMeta(locale);
+    get().showToast(i18n.t('toast.switchedLanguage', { name: meta.nativeName }));
+  },
+
+  setVoiceEngine: (voiceEngine) => {
+    savePrefs({ voiceEngine });
+    set({ voiceEngine });
+  },
+
+  setOpenAiApiKey: (openAiApiKey) => {
+    savePrefs({ openAiApiKey });
+    set({ openAiApiKey });
+  },
+
+  setAutoSpeakReplies: (autoSpeakReplies) => set({ autoSpeakReplies }),
+  setVoiceListening: (voiceListening) => set({ voiceListening }),
+
+  setPermissionMode: (permissionMode) => {
+    savePrefs({ permissionMode });
+    set({ permissionMode });
+  },
+
+  setPersistentMode: (persistentMode) => {
+    try {
+      if (typeof window !== 'undefined') {
+        window.localStorage.setItem('dcc.execution.continuous', persistentMode ? '1' : '0');
+      }
+    } catch {
+      // Ignore storage quota errors.
+    }
+    set({ persistentMode });
+  },
+
+  setComposerStatusOpen: (composerStatusOpen) => set({ composerStatusOpen }),
+
+  showToast: (msg) => {
+    set({ toastMessage: msg });
+    if (typeof window !== 'undefined') {
+      window.setTimeout(() => {
+        if (get().toastMessage === msg) {
+          set({ toastMessage: null });
+        }
+      }, 3200);
+    }
+  },
+
+  bootstrapEcosystem: async () => {
+    set({ liveRosterRevision: undefined, bootstrapPhase: get().threads.length > 0 ? 'syncing' : 'starting' });
+    let eco = await getEcosystemStatus().catch(() => null);
+    if (eco) set({ ecosystem: eco });
+
+    // Inventory is best-effort and never gates the conversation.
+    void scanLocalAgents()
+      .then((localAgents) => set({ detectedAgents: localAgents }))
+      .catch(() => {});
+
+    // Wait briefly on Tauri cold start if embedded in-process CueMesh is finishing SQLite migration
+    if (typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window && !eco?.cuemesh?.online) {
+      for (let attempt = 0; attempt < 16 && !eco?.cuemesh?.online; attempt += 1) {
+        await new Promise<void>((resolve) => window.setTimeout(resolve, 250));
+        eco = await getEcosystemStatus().catch(() => null);
+        if (eco) set({ ecosystem: eco });
+      }
+    }
+
+    // 1. Connect to REAL CueMesh server (http://127.0.0.1:7474)
+    try {
+      const rosterRevision = cuemeshClient.getConnectionRevision();
+      await cuemeshClient.getRuntime();
+      const nativeBindings = await invokeNativeListBotBindings().catch(() => null);
+      const [agents, runtimeData, rawSessions, botBindings, bots] = await Promise.all([
+        cuemeshClient.listAgents(),
+        cuemeshClient.listRuntimes().catch(() => ({
+          inventory: undefined,
+          runtimes: [],
+          installedCommands: [],
+          runtimeDiscovery: [],
+          discoveryPending: false,
+        })),
+        cuemeshClient.listSessions().catch(() => []),
+        cuemeshClient.listBotBindings(nativeBindings).catch(() => []),
+        cuemeshClient.listBots().catch(() => []),
+      ]);
+
+      const { lead: preferredLead, active: preferredActive } = startupAgents(agents, loadPrefs());
+
+      // 1a. Hydrate canonical Personal Agent Infinite Timeline (`personal_<lead>`)
+      const personalTl = await cuemeshClient
+        .getPersonalTimeline(preferredLead, { limit: 60 })
+        .catch(() => null);
+
+      const personalTurns = personalTl
+        ? parsePersistedMessagesToTurns(personalTl.messages, preferredLead)
+        : [];
+      const personalSessionId = personalTl?.session?.id || `personal_${preferredLead}`;
+      const personalThread: WorkbenchThread = {
+        id: personalSessionId,
+        cuemeshSessionId: personalSessionId,
+        agentId: preferredLead,
+        title:
+          personalTl?.identity_name ||
+          agents.find((a) => a.id === preferredLead)?.name ||
+          resolveAgentDisplayName(get()),
+        running: false,
+        eventCursor: personalTl?.event_cursor ?? -1,
+        updatedAt: personalTl?.session?.updated_at || new Date().toISOString(),
+        turns: personalTurns,
+      };
+
+      // Keep any extra sessions accessible behind the scenes without cluttering default Personal view
+      // Filter out background `personal_*` sessions for other agents (e.g. proactive heartbeat lanes).
+      const sortedSessions = [...rawSessions]
+        .filter((s) => s.id !== personalSessionId && !s.id.startsWith('personal_'))
+        .sort((a, b) => new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime());
+
+      const extraThreads: WorkbenchThread[] = sortedSessions.slice(0, 24).map((sess) => {
+        const rawWasSessionId = isRawSessionIdTitle(sess.title);
+        const cleanTitle =
+          sess.title && !rawWasSessionId
+            ? sess.title
+            : sess.project_dir
+              ? sess.project_dir.split(/[\\/]/).filter(Boolean).pop() || i18n.t('sidebar.newConversation')
+              : i18n.t('sidebar.newConversation');
+        return {
+          id: sess.id,
+          cuemeshSessionId: sess.id,
+          rawTitleWasSessionId: rawWasSessionId && !sess.project_dir,
+          historyLoaded: false,
+          agentId: sess.agent_id,
+          title: cleanTitle,
+          pinned: Boolean(sess.pinned),
+          projectDir: sess.project_dir || undefined,
+          gitBranch: sess.git_branch || undefined,
+          worktreePath: sess.worktree_path || undefined,
+          importSource: sess.source || undefined,
+          threadKind: sess.thread_kind === 'voice' ? 'voice' : undefined,
+          hasVoice: Boolean(sess.has_voice),
+          running: false,
+          eventCursor: -1,
+          updatedAt: sess.updated_at,
+          turns: [],
+        };
+      });
+
+      const hydratedThreads = [personalThread, ...extraThreads];
+      const selectedSession = extraThreads.find(thread => thread.agentId === preferredActive) ??
+        (preferredActive === preferredLead ? personalThread : undefined);
+      if (cuemeshClient.getConnectionRevision() !== rosterRevision) return;
+      if (selectedSession && selectedSession !== personalThread) {
+        const history = await cuemeshClient
+          .getSessionMessages(selectedSession.cuemeshSessionId)
+          .catch(() => null);
+        if (history) {
+          selectedSession.turns = parsePersistedMessagesToTurns(history.messages, preferredActive);
+          selectedSession.eventCursor = history.event_cursor;
+          selectedSession.historyLoaded = true;
+        }
+      }
+      set({
+        liveRosterRevision: rosterRevision,
+        cuemeshOnline: true,
+        cuemeshError: null,
+        cuemeshAgents: agents,
+        skin: loadPrefs().skin ?? agentSkin(agents.find((agent) => agent.id === preferredLead), hostProfile),
+        cuemeshRuntimes: runtimeData.runtimes,
+        assistantInventory: runtimeData.inventory,
+        cuemeshRuntimeDiscovery: runtimeData.runtimeDiscovery ?? [],
+        cuemeshRuntimeDiscoveryPending: runtimeData.discoveryPending ?? false,
+        leadAgentId: preferredLead,
+        activeAgentId: preferredActive,
+        threads: hydratedThreads,
+        ...composerForThread(get(), selectedSession?.id ?? null),
+        activeThreadId: selectedSession?.id ?? null,
+        personalHasMore: Boolean(personalTl?.has_more),
+        personalEarliestSeq: personalTl?.earliest_seq ?? null,
+        personalTotalMessages: personalTl?.total_messages ?? personalTurns.length,
+        personalEpisodes: personalTl?.episodes ?? [],
+        personalMemoryGauge: personalTl?.memory_gauge ?? null,
+        botBindings,
+        cuemeshBots: bots,
+      });
+      writeBootstrapCache({
+        leadAgentId: preferredLead,
+        activeAgentId: preferredActive,
+        agents: agents.slice(0, 12),
+        threads: hydratedThreads.slice(0, 16).map(({ turns: _turns, running: _running, ...rest }) => rest),
+      });
+
+      const bootstrapCatalogRequestId = get().modelCatalogRequestId + 1;
+      set({modelCatalogRequestId: bootstrapCatalogRequestId});
+      const catalog = await cuemeshClient.discoverModelCatalog(preferredActive, selectedSession?.cuemeshSessionId);
+      if (catalog && get().modelCatalogRequestId === bootstrapCatalogRequestId) set({ modelCatalog: catalog });
+      set({ bootstrapPhase: 'ready' });
+      if (selectedSession) void get().refreshSessionApprovals(selectedSession.cuemeshSessionId);
+    } catch (err) {
+      set({
+        cuemeshOnline: false,
+        cuemeshError: err instanceof Error ? err.message : String(err),
+        bootstrapPhase: 'ready',
+      });
+    }
+
+    const bootThreadId = get().activeThreadId;
+    const bootCatalogRevision = get().modelCatalogRequestId;
+    // Staged so the chat can paint before background bookkeeping starts:
+    // 1) what the conversation needs, 2) secondary panels, 3) deferred work.
+    await runStages([
+      {
+        name: 'conversation',
+        run: () =>
+          Promise.all([
+            get().refreshRuntimeConfig().catch(() => undefined),
+            get().refreshPersonalMemory().catch(() => undefined),
+          ]),
+      },
+      {
+        name: 'panels',
+        run: () =>
+          Promise.all([
+            get().refreshSpacesArtifacts().catch(() => undefined),
+            get().refreshTraceLogs('all').catch(() => undefined),
+          ]),
+      },
+    ]);
+
+    const bootThread = get().threads.find(thread => thread.id === bootThreadId);
+    const bootBackend = bootThread ? wrapperBackendOverride(get(), bootThread.agentId) : undefined;
+    if (bootBackend && bootThread?.agentId === 'voxy-lead' && !bootThread.isDraft &&
+        get().activeThreadId === bootThreadId && get().modelCatalogRequestId === bootCatalogRevision) {
+      const backendCatalogRequestId = get().modelCatalogRequestId + 1;
+      set({ modelCatalogRequestId: backendCatalogRequestId });
+      const refreshedCatalog = await cuemeshClient
+        .discoverModelCatalog(bootThread.agentId, bootThread.cuemeshSessionId, bootBackend)
+        .catch(() => null);
+      if (refreshedCatalog && get().activeThreadId === bootThreadId &&
+          get().modelCatalogRequestId === backendCatalogRequestId) {
+        set({ modelCatalog: refreshedCatalog });
+      }
+    }
+
+    const selectedRuntimeId = get().runtimeConfig?.selectedRuntimeId;
+    if (selectedRuntimeId) {
+      const selectedAgentId = runtimeAgentId(selectedRuntimeId);
+      const selectedAgent = get().cuemeshAgents.find((agent) => agent.id === selectedAgentId);
+      if (
+        selectedAgent &&
+        selectedAgentId !== get().activeAgentId &&
+        selectedAgent.can_chat !== false &&
+        selectedAgent.available !== false
+      ) {
+        await get().createNewThread(selectedAgentId);
+      }
+    }
+
+    // Workspace scanning and the feed are expensive and never block reading.
+    deferToIdle(() => {
+      void get().refreshLiveDccsAndFiles().catch(() => undefined);
+      void get().loadFeed(false).catch(() => undefined);
+    });
+  },
+
+  refreshLiveDccs: async () => {
+    const rt = get().runtimeConfig;
+    const [liveProbedDccs, runningWins] = await Promise.all([
+      discoverLiveDccs({
+        gatewayUrl: rt?.dccMcpGatewayUrl,
+        customEndpoints: rt?.customDccEndpoints,
+      }).catch(() => []),
+      listRunningDccWindows().catch(() => []),
+    ]);
+
+    const realInstances = liveDccInstances(liveProbedDccs);
+
+    const prev = get();
+    const instancesUnchanged =
+      prev.instances.length === realInstances.length &&
+      prev.instances.every((item, idx) => {
+        const next = realInstances[idx];
+        return (
+          next &&
+          item.id === next.id &&
+          item.name === next.name &&
+          item.dccApp === next.dccApp &&
+          item.port === next.port &&
+          item.pid === next.pid &&
+          item.hostPid === next.hostPid &&
+          item.launchId === next.launchId &&
+          item.parentPid === next.parentPid &&
+          item.instanceType === next.instanceType &&
+          item.scene === next.scene &&
+          item.protocol === next.protocol &&
+          item.online === next.online
+        );
+      });
+    const windowsUnchanged =
+      prev.runningDccWindows.length === runningWins.length &&
+      prev.runningDccWindows.every((win, idx) => {
+        const next = runningWins[idx];
+        return (
+          next &&
+          win.dccApp === next.dccApp &&
+          win.pid === next.pid &&
+          win.title === next.title &&
+          win.iconic === next.iconic
+        );
+      });
+    if (instancesUnchanged && windowsUnchanged) return;
+
+    // Refreshing inventory is not a selection. Keep the original binding for revalidation.
+    set({ instances: realInstances, runningDccWindows: runningWins });
+  },
+
+  refreshLiveDccsAndFiles: async () => {
+    const scopedAgentId = get().activeAgentId || get().leadAgentId || 'voxy-lead';
+    const rt = get().runtimeConfig;
+    const [
+      liveProbedDccs,
+      runningWins,
+      wsFiles,
+      gitDiff,
+      bridgeSkills,
+      fallbackSkills,
+      pluginItems,
+      autoItems,
+    ] = await Promise.all([
+      discoverLiveDccs({
+        gatewayUrl: rt?.dccMcpGatewayUrl,
+        customEndpoints: rt?.customDccEndpoints,
+      }).catch(() => []),
+      listRunningDccWindows().catch(() => []),
+      cuemeshClient.searchWorkspaceFiles('').catch(() => []),
+      cuemeshClient
+        .getWorkspaceGitDiff()
+        .catch(() => ({ branch: 'main', totalAdded: 0, totalRemoved: 0, files: [], patchPreview: '' })),
+      cuemeshClient.listInstalledSkills().catch(() => []),
+      listProgressiveSkills().catch(() => []),
+      cuemeshClient.listPlugins().catch(() => []),
+      cuemeshClient.listAutomations(scopedAgentId).catch(() => []),
+    ]);
+
+    const realInstances = liveDccInstances(liveProbedDccs);
+    const realSkills = bridgeSkills.length > 0 ? bridgeSkills : fallbackSkills;
+
+    set({
+      instances: realInstances,
+      runningDccWindows: runningWins,
+      workspaceFiles: wsFiles,
+      gitDiff,
+      skills: realSkills,
+      plugins: pluginItems,
+      automations: autoItems,
+    });
+
+    const online = realInstances.filter((instance) => instance.online);
+    const current = get().sceneOutlinerDcc;
+    const target = online.find((item) => item.dccApp === current)
+      ?? online.find((item) => item.id === get().activeBoundDccId);
+    if (target) {
+      void get().refreshSceneOutliner(target.dccApp);
+    } else {
+      set((s) => ({
+        sceneOutlinerRequestId: s.sceneOutlinerRequestId + 1,
+        sceneOutlinerLoading: false,
+        sceneOutlinerObjects: [],
+        activeSelectedSceneUri: null,
+        selectingSceneUri: null,
+      }));
+    }
+  },
+
+  selectAgent: async (agentId) => {
+    savePrefs({ activeAgentId: agentId });
+    const previous = get();
+    const existing = previous.threads.find(thread => thread.agentId === agentId);
+    const catalogRequestId = previous.modelCatalogRequestId + 1;
+    set({
+      preferredAssistantId: agentId,
+      activeAgentId: agentId,
+      modelCatalogRequestId: catalogRequestId,
+      ...(agentId !== previous.activeAgentId || existing?.id !== previous.activeThreadId
+        ? { modelCatalog: pendingCatalog() } : {}),
+      ...composerForThread(previous, existing?.id ?? null, 'select'),
+      activeThreadId: existing?.id ?? null,
+      railView: 'home',
+    });
+
+    if (existing?.isDraft) {
+      await refreshDraftModels(existing, previous.activeAgentId);
+    } else if (existing) {
+      if (existing.turns.length === 0) {
+        const hist = await cuemeshClient
+          .getSessionMessages(existing.cuemeshSessionId)
+          .catch(() => null);
+        if (hist && hist.messages.length > 0) {
+          const turns = parsePersistedMessagesToTurns(hist.messages, agentId);
+          set((s) => ({
+            threads: s.threads.map((t) =>
+              t.id === existing.id ? { ...t, turns, eventCursor: hist.event_cursor } : t,
+            ),
+          }));
+        }
+      }
+      if (get().activeThreadId !== existing.id || get().modelCatalogRequestId !== catalogRequestId) return;
+      const catalog = await cuemeshClient.discoverModelCatalog(
+        agentId,
+        existing.cuemeshSessionId,
+        isWrapperAgentId(agentId) ? wrapperBackendOverride(get(), agentId) : runtimeIdForAgent(agentId),
+      );
+      if (get().activeThreadId === existing.id && get().modelCatalogRequestId === catalogRequestId) {
+        set({ modelCatalog: catalog });
+      }
+    } else {
+      await get().createNewThread(agentId);
+    }
+    void get().refreshAutomations();
+  },
+
+  setLeadAgent: async (agentId) => {
+    savePrefs({ leadAgentId: agentId, activeAgentId: agentId });
+    set({ leadAgentId: agentId });
+    await get().selectAgent(agentId);
+  },
+
+  selectModelOption: async (modelValue) => {
+    const { modelCatalog, activeThreadId, threads } = get();
+    const activeThread = threads.find((t) => t.id === activeThreadId);
+    const agentId = activeThread?.agentId || get().activeAgentId || get().leadAgentId;
+    if (modelCatalog.preferenceScope && (!agentId ||
+        !cuemeshClient.isCurrentModelCatalog(modelCatalog, agentId, activeThread?.cuemeshSessionId))) return;
+    if (!agentId || !modelCatalog.models.some(entry => entry.value === modelValue)) return;
+    if (get().runtimeChangePending || get().pendingModelWrite) {
+      get().showToast(i18n.t('composer.modelPending'));
+      return;
+    }
+    const sessionId = activeThread?.cuemeshSessionId;
+    const requestId = get().modelCatalogRequestId + 1;
+    set({ pendingModelWrite: agentId, modelCatalogRequestId: requestId });
+    const current = () => get().modelCatalogRequestId === requestId &&
+      get().activeThreadId === activeThreadId &&
+      cuemeshClient.isCurrentModelCatalog(modelCatalog, agentId, sessionId);
+    let sessionChanged = false;
+    try {
+      if (modelCatalog.source === 'acp_options' && sessionId && modelCatalog.modelConfigId) {
+        await cuemeshClient.setSessionAcpOption(sessionId, modelCatalog.modelConfigId, modelValue);
+        if (!current()) return;
+        sessionChanged = true;
+      }
+      // ACP options are session-scoped and authoritative for the current
+      // conversation. Some ACP providers reject the agent-profile PATCH even
+      // after accepting the session option. Treat that profile write as an
+      // optional persistence step instead of rolling back a successful switch.
+      if (modelCatalog.source !== 'acp_options') {
+        await cuemeshClient.setAgentModel(agentId, modelValue);
+      }
+      if (!current()) return;
+      const updated = { ...modelCatalog, currentModel: modelValue };
+      cuemeshClient.rememberModelSelection(updated, agentId, sessionId);
+      set({ modelCatalog: updated });
+    } catch {
+      if (current() && sessionChanged && sessionId && modelCatalog.modelConfigId) {
+        // The session write succeeded but the profile write failed. If the
+        // previous value cannot be restored, never send under an assumed model.
+        try {
+          await cuemeshClient.setSessionAcpOption(sessionId, modelCatalog.modelConfigId, modelCatalog.currentModel);
+        } catch {
+          if (current()) set({ modelCatalog: { ...modelCatalog, currentModel: '', models: [] } });
+        }
+      }
+      if (current()) get().showToast(i18n.t('composer.modelChangeFailed'));
+    } finally {
+      set({ pendingModelWrite: null });
+    }
+  },
+
+  selectEffortOption: async (effortValue) => {
+    const { modelCatalog, activeThreadId, threads } = get();
+    const activeThread = threads.find((t) => t.id === activeThreadId);
+    const agentId = activeThread?.agentId || get().activeAgentId || get().leadAgentId;
+    if (modelCatalog.preferenceScope && (!agentId ||
+        !cuemeshClient.isCurrentModelCatalog(modelCatalog, agentId, activeThread?.cuemeshSessionId))) return;
+    const updated = { ...modelCatalog, currentEffort: effortValue };
+    set({ modelCatalog: updated, modelCatalogRequestId: get().modelCatalogRequestId + 1 });
+    if (agentId) cuemeshClient.rememberModelSelection(updated, agentId, activeThread?.cuemeshSessionId);
+    if (
+      modelCatalog.source === 'acp_options' &&
+      activeThread?.cuemeshSessionId &&
+      modelCatalog.effortConfigId
+    ) {
+      await cuemeshClient
+        .setSessionAcpOption(
+          activeThread.cuemeshSessionId,
+          modelCatalog.effortConfigId,
+          effortValue,
+        )
+        .catch(() => undefined);
+    }
+  },
+
+  selectTierOption: async (tierValue) => {
+    const { modelCatalog, activeThreadId, threads } = get();
+    const activeThread = threads.find((t) => t.id === activeThreadId);
+    const agentId = activeThread?.agentId || get().activeAgentId || get().leadAgentId;
+    if (
+      modelCatalog.preferenceScope &&
+      (!agentId ||
+        !cuemeshClient.isCurrentModelCatalog(
+          modelCatalog,
+          agentId,
+          activeThread?.cuemeshSessionId,
+        ))
+    ) {
+      return;
+    }
+    const nextTiers = modelCatalog.tiers.includes(tierValue)
+      ? modelCatalog.tiers
+      : [...modelCatalog.tiers, tierValue];
+    const updated = { ...modelCatalog, tiers: nextTiers, currentTier: tierValue };
+    set({ modelCatalog: updated, modelCatalogRequestId: get().modelCatalogRequestId + 1 });
+    if (agentId) {
+      cuemeshClient.rememberModelSelection(updated, agentId, activeThread?.cuemeshSessionId);
+    }
+  },
+
+  setExitingState: (exitingState) => set({ exitingState }),
+
+  pushOverlayOcclusion: () =>
+    set((s) => ({ overlayOcclusionCount: s.overlayOcclusionCount + 1 })),
+
+  popOverlayOcclusion: () =>
+    set((s) => ({ overlayOcclusionCount: Math.max(0, s.overlayOcclusionCount - 1) })),
+
+  setImportModalOpen: (open) => set({ importModalOpen: open }),
+
+  setDraftProjectContext: (patch) =>
+    set((s) => ({
+      draftProjectDir: patch.projectDir !== undefined ? patch.projectDir : s.draftProjectDir,
+      draftGitBranch: patch.gitBranch !== undefined ? patch.gitBranch : s.draftGitBranch,
+      draftWorktreePath:
+        patch.worktreePath !== undefined ? patch.worktreePath : s.draftWorktreePath,
+    })),
+
+  updateActiveThreadProject: async (patch) => {
+    const activeId = get().activeThreadId;
+    const nextDir = patch.projectDir !== undefined ? patch.projectDir.trim() : undefined;
+    const nextBranch = patch.gitBranch !== undefined ? patch.gitBranch.trim() : undefined;
+    const nextWorktree =
+      patch.worktreePath !== undefined ? patch.worktreePath.trim() : undefined;
+    set((s) => ({
+      draftProjectDir: nextDir !== undefined ? nextDir : s.draftProjectDir,
+      draftGitBranch: nextBranch !== undefined ? nextBranch : s.draftGitBranch,
+      draftWorktreePath: nextWorktree !== undefined ? nextWorktree : s.draftWorktreePath,
+      threads: s.threads.map((t) =>
+        t.id === activeId
+          ? {
+              ...t,
+              projectDir: nextDir !== undefined ? nextDir || undefined : t.projectDir,
+              gitBranch: nextBranch !== undefined ? nextBranch || undefined : t.gitBranch,
+              worktreePath:
+                nextWorktree !== undefined ? nextWorktree || undefined : t.worktreePath,
+            }
+          : t,
+      ),
+    }));
+    const active = get().threads.find((t) => t.id === activeId);
+    if (active && !active.isDraft) {
+      await cuemeshClient
+        .updateSessionMeta(active.cuemeshSessionId, {
+          projectDir: nextDir,
+          gitBranch: nextBranch,
+          worktreePath: nextWorktree,
+        })
+        .catch(() => undefined);
+    }
+  },
+
+  refreshSessionsList: async () => {
+    try {
+      const rawSessions = await cuemeshClient.listSessions();
+      const leadPersonalId = `personal_${get().leadAgentId || 'voxy-lead'}`;
+      const sorted = [...rawSessions]
+        .filter((sess) => !sess.id.startsWith('personal_') || sess.id === leadPersonalId)
+        .sort((a, b) => new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime());
+      set((s) => {
+        const existingById = new Map(s.threads.map((t) => [t.id, t]));
+        const merged: WorkbenchThread[] = sorted.slice(0, 32).map((sess) => {
+          const prev = existingById.get(sess.id);
+          const serverRawWasId = isRawSessionIdTitle(sess.title);
+          const candidateTitle = sess.title || prev?.title;
+          const safeTitle =
+            candidateTitle && !isRawSessionIdTitle(candidateTitle)
+              ? candidateTitle
+              : sess.id === leadPersonalId
+                ? resolveAgentDisplayName(s)
+                : i18n.t('sidebar.newConversation');
+          return {
+            id: sess.id,
+            cuemeshSessionId: sess.id,
+            rawTitleWasSessionId:
+              sess.id !== leadPersonalId &&
+              serverRawWasId &&
+              !sess.project_dir &&
+              (prev ? Boolean(prev.rawTitleWasSessionId) : true),
+            historyLoaded: prev?.historyLoaded ?? false,
+            agentId: sess.agent_id,
+            title: safeTitle,
+            pinned: sess.pinned ?? prev?.pinned ?? false,
+            projectDir: sess.project_dir || prev?.projectDir,
+            gitBranch: sess.git_branch || prev?.gitBranch,
+            worktreePath: sess.worktree_path || prev?.worktreePath,
+            importSource: sess.source || prev?.importSource,
+            threadKind:
+              sess.thread_kind === 'voice'
+                ? 'voice'
+                : prev?.threadKind,
+            hasVoice: Boolean(sess.has_voice || prev?.hasVoice),
+            running: prev?.running ?? false,
+            activeRunId: prev?.activeRunId,
+            eventCursor: prev?.eventCursor ?? -1,
+            updatedAt: sess.updated_at,
+            turns: prev?.turns ?? [],
+          };
+        });
+        // Preserve active thread if not yet in the top slice.
+        if (s.activeThreadId && !merged.some((t) => t.id === s.activeThreadId)) {
+          const active = existingById.get(s.activeThreadId);
+          if (active) merged.unshift(active);
+        }
+        return { threads: merged };
+      });
+    } catch {
+      // Ignore transient refresh failures.
+    }
+  },
+
+  /**
+   * Open an in-memory blank New Chat draft (only persisted to CueMesh on first message).
+   * No empty session row is created in CueMesh or shown in the sidebar until the
+   * user sends the first message or starts a Live Call.
+   */
+  createNewThread: async (targetAgentId) => {
+    const agentId = targetAgentId || get().activeAgentId || get().leadAgentId;
+    const { draftProjectDir, draftGitBranch, draftWorktreePath, threads, activeThreadId, activeAgentId } = get();
+    const existingActive = threads.find((t) => t.id === activeThreadId);
+    if (existingActive?.isDraft && existingActive.agentId === agentId && existingActive.turns.length === 0) {
+      set((s) => ({ railView: 'home', composerFocusSeq: s.composerFocusSeq + 1 }));
+      if (get().bootstrapPhase === 'ready' && get().cuemeshOnline) {
+        const materializedId = await get().materializeDraftThread(existingActive.id);
+        if (materializedId) return materializedId;
+      }
+      return existingActive.id;
+    }
+    const draftId = createDraftThreadId(agentId);
+    const draft: WorkbenchThread = {
+      id: draftId,
+      cuemeshSessionId: draftId,
+      isDraft: true,
+      agentId,
+      title: i18n.t('sidebar.newConversation'),
+      projectDir: draftProjectDir || undefined,
+      gitBranch: draftGitBranch || undefined,
+      worktreePath: draftWorktreePath || undefined,
+      running: false,
+      eventCursor: -1,
+      updatedAt: new Date().toISOString(),
+      turns: [],
+    };
+    set((s) => ({
+      activeAgentId: agentId,
+      threads: [
+        draft,
+        ...s.threads.filter(
+          (thread) =>
+            !thread.isDraft ||
+            (thread.id === existingActive?.id &&
+              Boolean(s.composerText || s.draftsByThreadId[thread.id])),
+        ),
+      ],
+      ...composerForThread(s, draftId),
+      activeThreadId: draftId,
+      railView: 'home',
+      composerFocusSeq: s.composerFocusSeq + 1,
+    }));
+    if (get().bootstrapPhase === 'ready' && get().cuemeshOnline) {
+      const materializedId = await get().materializeDraftThread(draftId);
+      if (materializedId) return materializedId;
+    }
+    await refreshDraftModels(draft, activeAgentId);
+    return draftId;
+  },
+
+  dispatchCodingTaskFromPersonal: async (opts) => {
+    const state = get();
+    const agentId = state.leadAgentId || 'voxy-lead';
+    const personalId = resolvePersonalSessionId(state.threads, agentId);
+    const trimmedPrompt = (opts?.prompt ?? '').trim();
+    const inferredProject =
+      (opts?.projectDir ?? '').trim() ||
+      (state.draftProjectDir || '').trim() ||
+      state.threads.find((t) => t.id !== personalId && t.projectDir)?.projectDir ||
+      undefined;
+    const inferredBranch =
+      (state.draftGitBranch || '').trim() ||
+      state.threads.find((t) => t.projectDir === inferredProject && t.gitBranch)?.gitBranch ||
+      undefined;
+    const taskTitle =
+      (opts?.title ?? '').trim() ||
+      (trimmedPrompt
+        ? trimmedPrompt.replace(/\s+/g, ' ').slice(0, 32)
+        : 'DCC Buddy 派发研发任务');
+
+    const newId = createDraftThreadId(agentId);
+    const dispatchedThread: WorkbenchThread = {
+      id: newId,
+      cuemeshSessionId: newId,
+      isDraft: true,
+      agentId,
+      title: taskTitle,
+      projectDir: inferredProject,
+      gitBranch: inferredBranch,
+      createdByPersonal: true,
+      dispatchedFromThreadId: personalId,
+      running: false,
+      eventCursor: -1,
+      updatedAt: new Date().toISOString(),
+      turns: [],
+    };
+
+    // Capture the current draft before switching threads. History dispatch must
+    // preserve it (and its pending attachments); composer-origin dispatch has
+    // already submitted its own prompt through `opts.prompt`.
+    const previousThreadId = state.activeThreadId;
+    const previousComposerText = previousThreadId
+      ? state.draftsByThreadId[previousThreadId] ?? state.composerText
+      : '';
+    const preserveDraft = Boolean(opts?.preserveDraft);
+
+    set((s) => ({
+      activeAgentId: agentId,
+      threads: [dispatchedThread, ...s.threads.filter((t) => !t.isDraft)],
+      activeThreadId: newId,
+      railView: 'home',
+      composerText: '',
+      ...(preserveDraft && previousThreadId
+        ? { draftsByThreadId: { ...s.draftsByThreadId, [previousThreadId]: previousComposerText } }
+        : {}),
+      ...composerForThread(s, newId, preserveDraft ? 'voice' : 'discard'),
+    }));
+
+    await refreshDraftModels(dispatchedThread, state.activeAgentId);
+    if (trimmedPrompt && get().activeThreadId === newId) {
+      if (!dispatchCatalog(get(), dispatchedThread)) {
+        if (!get().composerText) get().setComposerText(trimmedPrompt);
+        return newId;
+      }
+      get().showToast('✓ 已派发至独立研发任务线程，详细代码变更与日志将在此保留');
+      await get().sendPrompt(trimmedPrompt, undefined, { preservePendingInputs: preserveDraft });
+      return newId;
+    }
+    if (!trimmedPrompt) {
+      get().showToast('✓ 已派发至独立研发任务线程，详细代码变更与日志将在此保留');
+    }
+    return newId;
+  },
+
+  openCodeReviewDiffTab: () => {
+    set((s) => {
+      const existing = s.rightTabs.find((t) => t.kind === 'diff');
+      if (existing) {
+        return {
+          activeRightTabId: existing.id,
+          rightPaneCollapsed: false,
+        };
+      }
+      const diffTab: RightTab = {
+        id: 'tab-diff',
+        fav: '±',
+        favBg: 'var(--dcc-card)',
+        title: '代码变更',
+        kind: 'diff',
+      };
+      return {
+        rightTabs: [diffTab, ...s.rightTabs],
+        activeRightTabId: diffTab.id,
+        rightPaneCollapsed: false,
+      };
+    });
+    void get().refreshLiveDccsAndFiles();
+  },
+
+  materializeDraftThread: async (draftThreadId) => {
+    const targetId = draftThreadId || get().activeThreadId;
+    const target = get().threads.find((t) => t.id === targetId);
+    const agentId = target?.agentId || get().activeAgentId || get().leadAgentId;
+    if (target && !target.isDraft && !isDraftThreadId(target.cuemeshSessionId)) {
+      return target.id;
+    }
+    const dedupeKey = targetId || `draft:${agentId}`;
+    const existingFlight = inflightDraftMaterializations.get(dedupeKey);
+    if (existingFlight) {
+      return existingFlight;
+    }
+    const projectDir = target?.projectDir || get().draftProjectDir || undefined;
+    const gitBranch = target?.gitBranch || get().draftGitBranch || undefined;
+    const worktreePath = target?.worktreePath || get().draftWorktreePath || undefined;
+    const work = (async (): Promise<string | null> => {
+      try {
+        const sess = await cuemeshClient.createSession(agentId, {
+          projectDir,
+          gitBranch,
+          worktreePath,
+        });
+        if (!sess || typeof sess.id !== 'string' || !sess.id.trim()) {
+          throw new Error('Invalid session response: missing session id');
+        }
+        if (sess.agent_id !== agentId) {
+          throw new Error(i18n.t('chat.failure.notReady'));
+        }
+        const materialized: WorkbenchThread = {
+          id: sess.id,
+          cuemeshSessionId: sess.id,
+          isDraft: false,
+          rawTitleWasSessionId: false,
+          historyLoaded: true,
+          agentId,
+          title: target?.title || i18n.t('sidebar.newConversation'),
+          projectDir: sess.project_dir || projectDir,
+          gitBranch: sess.git_branch || gitBranch,
+          worktreePath: sess.worktree_path || worktreePath,
+          createdByPersonal: target?.createdByPersonal,
+          dispatchedFromThreadId: target?.dispatchedFromThreadId,
+          scheduledJobId: target?.scheduledJobId,
+          running: false,
+          eventCursor: -1,
+          updatedAt: sess.updated_at,
+          turns: target?.turns ?? [],
+        };
+        set((s) => {
+          const isStillSelected = s.activeThreadId === targetId || !s.activeThreadId;
+          return {
+            activeAgentId: isStillSelected ? agentId : s.activeAgentId,
+            // Replace ONLY this draft (`targetId`) so any newer draft opened while awaiting stays intact.
+            threads: [
+              materialized,
+              ...s.threads.filter((t) => t.id !== targetId && t.id !== sess.id),
+            ],
+            activeThreadId: isStillSelected ? sess.id : s.activeThreadId,
+            railView: isStillSelected ? 'home' : s.railView,
+            ...(isStillSelected ? { composerFocusSeq: s.composerFocusSeq + 1 } : {}),
+          };
+        });
+        // Cross-end session refs were attached against the draft key. When the
+        // draft materializes into a real session id, follow the key so pending
+        // digests and the next submit still find them.
+        if (targetId) {
+          useExternalSessionsStore.getState().migrateExternalRefDraftKey(targetId, sess.id);
+        }
+        if (get().activeThreadId !== sess.id) return sess.id;
+        const draftCatalogRequestId = get().modelCatalogRequestId + 1;
+        set({ modelCatalogRequestId: draftCatalogRequestId });
+        void cuemeshClient
+          .discoverModelCatalog(
+            agentId,
+            sess.id,
+            isWrapperAgentId(agentId) ? wrapperBackendOverride(get(), agentId) : runtimeIdForAgent(agentId),
+          )
+          .then((catalog) => {
+            if (get().activeThreadId === sess.id && get().modelCatalogRequestId === draftCatalogRequestId) {
+              set({ modelCatalog: catalog });
+            }
+          })
+          .catch(() => undefined);
+        return sess.id;
+      } catch (err) {
+        if (isUnsupportedSessionApiError(err)) {
+          const leadAgentId = get().leadAgentId || 'voxy-lead';
+          const personalId = `personal_${leadAgentId}`;
+          const personalThread = get().threads.find(
+            (candidate) => candidate.cuemeshSessionId === personalId,
+          );
+          if (agentId === leadAgentId && personalThread) {
+            // Only drag the user back to the main assistant when the draft that
+            // triggered this request is still selected (or nothing is selected).
+            // Otherwise an in-flight fallback would hijack a thread the user
+            // deliberately switched to while the request was pending.
+            const isStillSelected = get().activeThreadId === targetId || !get().activeThreadId;
+            if (isStillSelected) {
+              set((s) => ({
+                activeAgentId: leadAgentId,
+                activeThreadId: personalThread.id,
+                railView: 'home',
+                ...composerForThread(s, personalThread.id),
+              }));
+              get().showToast('当前 CueMesh 不支持独立会话，已切换到主助理运行时');
+              return personalThread.id;
+            }
+          }
+          get().showToast('当前 CueMesh 不支持独立会话 API，请升级 CueMesh 或切换到主助理运行时');
+        } else {
+          get().showToast(err instanceof Error ? err.message : String(err));
+        }
+        return null;
+      } finally {
+        inflightDraftMaterializations.delete(dedupeKey);
+      }
+    })();
+    inflightDraftMaterializations.set(dedupeKey, work);
+    return work;
+  },
+
+  startFreshSession: async (threadId) => {
+    const targetId = threadId || get().activeThreadId;
+    const thread = get().threads.find((t) => t.id === targetId);
+    if (!thread) return;
+    sessionPrefetcher.invalidate(thread.cuemeshSessionId);
+    if (thread.running) {
+      get().showToast(
+        i18n.t('chat.startFreshBusy', 'Please wait for or stop the current run before starting fresh'),
+      );
+      return;
+    }
+    // Only treat as already-clean if it's an unsent draft OR its history was loaded and confirmed empty.
+    if (thread.isDraft || (thread.historyLoaded && thread.turns.length === 0)) {
+      get().showToast(i18n.t('chat.startFreshAlreadyClean', 'This conversation already has a fresh context'));
+      return;
+    }
+    if (thread.turns[thread.turns.length - 1]?.kind === 'fresh-start') {
+      get().showToast(i18n.t('chat.startFreshAlreadyClean', 'This conversation already has a fresh context'));
+      return;
+    }
+    try {
+      const res = await cuemeshClient.resetSession(
+        thread.cuemeshSessionId,
+        'Start fresh: operator reset session context from desktop workbench',
+      );
+      if (!res.ok) {
+        throw new Error('CueMesh failed to reset session context');
+      }
+      const dividerTurn: ChatTurn = {
+        id: `fresh_${Date.now()}`,
+        kind: 'fresh-start',
+        agentId: thread.agentId,
+        userText: '',
+        fileRefs: [],
+        imageRefs: [],
+        dccRefs: [],
+        skillChips: [],
+        thoughtText: '',
+        thoughtDurationSec: '0.0',
+        steps: [],
+        steeredNotes: [],
+        replyMarkdown: '',
+        streaming: false,
+        timestamp: formatClock(),
+      };
+      const prevDividers = sessionFreshDividers.get(thread.cuemeshSessionId) ?? [];
+      sessionFreshDividers.set(thread.cuemeshSessionId, [...prevDividers, dividerTurn]);
+      set((s) => ({
+        threads: s.threads.map((t) =>
+          t.id === thread.id
+            ? {
+                ...t,
+                turns: [...t.turns, dividerTurn],
+                updatedAt: new Date().toISOString(),
+              }
+            : t,
+        ),
+      }));
+      get().showToast(
+        i18n.t(
+          'chat.startFreshDone',
+          'Started fresh engine context — earlier messages stay visible above',
+        ),
+      );
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : String(err));
+    }
+  },
+
+  retryFailedTurn: async (turnId) => {
+    const activeId = get().activeThreadId;
+    const thread = get().threads.find((t) => t.id === activeId);
+    if (!thread || thread.running) return;
+    const failedTurn = thread.turns.find((tr) => tr.id === turnId);
+    const promptText = failedTurn?.userText?.trim();
+    if (!failedTurn || !promptText) return;
+    if (!thread.isDraft) {
+      await cuemeshClient
+        .reconcileSessionUncertainRuns(
+          thread.cuemeshSessionId,
+          'Reconciled before retrying failed turn from desktop workbench',
+        )
+        .catch(() => 0);
+    }
+    // Reconciliation may finish after a navigation or after a second retry.
+    const owner = get().threads.find(t => t.id === thread.id);
+    if (get().activeThreadId !== thread.id || !owner || owner.running ||
+        owner.cuemeshSessionId !== thread.cuemeshSessionId ||
+        !owner.turns.some(turn => turn.id === turnId && turn.errorText === failedTurn.errorText) ||
+        !dispatchCatalog(get(), owner)) return;
+    set((s) => ({
+      threads: s.threads.map((t) =>
+        t.id === thread.id
+          ? {
+              ...t,
+              turns: t.turns.map((tr) =>
+                tr.id === turnId ? { ...tr, errorText: undefined } : tr,
+              ),
+            }
+          : t,
+      ),
+    }));
+    await get().sendPrompt(promptText, {
+      quotedText: failedTurn.quotedText,
+      fileRefs: [...(failedTurn.fileRefs ?? [])],
+      imageRefs: [...(failedTurn.imageRefs ?? [])],
+      feedRefs: [...(failedTurn.feedRefs ?? [])],
+      dccRefs: [...(failedTurn.dccRefs ?? [])],
+      dccRun: failedTurn.dccRun,
+      skillChips: [...(failedTurn.skillChips ?? [])],
+    });
+  },
+
+  selectThread: async (threadId, options) => {
+    const prevState = get();
+    const thread = prevState.threads.find(
+      (t) => t.id === threadId || t.cuemeshSessionId === threadId,
+    );
+    if (!thread) return;
+    const resolvedId = thread.id;
+    logTelemetry({
+      category: 'thread',
+      action: 'thread.select',
+      meta: {
+        fromThreadId: prevState.activeThreadId,
+        toThreadId: resolvedId,
+        agentId: thread.agentId,
+        isDraft: Boolean(thread.isDraft),
+      },
+    });
+    const threadCatalogRequestId = prevState.modelCatalogRequestId + 1;
+    recentThreadVisitOrder = touchRecentThreadOrder(recentThreadVisitOrder, resolvedId);
+    sessionPrefetcher.cancel(thread.cuemeshSessionId);
+    set((s) => {
+      const kept = thread.isDraft
+        ? s.threads
+        : s.threads.filter((t) => !t.isDraft || t.id === resolvedId);
+      const evictIds = selectEvictableThreadIds(kept, {
+        activeThreadId: resolvedId,
+        recentOrder: recentThreadVisitOrder,
+      });
+      const nextNav = pushNavHistory(
+        { entries: s.navHistory, index: s.navHistoryIndex },
+        { railView: 'home', threadId: resolvedId },
+      );
+      return {
+        activeThreadId: resolvedId,
+        activeAgentId: thread.agentId,
+        modelCatalogRequestId: threadCatalogRequestId,
+        ...(!thread.isDraft && prevState.activeThreadId !== resolvedId ? { modelCatalog: pendingCatalog() } : {}),
+        railView: 'home',
+        navHistory: nextNav.entries,
+        navHistoryIndex: nextNav.index,
+        ...(options?.focusComposer ? { composerFocusSeq: s.composerFocusSeq + 1 } : {}),
+        ...composerForThread(s, resolvedId, 'select'),
+        // Discard abandoned blank New Chat drafts and release cached turns on stale inactive threads.
+        threads:
+          evictIds.size === 0
+            ? kept
+            : kept.map((t) => (evictIds.has(t.id) ? { ...t, turns: [] } : t)),
+      };
+    });
+    // Apply any image handoffs that finished while this thread was in the
+    // background. They were staged against this exact thread id, so a switch
+    // to a different thread cannot consume them.
+    get().flushStagedImageHandoffs(resolvedId);
+    if (thread.isDraft) {
+      await refreshDraftModels(thread, prevState.activeAgentId);
+      return;
+    }
+    const prefetched = sessionPrefetcher.consume(thread.cuemeshSessionId);
+    const personal = resolvedId === 'personal_voxy-lead' && get().personalEarliestSeq != null;
+    if (personal) await get().syncPersonalTimeline();
+    const hist = personal ? null :
+      prefetched ??
+      (await cuemeshClient.getSessionMessages(thread.cuemeshSessionId).catch((err) => {
+        const message = err instanceof Error ? err.message : String(err);
+        get().showToast(`会话历史加载失败 (${thread.cuemeshSessionId}): ${message}`);
+        return null;
+      }));
+    if (hist) {
+      const turns = parsePersistedMessagesToTurns(hist.messages, thread.agentId);
+      const agentObj = get().cuemeshAgents.find((a) => a.id === thread.agentId);
+      set((s) => ({
+        threads: s.threads.map((t) =>
+          t.id === resolvedId
+            ? {
+                ...t,
+                historyLoaded: true,
+                rawTitleWasSessionId: turns.length > 0 ? false : t.rawTitleWasSessionId,
+                turns: t.running ? t.turns : mergeFreshDividers(t.cuemeshSessionId, turns),
+                eventCursor: Math.max(t.eventCursor, hist.event_cursor),
+                title:
+                  turns.length > 0
+                    ? deriveSessionTitle(
+                        { id: t.cuemeshSessionId, agent_id: t.agentId, updated_at: t.updatedAt },
+                        turns,
+                        agentObj?.name || t.agentId,
+                      )
+                    : t.title,
+              }
+            : t,
+        ),
+      }));
+    }
+    // An old history read may populate its own thread, but must not replace the active catalog.
+    if (get().activeThreadId !== resolvedId || get().modelCatalogRequestId !== threadCatalogRequestId) return;
+    const catalog = await cuemeshClient.discoverModelCatalog(
+      thread.agentId,
+      thread.cuemeshSessionId,
+      isWrapperAgentId(thread.agentId) ? wrapperBackendOverride(get(), thread.agentId) : runtimeIdForAgent(thread.agentId),
+    );
+    if (get().activeThreadId === resolvedId && get().modelCatalogRequestId === threadCatalogRequestId) {
+      set({ modelCatalog: catalog });
+    }
+    void get().refreshSessionApprovals(thread.cuemeshSessionId);
+  },
+
+  refreshSessionApprovals: async (sessionId) => {
+    const clean = sessionId.trim();
+    if (!clean || isDraftThreadId(clean)) return;
+    // Track per-session epoch so stale GET snapshots never overwrite newer live events or decisions.
+    const requestEpoch = bumpApprovalSessionEpoch(clean);
+    try {
+      const approvals = await cuemeshClient.listSessionApprovals(clean);
+      if (getApprovalSessionEpoch(clean) !== requestEpoch) return;
+      set((s) => ({
+        pendingApprovalsBySession: {
+          ...s.pendingApprovalsBySession,
+          [clean]: approvals.filter(approval => !isSuppressed(approval.run_id)),
+        },
+      }));
+    } catch {
+      // Non-fatal: server might be offline or an older CueMesh build without /approvals.
+    }
+  },
+
+  upsertPendingApproval: (approval) => {
+    const sessionId = approval.session_id?.trim();
+    const approvalId = approval.approval_id?.trim();
+    if (!sessionId || !approvalId || isSuppressed(approval.run_id)) return;
+    bumpApprovalSessionEpoch(sessionId);
+    set((s) => {
+      const existing = s.pendingApprovalsBySession[sessionId] ?? [];
+      const filtered = existing.filter((a) => a.approval_id !== approvalId);
+      return {
+        pendingApprovalsBySession: {
+          ...s.pendingApprovalsBySession,
+          [sessionId]: [...filtered, approval],
+        },
+      };
+    });
+  },
+
+  removePendingApproval: (sessionId, approvalId) => {
+    const cleanSession = sessionId.trim();
+    const cleanId = approvalId.trim();
+    if (!cleanSession || !cleanId) return;
+    bumpApprovalSessionEpoch(cleanSession);
+    set((s) => {
+      const existing = s.pendingApprovalsBySession[cleanSession];
+      if (!existing || !existing.some((a) => a.approval_id === cleanId)) return s;
+      return {
+        pendingApprovalsBySession: {
+          ...s.pendingApprovalsBySession,
+          [cleanSession]: existing.filter((a) => a.approval_id !== cleanId),
+        },
+      };
+    });
+  },
+
+  resolvePendingApproval: async (sessionId, runId, approvalId, optionId) => {
+    if (get().resolvingApprovalIds[approvalId]) return;
+    bumpApprovalSessionEpoch(sessionId);
+    set((s) => ({
+      resolvingApprovalIds: { ...s.resolvingApprovalIds, [approvalId]: true },
+    }));
+    try {
+      await cuemeshClient.decideRunApproval(runId, approvalId, optionId);
+      bumpApprovalSessionEpoch(sessionId);
+      set((s) => {
+        const nextResolving = { ...s.resolvingApprovalIds };
+        delete nextResolving[approvalId];
+        const existing = s.pendingApprovalsBySession[sessionId] ?? [];
+        return {
+          resolvingApprovalIds: nextResolving,
+          pendingApprovalsBySession: {
+            ...s.pendingApprovalsBySession,
+            [sessionId]: existing.filter((a) => a.approval_id !== approvalId),
+          },
+        };
+      });
+    } catch (err) {
+      set((s) => {
+        const nextResolving = { ...s.resolvingApprovalIds };
+        delete nextResolving[approvalId];
+        return { resolvingApprovalIds: nextResolving };
+      });
+      await get().refreshSessionApprovals(sessionId);
+      const stillPending = (get().pendingApprovalsBySession[sessionId] ?? []).some(
+        (a) => a.approval_id === approvalId,
+      );
+      if (stillPending) {
+        get().showToast(err instanceof Error ? err.message : String(err));
+      }
+    }
+  },
+
+  prefetchThread: (threadId) => {
+    const state = get();
+    if (!threadId || threadId === state.activeThreadId) return;
+    const thread = state.threads.find((t) => t.id === threadId);
+    if (!thread || thread.isDraft || !thread.cuemeshSessionId) return;
+    if (thread.turns.length > 0) return;
+    sessionPrefetcher.schedule(thread.cuemeshSessionId);
+  },
+
+  cancelPrefetchThread: (threadId) => {
+    const thread = get().threads.find((t) => t.id === threadId);
+    if (!thread?.cuemeshSessionId) return;
+    sessionPrefetcher.cancel(thread.cuemeshSessionId);
+  },
+
+  setSidebarQuery: (sidebarQuery) => set({ sidebarQuery }),
+
+  togglePinThread: (threadId) => {
+    const target = get().threads.find((t) => t.id === threadId);
+    const nextPinned = !target?.pinned;
+    set((s) => ({
+      threads: s.threads.map((t) => (t.id === threadId ? { ...t, pinned: nextPinned } : t)),
+    }));
+    if (target?.cuemeshSessionId && !target.cuemeshSessionId.startsWith('personal_')) {
+      void cuemeshClient
+        .updateSessionMeta(target.cuemeshSessionId, { pinned: nextPinned })
+        .catch(() => undefined);
+    }
+  },
+
+  renameThread: async (threadId, rawTitle) => {
+    const title = rawTitle.trim();
+    if (!title) return;
+    const target = get().threads.find((t) => t.id === threadId);
+    set((s) => ({
+      threads: s.threads.map((t) => (t.id === threadId ? { ...t, title } : t)),
+    }));
+    if (target?.cuemeshSessionId) {
+      await cuemeshClient
+        .updateSessionMeta(target.cuemeshSessionId, { title })
+        .catch(() => undefined);
+    }
+  },
+
+  deleteThread: async (threadId) => {
+    const target = get().threads.find((t) => t.id === threadId);
+    if (!target || target.cuemeshSessionId?.startsWith('personal_')) {
+      get().showToast(i18n.t('threadMenu.cannotDeleteInbox', 'Primary inbox cannot be deleted'));
+      return;
+    }
+    sessionPrefetcher.invalidate(target.cuemeshSessionId);
+    try {
+      await cuemeshClient.deleteSession(target.cuemeshSessionId);
+    } catch {
+      // Remove locally even if already deleted remotely.
+    }
+    set((s) => {
+      const remaining = s.threads.filter((t) => t.id !== threadId);
+      const nextActive =
+        s.activeThreadId === threadId ? (remaining[0]?.id ?? null) : s.activeThreadId;
+      return {
+        threads: remaining,
+        ...composerForThread(s, nextActive, 'discard'),
+        activeThreadId: nextActive,
+        pendingThreadRefs: s.pendingThreadRefs.filter(
+          (r) => r.sessionId !== target.cuemeshSessionId,
+        ),
+      };
+    });
+    get().showToast(i18n.t('threadMenu.deleted', 'Thread deleted'));
+  },
+
+  archiveThread: async (threadId) => {
+    const target = get().threads.find((t) => t.id === threadId);
+    if (!target || target.cuemeshSessionId?.startsWith('personal_')) return;
+    await cuemeshClient
+      .updateSessionMeta(target.cuemeshSessionId, { archived: true })
+      .catch(() => undefined);
+    set((s) => {
+      const remaining = s.threads.filter((t) => t.id !== threadId);
+      const nextActive =
+        s.activeThreadId === threadId ? (remaining[0]?.id ?? null) : s.activeThreadId;
+      return { threads: remaining, ...composerForThread(s, nextActive, 'discard'), activeThreadId: nextActive };
+    });
+    get().showToast(i18n.t('threadMenu.archived', 'Thread archived'));
+  },
+
+  forkThread: async (threadId) => {
+    const source = get().threads.find((t) => t.id === threadId);
+    if (!source) return;
+    try {
+      const forkedSess = await cuemeshClient.forkSession({
+        sourceSessionId: source.cuemeshSessionId,
+        targetAgentId: source.agentId,
+      });
+      if (!forkedSess || typeof forkedSess.id !== 'string' || !forkedSess.id.trim()) {
+        throw new Error('Invalid fork response: missing session id');
+      }
+      const hist = await cuemeshClient
+        .getSessionMessages(forkedSess.id)
+        .catch(() => ({ messages: [], event_cursor: -1 }));
+      const turns = parsePersistedMessagesToTurns(hist.messages, source.agentId);
+      const newThread: WorkbenchThread = {
+        id: forkedSess.id,
+        cuemeshSessionId: forkedSess.id,
+        agentId: source.agentId,
+        title: `⑂ ${source.title}`,
+        forkedFrom: source.id,
+        projectDir: source.projectDir,
+        gitBranch: source.gitBranch,
+        worktreePath: source.worktreePath,
+        running: false,
+        eventCursor: hist.event_cursor,
+        updatedAt: forkedSess.updated_at,
+        turns,
+      };
+      set((s) => ({
+        threads: [newThread, ...s.threads],
+        ...composerForThread(s, newThread.id),
+        activeThreadId: newThread.id,
+        activeAgentId: source.agentId,
+        railView: 'home',
+      }));
+      get().showToast(i18n.t('toast.forkedSession', { title: newThread.title }));
+    } catch {
+      get().showToast(i18n.t('threadMenu.forkFailed', 'Failed to fork thread'));
+    }
+  },
+
+  cleanupEmptyThreads: async () => {
+    const { threads, activeThreadId } = get();
+    const candidates = threads.filter(
+      (t) =>
+        !t.pinned &&
+        !t.running &&
+        t.id !== activeThreadId &&
+        !t.cuemeshSessionId?.startsWith('personal_') &&
+        (t.turns.length === 0 &&
+          (/^ses_[0-9a-f]{8,}/i.test(t.title.trim()) ||
+            t.title.trim() === '新聊天' ||
+            t.title.trim() === 'New Conversation' ||
+            t.title.trim() === 'New chat')),
+    );
+    const ids = candidates.map((t) => t.cuemeshSessionId);
+    const { deletedCount } = await cuemeshClient.cleanupEmptySessions(ids);
+    if (deletedCount > 0 || ids.length > 0) {
+      const removedSet = new Set(ids);
+      set((s) => ({
+        threads: s.threads.filter((t) => !removedSet.has(t.cuemeshSessionId)),
+      }));
+      await get().refreshSessionsList();
+    }
+    const count = Math.max(deletedCount, ids.length);
+    get().showToast(
+      count > 0
+        ? i18n.t('threadMenu.cleanedCount', {
+            count,
+            defaultValue: `Cleaned ${count} empty threads`,
+          })
+        : i18n.t('threadMenu.nothingToClean', 'No empty threads to clean'),
+    );
+    return count;
+  },
+
+  attachThreadRef: async (sessionId, fallbackTitle) => {
+    if (!sessionId) return;
+    if (get().pendingThreadRefs.some((r) => r.sessionId === sessionId)) return;
+    const threadObj = get().threads.find(
+      (t) => t.cuemeshSessionId === sessionId || t.id === sessionId,
+    );
+    const digestRes = await cuemeshClient
+      .getSessionContextDigest(sessionId, { limit: 16, maxChars: 3600 })
+      .catch(() => ({
+        session_id: sessionId,
+        title: fallbackTitle || threadObj?.title || sessionId,
+        agent_id: undefined as string | undefined,
+        message_count: 0,
+        formatted_digest: '',
+      }));
+    const ref: AttachedThreadRef = {
+      sessionId,
+      title: fallbackTitle || threadObj?.title || digestRes.title || sessionId,
+      agentId: threadObj?.agentId || digestRes.agent_id,
+      threadKind: threadObj?.threadKind,
+      digest: digestRes.formatted_digest,
+      messageCount: digestRes.message_count,
+    };
+    set((s) => ({
+      pendingThreadRefs: s.pendingThreadRefs.some((r) => r.sessionId === sessionId)
+        ? s.pendingThreadRefs
+        : [...s.pendingThreadRefs, ref],
+    }));
+    get().showToast(
+      i18n.t('threadMenu.referencedToast', {
+        title: ref.title,
+        defaultValue: `Referenced thread "${ref.title}"`,
+      }),
+    );
+  },
+
+  removePendingThreadRef: (sessionId) =>
+    set((s) => ({
+      pendingThreadRefs: s.pendingThreadRefs.filter((r) => r.sessionId !== sessionId),
+    })),
+
+  setSpecialistModalOpen: (specialistModalOpen) => set({ specialistModalOpen }),
+  setBotDrawerAgentId: (botDrawerAgentId) => set({ botDrawerAgentId }),
+
+  createSpecialistAgent: async (input) => {
+    try {
+      const created = await cuemeshClient.createSpecialistAgent({
+        templateId: input.templateId,
+        name: input.name,
+        avatar: input.avatar,
+        description: input.description,
+        instructions: input.instructions,
+      });
+
+      const updatedAgents = await cuemeshClient.listAgents();
+      set({ cuemeshAgents: updatedAgents, specialistModalOpen: false });
+
+      if (input.bindPlatform && input.bindPlatform !== 'none') {
+        const bindings = await cuemeshClient.saveBotBinding({
+          agentId: created.id,
+          platform: input.bindPlatform,
+          botName: input.botName?.trim() || `${created.name} Bot`,
+          webhookUrl: input.webhookUrl || '',
+          appId: input.appId || '',
+          secretSign: input.secretSign || '',
+          enabled: true,
+          autoReply: true,
+        });
+        set({ botBindings: bindings });
+      }
+
+      await get().createNewThread(created.id);
+      get().showToast(i18n.t('agents.toastCreated', { name: created.name }));
+      return created;
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : String(err));
+      return null;
+    }
+  },
+
+  saveBotBinding: async (binding) => {
+    try {
+      const nativeBindings = await invokeNativeSaveBotBinding(binding).catch(() => null);
+      const bindings = nativeBindings
+        ? await cuemeshClient.listBotBindings(nativeBindings)
+        : await cuemeshClient.saveBotBinding(binding);
+      set({ botBindings: bindings });
+      get().showToast(i18n.t('bots.toastSaved', { name: binding.botName }));
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : String(err));
+    }
+  },
+
+  deleteBotBinding: async (bindingId) => {
+    try {
+      const nativeBindings = await invokeNativeDeleteBotBinding(bindingId).catch(() => null);
+      const bindings = nativeBindings
+        ? await cuemeshClient.listBotBindings(nativeBindings)
+        : await cuemeshClient.deleteBotBinding(bindingId);
+      set((s) => {
+        const nextSubs = s.feedPreferences.subscriptions
+          ? {
+              ...s.feedPreferences.subscriptions,
+              channelIds: s.feedPreferences.subscriptions.channelIds.filter(
+                (id) => id !== bindingId,
+              ),
+            }
+          : undefined;
+        return {
+          botBindings: bindings,
+          feedPreferences: nextSubs
+            ? { ...s.feedPreferences, subscriptions: nextSubs }
+            : s.feedPreferences,
+        };
+      });
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : String(err));
+    }
+  },
+
+  refreshBotBindings: async () => {
+    try {
+      const nativeBindings = await invokeNativeListBotBindings().catch(() => null);
+      const bindings = await cuemeshClient.listBotBindings(nativeBindings);
+      set({ botBindings: bindings });
+    } catch {
+      // Keep current bindings
+    }
+  },
+
+  testBotChannelMessage: async (bindingId, text, sender) => {
+    try {
+      const dispatched = await cuemeshClient.testBotBindingDispatch({
+        bindingId,
+        text,
+        sender,
+      });
+      const bindings = await cuemeshClient.listBotBindings();
+      set({ botBindings: bindings, botDrawerAgentId: null });
+
+      // Refresh sessions from CueMesh so the real bot session & active run appear immediately!
+      const rawSessions = await cuemeshClient.listSessions();
+      const existingIds = new Set(get().threads.map((t) => t.id));
+      const targetRaw = rawSessions.find((s) => s.id === dispatched.sessionId);
+
+      const optimisticTurn: ChatTurn = {
+        id: `turn_${dispatched.runId}`,
+        runId: dispatched.runId,
+        agentId: dispatched.agentId,
+        source: dispatched.platform.toUpperCase(),
+        userText: `[${dispatched.platform.toUpperCase()} Bot] ${text}`,
+        fileRefs: [],
+        imageRefs: [],
+        dccRefs: [],
+        skillChips: [],
+        thoughtText: `Inbound ${dispatched.platform.toUpperCase()} webhook routed via CueMesh to agent ${dispatched.agentId} (run ${dispatched.runId})`,
+        thoughtDurationSec: '0.4',
+        steps: [
+          {
+            id: `step_ing_${dispatched.runId}`,
+            status: 'done',
+            text: `${dispatched.platform.toUpperCase()} Channel Ingress -> ${dispatched.agentId}`,
+          },
+          {
+            id: `step_run_${dispatched.runId}`,
+            status: 'running',
+            text: `CueMesh ACP Run (${dispatched.runId.slice(0, 12)})`,
+          },
+        ],
+        steeredNotes: [],
+        replyMarkdown: '',
+        streaming: true,
+        timestamp: formatClock(),
+      };
+
+      if (!existingIds.has(dispatched.sessionId)) {
+        const newThread: WorkbenchThread = {
+          id: dispatched.sessionId,
+          cuemeshSessionId: dispatched.sessionId,
+          agentId: dispatched.agentId,
+          title: `[${dispatched.platform.toUpperCase()}] ${text.slice(0, 28)}`,
+          sourceChannel: dispatched.platform,
+          running: true,
+          activeRunId: dispatched.runId,
+          eventCursor: -1,
+          updatedAt: targetRaw?.updated_at || new Date().toISOString(),
+          turns: [optimisticTurn],
+        };
+        set((s) => ({
+          threads: [newThread, ...s.threads],
+          ...composerForThread(s, newThread.id),
+          activeThreadId: newThread.id,
+          activeAgentId: dispatched.agentId,
+          railView: 'home',
+        }));
+      } else {
+        set((s) => ({
+          threads: s.threads.map((t) =>
+            t.id === dispatched.sessionId
+              ? {
+                  ...t,
+                  running: true,
+                  activeRunId: dispatched.runId,
+                  sourceChannel: dispatched.platform,
+                  turns: [...t.turns, optimisticTurn],
+                }
+              : t,
+          ),
+          ...composerForThread(s, dispatched.sessionId),
+          activeThreadId: dispatched.sessionId,
+          activeAgentId: dispatched.agentId,
+          railView: 'home',
+        }));
+      }
+
+      get().showToast(
+        i18n.t('bots.toastDispatched', {
+          platform: dispatched.platform.toUpperCase(),
+          runId: dispatched.runId.slice(0, 10),
+        }),
+      );
+
+      // Stream the live bot run to completion!
+      const finalRun = await watchWorkbenchRun({
+        sessionId: dispatched.sessionId,
+        runId: dispatched.runId,
+        initialCursor: -1,
+        onEvents: (events, nextCursor) => {
+          set((s) => ({
+            pendingApprovalsBySession: applyApprovalEventsToMap(
+              s.pendingApprovalsBySession,
+              dispatched.sessionId,
+              events,
+            ),
+            threads: s.threads.map((t) => {
+              if (t.id !== dispatched.sessionId) return t;
+              return {
+                ...t,
+                eventCursor: Math.max(t.eventCursor, nextCursor),
+                turns: t.turns.map((turn) =>
+                  turn.runId === dispatched.runId
+                    ? applyLiveCueMeshEventsToTurn(turn, events)
+                    : turn,
+                ),
+              };
+            }),
+          }));
+        },
+      });
+      if (!finalRun) return;
+
+      set((s) => ({
+        pendingApprovalsBySession: clearApprovalsForRun(
+          s.pendingApprovalsBySession,
+          dispatched.sessionId,
+          dispatched.runId,
+        ),
+        threads: s.threads.map((t) =>
+          t.id === dispatched.sessionId
+            ? updateThreadTurns(t, t.turns.map((turn) =>
+              turn.runId === dispatched.runId
+                ? {
+                    ...turn,
+                    streaming: false,
+                    replyMarkdown: turn.replyMarkdown || finalRun.output || '',
+                    errorText: finalRun.status === 'failed' ? finalRun.error || 'Run failed' : undefined,
+                    steps: turn.steps.map((st) => ({
+                      ...st,
+                      status: finalRun.status === 'failed' ? 'failed' : 'done',
+                    })),
+                  }
+                : turn,
+              ))
+            : t,
+        ),
+      }));
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : String(err));
+    }
+  },
+
+  delegateToSpecialist: async (specialistAgentId, promptText) => {
+    const newThreadId = await get().createNewThread(specialistAgentId);
+    if (!newThreadId || get().activeThreadId !== newThreadId) return;
+    await get().sendPrompt(promptText);
+  },
+
+  setComposerText: (composerText, voice) =>
+    set((s) => {
+      const nextVoiceMeta = composerText.trim() ? voice ?? s.composerVoiceMeta : null;
+      if (!s.activeThreadId) return { composerText, composerVoiceMeta: nextVoiceMeta };
+      const nextDrafts = { ...s.draftsByThreadId };
+      if (composerText) {
+        nextDrafts[s.activeThreadId] = composerText;
+      } else {
+        delete nextDrafts[s.activeThreadId];
+      }
+      return {
+        composerText,
+        composerVoiceMeta: nextVoiceMeta,
+        draftsByThreadId: nextDrafts,
+        composerRevision: { ...s.composerRevision, [s.activeThreadId]: (s.composerRevision[s.activeThreadId] ?? 0) + 1 },
+      };
+    }),
+  setComposerVoiceMeta: (composerVoiceMeta) => set({ composerVoiceMeta }),
+  stageImageHandoff: (entry) =>
+    set((s) => ({ stagedImageHandoffs: [...s.stagedImageHandoffs, entry] })),
+  flushStagedImageHandoffs: (threadId) => {
+    let outcome: 'applied' | 'staged' | 'discarded' = 'discarded';
+    set((s) => {
+      // Only apply when the originating thread is active, so a resolution that
+      // finished after a thread switch can never touch a different draft.
+      if (s.activeThreadId !== threadId) {
+        outcome = s.stagedImageHandoffs.some((e) => e.threadId === threadId) ? 'staged' : 'discarded';
+        return {};
+      }
+      const matching = s.stagedImageHandoffs.filter((entry) => entry.threadId === threadId);
+      if (matching.length === 0) return {};
+      const currentRevision = s.composerRevision[threadId] ?? 0;
+      // Drop handoffs whose draft was edited after they were staged; applying
+      // them would overwrite a newer user edit.
+      const applicable = matching.filter((entry) => entry.revision === currentRevision);
+      outcome = applicable.length > 0 ? 'applied' : 'discarded';
+      const images = applicable.map((e) => e.image);
+      // Retain the instruction for every applied image, in staging order,
+      // instead of dropping all but the final entry's prompt.
+      const prompt = applicable.map((e) => e.prompt).filter(Boolean).join('\n');
+      const baseText = s.composerText;
+      const mergedText = baseText && prompt ? `${baseText}\n${prompt}` : baseText || prompt;
+      const nextDrafts = { ...s.draftsByThreadId };
+      if (mergedText) nextDrafts[threadId] = mergedText;
+      else delete nextDrafts[threadId];
+      return {
+        stagedImageHandoffs: s.stagedImageHandoffs.filter((e) => e.threadId !== threadId),
+        composerText: mergedText,
+        draftsByThreadId: nextDrafts,
+        pendingImages: images.length > 0 ? [...s.pendingImages, ...images] : s.pendingImages,
+        // Do NOT advance composerRevision here. It is the user-edit watermark
+        // used for stale detection; advancing it on handoff made a second
+        // handoff staged at the same revision look stale and get dropped.
+      };
+    });
+    return outcome;
+  },
+  setQuotedSelection: (quotedSelection) => set({ quotedSelection }),
+  setFilePickerOpen: (filePickerOpen) => set({ filePickerOpen }),
+  // Search results belong to the picker. Other surfaces share the unfiltered inventory.
+  searchFiles: (query, signal) => cuemeshClient.searchWorkspaceFiles(query, signal),
+
+  attachWorkspaceFile: async (item, signal) => {
+    const threadId = get().activeThreadId;
+    const isStale = () => signal?.aborted || get().activeThreadId !== threadId ||
+      get().pendingFiles.some((f) => f.path === item.path);
+    if (isStale()) return;
+    let previewContent = '';
+    try {
+      const loaded = await cuemeshClient.readWorkspaceFile(item.path, signal);
+      if (isStale()) return;
+      previewContent = loaded.content.slice(0, 3000);
+      set((s) => ({ loadedFiles: { ...s.loadedFiles, [item.path]: loaded } }));
+    } catch {
+      previewContent = '';
+    }
+    if (isStale()) return;
+    const ref: AttachedFileRef = {
+      id: `file_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      name: item.name,
+      path: item.path,
+      relativePath: item.relativePath,
+      ext: item.ext,
+      sizeBytes: item.sizeBytes,
+      language: item.language,
+      previewContent,
+    };
+    set((s) => ({
+      pendingFiles: [...s.pendingFiles, ref],
+    }));
+  },
+
+  attachNativeFileList: async (files) => {
+    const threadId = get().activeThreadId;
+    for (const file of Array.from(files)) {
+      if (get().activeThreadId !== threadId) return;
+      if (file.type.startsWith('image/')) {
+        const dataUrl = await new Promise<string>((resolve) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result || ''));
+          reader.readAsDataURL(file);
+        });
+        if (get().activeThreadId !== threadId) return;
+        const commaIdx = dataUrl.indexOf(',');
+        const base64Data = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : '';
+        const imgRef: AttachedImageRef = {
+          id: `img_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          name: file.name,
+          mimeType: file.type || 'image/png',
+          dataUrl,
+          base64Data,
+          kind: 'upload',
+        };
+        set((s) => {
+          if (s.activeThreadId !== threadId) return s;
+          const duplicate = s.pendingImages.some(
+            (image) => image.name === imgRef.name && image.mimeType === imgRef.mimeType,
+          );
+          return duplicate ? s : { pendingImages: [...s.pendingImages, imgRef] };
+        });
+      } else {
+        const textSample = await file.text().catch(() => '');
+        if (get().activeThreadId !== threadId) return;
+        const ext = file.name.includes('.') ? `.${file.name.split('.').pop()}` : '';
+        const ref: AttachedFileRef = {
+          id: `file_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          name: file.name,
+          path: file.name,
+          relativePath: file.name,
+          ext,
+          sizeBytes: file.size,
+          language: ext.replace('.', '') || 'plaintext',
+          previewContent: textSample.slice(0, 3000),
+        };
+        set((s) => {
+          if (s.activeThreadId !== threadId) return s;
+          const duplicate = s.pendingFiles.some(
+            (pending) => pending.path === ref.path && pending.sizeBytes === ref.sizeBytes,
+          );
+          return duplicate ? s : { pendingFiles: [...s.pendingFiles, ref] };
+        });
+      }
+    }
+  },
+
+  attachNativeFilePaths: async (files) => {
+    const threadId = get().activeThreadId;
+    for (const file of files) {
+      if (get().activeThreadId !== threadId) return;
+      const name = file.name.trim() || file.path.split(/[\\/]/).pop() || file.path;
+      const ext = name.includes('.') ? `.${name.split('.').pop()}` : '';
+      const ref: AttachedFileRef = {
+        id: `file_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        name,
+        path: file.path,
+        relativePath: file.path,
+        ext,
+        sizeBytes: Math.max(0, Number(file.sizeBytes) || 0),
+        language: ext.replace('.', '') || 'plaintext',
+      };
+      set((s) => {
+        if (s.activeThreadId !== threadId) return s;
+        const duplicate = s.pendingFiles.some((pending) => pending.path === ref.path);
+        return duplicate ? s : { pendingFiles: [...s.pendingFiles, ref] };
+      });
+    }
+  },
+
+  removePendingFile: (id) =>
+    set((s) => ({ pendingFiles: s.pendingFiles.filter((f) => f.id !== id) })),
+
+  removePendingImage: (id) =>
+    set((s) => ({ pendingImages: s.pendingImages.filter((img) => img.id !== id) })),
+
+  removePendingFeedRef: (id) =>
+    set((s) => ({ pendingFeedRefs: s.pendingFeedRefs.filter((item) => item.id !== id) })),
+
+  togglePendingDccRef: (dccId) =>
+    set((s) => {
+      const removing = s.pendingDccRefs.includes(dccId);
+      const pendingDccBindings = { ...s.pendingDccBindings };
+      const binding = captureDccBinding(s.instances, dccId);
+      if (removing) delete pendingDccBindings[dccId];
+      else if (binding) pendingDccBindings[dccId] = binding;
+      return {
+        pendingDccBindings,
+        pendingDccRefs: removing
+          ? s.pendingDccRefs.filter((x) => x !== dccId)
+          : [...s.pendingDccRefs, dccId],
+      };
+    }),
+
+  setActiveBoundDccId: (activeBoundDccId) => set((s) => ({
+    activeBoundDccId,
+    activeDccBinding: activeBoundDccId ? captureDccBinding(s.instances, activeBoundDccId) : undefined,
+  })),
+
+  togglePendingSkill: async (skillId) => {
+    const exists = get().pendingSkillIds.includes(skillId);
+    if (exists) {
+      set((s) => ({ pendingSkillIds: s.pendingSkillIds.filter((id) => id !== skillId) }));
+      return;
+    }
+    set((s) => ({ pendingSkillIds: [...s.pendingSkillIds, skillId] }));
+    if (!get().hydratedSkills[skillId]) {
+      const hydrated = await hydrateSkill(skillId).catch(() => null);
+      if (hydrated) {
+        set((s) => ({ hydratedSkills: { ...s.hydratedSkills, [skillId]: hydrated } }));
+      }
+    }
+  },
+
+  sendPrompt: async (overrideText, retryPayload, opts) => {
+    const state = get();
+    const isExplicitRetry = Boolean(retryPayload);
+    const preservePendingInputs = Boolean(opts?.preservePendingInputs);
+    const rawText = (overrideText ?? state.composerText).trim();
+    if (
+      !rawText &&
+      !isExplicitRetry &&
+      state.pendingFiles.length === 0 &&
+      state.pendingImages.length === 0 &&
+      state.pendingFeedRefs.length === 0 &&
+      state.pendingThreadRefs.length === 0
+    ) {
+      return;
+    }
+
+    let thread = state.threads.find((t) => t.id === state.activeThreadId);
+    const currentCatalog = dispatchCatalog(state, thread);
+    if (!currentCatalog) return;
+    if (!thread || thread.isDraft || isDraftThreadId(thread.cuemeshSessionId)) {
+      const submissionKey = thread?.id || `draft:${state.activeAgentId || state.leadAgentId}`;
+      if (pendingDraftSubmissions.has(submissionKey)) {
+        return;
+      }
+      pendingDraftSubmissions.add(submissionKey);
+      try {
+        const materializedId = await get().materializeDraftThread(thread?.id);
+        if (!materializedId) return;
+        thread = get().threads.find((t) => t.id === materializedId);
+        if (!thread) return;
+      } finally {
+        pendingDraftSubmissions.delete(submissionKey);
+      }
+    }
+
+    if (!thread.cuemeshSessionId?.trim() || !thread.agentId?.trim()) {
+      get().showToast(i18n.t('chat.failure.notReady'));
+      return;
+    }
+    const inputRevision = get().composerRevision[thread.id] ?? 0;
+    const surfaceSource = resolveCurrentSurfaceSource();
+    const useOwnInputs = isExplicitRetry || preservePendingInputs;
+    // Persisted dccRefs are display labels, not an instance grant.
+    const dccRun: DccRunIntent = opts?.queuedDccRun ?? retryPayload?.dccRun ?? (
+      retryPayload?.dccRefs?.length
+        ? { refs: [], target: { kind: 'unavailable' } }
+        : captureDccRun(useOwnInputs ? {
+            instances: state.instances, activeBoundDccId: null, pendingDccRefs: [], pendingDccBindings: {},
+          } : state, surfaceSource)
+    );
+    const preserveDccRefs = useOwnInputs || Boolean(opts?.queuedDccRun);
+
+    // Full-Duplex Multi-Lane Streaming for Personal Agent (`personal_voxy-lead`):
+    // Do NOT block in `queuedPrompts` when a background/parallel lane is already running — dispatch immediately on a parallel lane!
+    const isPersonalSharedBrain = thread.cuemeshSessionId === 'personal_voxy-lead';
+    const wasAlreadyRunning = thread.running;
+    if (thread.running && !isPersonalSharedBrain) {
+      const queued: QueuedPrompt = {
+        id: `q_${Date.now()}`,
+        threadId: thread.id,
+        text: rawText,
+        dccRun,
+        createdAt: formatClock(),
+        thumbnailUrl: (isExplicitRetry ? retryPayload?.imageRefs?.[0] : state.pendingImages[0])?.dataUrl,
+      };
+      logTelemetry({
+        category: 'thread',
+        action: 'thread.queue.auto_enqueue',
+        meta: { threadId: thread.id, queueLength: state.queuedPrompts.length + 1 },
+      });
+      set((s) => {
+        const nextDrafts = { ...s.draftsByThreadId };
+        if (!overrideText && s.activeThreadId) delete nextDrafts[s.activeThreadId];
+        return {
+          queuedPrompts: [...s.queuedPrompts, queued],
+          pendingDccRefs: preserveDccRefs ? s.pendingDccRefs : [],
+          pendingDccBindings: preserveDccRefs ? s.pendingDccBindings : {},
+          composerText: overrideText ? s.composerText : '',
+          composerVoiceMeta: overrideText ? s.composerVoiceMeta : null,
+          draftsByThreadId: nextDrafts,
+        };
+      });
+      const threadQueueCount = get().queuedPrompts.filter(
+        (q) => !q.threadId || q.threadId === thread!.id,
+      ).length;
+      get().showToast(i18n.t('chat.queuedCount', { count: threadQueueCount }));
+      return;
+    }
+
+    // A history dispatch carries only its explicit prompt: it must not consume
+    // the current draft's pending attachments/references, just like a retry.
+    const files = useOwnInputs ? [...(retryPayload?.fileRefs ?? [])] : [...state.pendingFiles];
+    const images = useOwnInputs ? [...(retryPayload?.imageRefs ?? [])] : [...state.pendingImages];
+    const feedRefs = useOwnInputs ? [...(retryPayload?.feedRefs ?? [])] : [...state.pendingFeedRefs];
+    const threadRefs = useOwnInputs ? [] : [...state.pendingThreadRefs];
+    const dccRefs = dccRun.refs;
+    let retryDccRun = dccRun;
+    const selectedId = dccRun.target?.kind === 'instance' ? dccRun.target.binding.id : undefined;
+    const skillIds = useOwnInputs ? [...(retryPayload?.skillChips ?? [])] : [...state.pendingSkillIds];
+    const quoted = useOwnInputs ? retryPayload?.quotedText ?? null : state.quotedSelection;
+    const sessionId = thread.cuemeshSessionId;
+    const agentId = thread.agentId;
+
+    const turnId = `turn_${Date.now()}_${++nextLocalTurn}`;
+    const connection = cuemeshClient.getConnectionRevision();
+    const admission: PendingTurn = { threadId: thread.id, sessionId, submitted: false, stopped: false };
+    const startedAtMs = performance.now();
+    const turnSpan = startSpan({
+      category: 'thread',
+      name: 'conversation.turn',
+      threadId: thread.id,
+      meta: {
+        turnId,
+        sessionId,
+        agentId,
+        model: currentCatalog.currentModel,
+        effort: currentCatalog.currentEffort,
+      },
+    });
+    let firstTokenMs: number | undefined;
+
+    const voiceMeta = useOwnInputs ? null : state.composerVoiceMeta;
+    // Only attribute speech to the actual draft, never to a supplied prompt.
+    const inputModality = overrideText === undefined ? voiceMeta?.inputModality : undefined;
+
+    const optimisticTurn: ChatTurn = {
+      id: turnId,
+      agentId,
+      source: surfaceSource,
+      inputModality,
+      userText:
+        rawText ||
+        feedRefs.map((f) => f.title).join(', ') ||
+        files.map((f) => f.name).join(', '),
+      quotedText: quoted ?? undefined,
+      fileRefs: files,
+      imageRefs: images,
+      feedRefs,
+      dccRun,
+      dccRefs: dccRefs.map((id) => resolveDccReferenceMeta(selectedId ?? id, state.instances).displayName),
+      skillChips: skillIds,
+      modelUsed: currentCatalog.currentModel,
+      effortUsed: currentCatalog.currentEffort,
+      thoughtText: '',
+      thoughtDurationSec: '0.0',
+      steps: [],
+      steeredNotes: [],
+      replyMarkdown: '',
+      streaming: true,
+      timestamp: formatClock(),
+    };
+
+    admitting.set(turnId, admission);
+    set((s) => ({
+      composerText: overrideText || useOwnInputs ? s.composerText : '',
+      composerVoiceMeta: overrideText || useOwnInputs ? s.composerVoiceMeta : null,
+      quotedSelection: useOwnInputs ? s.quotedSelection : null,
+      pendingFiles: useOwnInputs ? s.pendingFiles : [],
+      pendingImages: useOwnInputs ? s.pendingImages : [],
+      pendingFeedRefs: useOwnInputs ? s.pendingFeedRefs : [],
+      pendingThreadRefs: useOwnInputs ? s.pendingThreadRefs : [],
+      pendingDccRefs: preserveDccRefs ? s.pendingDccRefs : [],
+      pendingDccBindings: preserveDccRefs ? s.pendingDccBindings : {},
+      pendingSkillIds: useOwnInputs ? s.pendingSkillIds : [],
+      oraPhase: 'observe',
+      threads: s.threads.map((t) =>
+        t.id === thread!.id
+          ? {
+              ...t,
+              running: true,
+              title:
+                !t.cuemeshSessionId?.startsWith('personal_') && t.turns.length === 0 && rawText
+                  ? rawText.slice(0, 36)
+                  : t.title,
+              turns: [...t.turns, optimisticTurn],
+            }
+          : t,
+      ),
+    }));
+    void emitBuddyEvent({ type: 'orav', phase: 'observe' });
+
+    try {
+      // Never substitute cached rows for a failed or empty live probe.
+      const inventoryAtStart = get().instances;
+      let verifiedInstances = inventoryAtStart;
+      if (verifiedInstances.length === 0 || dccRun.target) {
+        const rt = get().runtimeConfig;
+        const endpoints = await discoverLiveDccs({
+          gatewayUrl: rt?.dccMcpGatewayUrl,
+          customEndpoints: rt?.customDccEndpoints,
+        }).catch(() => []);
+        verifiedInstances = liveDccInstances(endpoints);
+        if (get().instances === inventoryAtStart) set({ instances: verifiedInstances });
+      }
+      const route = resolveDccRun(dccRun, verifiedInstances);
+      if (route.kind === 'unavailable') throw new Error(i18n.t('chat.dccTargetUnavailable'));
+      if (route.kind === 'online') {
+        // A host first discovered during this send must also stay pinned on retry.
+        retryDccRun = { refs: dccRefs, target: { kind: 'instance', binding: route.binding } };
+      }
+      const primaryMentionedDcc = route.kind === 'online' ? route.instance : undefined;
+      const targetPid = route.kind === 'online' ? route.pid : undefined;
+
+      if (admission.stopped) return;
+      // 1. Upload any attached reference images to real CueMesh session
+      const uploadedImages: { id: string; name: string }[] = [];
+      for (const img of images) {
+        if (img.base64Data) {
+          const up = await cuemeshClient
+            .uploadSessionImage({
+              sessionId,
+              name: img.name,
+              mimeType: img.mimeType,
+              base64Data: img.base64Data,
+            })
+            .catch(() => null);
+          if (admission.stopped) return;
+          if (up?.id) uploadedImages.push({ id: up.id, name: img.name });
+        }
+      }
+
+      // 2. Build contextual prompt with dcc-mcp-desktop live DCC control-plane inventory + explicit attachments
+      const contextBlocks: string[] = [];
+      if (surfaceSource !== 'desktop') {
+        contextBlocks.push(
+          `[Active Embedded DCC Copilot Surface: ${surfaceSource} (shared Personal Agent brain personal_voxy-lead)]`,
+        );
+      }
+      const contextInstances = primaryMentionedDcc ? [primaryMentionedDcc] : dccRun.target ? [] : verifiedInstances;
+      if (contextInstances.length > 0) {
+        const liveInventory = contextInstances
+          .map(
+            (inst) =>
+              `${inst.name} (app=${inst.dccApp}, endpoint=${inst.endpointUrl || inst.protocol}, scene=${inst.scene || 'untitled'})`,
+          )
+          .join('; ');
+        contextBlocks.push(`[DCC-MCP Live Online Instances: ${liveInventory}]`);
+      }
+      const affinity = state.agentAffinities[agentId];
+      if (!dccRun.target && affinity?.mode === 'pinned' && affinity.dccApp) {
+        contextBlocks.push(
+          `[Pinned DCC Target: ${affinity.dccApp}${affinity.version ? ` ${affinity.version}` : ''}]`,
+        );
+      }
+      if (quoted) {
+        contextBlocks.push(`> Quoted context:\n> ${quoted.replace(/\n/g, '\n> ')}`);
+      }
+      let primaryExplicitDccMeta: ReturnType<typeof resolveDccReferenceMeta> | undefined;
+      if (dccRefs.length > 0) {
+        const mentionSummaries: string[] = [];
+        const offlineSetupBlocks: string[] = [];
+        const onlineTargets: string[] = [];
+        const offlineTargets: string[] = [];
+        for (const rawRef of dccRefs) {
+          const meta = resolveDccReferenceMeta(primaryMentionedDcc?.id ?? rawRef, contextInstances);
+          if (!primaryExplicitDccMeta) {
+            primaryExplicitDccMeta = meta;
+          }
+          if (meta.online) {
+            onlineTargets.push(`${meta.displayName} (app=${meta.dccId})`);
+            mentionSummaries.push(
+              `${meta.displayName} (ONLINE, app=${meta.dccId}, endpoint=${meta.endpointUrl}, scene=${meta.scene || 'untitled'})`,
+            );
+          } else {
+            offlineTargets.push(`${meta.displayName} (app=${meta.dccId})`);
+            mentionSummaries.push(`${meta.displayName} (NOT CURRENTLY ONLINE, app=${meta.dccId})`);
+            const setupInfo = await cuemeshClient.getDccSetupStatus(meta.dccId).catch(() => null);
+            if (admission.stopped) return;
+            if (setupInfo) {
+              set((s) => ({
+                dccSetupStatuses: { ...s.dccSetupStatuses, [meta.dccId]: setupInfo },
+              }));
+              offlineSetupBlocks.push(
+                [
+                  `[Official DCC-MCP Provisioning & Setup Diagnosis for @${meta.displayName} (${meta.dccId})]`,
+                  `- canonical_dcc_type: ${setupInfo.canonicalDccType}`,
+                  `- live_online: false (0 active registered rows)`,
+                  `- host_software_installed: ${setupInfo.hostInstalled}${
+                    setupInfo.detectedHostPaths.length > 0
+                      ? ` (detected: ${setupInfo.detectedHostPaths.join(', ')})`
+                      : setupInfo.officialDownloadUrl
+                        ? ` (official host download: ${setupInfo.officialDownloadUrl})`
+                        : ''
+                  }`,
+                  `- official_dccmcp_cli: ${setupInfo.dccmcpVersion || 'available'}`,
+                  `- official_adapter_available: ${setupInfo.officialAdapter.available}${
+                    setupInfo.officialAdapter.name
+                      ? ` (${setupInfo.officialAdapter.name} v${setupInfo.officialAdapter.version || 'latest'} · ${setupInfo.officialAdapter.repoUrl || ''})`
+                      : ''
+                  }`,
+                  `- control_route: ${setupInfo.controlRoute}`,
+                  setupInfo.planCommand ? `- official_plan_command: ${setupInfo.planCommand}` : '',
+                  setupInfo.executeCommand
+                    ? `- official_consent_gated_install_command: ${setupInfo.executeCommand}`
+                    : '',
+                  setupInfo.officialAdapter.instructionsUrl
+                    ? `- official_install_runbook: ${setupInfo.officialAdapter.instructionsUrl}`
+                    : '',
+                  `- STRICT CLIENT RULE: NEVER invent custom bridge scripts, NEVER use hardcoded ports, NEVER borrow another DCC's Python interpreter to probe the OS, and NEVER modify desktop client source code. Use inspect_dcc_setup / prepare_dcc_adapter_plan / official dccmcp CLI commands (or dcc-cua when control_route=dcc-cua), and ask user consent via an a2ui choices block before running --execute.`,
+                ]
+                  .filter(Boolean)
+                  .join('\n'),
+              );
+            }
+          }
+        }
+        if (mentionSummaries.length > 0) {
+          const strictRoutingRule =
+            offlineTargets.length > 0 && onlineTargets.length === 0
+              ? `[STRICT DCC TARGET ROUTING: The user explicitly targeted ${offlineTargets.join(', ')} for THIS turn, and it is NOT CURRENTLY ONLINE. DO NOT silently fall back to, inspect, or answer using any other online DCC instance or any previous turn's DCC app. Tell the user clearly that the targeted DCC is offline and help connect or launch it.]`
+              : `[STRICT DCC TARGET ROUTING: The user explicitly locked THIS turn to ${mentionSummaries.join('; ')}. ONLY execute tools and inspect scenes against the explicitly targeted DCC app(s); DO NOT silently switch to a different DCC app from conversation history.]`;
+          contextBlocks.unshift(strictRoutingRule);
+          contextBlocks.push(`[Explicitly Mentioned DCC Targets: ${mentionSummaries.join('; ')}]`);
+        }
+        for (const blk of offlineSetupBlocks) {
+          contextBlocks.push(blk);
+        }
+      }
+      for (const feed of feedRefs) {
+        const cleanTitle = feed.title.replace(/["\]|]/g, ' ').trim();
+        const cleanSummary = feed.summary.replace(/["\]|\r\n]/g, ' ').slice(0, 280).trim();
+        contextBlocks.push(
+          `[Referenced Feed Item: id="${feed.id}" | title="${cleanTitle}" | source="${feed.linkText}" | topic="${feed.topicTag}" | kind="${feed.sourceKind}" | url="${feed.linkUrl}" | summary="${cleanSummary}"]`,
+        );
+      }
+      if (threadRefs.length > 0) {
+        contextBlocks.push(
+          `[STRICT THREAD REFERENCE ROUTING: The user explicitly referenced ${threadRefs.length} past conversation(s) below using @. Ground this turn's response in the referenced thread context first before generic assumptions.]`,
+        );
+      }
+      for (const tref of threadRefs) {
+        const cleanTitle = tref.title.replace(/["\]|]/g, ' ').trim();
+        const body = tref.digest
+          ? `\n${tref.digest.slice(0, 2800)}`
+          : '\n(No recent messages persisted yet)';
+        contextBlocks.push(
+          `[Referenced Past Conversation: session_id="${tref.sessionId}" | title="${cleanTitle}" | messages=${tref.messageCount}]${body}`,
+        );
+      }
+      if (skillIds.length > 0) {
+        contextBlocks.push(
+          `[STRICT SKILL ROUTING: The user explicitly invoked ${skillIds.map((s) => `$${s}`).join(', ')} for THIS turn. Load and apply the requested skill(s) via load_dcc_skill / skill instructions before answering.]`,
+        );
+        contextBlocks.push(`[Requested Skills: ${skillIds.map((s) => `$${s}`).join(', ')}]`);
+      }
+      for (const f of files) {
+        contextBlocks.push(
+          `[Attached Workspace File: ${f.path} (${(f.sizeBytes / 1024).toFixed(1)} KB)]` +
+            (f.previewContent ? `\n\`\`\`${f.language}\n${f.previewContent.slice(0, 1800)}\n\`\`\`` : ''),
+        );
+      }
+      for (const image of uploadedImages) {
+        contextBlocks.push(`[Uploaded Reference Image: ${image.name} (id=${image.id})]`);
+      }
+
+      const cleanUserPrompt =
+        rawText ||
+        feedRefs.map((f) => f.title).join(', ') ||
+        files.map((f) => f.name).join(', ') ||
+        images.map((image) => image.name).join(', ');
+      const turnContextBlock = contextBlocks.join('\n\n');
+
+      const runOptions = buildRunOptions({
+        modelCatalog: currentCatalog,
+        permissionMode: get().permissionMode,
+        persistentMode: get().persistentMode,
+        orchestrationPolicy: loadOrchestrationPolicy(),
+        emulatorPrefs: loadEmulatorPrefs(),
+      });
+
+      // A newer inventory may have arrived during discovery, upload or setup.
+      const latestInstances = get().instances;
+      if (dccRun.target && latestInstances !== verifiedInstances
+          && !sameDccTarget(route, resolveDccRun(dccRun, latestInstances))) {
+        throw new Error(i18n.t('chat.dccTargetUnavailable'));
+      }
+      const dccLabels = primaryMentionedDcc && dccRefs.length ? [primaryMentionedDcc.name] : optimisticTurn.dccRefs;
+      if (get().autoFollowDccViewport && primaryMentionedDcc && surfaceSource === 'desktop') {
+        get().openDccLiveViewportTab(
+          primaryMentionedDcc.dccApp,
+          `${primaryMentionedDcc.name} 实时视口`,
+          targetPid,
+          { autoFollow: true },
+        );
+      }
+
+      void cuemeshClient.postTraceLog({
+        category: 'chat',
+        action: 'chat.turn_submitted',
+        summary: `Turn submitted (${surfaceSource} · ${get().runtimeConfig?.backend || 'claude-code'} · ${currentCatalog.currentModel}): ${cleanUserPrompt.slice(0, 90)}`,
+        sessionId,
+        agentId,
+        data: {
+          surface: surfaceSource,
+          backend: get().runtimeConfig?.backend || 'claude-code',
+          model: currentCatalog.currentModel,
+          effort: currentCatalog.currentEffort,
+          dccRefs: dccLabels,
+          feedRefs: feedRefs.map((f) => ({ id: f.id, title: f.title, url: f.linkUrl })),
+          fileRefs: files.map((f) => f.path),
+          onlineDccs: verifiedInstances.map((i) => `${i.name}@${i.port}`),
+        },
+      });
+
+      const sharedAttrs: Record<string, unknown> = {
+        // Display references only. Keep CueMesh's model-input selection unchanged.
+        ...(uploadedImages.length ? { desktop_image_ids: uploadedImages.slice(0, 12).map(({ id }) => id) } : {}),
+        ...(turnContextBlock ? { turn_context: turnContextBlock } : {}),
+        ...(dccLabels.length > 0
+          ? { dcc_refs: dccLabels, strict_dcc_routing: true }
+          : {}),
+        ...(feedRefs.length > 0 ? { feed_refs: feedRefs } : {}),
+        ...(threadRefs.length > 0
+          ? {
+              thread_refs: threadRefs.map((tr) => ({
+                session_id: tr.sessionId,
+                title: tr.title,
+              })),
+            }
+          : {}),
+        ...(skillIds.length > 0 ? { skill_chips: skillIds, strict_skills: skillIds } : {}),
+        ...(inputModality && voiceMeta
+          ? {
+              input_modality: inputModality,
+              speech: {
+                source: 'client_stt',
+                ...(voiceMeta.provider ? { provider: voiceMeta.provider } : {}),
+                ...(voiceMeta.locale ? { locale: voiceMeta.locale } : {}),
+                possible_homophones: voiceMeta.possibleHomophones,
+              },
+            }
+          : {}),
+      };
+
+      const runContextPayload = primaryMentionedDcc
+        ? {
+            kind: 'dcc',
+            app: primaryMentionedDcc.dccApp,
+            host: primaryMentionedDcc.name,
+            origin_source: surfaceSource,
+            attrs: {
+              gateway_session: primaryMentionedDcc.id,
+              instance_id: primaryMentionedDcc.id,
+              dcc_lock: primaryMentionedDcc.id,
+              pid: targetPid,
+              version: primaryMentionedDcc.version,
+              scene: primaryMentionedDcc.scene,
+              endpoint_url: primaryMentionedDcc.endpointUrl || '',
+              target_online: true,
+              ...sharedAttrs,
+            },
+          }
+        : primaryExplicitDccMeta
+          ? {
+              kind: 'dcc',
+              app: primaryExplicitDccMeta.dccId,
+              host: primaryExplicitDccMeta.displayName,
+              origin_source: surfaceSource,
+              attrs: {
+                target_online: false,
+                ...sharedAttrs,
+              },
+            }
+          : surfaceSource !== 'desktop'
+            ? {
+                kind: 'dcc',
+                app: surfaceSource,
+                origin_source: surfaceSource,
+                attrs: sharedAttrs,
+              }
+            : voiceMeta
+              ? {
+                  kind: 'voice',
+                  app: voiceMeta.inputModality,
+                  origin_source: 'desktop',
+                  attrs: sharedAttrs,
+                }
+              : {
+                  kind: 'other',
+                  app: 'desktop',
+                  origin_source: 'desktop',
+                  attrs: sharedAttrs,
+                };
+
+      if (admission.stopped) return;
+      if (cuemeshClient.getConnectionRevision() !== connection) {
+        throw new Error(i18n.t('conversationNav.connectionChanged'));
+      }
+      admission.submitted = true;
+      const startCursor = thread.eventCursor;
+      const isCanonicalPersonal = sessionId === 'personal_voxy-lead';
+      const run = isCanonicalPersonal
+        ? await cuemeshClient.startPersonalRun({
+            agentId,
+            content: cleanUserPrompt,
+            source: surfaceSource,
+            lane: wasAlreadyRunning ? 'parallel' : 'auto',
+            dccLock: primaryMentionedDcc?.id,
+            context: runContextPayload,
+            options: runOptions,
+          })
+        : await cuemeshClient.startSessionRun({
+            sessionId,
+            content: cleanUserPrompt,
+            context: runContextPayload,
+            options: runOptions,
+          });
+      admitting.delete(turnId);
+      if (admission.stopped) {
+        // Never infer the owner from the currently selected conversation.
+        // An unverified or stale response cannot authorize a cancel request.
+        const matches = connection === cuemeshClient.getConnectionRevision()
+          && run.session_id === sessionId && (!run.agent_id || run.agent_id === agentId)
+          && typeof run.id === 'string' && /^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,199}$/.test(run.id);
+        if (!matches) {
+          withdrawTurn(admission.threadId, turnId);
+          get().showToast(i18n.t('conversationNav.cancelUnconfirmed'));
+          endSpan(turnSpan.spanId, { status: 'error', meta: { stopUnconfirmed: true } });
+          return;
+        }
+        set(s => ({
+          threads: s.threads.map(t => t.id !== admission.threadId || t.cuemeshSessionId !== sessionId ? t :
+            { ...t, turns: t.turns.map(tr => tr.id === turnId ? { ...tr, runId: run.id } : tr) }),
+        }));
+        await get().cancelLaneRun(run.id);
+        endSpan(turnSpan.spanId, { status: 'ok', meta: { requestedStop: true } });
+        return;
+      }
+      void get().refreshActiveLanes();
+
+      set((s) => ({
+        oraPhase: 'reason',
+        threads: s.threads.map((t) =>
+          t.id === thread!.id
+            ? {
+                ...t,
+                activeRunId: run.id,
+                turns: t.turns.map((tr) =>
+                  tr.id === turnId
+                    ? {
+                        ...tr,
+                        dccRun: retryDccRun,
+                        runId: run.id,
+                        steps: [
+                          ...tr.steps,
+                          {
+                            id: `step_cuemesh_${run.id}`,
+                            status: 'running',
+                            text: `CueMesh Run · ${agentId} (${run.id.slice(0, 12)})`,
+                          },
+                        ],
+                      }
+                    : tr,
+                ),
+              }
+            : t,
+        ),
+      }));
+      void emitBuddyEvent({ type: 'orav', phase: 'reason' });
+
+      const finalRun = await watchWorkbenchRun({
+        sessionId,
+        runId: run.id,
+        initialCursor: startCursor,
+        onEvents: (events, nextCursor) => {
+          if (firstTokenMs === undefined && events.length > 0) {
+            firstTokenMs = Math.round(performance.now() - startedAtMs);
+          }
+          if (!dccRun.target && get().autoFollowDccViewport && surfaceSource === 'desktop') {
+            for (const ev of events) {
+              if (ev.event_type === 'prompt.tool.started') {
+                const rawTool = String(ev.data?.tool_name || ev.data?.title || '').toLowerCase();
+                const dccHit = ['maya', 'houdini', 'blender', 'unreal', '3dsmax', 'krita', 'nuke'].find(
+                  (app) => rawTool.includes(app),
+                );
+                if (dccHit) {
+                  const inst = get().instances.find((i) => i.dccApp.toLowerCase() === dccHit && i.online);
+                  const pidMatch = inst?.name.match(/\bpid\s+(\d+)\b/i);
+                  get().openDccLiveViewportTab(
+                    dccHit,
+                    inst ? `${inst.name} 实时视口` : `${dccHit.toUpperCase()} 实时视口`,
+                    pidMatch ? Number(pidMatch[1]) : undefined,
+                    { autoFollow: true },
+                  );
+                  break;
+                }
+              }
+            }
+          }
+          const elapsedSec = ((performance.now() - startedAtMs) / 1000).toFixed(1);
+          set((s) => ({
+            pendingApprovalsBySession: applyApprovalEventsToMap(
+              s.pendingApprovalsBySession,
+              sessionId,
+              events,
+            ),
+            threads: s.threads.map((t) => {
+              if (t.id !== thread!.id) return t;
+              return {
+                ...t,
+                eventCursor: Math.max(t.eventCursor, nextCursor),
+                turns: t.turns.map((tr) =>
+                  tr.id === turnId ? applyLiveCueMeshEventsToTurn(tr, events, elapsedSec) : tr,
+                ),
+              };
+            }),
+          }));
+        },
+      });
+
+      if (!finalRun) {
+        endSpan(turnSpan.spanId, { status: 'error', ttftMs: firstTokenMs, meta: { runId: run.id, aborted: true } });
+        return;
+      }
+      const totalSec = ((performance.now() - startedAtMs) / 1000).toFixed(1);
+      endSpan(turnSpan.spanId, {
+        status: finalRun.status === 'failed' ? 'error' : 'ok',
+        ttftMs: firstTokenMs,
+        meta: {
+          runId: run.id,
+          totalSec,
+          model: currentCatalog.currentModel,
+          effort: currentCatalog.currentEffort,
+        },
+      });
+      let completedReplyText = finalRun.output || '';
+
+      set((s) => ({
+        pendingApprovalsBySession: clearApprovalsForRun(
+          s.pendingApprovalsBySession,
+          sessionId,
+          run.id,
+        ),
+        threads: s.threads.map((t) => {
+          if (t.id !== thread!.id) return t;
+          const updatedTurns = t.turns.map((tr) => {
+            if (tr.id !== turnId) return tr;
+            // Prefer authoritative finalRun.output so intermediate pre-tool narration never pollutes final reply bubble
+            const cleanFinalOutput = (finalRun.output || '').trim();
+            let nextThought = tr.thoughtText;
+            let resolvedReply = tr.replyMarkdown;
+            if (cleanFinalOutput) {
+              if (
+                tr.replyMarkdown &&
+                tr.replyMarkdown.trim() !== cleanFinalOutput &&
+                tr.replyMarkdown.includes(cleanFinalOutput)
+              ) {
+                const leakedPrefix = tr.replyMarkdown
+                  .slice(0, tr.replyMarkdown.lastIndexOf(cleanFinalOutput))
+                  .trim();
+                if (leakedPrefix && !nextThought.includes(leakedPrefix)) {
+                  nextThought = nextThought ? `${nextThought}\n\n${leakedPrefix}` : leakedPrefix;
+                }
+              }
+              resolvedReply = cleanFinalOutput;
+            }
+            completedReplyText = resolvedReply;
+            const finishedSteps = tr.steps.map((st) => ({
+              ...st,
+              status: finalRun.status === 'failed' ? ('failed' as const) : ('done' as const),
+              durationMs: st.durationMs || `${totalSec}s`,
+            }));
+            persistRunTrace(run.id, {
+              agentRequestId: tr.agentRequestId, sessionId: t.cuemeshSessionId,
+              thoughtText: nextThought,
+              thoughtDurationSec: totalSec,
+              steps: finishedSteps,
+              modelUsed: tr.modelUsed,
+              effortUsed: tr.effortUsed,
+            });
+            return {
+              ...tr,
+              streaming: false,
+              thoughtText: nextThought,
+              thoughtDurationSec: totalSec,
+              replyMarkdown: resolvedReply,
+              errorText:
+                finalRun.status === 'failed'
+                  ? finalRun.error || 'CueMesh run failed'
+                  : undefined,
+              steps: finishedSteps,
+            };
+          });
+          const otherStreaming = updatedTurns.find((tr) => tr.streaming);
+          return {
+            ...t,
+            running: Boolean(otherStreaming),
+            activeRunId: otherStreaming?.runId,
+            updatedAt: new Date().toISOString(),
+            turns: updatedTurns,
+          };
+        }),
+      }));
+      void get().refreshActiveLanes();
+
+      if (get().autoSpeakReplies && completedReplyText) {
+        speakCompanionReply(completedReplyText.slice(0, 220), get().locale);
+      }
+
+      // Event-scoped incremental invalidation: only refresh workbench slices touched by this turn.
+      const completedTurn = get()
+        .threads.find((t) => t.id === thread!.id)
+        ?.turns.find((tr) => tr.id === turnId);
+      const refreshPlan = planPostRunRefresh({
+        steps: completedTurn?.steps ?? [],
+        replyMarkdown: completedReplyText,
+        isPersonalThread: Boolean(thread!.cuemeshSessionId?.startsWith('personal_')),
+      });
+      if (refreshPlan.refreshLiveDccsAndFiles) {
+        void get().refreshLiveDccsAndFiles();
+        void get().refreshSceneOutliner(get().sceneOutlinerDcc, true);
+      }
+      if (refreshPlan.refreshPersonalMemory) {
+        void get().refreshPersonalMemory();
+      }
+      if (refreshPlan.refreshAutomations) {
+        void get().refreshAutomations();
+      }
+      if (
+        refreshPlan.refreshLiveDccsAndFiles ||
+        refreshPlan.refreshPersonalMemory ||
+        refreshPlan.refreshAutomations
+      ) {
+        void get().refreshRuntimeConfig();
+        void get().refreshTraceLogs(get().traceLogCategory);
+      }
+
+      // Drain next queued prompt scoped strictly to THIS thread so prompts never leak across threads!
+      const nextQueued = get().queuedPrompts.find(
+        (q) => !q.threadId || q.threadId === thread!.id,
+      );
+      if (nextQueued && get().activeThreadId === thread.id && dispatchCatalog(get(), thread)) {
+        set((s) => ({
+          queuedPrompts: s.queuedPrompts.filter((q) => q.id !== nextQueued.id),
+        }));
+        logTelemetry({
+          category: 'thread',
+          action: 'thread.queue.drain',
+          meta: { threadId: thread!.id, queuedId: nextQueued.id },
+        });
+        void get().sendPrompt(nextQueued.text, undefined, { queuedDccRun: nextQueued.dccRun });
+      }
+    } catch (err) {
+      if (admission.stopped) {
+        withdrawTurn(admission.threadId, turnId);
+        if (admission.submitted) {
+          get().showToast(i18n.t('conversationNav.cancelUnconfirmed'));
+          endSpan(turnSpan.spanId, { status: 'error', meta: { stopUnconfirmed: true } });
+        }
+        return;
+      }
+      endSpan(turnSpan.spanId, {
+        status: 'error',
+        ttftMs: firstTokenMs,
+        meta: { error: err instanceof Error ? err.message : String(err) },
+      });
+      const restore = err instanceof RunInputError && admitting.has(turnId) &&
+        overrideText === undefined && !useOwnInputs && cuemeshClient.getConnectionRevision() === connection;
+      set((s) => ({
+        ...(restore ? recoverRejectedInput(s, state, thread!, inputRevision) : {}),
+        threads: s.threads.map((t) =>
+          t.id === thread!.id
+            ? updateThreadTurns(t, t.turns.map((tr) =>
+              tr.id === turnId && !hasReadError(tr)
+                ? {
+                    ...tr,
+                    dccRun: retryDccRun,
+                    streaming: false,
+                    errorText: err instanceof Error ? err.message : String(err),
+                    steps: tr.steps.map((st) => ({ ...st, status: 'failed' })),
+                  }
+                : tr,
+              ))
+            : t,
+        ),
+      }));
+      settleOraPhase();
+    } finally {
+      admitting.delete(turnId);
+      if (admission.stopped && !admission.submitted) {
+        endSpan(turnSpan.spanId, { status: 'ok', meta: { withdrawn: true } });
+      }
+    }
+  },
+
+  cancelActiveRun: async () => {
+    const activeThread = get().threads.find((t) => t.id === get().activeThreadId);
+    if (!activeThread) return;
+    if (!activeThread.activeRunId) {
+      const turn = [...activeThread.turns].reverse().find(t => t.streaming && !t.runId && admitting.has(t.id));
+      const admission = turn && admitting.get(turn.id);
+      if (!turn || !admission || admission.stopped || admission.threadId !== activeThread.id
+          || admission.sessionId !== activeThread.cuemeshSessionId) return;
+      admission.stopped = true;
+      if (admission.submitted) get().showToast(i18n.t('conversationNav.stopRequested'));
+      else withdrawTurn(activeThread.id, turn.id);
+      return;
+    }
+    if (shouldSuppressRepeatStop(activeThread.id, Date.now(), activeThread.activeRunId)) return;
+    logTelemetry({
+      category: 'thread',
+      action: 'thread.run.cancel',
+      meta: { threadId: activeThread.id, runId: activeThread.activeRunId },
+    });
+    await get().cancelLaneRun(activeThread.activeRunId);
+  },
+
+  cancelLaneRun: async (runId) => {
+    if (isSuppressed(runId)) return;
+    const owner = get().threads.find(thread => thread.turns.some(turn => turn.runId === runId));
+    const sessionId = owner?.cuemeshSessionId ?? 'personal_voxy-lead';
+    suspendRun(runId, sessionId);
+    try {
+      await cuemeshClient.cancelRun(runId);
+      if (sessionId === 'personal_voxy-lead') await confirmPersonalStop(runId);
+    } catch {
+      get().showToast(i18n.t('conversationNav.cancelUnconfirmed'));
+    } finally {
+      pendingStops.delete(runId);
+    }
+    void get().refreshActiveLanes();
+  },
+
+  refreshActiveLanes: async () => {
+    try {
+      const res = await cuemeshClient.listPersonalLanes('voxy-lead');
+      set({ activeLanes: res.active.filter(lane => !isSuppressed(lane.run_id)) });
+    } catch {
+      // Ignore offline CueMesh
+    }
+  },
+
+  steerActiveTurn: async (note, mode, opts) => {
+    const initiatingThreadId = opts?.targetThreadId ?? get().activeThreadId;
+    const text = (note ?? get().composerText).trim();
+    if (!text) return;
+    const activeThread = get().threads.find((t) => t.id === initiatingThreadId);
+    const restoreOriginatingDraft = () => {
+      if (note && !opts?.fallbackComposerText) {
+        opts?.onAborted?.();
+        return;
+      }
+      const restoreText = opts?.fallbackComposerText ?? text;
+      set((s) => {
+        const nextDrafts = { ...s.draftsByThreadId };
+        if (initiatingThreadId) {
+          if (restoreText) nextDrafts[initiatingThreadId] = restoreText;
+        }
+        return {
+          draftsByThreadId: nextDrafts,
+          composerText:
+            !note && !s.composerText && s.activeThreadId === initiatingThreadId
+              ? restoreText
+              : s.composerText,
+        };
+      });
+      opts?.onAborted?.();
+    };
+    if (!activeThread) {
+      restoreOriginatingDraft();
+      return;
+    }
+    const isPersonalSession = Boolean(activeThread.cuemeshSessionId?.startsWith('personal_'));
+    const effectiveMode: 'preempt' | 'steer' = mode ?? (isPersonalSession ? 'steer' : 'preempt');
+    // For personal-assistant sessions, never fall back to an arbitrary background lane
+    // (`activeLanes[0]`); target only the thread's active dispatcher run or explicit main lane.
+    const dispatcherLane = isPersonalSession
+      ? get().activeLanes.find(
+          (lane) => lane.lane_id === 'main' || lane.lane_id === 'dispatcher',
+        )
+      : undefined;
+    const targetRunId = activeThread.activeRunId || dispatcherLane?.run_id;
+    if (targetRunId && isSuppressed(targetRunId)) {
+      restoreOriginatingDraft();
+      return;
+    }
+    if (isThreadModelBackendIncompatible(get(), activeThread)) {
+      get().showToast(i18n.t('composer.modelBackendMismatch'));
+      restoreOriginatingDraft();
+      return;
+    }
+    logTelemetry({
+      category: 'thread',
+      action: 'thread.run.steer',
+      meta: {
+        threadId: activeThread.id,
+        sessionId: activeThread.cuemeshSessionId,
+        targetRunId,
+        mode: effectiveMode,
+        textLength: text.length,
+      },
+    });
+    if (!note) {
+      set((s) => {
+        const nextDrafts = { ...s.draftsByThreadId };
+        if (initiatingThreadId) delete nextDrafts[initiatingThreadId];
+        return {
+          composerText: s.activeThreadId === initiatingThreadId ? '' : s.composerText,
+          composerVoiceMeta: s.activeThreadId === initiatingThreadId ? null : s.composerVoiceMeta,
+          draftsByThreadId: nextDrafts,
+        };
+      });
+    }
+    if (!isPersonalSession) {
+      if (targetRunId) {
+        await get().cancelLaneRun(targetRunId);
+      }
+      // Keep the steer bound to the originating thread: if the user switched away or the
+      // thread can no longer accept the follow-up, preserve the draft on the original thread.
+      const currentState = get();
+      const targetAfterCancel = currentState.threads.find((t) => t.id === activeThread.id);
+      const targetChatUnsupported =
+        currentState.cuemeshAgents.find(
+          (agent) => agent.id === (targetAfterCancel?.agentId || currentState.leadAgentId),
+        )?.can_chat === false;
+      const afterCancelMismatch = isThreadModelBackendIncompatible(
+        currentState,
+        targetAfterCancel,
+      );
+      if (
+        currentState.activeThreadId !== activeThread.id ||
+        !targetAfterCancel ||
+        targetAfterCancel.running ||
+        targetChatUnsupported ||
+        afterCancelMismatch
+      ) {
+        if (afterCancelMismatch) get().showToast(i18n.t('composer.modelBackendMismatch'));
+        restoreOriginatingDraft();
+        return;
+      }
+      await get().sendPrompt(text);
+      return;
+    }
+
+    // Personal-assistant session with no active dispatcher run (e.g. only background parallel
+    // lanes are running): route directly to the main dispatcher without cancelling any lane.
+    if (!targetRunId) {
+      const currentState = get();
+      const targetThread = currentState.threads.find((t) => t.id === activeThread.id);
+      if (currentState.activeThreadId !== activeThread.id || !targetThread) {
+        restoreOriginatingDraft();
+        return;
+      }
+      await get().sendPrompt(text);
+      return;
+    }
+
+    const personalId = activeThread.id;
+    const personalSession = activeThread.cuemeshSessionId!;
+    if (effectiveMode === 'preempt') suspendRun(targetRunId, personalSession);
+
+    const turnId = `turn_steer_${Date.now()}`;
+    const startedAtMs = performance.now();
+    const optimisticTurn: ChatTurn = {
+      id: turnId,
+      agentId: activeThread.agentId || get().leadAgentId || 'voxy-lead',
+      userText: `⚡ ${text}`,
+      fileRefs: [],
+      imageRefs: [],
+      dccRefs: [],
+      skillChips: [],
+      modelUsed: get().modelCatalog.currentModel,
+      effortUsed: get().modelCatalog.currentEffort,
+      thoughtText: '',
+      thoughtDurationSec: '0.0',
+      steps: [],
+      steeredNotes: [text],
+      replyMarkdown: '',
+      streaming: true,
+      timestamp: formatClock(),
+    };
+
+    set((s) => ({
+      threads: s.threads.map((t) => {
+        if (t.id !== personalId) return t;
+        // Only settle the prior turn locally when explicitly preempting; non-cancelling
+        // personal steer keeps background runs alive in place.
+        const settledTurns =
+          effectiveMode === 'preempt'
+            ? t.turns.map((tr) =>
+                tr.streaming && (!targetRunId || !tr.runId || tr.runId === targetRunId)
+                  ? { ...tr, streaming: false }
+                  : tr,
+              )
+            : t.turns;
+        return updateThreadTurns(t, [...settledTurns, optimisticTurn]);
+      }),
+    }));
+
+    let accepted = false;
+    try {
+      const currentCatalog = get().modelCatalog;
+      const runOptions = buildRunOptions({
+        modelCatalog: currentCatalog,
+        permissionMode: get().permissionMode,
+        persistentMode: get().persistentMode,
+        orchestrationPolicy: loadOrchestrationPolicy(),
+        emulatorPrefs: loadEmulatorPrefs(),
+      });
+      const steeredRun = await cuemeshClient.steerPersonalRun({
+        runId: targetRunId,
+        note: text,
+        mode: effectiveMode,
+        source: 'desktop',
+        options: runOptions,
+      });
+      accepted = true;
+      if (effectiveMode === 'preempt') {
+        void confirmPersonalStop(targetRunId).finally(() => pendingStops.delete(targetRunId));
+      }
+      void get().refreshActiveLanes();
+
+      set((s) => ({
+        threads: s.threads.map((t) =>
+          t.id === personalId
+            ? {
+                ...t,
+                activeRunId: steeredRun.id,
+                turns: t.turns.map((tr) =>
+                  tr.id === turnId ? { ...tr, runId: steeredRun.id } : tr,
+                ),
+              }
+            : t,
+        ),
+      }));
+
+      const finalRun = await watchWorkbenchRun({
+        sessionId: personalSession,
+        runId: steeredRun.id,
+        initialCursor: activeThread?.eventCursor ?? -1,
+        onEvents: (events, nextCursor) => {
+          const elapsedSec = ((performance.now() - startedAtMs) / 1000).toFixed(1);
+          set((s) => ({
+            pendingApprovalsBySession: applyApprovalEventsToMap(
+              s.pendingApprovalsBySession,
+              personalSession,
+              events,
+            ),
+            threads: s.threads.map((t) =>
+              t.id === personalId
+                ? {
+                    ...t,
+                    eventCursor: Math.max(t.eventCursor, nextCursor),
+                    turns: t.turns.map((tr) =>
+                      tr.id === turnId
+                        ? applyLiveCueMeshEventsToTurn(tr, events, elapsedSec)
+                        : tr,
+                    ),
+                  }
+                : t,
+            ),
+          }));
+        },
+      });
+      if (!finalRun) return;
+      const totalSec = ((performance.now() - startedAtMs) / 1000).toFixed(1);
+      set((s) => ({
+        pendingApprovalsBySession: clearApprovalsForRun(
+          s.pendingApprovalsBySession,
+          personalSession,
+          steeredRun.id,
+        ),
+        threads: s.threads.map((t) => {
+          if (t.id !== personalId) return t;
+          const updated = t.turns.map((tr) =>
+            tr.id === turnId
+              ? {
+                  ...tr,
+                  streaming: false,
+                  thoughtDurationSec: totalSec,
+                  replyMarkdown: (finalRun.output || '').trim() || tr.replyMarkdown,
+                  errorText: finalRun.status === 'failed' ? finalRun.error || 'Task execution failed' : undefined,
+                }
+              : tr,
+          );
+          const stillStreaming = updated.find((tr) => tr.streaming);
+          return {
+            ...t,
+            running: Boolean(stillStreaming),
+            activeRunId: stillStreaming?.runId,
+            turns: updated,
+          };
+        }),
+      }));
+      void get().refreshActiveLanes();
+      void get().syncPersonalTimeline();
+    } catch (err) {
+      if (!accepted) {
+        if (effectiveMode === 'preempt') pendingStops.delete(targetRunId);
+        set((s) => ({
+          threads: s.threads.map((t) =>
+            t.id !== personalId
+              ? t
+              : updateThreadTurns(
+                  t,
+                  t.turns.filter((turn) => turn !== optimisticTurn),
+                ),
+          ),
+        }));
+        restoreOriginatingDraft();
+        settleOraPhase();
+      }
+      get().showToast(err instanceof Error ? err.message : String(err));
+    }
+  },
+
+  enqueueComposerPrompt: () => {
+    const state = get();
+    const rawText = state.composerText.trim();
+    if (!rawText) return;
+    const targetThreadId = state.activeThreadId || undefined;
+    const queued: QueuedPrompt = {
+      id: `q_${Date.now()}`,
+      threadId: targetThreadId,
+      text: rawText,
+      dccRun: captureDccRun(state, resolveCurrentSurfaceSource()),
+      createdAt: formatClock(),
+      thumbnailUrl: state.pendingImages[0]?.dataUrl,
+    };
+    logTelemetry({
+      category: 'thread',
+      action: 'thread.queue.manual_enqueue',
+      meta: { threadId: targetThreadId, textLength: rawText.length },
+    });
+    set((s) => {
+      const nextDrafts = { ...s.draftsByThreadId };
+      if (s.activeThreadId) delete nextDrafts[s.activeThreadId];
+      return {
+        queuedPrompts: [...s.queuedPrompts, queued],
+        pendingDccRefs: [],
+        pendingDccBindings: {},
+        composerText: '',
+        composerVoiceMeta: null,
+        draftsByThreadId: nextDrafts,
+      };
+    });
+    const threadQueueCount = get().queuedPrompts.filter(
+      (q) => !q.threadId || q.threadId === targetThreadId,
+    ).length;
+    get().showToast(i18n.t('chat.queuedCount', { count: threadQueueCount }));
+  },
+
+  editQueuedPrompt: (id) => {
+    const item = get().queuedPrompts.find((q) => q.id === id);
+    if (!item) return;
+    const target = item.dccRun?.target;
+    const binding = target?.kind === 'instance' ? target.binding : undefined;
+    const refs = binding ? [binding.id] : item.dccRun?.refs ?? [];
+    set((s) => ({
+      queuedPrompts: s.queuedPrompts.filter((q) => q.id !== id),
+      composerVoiceMeta: null,
+      composerText: item.text,
+      pendingDccRefs: [...new Set([...s.pendingDccRefs, ...refs])],
+      pendingDccBindings: binding
+        ? { ...s.pendingDccBindings, [binding.id]: binding }
+        : s.pendingDccBindings,
+    }));
+  },
+
+  removeQueuedPrompt: (id) =>
+    set((s) => ({ queuedPrompts: s.queuedPrompts.filter((q) => q.id !== id) })),
+
+  forkTurnToThread: async (turnId, targetAgentId) => {
+    const activeThread = get().threads.find((t) => t.id === get().activeThreadId);
+    if (!activeThread) return;
+    const turn = activeThread.turns.find((t) => t.id === turnId);
+    const destAgentId = targetAgentId || activeThread.agentId;
+    try {
+      const forkedSess = await cuemeshClient.forkSession({
+        sourceSessionId: activeThread.cuemeshSessionId,
+        targetAgentId: destAgentId,
+        throughSeq: turn?.seq,
+      });
+      if (!forkedSess || typeof forkedSess.id !== 'string' || !forkedSess.id.trim()) {
+        throw new Error('Invalid fork response: missing session id');
+      }
+      const hist = await cuemeshClient
+        .getSessionMessages(forkedSess.id)
+        .catch(() => ({ messages: [], event_cursor: -1 }));
+      const turns = parsePersistedMessagesToTurns(hist.messages, destAgentId);
+      const newThread: WorkbenchThread = {
+        id: forkedSess.id,
+        cuemeshSessionId: forkedSess.id,
+        agentId: destAgentId,
+        title: `⑂ ${activeThread.title}`,
+        forkedFrom: activeThread.id,
+        running: false,
+        eventCursor: hist.event_cursor,
+        updatedAt: forkedSess.updated_at,
+        turns,
+      };
+      set((s) => ({
+        threads: [newThread, ...s.threads],
+        ...composerForThread(s, newThread.id),
+        activeThreadId: newThread.id,
+        activeAgentId: destAgentId,
+      }));
+      get().showToast(i18n.t('toast.forkedSession', { title: newThread.title }));
+    } catch {
+      // Fallback: create a clean session seeded with transcript summary if runtime doesn't support fork
+      const createdId = await get().createNewThread(destAgentId);
+      if (createdId && turn) {
+        const seeded = `[Forked context]\n${turn.userText}\n\n`;
+        set((s) =>
+          s.activeThreadId === createdId
+            ? { composerText: seeded }
+            : { draftsByThreadId: { ...s.draftsByThreadId, [createdId]: seeded } },
+        );
+      }
+    }
+  },
+
+  toggleTurnReaction: (turnId, emoji) =>
+    set((s) => ({
+      threads: s.threads.map((t) =>
+        t.id === s.activeThreadId
+          ? {
+              ...t,
+              turns: t.turns.map((tr) =>
+                tr.id === turnId
+                  ? { ...tr, reaction: tr.reaction === emoji ? undefined : emoji }
+                  : tr,
+              ),
+            }
+          : t,
+      ),
+    })),
+
+  selectRightTab: (tabId) => {
+    const state = get();
+    const tab = state.rightTabs.find((t) => t.id === tabId);
+    if (tab?.id === 'tab-magpie') {
+      get().openMagpieTab();
+      return;
+    }
+    const canonicalId = isScreenTabId(tabId) ? 'tab-screen' : tabId;
+    set({
+      rightTabs: tab && canonicalId !== tabId ? canonicalizeScreenTabs(state.rightTabs, { ...tab, id: canonicalId }) : state.rightTabs,
+      activeRightTabId: canonicalId,
+      rightPaneCollapsed: false,
+      browserAddressInput: tab?.kind === 'browser' && tab.url ? tab.url : get().browserAddressInput,
+    });
+  },
+
+  closeRightTab: (tabId) =>
+    set((s) => {
+      if (s.rightTabs.length <= 1) return s;
+      const next = s.rightTabs.filter((t) => t.id !== tabId);
+      const nextActive =
+        s.activeRightTabId === tabId ? next[next.length - 1].id : s.activeRightTabId;
+      return { rightTabs: next, activeRightTabId: nextActive };
+    }),
+
+  openFileInRightPane: async (filePath, title) => {
+    try {
+      const rawInput = filePath.trim();
+      const directResourceKind = classifyDirectResourceUrl(rawInput);
+      if (directResourceKind === 'presentation') {
+        get().openPresentationInRightPane(rawInput, title);
+        return;
+      }
+      if (directResourceKind === 'media') {
+        get().openMediaInRightPane(rawInput, title);
+        return;
+      }
+      // Normalize `file://`, `vscode://file/`, `:line:col`, `#L1-L20`, and `.../` prefixes cleanly
+      const normalizedReq = normalizeWorkspaceFileRequest(filePath);
+      let trimmed = normalizedReq.path;
+      if (!trimmed) return;
+
+      // Resolve ellipsis-truncated paths (`.../workspace/report.md:1`) against active workspace files or bound projectDir
+      if (normalizedReq.isEllipsisTruncated || !/^(?:[a-zA-Z]:\/|\/)/.test(trimmed)) {
+        const state = get();
+        const suffixLower = trimmed.toLowerCase();
+        const matchedWsFile = state.workspaceFiles.find((f) => {
+          const rel = f.relativePath.replace(/\\/g, '/').toLowerCase();
+          const full = f.path.replace(/\\/g, '/').toLowerCase();
+          return (
+            rel === suffixLower ||
+            rel.endsWith(`/${suffixLower}`) ||
+            full.endsWith(`/${suffixLower}`)
+          );
+        });
+        if (matchedWsFile) {
+          trimmed = matchedWsFile.path;
+        }
+      }
+
+      logTelemetry({
+        category: 'ui',
+        action: 'file.open_request',
+        meta: {
+          raw: filePath,
+          normalizedPath: trimmed,
+          line: normalizedReq.line,
+        },
+      });
+
+      // Check if it's a Personal Memory file (`IDENTITY.md`, `SOUL.md`, `MEMORY.md`, `HEARTBEAT.md`, `memory/*.md`)
+      if (
+        /^(?:IDENTITY|SOUL|MEMORY|HEARTBEAT)\.md$/i.test(trimmed) ||
+        /^memory\/[^/\\]+\.md$/i.test(trimmed.replace(/\\/g, '/'))
+      ) {
+        await get().openMarkdownEditorTab({
+          path: trimmed.replace(/\\/g, '/'),
+          title: title || trimmed.split(/[/\\]/).pop() || trimmed,
+          scope: 'personal-memory',
+        });
+        return;
+      }
+
+      const loaded = await cuemeshClient.readWorkspaceFile(trimmed);
+      void cuemeshClient.postTraceLog({
+        category: 'file',
+        action: 'file.opened_in_container',
+        summary: `Opened ${loaded.name} (${loaded.mediaKind || loaded.ext || 'text'}) in right container`,
+        data: { requestedPath: trimmed, resolvedPath: loaded.path, mediaKind: loaded.mediaKind },
+      });
+
+      if (
+        (loaded.mediaKind === 'image' || loaded.mediaKind === 'video') &&
+        loaded.mediaUrl &&
+        loaded.exists !== false
+      ) {
+        get().openMediaInRightPane(loaded.mediaUrl, title || loaded.name, loaded.mediaKind);
+        return;
+      }
+
+      if (loaded.mediaKind === 'presentation' && loaded.mediaUrl && loaded.exists !== false) {
+        get().openPresentationInRightPane(loaded.mediaUrl, title || loaded.name);
+        return;
+      }
+
+      if (
+        loaded.exists === false ||
+        loaded.mediaKind === 'model3d' ||
+        loaded.mediaKind === 'hdr_image' ||
+        loaded.mediaKind === 'dcc_scene' ||
+        loaded.mediaKind === 'directory' ||
+        loaded.mediaKind === 'html' ||
+        loaded.mediaKind === 'pdf' ||
+        loaded.mediaKind === 'audio' ||
+        loaded.mediaKind === 'presentation'
+      ) {
+        const tabId = `tab-asset-${encodeURIComponent(loaded.path)}`;
+        const fav =
+          loaded.mediaKind === 'model3d'
+            ? '3D'
+            : loaded.mediaKind === 'hdr_image'
+              ? 'HDR'
+              : loaded.mediaKind === 'directory'
+                ? '📁'
+                : '◈';
+        set((s) => {
+          const exists = s.rightTabs.some((t) => t.id === tabId);
+          const tab: RightTab = {
+            id: tabId,
+            fav,
+            favBg: '#1b2638',
+            title: title || loaded.name,
+            kind: 'asset',
+            filePath: loaded.path,
+            url: loaded.mediaUrl || undefined,
+            mediaKind: loaded.mediaKind || 'pending',
+          };
+          return {
+            loadedFiles: { ...s.loadedFiles, [loaded.path]: loaded },
+            rightTabs: exists
+              ? s.rightTabs.map((t) => (t.id === tabId ? tab : t))
+              : [...s.rightTabs, tab],
+            activeRightTabId: tabId,
+            rightPaneCollapsed: false,
+            railView: s.railView === 'home' || s.railView === 'files' ? s.railView : 'home',
+          };
+        });
+        return;
+      }
+
+      if (loaded.ext.toLowerCase() === '.md' || loaded.ext.toLowerCase() === '.mdx') {
+        const tabId = `tab-editor-workspace-${encodeURIComponent(loaded.path)}`;
+        set((s) => {
+          const exists = s.rightTabs.some((t) => t.id === tabId);
+          const tab: RightTab = {
+            id: tabId,
+            fav: '✎',
+            favBg: '#1e293b',
+            title: title || loaded.name,
+            kind: 'editor',
+            filePath: loaded.path,
+            editorPath: loaded.path,
+            editorScope: 'workspace',
+            markdown: loaded.content,
+          };
+          return {
+            loadedFiles: { ...s.loadedFiles, [loaded.path]: loaded },
+            rightTabs: exists
+              ? s.rightTabs.map((t) => (t.id === tabId ? tab : t))
+              : [...s.rightTabs, tab],
+            activeRightTabId: tabId,
+            rightPaneCollapsed: false,
+          };
+        });
+        return;
+      }
+
+      const tabId = `tab-file-${encodeURIComponent(loaded.path)}`;
+      set((s) => {
+        const exists = s.rightTabs.some((t) => t.id === tabId);
+        const tab: RightTab = {
+          id: tabId,
+          fav: '</>',
+          favBg: '#1e2433',
+          title: title || loaded.name,
+          kind: 'code',
+          filePath: loaded.path,
+        };
+        return {
+          loadedFiles: { ...s.loadedFiles, [loaded.path]: loaded },
+          rightTabs: exists
+            ? s.rightTabs.map((t) => (t.id === tabId ? tab : t))
+            : [...s.rightTabs, tab],
+          activeRightTabId: tabId,
+          rightPaneCollapsed: false,
+        };
+      });
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : String(err));
+    }
+  },
+
+  openMarkdownEditorTab: async ({ path, title, scope }) => {
+    try {
+      const normalizedPath = path.trim();
+      let content = '';
+      let hash = '';
+      if (scope === 'personal-memory') {
+        const fileRes = await cuemeshClient.readPersonalMemoryFile(normalizedPath, 'voxy-lead');
+        content = fileRes.content;
+        hash = fileRes.hash;
+      } else {
+        const wsRes = await cuemeshClient.readWorkspaceFile(normalizedPath);
+        content = wsRes.content;
+      }
+      const displayTitle = title || normalizedPath.split(/[/\\]/).pop() || normalizedPath;
+      const tabId = `tab-editor-${scope}-${encodeURIComponent(normalizedPath)}`;
+      const tab: RightTab = {
+        id: tabId,
+        fav: '✎',
+        favBg: '#232938',
+        title: displayTitle,
+        kind: 'editor',
+        editorPath: normalizedPath,
+        editorScope: scope,
+        editorHash: hash,
+        markdown: content,
+      };
+      set((s) => {
+        const exists = s.rightTabs.some((t) => t.id === tabId);
+        return {
+          rightTabs: exists
+            ? s.rightTabs.map((t) => (t.id === tabId ? tab : t))
+            : [...s.rightTabs, tab],
+          activeRightTabId: tabId,
+          rightPaneCollapsed: false,
+          railView: s.railView === 'home' || s.railView === 'memory' ? s.railView : 'home',
+        };
+      });
+      void cuemeshClient.postTraceLog({
+        category: 'memory',
+        action: 'memory.editor_opened',
+        summary: `Opened ${displayTitle} (${scope}) in right Markdown editor`,
+        data: { path: normalizedPath, scope },
+      });
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : String(err));
+    }
+  },
+
+  openPresentationInRightPane: (url, title) => {
+    const rawUrl = url.trim();
+    if (!rawUrl) return;
+    const { targetPath, resolvedUrl } = resolveDirectResourceUrl(rawUrl);
+    const displayTitle = title || resolveDirectResourceTitle(targetPath, 'Presentation');
+    const existing = get().rightTabs.find((tab) => tab.kind === 'presentation' && tab.url === resolvedUrl);
+    if (existing) {
+      set({ activeRightTabId: existing.id, rightPaneCollapsed: false });
+      return;
+    }
+    const id = `tab-presentation-${Date.now()}`;
+    const tab: RightTab = {
+      id,
+      fav: '▣',
+      favBg: '#1f2b3d',
+      title: displayTitle,
+      kind: 'presentation',
+      url: resolvedUrl,
+      presentationUrl: resolvedUrl,
+      mediaKind: 'presentation',
+    };
+    set((state) => ({
+      rightTabs: [...state.rightTabs, tab],
+      activeRightTabId: id,
+      rightPaneCollapsed: false,
+      railView: state.railView === 'home' || state.railView === 'files' ? state.railView : 'home',
+    }));
+    void cuemeshClient.postTraceLog({
+      category: 'presentation',
+      action: 'presentation.preview_opened',
+      summary: `Opened presentation "${displayTitle}" in right container`,
+      data: { url: resolvedUrl },
+    });
+  },
+
+  openMediaInRightPane: (url, title, mediaKind) => {
+    const rawUrl = normalizeWorkspaceMediaUrl(url.trim());
+    const { targetPath, resolvedUrl } = resolveDirectResourceUrl(rawUrl);
+    const inferredKind: 'image' | 'video' =
+      mediaKind || (VIDEO_EXT_RE.test(targetPath) ? 'video' : 'image');
+    const displayTitle =
+      title ||
+      resolveDirectResourceTitle(
+        targetPath,
+        inferredKind === 'video' ? 'Video Preview' : 'Image Preview',
+      );
+    const existing = get().rightTabs.find(
+      (t) => t.kind === 'media' && t.url === resolvedUrl,
+    );
+    if (existing) {
+      set({
+        activeRightTabId: existing.id,
+        rightPaneCollapsed: false,
+      });
+      return;
+    }
+    const id = `tab-media-${Date.now()}`;
+    const tab: RightTab = {
+      id,
+      fav: inferredKind === 'video' ? '▶' : '▣',
+      favBg: inferredKind === 'video' ? '#2c1e2e' : '#1e2c2b',
+      title: displayTitle,
+      kind: 'media',
+      url: resolvedUrl,
+      mediaKind: inferredKind,
+    };
+    set((s) => ({
+      rightTabs: [...s.rightTabs, tab],
+      activeRightTabId: id,
+      rightPaneCollapsed: false,
+      railView: s.railView === 'home' || s.railView === 'feed' ? s.railView : 'home',
+    }));
+    void cuemeshClient.postTraceLog({
+      category: 'media',
+      action: 'media.preview_opened',
+      summary: `Opened ${inferredKind} "${displayTitle}" in right container`,
+      data: { url: resolvedUrl, mediaKind: inferredKind },
+    });
+  },
+
+  setAutoFollowDccViewport: (enabled) => set({ autoFollowDccViewport: enabled }),
+
+  openDccLiveViewportTab: (dccApp, title, pid, options) => {
+    const cleanDcc = dccApp.trim().toLowerCase().replace(/^dcc-target:/, '') || 'maya';
+    const tabId = 'tab-screen';
+    const resolvedPid =
+      typeof pid === 'number' && pid > 0
+        ? pid
+        : (() => {
+            const inst = get().instances.find((i) => i.dccApp.toLowerCase() === cleanDcc && i.online);
+            const match = inst?.name.match(/\bpid\s+(\d+)\b/i);
+            return match ? Number(match[1]) : undefined;
+          })();
+    const displayTitle = title?.trim() || i18n.t('screen.tabTitle', { defaultValue: '屏幕' });
+    set((s) => {
+      if (options?.autoFollow) {
+        const currentScreen = s.rightTabs.find((tab) => isScreenTabId(tab.id));
+        if (currentScreen?.monitorSource === 'virtual') {
+          return s;
+        }
+      }
+      const tab: RightTab = {
+        id: tabId,
+        fav: '◈',
+        favBg: '#1e293b',
+        title: displayTitle,
+        kind: 'dcc-viewport',
+        dccApp: cleanDcc,
+        dccPid: resolvedPid,
+        monitorSource: 'local',
+      };
+      return {
+        rightTabs: canonicalizeScreenTabs(s.rightTabs, tab),
+        activeRightTabId: tabId,
+        rightPaneCollapsed: false,
+        railView: 'home',
+      };
+    });
+  },
+
+  openPrivateDisplayTab: () => {
+    const tab: RightTab = {
+      id: 'tab-screen',
+      fav: '◈',
+      favBg: 'var(--dcc-card)',
+      title: i18n.t('screen.tabTitle', { defaultValue: '屏幕' }),
+      kind: 'dcc-viewport',
+      dccApp: undefined,
+      dccPid: undefined,
+      monitorSource: 'virtual',
+    };
+    set((s) => ({
+      rightTabs: canonicalizeScreenTabs(s.rightTabs, tab),
+      activeRightTabId: tab.id,
+      rightPaneCollapsed: false,
+      railView: 'home',
+    }));
+  },
+
+  snapLocalDccWindow: async (dccApp, mode = 'snap-side-by-side') => {
+    const cleanDcc = dccApp.trim().toLowerCase().replace(/^dcc-target:/, '') || 'maya';
+    try {
+      const res = await cuemeshClient.snapDccWindow(cleanDcc, mode);
+      if (res.ok) {
+        get().showToast(
+          mode === 'snap-side-by-side'
+            ? `✓ 已将 ${res.title || cleanDcc.toUpperCase()} 磁吸分屏至右侧 (0ms 原生交互)`
+            : `✓ 已唤起 ${res.title || cleanDcc.toUpperCase()} 原生窗口`,
+        );
+      } else {
+        get().showToast(
+          `当前本机未检测到运行中的 ${cleanDcc.toUpperCase()} 窗口，已在侧边栏展示视口预览容器`,
+        );
+      }
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : String(err));
+    }
+  },
+
+  openBrowserTab: (url = resolveCueMeshOrigin(), title = 'Browser') => {
+    const normalized = /^https?:\/\//i.test(url) ? url : `https://${url}`;
+    // CueMesh API endpoints require the Desktop fetch transport and should
+    // never be opened as unauthenticated HTML browser tabs. Route the known
+    // runtime entry to the embedded Gateway Center instead.
+    if (/^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?\/api\/v1\/runtime\/?$/i.test(normalized)) {
+      set({ railView: 'plugins', customizeSection: 'mcp', activePluginDetailId: null });
+      return;
+    }
+    recordBrowsedPageInAgentMemory(
+      normalized,
+      title,
+      get().leadAgentId || get().activeAgentId || 'voxy-lead',
+    );
+    const existing = get().rightTabs.find((t) => t.kind === 'browser' && t.url === normalized);
+    if (existing) {
+      set({
+        activeRightTabId: existing.id,
+        browserAddressInput: normalized,
+        rightPaneCollapsed: false,
+      });
+      return;
+    }
+    const id = `tab-browser-${Date.now()}`;
+    const tab: RightTab = {
+      id,
+      fav: '🌐',
+      favBg: '#1e293b',
+      title,
+      kind: 'browser',
+      url: normalized,
+    };
+    set((s) => ({
+      rightTabs: [...s.rightTabs, tab],
+      activeRightTabId: id,
+      browserAddressInput: normalized,
+      rightPaneCollapsed: false,
+      railView: s.railView === 'home' || s.railView === 'feed' ? s.railView : 'home',
+    }));
+  },
+
+  openMagpieTab: () => {
+    // The right pane is only mounted on views that support the split. From
+    // settings/plugins the launcher would otherwise select a hidden tab and
+    // appear to do nothing, so switch to a view that shows the pane first.
+    const supportsRightPane = (view: string) =>
+      view === 'home' || view === 'feed' || view === 'memory';
+
+    // The launcher tab can be closed with closeRightTab. Rebuild it on demand
+    // so reopening always has a tab to mount instead of silently doing nothing.
+    if (get().rightTabs.some((tab) => tab.id === 'tab-magpie')) {
+      set((s) => ({
+        activeRightTabId: 'tab-magpie',
+        rightPaneCollapsed: false,
+        railView: supportsRightPane(s.railView) ? s.railView : 'home',
+      }));
+    } else {
+      set((s) => ({
+        rightTabs: [...s.rightTabs, magpieLauncherTab()],
+        activeRightTabId: 'tab-magpie',
+        rightPaneCollapsed: false,
+        railView: supportsRightPane(s.railView) ? s.railView : 'home',
+      }));
+    }
+
+    void ensureMagpieWeb().then((status) => {
+      // This callback lands after an async sidecar start. By then the user may
+      // have closed the tab, focused another tab, or navigated elsewhere. A
+      // background resolution must never resurrect a closed tab or steal the
+      // current view — only an explicit openMagpieTab() call may do that.
+      const ownsFocus = get().activeRightTabId === 'tab-magpie';
+      if (!status.url || status.state !== 'running') {
+        if (ownsFocus) get().showToast(status.last_error || 'Magpie 管理页暂不可用');
+        return;
+      }
+      const current = get().rightTabs.find((tab) => tab.id === 'tab-magpie');
+      if (!current) {
+        // Closed while the sidecar was starting: leave it closed.
+        return;
+      }
+      set((s) => ({
+        rightTabs: s.rightTabs.map((tab) =>
+          tab.id === 'tab-magpie'
+            ? { ...tab, kind: 'browser', url: status.url, title: 'Magpie' }
+            : tab,
+        ),
+        // Fill in the resolved URL on our tab, but only keep focus / address
+        // bar when this launch still owns them. Never rewrite railView or
+        // rightPaneCollapsed here: that would override user navigation.
+        activeRightTabId: ownsFocus ? 'tab-magpie' : s.activeRightTabId,
+        browserAddressInput: ownsFocus ? status.url : s.browserAddressInput,
+      }));
+    }).catch((error) => {
+      if (get().activeRightTabId === 'tab-magpie') {
+        get().showToast(`Magpie 管理页启动失败: ${String(error)}`);
+      }
+    });
+  },
+
+  openArtifactTab: (options) => {
+    const existing = get().rightTabs.find((t) => t.kind === 'artifact');
+    if (existing) {
+      set((s) => ({
+        rightTabs: s.rightTabs.map((t) =>
+          t.id === existing.id
+            ? {
+                ...t,
+                title: options?.title || t.title || 'Artifacts',
+                artifactId: options?.artifactId ?? t.artifactId,
+                gatewayReviewId: options?.gatewayReviewId ?? t.gatewayReviewId,
+              }
+            : t,
+        ),
+        activeRightTabId: existing.id,
+        rightPaneCollapsed: false,
+      }));
+      return;
+    }
+    const id = 'tab-artifacts';
+    const tab: RightTab = {
+      id,
+      fav: '✦',
+      favBg: '#27231e',
+      title: options?.title || 'Artifacts',
+      kind: 'artifact',
+      artifactId: options?.artifactId,
+      gatewayReviewId: options?.gatewayReviewId,
+    };
+    set((s) => ({
+      rightTabs: [...s.rightTabs, tab],
+      activeRightTabId: id,
+      rightPaneCollapsed: false,
+    }));
+  },
+
+  openSessionTab: (options) => {
+    const cleanSessionId = options.sessionId.trim();
+    if (!cleanSessionId) return;
+    const displayTitle = (options.title || options.label || cleanSessionId).trim().slice(0, 36);
+    const existing = get().rightTabs.find(
+      (t) => t.kind === 'session' && t.sessionId === cleanSessionId,
+    );
+    if (existing) {
+      set((s) => ({
+        rightTabs: s.rightTabs.map((t) =>
+          t.id === existing.id
+            ? {
+                ...t,
+                title: displayTitle || t.title,
+                parentSessionId: options.parentSessionId ?? t.parentSessionId,
+                agentId: options.agentId ?? t.agentId,
+                subagentLabel: options.label ?? t.subagentLabel,
+                subagentRole: options.role ?? t.subagentRole,
+                requestedModel: options.model ?? t.requestedModel,
+                requestedEffort: options.effort ?? t.requestedEffort,
+              }
+            : t,
+        ),
+        activeRightTabId: existing.id,
+        rightPaneCollapsed: false,
+      }));
+      return;
+    }
+    const id = `tab-session-${cleanSessionId}`;
+    const tab: RightTab = {
+      id,
+      fav: (options.label || 'S').slice(0, 1).toUpperCase(),
+      favBg: '#25262b',
+      title: displayTitle,
+      kind: 'session',
+      sessionId: cleanSessionId,
+      parentSessionId: options.parentSessionId,
+      agentId: options.agentId,
+      subagentLabel: options.label || displayTitle,
+      subagentRole: options.role,
+      requestedModel: options.model,
+      requestedEffort: options.effort,
+    };
+    set((s) => ({
+      rightTabs: [...s.rightTabs, tab],
+      activeRightTabId: id,
+      rightPaneCollapsed: false,
+    }));
+  },
+
+  openReportTab: (title, markdown) => {
+    const id = `tab-report-${Date.now()}`;
+    const tab: RightTab = {
+      id,
+      fav: '📄',
+      favBg: '#222631',
+      title: title.slice(0, 36),
+      kind: 'report',
+      markdown,
+    };
+    set((s) => ({
+      rightTabs: [...s.rightTabs, tab],
+      activeRightTabId: id,
+      rightPaneCollapsed: false,
+      railView: 'home',
+    }));
+  },
+
+  navigateActiveBrowserTab: (rawUrl) => {
+    const trimmed = rawUrl.trim();
+    if (!trimmed) return;
+    const normalized = /^https?:\/\//i.test(trimmed)
+      ? trimmed
+      : trimmed.startsWith('127.0.0.1') || trimmed.startsWith('localhost')
+        ? `http://${trimmed}`
+        : `https://${trimmed}`;
+    let hostTitle = normalized;
+    try {
+      hostTitle = new URL(normalized).host || normalized;
+    } catch {
+      // Keep raw string
+    }
+    set((s) => ({
+      browserAddressInput: normalized,
+      rightTabs: s.rightTabs.map((t) =>
+        t.id === s.activeRightTabId && t.kind === 'browser'
+          ? { ...t, url: normalized, title: hostTitle }
+          : t,
+      ),
+    }));
+  },
+
+  setBrowserAddressInput: (browserAddressInput) => set({ browserAddressInput }),
+
+  openStandalonePet: async () => {
+    const nextOpen = await togglePetWindow();
+    set({ petWindowOpen: nextOpen });
+    if (nextOpen && typeof window !== 'undefined' && !('__TAURI_INTERNALS__' in window)) {
+      window.open(
+        `/pet.html?skin=${get().skin}&locale=${get().locale}`,
+        'dcc-buddy-pet',
+        'width=260,height=210,menubar=no,toolbar=no,location=no,status=no',
+      );
+    }
+  },
+
+  runP0CaptureVerification: async () => {
+    const ack = await triggerP0CaptureGate(600);
+    set({
+      lastCaptureAckMs: ack.ack_ms,
+      snapshotGates: [
+        {
+          id: 'p0-yield',
+          label: 'P0 YieldOverlay Gate',
+          passed: ack.ack_ms <= 25 && ack.layers_cleared,
+          detail: `ack=${ack.ack_ms}ms (<= 25ms SLA)`,
+        },
+      ],
+    });
+    get().showToast(i18n.t('toast.captureGatePassed', { ms: ack.ack_ms }));
+  },
+
+  toggleAgentProvision: async (agentId, mode, enabled) => {
+    try {
+      const res = await provisionAgent(agentId, mode, enabled);
+      const refreshed = await scanLocalAgents();
+      set({ detectedAgents: refreshed });
+      get().showToast(res.message);
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : String(err));
+    }
+  },
+
+  startService: async (serviceId) => {
+    try {
+      const msg = await startEcosystemService(serviceId);
+      await get().bootstrapEcosystem();
+      get().showToast(msg);
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : String(err));
+    }
+  },
+
+  setActivePluginDetailId: (activePluginDetailId) => set({ activePluginDetailId }),
+
+  searchRemoteMcpPlugins: async (query) => {
+    const items = await cuemeshClient.searchRemoteMcpRegistry(query);
+    set({ remoteRegistryPlugins: items });
+  },
+
+  installPlugin: async (pluginId) => {
+    try {
+      const updated = await cuemeshClient.installPlugin(pluginId);
+      const item = updated.find((p) => p.id === pluginId);
+      set({ plugins: updated });
+      get().showToast(i18n.t('pluginsMarket.toastInstalled', { name: item?.name || pluginId }));
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : String(err));
+    }
+  },
+
+  installRemoteMcpPlugin: async (entry) => {
+    try {
+      const updated = await cuemeshClient.installRemoteMcpPlugin(entry);
+      set({ plugins: updated });
+      get().showToast(i18n.t('pluginsMarket.toastInstalled', { name: entry.name || entry.id }));
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : String(err));
+    }
+  },
+
+  uninstallPlugin: async (pluginId) => {
+    try {
+      const updated = await cuemeshClient.uninstallPlugin(pluginId);
+      set((s) => ({
+        plugins: updated,
+        activePluginDetailId: s.activePluginDetailId === pluginId ? null : s.activePluginDetailId,
+      }));
+      get().showToast(i18n.t('pluginsMarket.toastUninstalled', { name: pluginId }));
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : String(err));
+    }
+  },
+
+  togglePluginEnabled: async (pluginId, enabled, boundAgentIds) => {
+    try {
+      const updated = await cuemeshClient.togglePlugin(pluginId, { enabled, boundAgentIds });
+      set({ plugins: updated });
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : String(err));
+    }
+  },
+
+  savePluginConfiguration: async (pluginId, params) => {
+    try {
+      const updated = await cuemeshClient.configurePlugin(pluginId, params);
+      const item = updated.find((p) => p.id === pluginId);
+      set({ plugins: updated });
+      get().showToast(i18n.t('pluginsMarket.toastConfigured', { name: item?.name || pluginId }));
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : String(err));
+    }
+  },
+
+  openNewLauncherTab: () => {
+    const existing = get().rightTabs.find((t) => t.kind === 'newtab');
+    if (existing) {
+      set({ activeRightTabId: existing.id, rightPaneCollapsed: false });
+      return;
+    }
+    const id = `tab-newtab-${Date.now()}`;
+    set((s) => ({
+      rightTabs: [
+        ...s.rightTabs,
+        { id, fav: '+', favBg: '#23252d', title: i18n.t('rightPane.newTabTitle', { defaultValue: '新标签页' }), kind: 'newtab' },
+      ],
+      activeRightTabId: id,
+      rightPaneCollapsed: false,
+    }));
+  },
+
+  openSlideshowTab: () => {
+    const existing = get().rightTabs.find((t) => t.kind === 'slides');
+    if (existing) {
+      set({ activeRightTabId: existing.id, rightPaneCollapsed: false });
+      return;
+    }
+    const id = `tab-slides-${Date.now()}`;
+    set((s) => ({
+      rightTabs: [
+        ...s.rightTabs,
+        { id, fav: '▣', favBg: '#272235', title: i18n.t('rightPane.slidesTabTitle', { defaultValue: '视口幻灯片' }), kind: 'slides' },
+      ],
+      activeRightTabId: id,
+      rightPaneCollapsed: false,
+    }));
+  },
+
+  captureBrowserImageToChat: async (imageUrl, label = 'viewport_capture.png') => {
+    try {
+      const resp = await fetch(imageUrl);
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const blob = await resp.blob();
+      const mimeType = blob.type || 'image/png';
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('Failed to read image blob'));
+        reader.readAsDataURL(blob);
+      });
+      const base64Data = dataUrl.includes(',') ? dataUrl.split(',')[1] : '';
+      set((s) => ({
+        pendingImages: [
+          ...s.pendingImages,
+          {
+            id: `img_${Date.now()}`,
+            name: label,
+            mimeType,
+            dataUrl,
+            base64Data,
+            kind: 'viewport',
+          },
+        ],
+        railView: 'home',
+      }));
+      get().showToast(`已将截图「${label}」附加到输入框`);
+    } catch {
+      set({
+        quotedSelection: `[参考视口截图: ${imageUrl}]`,
+        railView: 'home',
+      });
+      get().showToast('已引用当前浏览器视图地址到对话框');
+    }
+  },
+
+  setLightboxImageUrl: (lightboxImageUrl) => set({ lightboxImageUrl }),
+
+  setAgentDccAffinity: (agentId, affinity) => {
+    const next = { ...get().agentAffinities, [agentId]: affinity };
+    savePrefs({ agentAffinities: next });
+    set({ agentAffinities: next });
+  },
+
+  refreshSceneOutliner: async (dcc, forceRefresh = false, instanceId?: string) => {
+    const targetDcc = (dcc || get().sceneOutlinerDcc || 'maya').toLowerCase();
+    const requestId = get().sceneOutlinerRequestId + 1;
+    const source = sceneSource(get().instances, targetDcc, cuemeshClient, instanceId);
+    if (!source) {
+      set({ selectingSceneUri: null });
+      return;
+    }
+    const hosts = sceneHosts(get().instances, targetDcc);
+    if (hosts.length > 1 && !instanceId) {
+      // Without an exact instance we cannot read back a unique outliner; keep the current view.
+      set({ selectingSceneUri: null, sceneOutlinerLoading: false });
+      return;
+    }
+    // Keep the current rows visible while an instance-scoped readback is in flight.
+    const preserveRows = Boolean(instanceId) && get().sceneOutlinerDcc === targetDcc;
+    set({
+      sceneOutlinerRequestId: requestId,
+      sceneOutlinerDcc: targetDcc,
+      selectingSceneUri: null,
+      sceneOutlinerLoading: true,
+      ...(preserveRows ? {} : { sceneOutlinerObjects: [], activeSelectedSceneUri: null }),
+    });
+
+    let items: DccSceneObjectItem[] | null = null;
+    try {
+      if (forceRefresh) {
+        const refreshed = await cuemeshClient.refreshDccScene(targetDcc, instanceId);
+        items = refreshed.ok && refreshed.dcc.toLowerCase() === targetDcc ? refreshed.objects : null;
+      } else {
+        items = await cuemeshClient.listDccSceneObjects(targetDcc);
+      }
+    } catch {
+      items = null;
+    }
+
+    if (get().sceneOutlinerRequestId !== requestId) return;
+    // The Studio Bridge can change independently of the CueMesh connection revision.
+    if (
+      get().sceneOutlinerDcc !== targetDcc ||
+      sceneSource(get().instances, targetDcc, cuemeshClient, instanceId) !== source
+    ) {
+      set({ sceneOutlinerLoading: false });
+      return;
+    }
+
+    // A failed scoped readback must not erase the rows already on screen.
+    if (items === null) {
+      set({ sceneOutlinerLoading: false });
+      return;
+    }
+
+    const objects = sceneReadback(items, targetDcc);
+    set({
+      sceneOutlinerObjects: objects,
+      sceneOutlinerLoading: false,
+      activeSelectedSceneUri: objects.find((item) => item.selected)?.uri ?? null,
+    });
+  },
+
+  triggerDccDeepLink: async (uriOrParams) => {
+    const targetUri = typeof uriOrParams === 'string' ? uriOrParams : uriOrParams.uri || null;
+    const app = (targetUri?.match(/^dcc:\/\/([^/]+)\//i)?.[1] ??
+      (typeof uriOrParams !== 'string' ? uriOrParams.dcc : null) ?? get().sceneOutlinerDcc).toLowerCase();
+    const link = app === 'blender' && targetUri ? blenderObjectLink(targetUri) : null;
+    const source = sceneSource(get().instances, app, cuemeshClient, link?.instanceId);
+    if (app === 'blender' && (!link || !source)) {
+      get().showToast(i18n.t('sidebar.outliner.invalidBlenderLink'));
+      return null;
+    }
+    if (!link && sceneHosts(get().instances, app).length > 1) {
+      get().showToast(i18n.t('sidebar.outliner.ambiguous', { app: app.toUpperCase() }));
+      return null;
+    }
+    const requestId = get().sceneOutlinerRequestId + 1;
+    const { activeThreadId, activeAgentId } = get();
+    const sessionId = get().threads.find(t => t.id === activeThreadId)?.cuemeshSessionId;
+    const current = () => get().sceneOutlinerRequestId === requestId &&
+      get().activeThreadId === activeThreadId && get().activeAgentId === activeAgentId &&
+      get().threads.find(t => t.id === activeThreadId)?.cuemeshSessionId === sessionId &&
+      sceneSource(get().instances, app, cuemeshClient, link?.instanceId) === source;
+    set({ sceneOutlinerRequestId: requestId, selectingSceneUri: targetUri, sceneOutlinerLoading: false });
+    try {
+      if (link && isTauriRuntime()) {
+        if (link.ref) {
+          const host = sceneHosts(get().instances, app).find(row => row.id === link.instanceId);
+          const confirmed = host && await hasNativeBlenderTarget(host);
+          if (!current()) return null;
+          if (!confirmed) {
+            get().showToast(i18n.t('sidebar.outliner.invalidBlenderLink'));
+            return null;
+          }
+        }
+      }
+      const res = link && isTauriRuntime()
+        ? (link.ref ? await activateNativeBlenderObject(link, current) : await activateLegacyBlenderScope(link, current))
+        : await cuemeshClient.executeDccDeepLink(
+          typeof uriOrParams === 'string' ? { uri: uriOrParams, focusWindow: true } : uriOrParams,
+        );
+      if (!current() || res.dcc?.toLowerCase() !== app) return null;
+      if (link) {
+        let pendingRefresh = false;
+        if (res.instanceId !== link.instanceId) {
+          get().showToast(i18n.t('sidebar.outliner.invalidBlenderLink'));
+          return null;
+        }
+        if (res.staleScene) {
+          pendingRefresh = get().sceneOutlinerDcc === app;
+          get().showToast(i18n.t(pendingRefresh ? 'sidebar.outliner.staleBlenderScene' : 'sidebar.outliner.invalidBlenderLink'));
+        } else if (res.ok !== true ||
+            !Array.isArray(res.selected) || res.selected.length !== 1 || res.selected[0] !== link.target) {
+          get().showToast(i18n.t('sidebar.outliner.invalidBlenderLink'));
+          return null;
+        } else {
+          // Never project a selection by object name into a different Blender instance.
+          const rows = get().sceneOutlinerObjects;
+          const match = rows.find(row => matchesBlenderObject(row.uri, link));
+          if (get().sceneOutlinerDcc === app && match) {
+            set({
+              activeSelectedSceneUri: match.uri,
+              sceneOutlinerObjects: rows.map(row => {
+                if (blenderObjectLink(row.uri)?.instanceId !== link.instanceId) return row;
+                return { ...row, selected: row === match };
+              }),
+            });
+          } else if (get().sceneOutlinerDcc === app) {
+            pendingRefresh = true;
+          }
+          const key = !link.frame ? 'selected' : res.framed === true ? 'framed' : 'notFramed';
+          get().showToast(i18n.t('sidebar.outliner.' + key, { name: link.target }));
+        }
+        if (pendingRefresh) void get().refreshSceneOutliner(app, true, link.instanceId);
+        else set({ selectingSceneUri: null });
+        return res.staleScene ? null : res;
+      }
+      // Inspecting an object must not redirect the next conversation turn.
+      const message = res.ok ? `已定位并选中：${res.selected?.[0] || res.detail}` : res.detail;
+      if (get().sceneOutlinerDcc !== app) {
+        get().showToast(message);
+        return res;
+      }
+      if (res.ok) {
+        const selSet = new Set(res.selected || []);
+        set((s) => ({
+          activeSelectedSceneUri: targetUri ?? s.activeSelectedSceneUri,
+          selectingSceneUri: null,
+          sceneOutlinerObjects: s.sceneOutlinerObjects.map((obj) => ({
+            ...obj,
+            selected: obj.uri === targetUri || selSet.has(obj.path) || selSet.has(obj.name),
+          })),
+        }));
+        get().showToast(message);
+      } else if (res.staleScene) {
+        if (Array.isArray(res.freshObjects)) {
+          const objects = sceneReadback(res.freshObjects, app);
+          set({
+            sceneOutlinerObjects: objects,
+            activeSelectedSceneUri: objects.find((item) => item.selected)?.uri ?? null,
+          });
+        } else {
+          void get().refreshSceneOutliner(app, true);
+        }
+        get().showToast(res.detail || '场景已发生变化，已自动刷新最新大纲节点');
+      } else {
+        get().showToast(`未能选中：${res.detail}`);
+      }
+      return res;
+    } catch (err) {
+      if (current()) get().showToast(err instanceof Error ? err.message : String(err));
+      return null;
+    } finally {
+      if (get().sceneOutlinerRequestId === requestId && get().selectingSceneUri !== null) {
+        set({ selectingSceneUri: null });
+      }
+    }
+  },
+
+  openDccSetupDrawer: async (dccId) => {
+    if (!dccId) {
+      set({ dccSetupTargetId: null, dccSetupLastResult: null });
+      return;
+    }
+    const cleanId = resolveDccReferenceMeta(dccId, get().instances).dccId;
+    set({
+      dccSetupTargetId: cleanId,
+      dccSetupLastResult: null,
+      sidebarCollapsed: false,
+      railView: 'home',
+    });
+    await get().refreshDccSetupStatus(cleanId);
+  },
+
+  refreshDccSetupStatus: async (dccId) => {
+    const cleanId = resolveDccReferenceMeta(dccId, get().instances).dccId;
+    set({ dccSetupLoading: true });
+    try {
+      const status = await cuemeshClient.getDccSetupStatus(cleanId);
+      set((s) => ({
+        dccSetupLoading: false,
+        dccSetupStatuses: { ...s.dccSetupStatuses, [cleanId]: status },
+      }));
+      return status;
+    } catch (err) {
+      set({ dccSetupLoading: false });
+      get().showToast(err instanceof Error ? err.message : String(err));
+      return null;
+    }
+  },
+
+  configureDccHostApp: async (params) => {
+    set({ dccSetupLoading: true });
+    try {
+      const previousCustom = (get().runtimeConfig?.customDccEndpoints || []).find(
+        (ep) => ep.dcc_app.toLowerCase() === params.dcc.toLowerCase(),
+      );
+      const updated = await cuemeshClient.configureDccApp(params);
+      set((s) => ({
+        dccSetupLoading: false,
+        dccSetupStatuses: { ...s.dccSetupStatuses, [updated.dccId]: updated },
+      }));
+      const trimmedUrl = (params.customEndpointUrl || '').trim();
+      let gwSyncSuffix = '';
+      if (trimmedUrl) {
+        const reg = await registerGatewayDccEndpoint({
+          dcc_app: params.dcc,
+          endpoint_url: trimmedUrl,
+          transport: params.transport,
+          enabled: true,
+        });
+        if (reg?.registered_in_gateway) {
+          gwSyncSuffix = '（已全局注册至 DCC-MCP 网关）';
+        } else if (reg?.endpoint) {
+          gwSyncSuffix = '（直连探活成功，等待网关接管）';
+        }
+      } else if (previousCustom?.endpoint_url) {
+        await deregisterGatewayDccEndpoint({
+          dccApp: params.dcc,
+          endpointUrl: previousCustom.endpoint_url,
+          instanceId: previousCustom.id,
+        });
+      }
+      await get().refreshRuntimeConfig();
+      await get().refreshLiveDccsAndFiles();
+      get().showToast(`已保存 ${updated.displayName} 本机路径与接入配置${gwSyncSuffix}`);
+    } catch (err) {
+      set({ dccSetupLoading: false });
+      get().showToast(err instanceof Error ? err.message : String(err));
+    }
+  },
+
+  runOfficialDccAdapterInstall: async (params) => {
+    set({ dccSetupInstalling: true });
+    try {
+      const res = await cuemeshClient.installDccAdapter(params);
+      set({ dccSetupInstalling: false, dccSetupLastResult: res });
+      await get().refreshDccSetupStatus(params.dcc);
+      await get().refreshLiveDccsAndFiles();
+      get().showToast(
+        res.ok
+          ? params.execute
+            ? `官方适配器安装完成：${res.adapterName || params.dcc}`
+            : `已生成官方安装计划：${res.command}`
+          : res.error || '适配器安装未完成',
+      );
+      return res;
+    } catch (err) {
+      set({ dccSetupInstalling: false });
+      get().showToast(err instanceof Error ? err.message : String(err));
+      return null;
+    }
+  },
+
+  setReplyLanguage: async (replyLanguage) => {
+    try {
+      const runtimeConfig = await cuemeshClient.updateRuntimeConfig({ replyLanguage });
+      set({ runtimeConfig });
+      const labels: Record<ReplyLanguageMode, string> = {
+        'zh-CN': '简体中文 (zh-CN)',
+        'en-US': 'English (en-US)',
+        'ja-JP': '日本語 (ja-JP)',
+        auto: '自动跟随提问语言 (Auto)',
+      };
+      get().showToast(`已更新全局智能体回复语言：${labels[replyLanguage]}`);
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : String(err));
+    }
+  },
+
+  refreshAutomations: async () => {
+    const agentId = get().activeAgentId || get().leadAgentId || 'voxy-lead';
+    const automations = await cuemeshClient.listAutomations(agentId).catch(() => []);
+    set({ automations });
+  },
+
+  saveAutomationJob: async (params) => {
+    try {
+      const targetAgent = params.agentId || get().activeAgentId || get().leadAgentId || 'voxy-lead';
+      const automations = await cuemeshClient.saveAutomation({ ...params, agentId: targetAgent });
+      set({ automations });
+      get().showToast(`✓ 已保存定时任务：${params.name}`);
+      return true;
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : String(err));
+      return false;
+    }
+  },
+
+  toggleAutomationJob: async (id, enabled) => {
+    try {
+      const existing = get().automations.find((j) => j.id === id);
+      const automations = await cuemeshClient.toggleAutomation(id, enabled, existing);
+      set({ automations });
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : String(err));
+    }
+  },
+
+  runAutomationJobNow: async (id) => {
+    try {
+      const existing = get().automations.find((j) => j.id === id);
+      const agentId = existing?.agentId || get().activeAgentId || get().leadAgentId || 'voxy-lead';
+      const { triggered, automations } = await cuemeshClient.runAutomationNow(id, agentId);
+      set({ automations });
+      get().showToast(`▶ 已触发定时任务运行 (${triggered.sessionId.slice(0, 10)})`);
+      await get().bootstrapEcosystem();
+      if (triggered.sessionId) {
+        await get().selectThread(triggered.sessionId);
+      }
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : String(err));
+    }
+  },
+
+  deleteAutomationJob: async (id) => {
+    try {
+      const existing = get().automations.find((j) => j.id === id);
+      const agentId = existing?.agentId || get().activeAgentId || get().leadAgentId || 'voxy-lead';
+      const automations = await cuemeshClient.deleteAutomation(id, agentId);
+      set({ automations });
+      get().showToast('已删除定时任务');
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : String(err));
+    }
+  },
+
+  setTopBannerCustomText: (topBannerCustomText) => {
+    savePrefs({ topBannerCustomText });
+    set({ topBannerCustomText });
+  },
+
+  setTopBannerVisible: (topBannerVisible) => {
+    savePrefs({ topBannerVisible });
+    set({ topBannerVisible });
+  },
+
+  addCustomQuickPrompt: (label, prompt) => {
+    const trimmedLabel = label.trim();
+    const trimmedPrompt = prompt.trim();
+    if (!trimmedLabel || !trimmedPrompt) return;
+    const next: QuickPromptPhrase[] = [
+      ...get().customQuickPrompts,
+      { id: `qp_${Date.now().toString(36)}`, label: trimmedLabel, prompt: trimmedPrompt },
+    ];
+    savePrefs({ customQuickPrompts: next });
+    set({ customQuickPrompts: next });
+  },
+
+  removeCustomQuickPrompt: (id) => {
+    const next = get().customQuickPrompts.filter((p) => p.id !== id);
+    savePrefs({ customQuickPrompts: next });
+    set({ customQuickPrompts: next });
+  },
+
+  setPluginsCategoryFilter: (pluginsCategoryFilter) => set({ pluginsCategoryFilter }),
+  setCustomizeSection: (customizeSection) => set({ customizeSection, activePluginDetailId: null }),
+  refreshNeedsYouCount: async () => {
+    try {
+      const inbox = await getNeedsYouInbox(30);
+      set({ needsYouCount: typeof inbox?.total === 'number' ? inbox.total : 0 });
+    } catch {
+      // Ignore offline or older CueMesh servers without /api/v1/inbox/needs-you
+    }
+  },
+  refreshRuntimeConfig: async () => {
+    try {
+      const runtimeConfig = await cuemeshClient.getRuntimeConfig();
+      const displayName = buddyName(runtimeConfig.agentName);
+      if (typeof document !== 'undefined') {
+        document.title = buddyWindowTitle(displayName);
+      }
+      set((s) => ({
+        runtimeConfig,
+        threads: s.threads.map((th) =>
+          th.id === 'personal_voxy-lead' ? { ...th, title: displayName } : th,
+        ),
+      }));
+    } catch {
+      // Ignore offline bridge
+    }
+  },
+  saveRuntimeConfig: async (patch) => {
+    try {
+      const prevName = get().runtimeConfig?.agentName;
+      const runtimeConfig = await cuemeshClient.updateRuntimeConfig(patch);
+      const displayName = buddyName(runtimeConfig.agentName);
+      if (typeof document !== 'undefined') {
+        document.title = buddyWindowTitle(displayName);
+      }
+      set((s) => ({
+        runtimeConfig,
+        cuemeshAgents: s.cuemeshAgents.map((ag) =>
+          ag.id === 'voxy-lead' ? { ...ag, name: displayName } : ag,
+        ),
+        threads: s.threads.map((th) =>
+          th.id === 'personal_voxy-lead' ? { ...th, title: displayName } : th,
+        ),
+      }));
+      if (patch.agentName && patch.agentName.trim() && patch.agentName.trim() !== prevName) {
+        void emitBuddyEvent({ type: 'agent_renamed', message: displayName });
+        await Promise.all([
+          get().refreshPersonalMemory(),
+          get().loadFeed(true),
+        ]);
+        get().showToast(`已将智能体全局名称更新为「${displayName}」，并同步至 IDENTITY.md 与全部界面`);
+        return;
+      }
+      await get().refreshLiveDccsAndFiles();
+      get().showToast('已更新 DCC-MCP 网关与独立 MCP 配置并热重载 CueMesh');
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : String(err));
+    }
+  },
+
+  syncPersonalTimeline: async () => {
+    try {
+      const [tl, lanesRes] = await Promise.all([
+        cuemeshClient.getPersonalTimeline('voxy-lead', { limit: 60 }),
+        cuemeshClient
+          .listPersonalLanes('voxy-lead')
+          .catch(() => ({ active: [] })),
+      ]);
+
+      const stateSnap = get();
+      const prevLaneKey = stateSnap.activeLanes.map((l) => `${l.run_id}:${l.status}`).join('|');
+      const active = stateSnap.threads.find(t => t.id === 'personal_voxy-lead');
+      if (!active || (tl.session?.id && tl.session.id !== active.cuemeshSessionId) ||
+          tl.event_cursor < active.eventCursor) return;
+      const currentLanes = lanesRes.active.filter(lane => !isSuppressed(lane.run_id) &&
+        ['running', 'queued', 'retry_wait'].includes(lane.status));
+      const nextLaneKey = currentLanes.map((l) => `${l.run_id}:${l.status}`).join('|');
+      if (prevLaneKey !== nextLaneKey) {
+        set({ activeLanes: currentLanes });
+      }
+      const activeLaneRunIds = new Set(currentLanes.map(lane => lane.run_id));
+      const latestRawLast = tl.messages[tl.messages.length - 1];
+      const existingTurns = active?.turns ?? [];
+      const existingLast = existingTurns[existingTurns.length - 1];
+
+      // Fast no-op bailout: if no active parallel lanes changed and message count, event cursor,
+      // last message content, and memory gauge are unchanged, skip state mutation completely so
+      // historical DOM nodes (especially <video> elements) NEVER re-render!
+      if (
+        active &&
+        prevLaneKey === nextLaneKey &&
+        activeLaneRunIds.size === 0 &&
+        !active.running &&
+        !existingTurns.some(hasReadError) &&
+        tl.total_messages === stateSnap.personalTotalMessages &&
+        tl.event_cursor <= active.eventCursor &&
+        tl.episodes.length === stateSnap.personalEpisodes.length &&
+        tl.memory_gauge?.lines === stateSnap.personalMemoryGauge?.lines &&
+        (!latestRawLast ||
+          (existingLast &&
+            (existingLast.seq === latestRawLast.seq ||
+              existingLast.replyMarkdown === latestRawLast.content)))
+      ) {
+        return;
+      }
+
+      const latestTurns = retainTimelinePrefix(
+        existingTurns, parsePersistedMessagesToTurns(tl.messages, 'voxy-lead'), tl.earliest_seq,
+      );
+      // The run POST can precede persistence of its prompt. A poll during
+      // cancellation must not discard the only row we can reattach to.
+      const persistedRunIds = new Set(latestTurns.map(turn => turn.runId));
+      for (const turn of existingTurns) {
+        if (turn.runId && !persistedRunIds.has(turn.runId) &&
+            (pendingStops.has(turn.runId) || activeLaneRunIds.has(turn.runId))) {
+          latestTurns.push(turn);
+          persistedRunIds.add(turn.runId);
+        }
+      }
+      const remoteInFlightRunIds: string[] = [];
+      let refreshApprovals = false;
+
+      set((s) => ({
+        ...(s.personalEarliestSeq != null && tl.earliest_seq != null && s.personalEarliestSeq < tl.earliest_seq
+          ? {} : { personalHasMore: tl.has_more, personalEarliestSeq: tl.earliest_seq }),
+        personalTotalMessages: tl.total_messages,
+        personalEpisodes: Array.isArray(tl.episodes) ? tl.episodes : [],
+        personalMemoryGauge: tl.memory_gauge,
+        threads: s.threads.map((th) => {
+          if (th.id !== 'personal_voxy-lead') return th;
+          const byId = new Map(th.turns.map((tr) => [tr.id, tr]));
+          const byRun = new Map(
+            th.turns.filter((tr) => tr.runId).map((tr) => [tr.runId!, tr]),
+          );
+          const mergedTurns = latestTurns.map((lt) => {
+            const isLaneActive = Boolean(lt.runId && activeLaneRunIds.has(lt.runId));
+            const isLocallyWatched = Boolean(lt.runId && activeRunControllers.has(lt.runId));
+
+            if (lt.runId && isLaneActive && !isLocallyWatched) {
+              remoteInFlightRunIds.push(lt.runId);
+              if (byRun.get(lt.runId)?.streaming === false) refreshApprovals = true;
+            }
+
+            // If a run is currently watched via live SSE (either local or remote), keep its live streaming state!
+            if (lt.runId && isLocallyWatched) {
+              const liveExisting = byRun.get(lt.runId);
+              if (liveExisting && liveExisting.streaming) {
+                return updateLiveHistory(liveExisting, lt);
+              }
+            }
+
+            const exactPrev = byId.get(lt.id);
+            if (
+              exactPrev &&
+              !hasReadError(exactPrev) &&
+              !exactPrev.streaming &&
+              !isLaneActive &&
+              exactPrev.seq === lt.seq &&
+              exactPrev.userText === lt.userText &&
+              exactPrev.replyMarkdown === lt.replyMarkdown &&
+              exactPrev.referenceImageIds?.join() === lt.referenceImageIds?.join() &&
+              !exactPrev.replyPictures?.length && !lt.replyPictures?.length &&
+              !exactPrev.userPictures?.length && !lt.userPictures?.length
+            ) {
+              // Preserve exact object reference so memoized TurnItem skips re-rendering!
+              return exactPrev;
+            }
+            const existing = (lt.runId ? byRun.get(lt.runId) : undefined) ?? exactPrev;
+            if (!existing) {
+              return isLaneActive ? { ...lt, streaming: true } : lt;
+            }
+            const recovered = hasReadError(existing) && (isLaneActive || hasPersistedReply(lt));
+            return {
+              ...lt,
+              [readError]: hasReadError(existing) && !recovered,
+              imageRefs: existing.imageRefs,
+              errorText: isLaneActive || recovered ? undefined : lt.errorText ?? existing.errorText,
+              dccRun: existing.dccRun,
+              ...(lt.userText || !existing.userText ? {} : {
+                id: existing.id, userText: existing.userText, source: existing.source,
+                userPictures: existing.userPictures, referenceImageIds: existing.referenceImageIds,
+                dccRefs: existing.dccRefs, feedRefs: existing.feedRefs, skillChips: existing.skillChips,
+              }),
+              streaming: isLaneActive,
+              replyMarkdown: lt.replyMarkdown || existing.replyMarkdown,
+              thoughtText: lt.thoughtText || existing.thoughtText,
+              thoughtDurationSec:
+                lt.thoughtDurationSec !== '0.0'
+                  ? lt.thoughtDurationSec
+                  : existing.thoughtDurationSec,
+              steps: lt.steps.length > 0 ? lt.steps : existing.steps,
+              agentRequestId: lt.agentRequestId ?? (lt.runId === existing.runId ? existing.agentRequestId : undefined),
+              modelUsed: lt.modelUsed || existing.modelUsed,
+              effortUsed: lt.effortUsed || existing.effortUsed,
+            };
+          });
+
+          // Preserve brand-new local optimistic turns whose POST /runs has not yet appeared in SQLite messages
+          const pendingOptimistic = th.turns.filter(
+            (tr) => tr.streaming && (!tr.runId || !persistedRunIds.has(tr.runId)),
+          );
+          const allTurns = mergeFreshDividers(
+            'personal_voxy-lead',
+            [...mergedTurns, ...pendingOptimistic],
+          );
+          return {
+            ...updateThreadTurns(th, allTurns),
+            historyLoaded: true,
+            eventCursor: Math.max(th.eventCursor, tl.event_cursor),
+            updatedAt: tl.session?.updated_at || th.updatedAt,
+          };
+        }),
+      }));
+
+      if (refreshApprovals) void get().refreshSessionApprovals('personal_voxy-lead');
+      // Automatically attach live token/thought stream followers for remote runs initiated inside Maya or Blender!
+      for (const remoteRunId of remoteInFlightRunIds) {
+        if (activeRunControllers.has(remoteRunId) || isSuppressed(remoteRunId)) continue;
+        const startedAtMs = performance.now();
+        // Cursor -1 replays the full run. Build deltas from an empty buffer,
+        // keeping already visible text while the replay catches up.
+        let replay = { replyMarkdown: '', thoughtText: '' };
+        void watchWorkbenchRun({
+          sessionId: 'personal_voxy-lead',
+          runId: remoteRunId,
+          initialCursor: -1,
+          onEvents: (events, nextCursor) => {
+            const elapsedSec = ((performance.now() - startedAtMs) / 1000).toFixed(1);
+            set((s) => ({
+              pendingApprovalsBySession: applyApprovalEventsToMap(
+                s.pendingApprovalsBySession,
+                'personal_voxy-lead',
+                events,
+              ),
+              threads: s.threads.map((t) =>
+                t.id === 'personal_voxy-lead'
+                  ? {
+                      ...t,
+                      eventCursor: Math.max(t.eventCursor, nextCursor),
+                      turns: t.turns.map((tr) => {
+                        if (tr.runId !== remoteRunId) return tr;
+                        const next = applyLiveCueMeshEventsToTurn({ ...tr, ...replay }, events, elapsedSec);
+                        replay = { replyMarkdown: next.replyMarkdown, thoughtText: next.thoughtText };
+                        if (tr.replyMarkdown.startsWith(next.replyMarkdown) &&
+                            !events.some(event => event.event_type === 'prompt.reply.promote_to_thought')) {
+                          next.replyMarkdown = tr.replyMarkdown;
+                        }
+                        if (tr.thoughtText.startsWith(next.thoughtText)) next.thoughtText = tr.thoughtText;
+                        return next;
+                      }),
+                    }
+                  : t,
+              ),
+            }));
+          },
+        })
+          .then((finalRun) => {
+            if (!finalRun) return;
+            const totalSec = ((performance.now() - startedAtMs) / 1000).toFixed(1);
+            set((s) => ({
+              pendingApprovalsBySession: clearApprovalsForRun(
+                s.pendingApprovalsBySession,
+                'personal_voxy-lead',
+                remoteRunId,
+              ),
+              threads: s.threads.map((t) => {
+                if (t.id !== 'personal_voxy-lead') return t;
+                const updatedTurns = t.turns.map((tr) => {
+                  if (tr.runId !== remoteRunId) return tr;
+                  const cleanOut = (finalRun.output || '').trim();
+                  const resolvedReply = cleanOut || tr.replyMarkdown;
+                  persistRunTrace(remoteRunId, {
+                    agentRequestId: tr.agentRequestId, sessionId: t.cuemeshSessionId,
+                    thoughtText: tr.thoughtText,
+                    thoughtDurationSec: totalSec,
+                    steps: tr.steps,
+                    modelUsed: tr.modelUsed,
+                    effortUsed: tr.effortUsed,
+                  });
+                  return {
+                    ...tr,
+                    streaming: false,
+                    replyMarkdown: resolvedReply,
+                    errorText:
+                      tr.errorText ||
+                      (finalRun.status === 'failed'
+                        ? finalRun.error || 'Task execution failed'
+                        : undefined),
+                    thoughtDurationSec: totalSec,
+                    steps: tr.steps.map((st) => ({
+                      ...st,
+                      status: finalRun.status === 'failed' ? ('failed' as const) : ('done' as const),
+                    })),
+                  };
+                });
+                const otherStreaming = updatedTurns.find((tr) => tr.streaming);
+                return {
+                  ...t,
+                  running: Boolean(otherStreaming),
+                  activeRunId: otherStreaming?.runId,
+                  turns: updatedTurns,
+                };
+              }),
+            }));
+            void get().syncPersonalTimeline();
+            const remoteTurn = get()
+              .threads.find((t) => t.id === 'personal_voxy-lead')
+              ?.turns.find((tr) => tr.runId === remoteRunId);
+            const remotePlan = planPostRunRefresh({
+              steps: remoteTurn?.steps ?? [],
+              replyMarkdown: finalRun.output || '',
+              isPersonalThread: true,
+            });
+            if (remotePlan.refreshLiveDccsAndFiles) {
+              void get().refreshLiveDccsAndFiles();
+            }
+            if (remotePlan.refreshPersonalMemory) {
+              void get().refreshPersonalMemory();
+            }
+            if (remotePlan.refreshAutomations) {
+              void get().refreshAutomations();
+            }
+          })
+          .catch(() => undefined);
+      }
+    } catch {
+      // Ignore transient poll failure
+    }
+  },
+
+  loadOlderPersonalTurns: async () => {
+    const { personalHasMore, personalEarliestSeq, personalHistoryLoading } = get();
+    if (!personalHasMore || personalEarliestSeq === null || personalHistoryLoading) return;
+    set({ personalHistoryLoading: true });
+    try {
+      const older = await cuemeshClient.getPersonalTimeline('voxy-lead', {
+        limit: 50,
+        beforeSeq: personalEarliestSeq,
+      });
+      if (get().personalEarliestSeq !== personalEarliestSeq ||
+          (older.session?.id && older.session.id !== 'personal_voxy-lead')) return;
+      const next = older.earliest_seq;
+      if (next == null || next >= personalEarliestSeq || !older.messages.length) {
+        set({ personalHasMore: false });
+        return;
+      }
+      const olderTurns = parsePersistedMessagesToTurns(older.messages, 'voxy-lead');
+      set((s) => ({
+        personalHasMore: older.has_more,
+        personalEarliestSeq: next,
+        threads: s.threads.map((th) => th.id === 'personal_voxy-lead'
+          ? { ...th, turns: mergeTimelinePages(olderTurns, th.turns) } : th),
+      }));
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      set({ personalHistoryLoading: false });
+    }
+  },
+
+  refreshPersonalMemory: async () => {
+    const [mem, ext] = await Promise.all([
+      cuemeshClient.getPersonalMemory('voxy-lead').catch(() => null),
+      cuemeshClient.listExternalAgentMemories().catch(() => []),
+    ]);
+    if (mem) {
+      set({
+        personalMemory: mem,
+        personalMemoryGauge: mem.gauge,
+        personalEpisodes: Array.isArray(mem.episodes) ? mem.episodes : [],
+        externalMemories: ext,
+      });
+    } else {
+      set({ externalMemories: ext });
+    }
+  },
+
+  compactNowPersonalTimeline: async () => {
+    try {
+      const res = await cuemeshClient.compactPersonalTimeline('voxy-lead', 6);
+      set({ personalEpisodes: Array.isArray(res.episodes) ? res.episodes : [] });
+      await get().refreshPersonalMemory();
+      get().showToast(`已归档压缩历史上下文（新增 ${res.compacted} 条消息至分集摘要）`);
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : String(err));
+    }
+  },
+
+  importExternalMemory: async (item) => {
+    try {
+      const res = await cuemeshClient.importExternalMemoryToPersonal(item);
+      await get().refreshPersonalMemory();
+      get().showToast(`已同步 ${item.provider.toUpperCase()} 记忆至 ${res.topicPath}`);
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : String(err));
+    }
+  },
+
+  loadFeed: async (force = false) => {
+    set({ feedLoading: true });
+    try {
+      const prevItems = get().feedItems;
+      const nativeResp = await invokeNativeGetFeed(force);
+      const resp = nativeResp ?? (await cuemeshClient.getFeed(force));
+      const normalizedPrefs = normalizeFeedPreferences(get().feedPreferences, resp.preferences);
+      const merged = mergeFeedItemsWithCache(prevItems, resp.items ?? [], normalizedPrefs);
+      const fetchedAt = resp.fetchedAt || get().feedFetchedAt || new Date().toISOString();
+      cuemeshClient.writeLocalFeedCache({
+        fetchedAt,
+        preferences: normalizedPrefs,
+        items: merged.items,
+      });
+      set({
+        feedItems: merged.items,
+        feedPreferences: normalizedPrefs,
+        feedFetchedAt: fetchedAt,
+        feedFromCache: Boolean(resp.fromCache),
+        feedInheritedFromLegacy: Boolean(resp.inheritedFromLegacy),
+        feedFreshCount: resp.freshCount ?? merged.freshCount,
+        feedLoading: false,
+      });
+      if (force) {
+        const added = resp.freshCount ?? merged.freshCount;
+        get().showToast(
+          added > 0
+            ? `已实时拉取 ${added} 条新动态（共缓存 ${merged.items.length} 条）`
+            : `已完成实时检查，保留已缓存的 ${merged.items.length} 条历史动态`,
+        );
+      }
+    } catch (err) {
+      set({ feedLoading: false });
+      if (force) {
+        get().showToast(err instanceof Error ? err.message : '动态刷新失败，已保留本地缓存');
+      }
+    }
+  },
+
+  refreshFeedWithPrompt: async (prompt, topics) => {
+    set({ feedLoading: true });
+    try {
+      const patch: Partial<FeedPreferences> = {
+        prompt,
+        ...(topics ? { topics } : {}),
+      };
+      const prevItems = get().feedItems;
+      const nativeResp = await invokeNativeRefreshFeed(patch);
+      const resp = nativeResp ?? (await cuemeshClient.refreshFeed(patch));
+      const normalizedPrefs = normalizeFeedPreferences(
+        { ...get().feedPreferences, ...patch },
+        resp.preferences,
+      );
+      const merged = mergeFeedItemsWithCache(prevItems, resp.items ?? [], normalizedPrefs);
+      const fetchedAt = resp.fetchedAt || new Date().toISOString();
+      cuemeshClient.writeLocalFeedCache({
+        fetchedAt,
+        preferences: normalizedPrefs,
+        items: merged.items,
+      });
+      set({
+        feedItems: merged.items,
+        feedPreferences: normalizedPrefs,
+        feedFetchedAt: fetchedAt,
+        feedFromCache: Boolean(resp.fromCache),
+        feedFreshCount: resp.freshCount ?? merged.freshCount,
+        feedLoading: false,
+      });
+      get().showToast(
+        `已按最新提示词实时刷新（新增 ${resp.freshCount ?? merged.freshCount} 条 · 共 ${merged.items.length} 条）`,
+      );
+    } catch (err) {
+      set({ feedLoading: false });
+      get().showToast(err instanceof Error ? err.message : String(err));
+    }
+  },
+
+  setFeedLayout: async (layout) => {
+    const optimistic = normalizeFeedPreferences(get().feedPreferences, { layout });
+    set({ feedPreferences: optimistic });
+    try {
+      const nativeResp = await invokeNativeUpdateFeedPreferences({ layout, refresh: false });
+      const resp =
+        nativeResp ?? (await cuemeshClient.updateFeedPreferences({ layout, refresh: false }));
+      const nextPrefs = normalizeFeedPreferences(optimistic, resp.preferences);
+      cuemeshClient.writeLocalFeedCache({
+        fetchedAt: get().feedFetchedAt || resp.fetchedAt,
+        preferences: nextPrefs,
+        items: get().feedItems,
+      });
+      set({ feedPreferences: nextPrefs });
+    } catch {
+      // Keep optimistic layout
+    }
+  },
+
+  saveFeedTopicTags: async (topicTags, options) => {
+    const shouldRefresh = Boolean(options?.refresh);
+    const optimisticPrefs = normalizeFeedPreferences(get().feedPreferences, {
+      topicTags,
+      topics: topicTags.filter((t) => t.enabled).map((t) => t.id),
+    });
+    const retagged = mergeFeedItemsWithCache(get().feedItems, [], optimisticPrefs);
+    set({
+      feedPreferences: optimisticPrefs,
+      feedItems: retagged.items,
+      feedLoading: shouldRefresh,
+    });
+    try {
+      const patch = {
+        topicTags: optimisticPrefs.topicTags,
+        topics: optimisticPrefs.topics,
+        refresh: shouldRefresh,
+      };
+      const nativeResp = await invokeNativeUpdateFeedPreferences(patch);
+      const resp = nativeResp ?? (await cuemeshClient.updateFeedPreferences(patch));
+      const nextPrefs = normalizeFeedPreferences(optimisticPrefs, resp.preferences);
+      const merged = mergeFeedItemsWithCache(get().feedItems, resp.items ?? [], nextPrefs);
+      const fetchedAt = resp.fetchedAt || get().feedFetchedAt || new Date().toISOString();
+      cuemeshClient.writeLocalFeedCache({
+        fetchedAt,
+        preferences: nextPrefs,
+        items: merged.items,
+      });
+      set({
+        feedPreferences: nextPrefs,
+        feedItems: merged.items,
+        feedFetchedAt: fetchedAt,
+        feedFreshCount: resp.freshCount ?? merged.freshCount,
+        feedLoading: false,
+      });
+      get().showToast(
+        shouldRefresh
+          ? `已更新动态标签并实时拉取（新增 ${resp.freshCount ?? merged.freshCount} 条）`
+          : '已保存自定义动态标签',
+      );
+    } catch (err) {
+      set({ feedLoading: false });
+      get().showToast(err instanceof Error ? err.message : String(err));
+    }
+  },
+
+  resetFeedTopicTags: async () => {
+    const defaults = DEFAULT_FEED_TOPIC_TAGS.map((t) => ({
+      ...t,
+      keywords: [...t.keywords],
+    }));
+    await get().saveFeedTopicTags(defaults, { refresh: false });
+  },
+
+  updateFeedSubscriptions: async (patch) => {
+    const currentSubs = get().feedPreferences.subscriptions;
+    const optimisticPrefs = normalizeFeedPreferences(get().feedPreferences, {
+      subscriptions: {
+        enabled: currentSubs?.enabled ?? false,
+        channelIds: currentSubs?.channelIds ?? [],
+        topicIds: currentSubs?.topicIds ?? [],
+        autoPushOnRefresh: currentSubs?.autoPushOnRefresh ?? false,
+        maxItemsPerPush: currentSubs?.maxItemsPerPush ?? 5,
+        scheduleExpr: currentSubs?.scheduleExpr ?? '0 9 * * 1-5',
+        lastDispatchedAt: currentSubs?.lastDispatchedAt ?? null,
+        ...patch,
+      },
+    });
+    set({ feedPreferences: optimisticPrefs });
+    try {
+      const nativeResp = await invokeNativeUpdateFeedPreferences({
+        subscriptions: optimisticPrefs.subscriptions,
+        refresh: false,
+      });
+      const resp =
+        nativeResp ??
+        (await cuemeshClient.updateFeedPreferences({
+          subscriptions: optimisticPrefs.subscriptions,
+          refresh: false,
+        }));
+      const nextPrefs = normalizeFeedPreferences(optimisticPrefs, resp.preferences);
+      cuemeshClient.writeLocalFeedCache({
+        fetchedAt: get().feedFetchedAt || resp.fetchedAt,
+        preferences: nextPrefs,
+        items: get().feedItems,
+      });
+      set({ feedPreferences: nextPrefs });
+    } catch {
+      // Keep optimistic local preference
+    }
+  },
+
+  dispatchFeedToChannels: async (options) => {
+    set({ feedDispatching: true });
+    try {
+      const nativeReport = await invokeNativeDispatchFeedToChannels(options);
+      if (nativeReport) {
+        set((s) => ({
+          feedDispatching: false,
+          feedLastDispatchReport: nativeReport,
+          feedPreferences: normalizeFeedPreferences(s.feedPreferences, {
+            subscriptions: {
+              ...(s.feedPreferences.subscriptions ?? {
+                enabled: true,
+                channelIds: [],
+                topicIds: [],
+                autoPushOnRefresh: false,
+                maxItemsPerPush: 5,
+                scheduleExpr: '0 9 * * 1-5',
+              }),
+              lastDispatchedAt: nativeReport.dispatchedAt,
+            },
+          }),
+        }));
+        const okCount = nativeReport.results.filter((r) => r.delivered).length;
+        get().showToast(
+          okCount > 0
+            ? `已通过共享渠道推送 ${nativeReport.itemCount} 条动态至 ${okCount}/${nativeReport.results.length} 个通道`
+            : `动态推送未送达（${nativeReport.results[0]?.error || '请检查通道 Webhook / 连接状态'}）`,
+        );
+        void get().refreshBotBindings();
+        return nativeReport;
+      }
+
+      // Non-Tauri browser fallback reusing CueMesh `/api/v1/channels/{id}/messages`
+      const targetIds =
+        options?.channelIds && options.channelIds.length > 0
+          ? options.channelIds
+          : get().feedPreferences.subscriptions?.channelIds ?? [];
+      const selectedBindings = get().botBindings.filter((b) => targetIds.includes(b.id));
+      if (selectedBindings.length === 0) {
+        throw new Error('请先勾选至少一个已绑定的通道（企微 / 微信 / 飞书 / 钉钉）');
+      }
+      const report = await cuemeshClient.dispatchFeedDigestViaCueMeshChannels(
+        get().feedItems,
+        selectedBindings,
+        options?.limit ?? get().feedPreferences.subscriptions?.maxItemsPerPush ?? 5,
+      );
+      set({ feedDispatching: false, feedLastDispatchReport: report });
+      const okCount = report.results.filter((r) => r.delivered).length;
+      get().showToast(
+        okCount > 0
+          ? `已推送 ${report.itemCount} 条动态至 ${okCount}/${report.results.length} 个通道`
+          : `动态推送未送达（${report.results[0]?.error || '请检查通道配置'}）`,
+      );
+      return report;
+    } catch (err) {
+      set({ feedDispatching: false });
+      get().showToast(err instanceof Error ? err.message : String(err));
+      return null;
+    }
+  },
+
+  toggleLikeFeedItem: async (item) => {
+    const nextLiked = !item.liked;
+    set((s) => ({
+      feedItems: s.feedItems.map((it) => (it.id === item.id ? { ...it, liked: nextLiked } : it)),
+    }));
+    try {
+      const nativeRes = await invokeNativeToggleFeedLike(item.id);
+      const res = nativeRes ?? (await cuemeshClient.toggleFeedLike(item.id, item));
+      set((s) => ({
+        feedPreferences: normalizeFeedPreferences(s.feedPreferences, { likedIds: res.likedIds }),
+      }));
+      if (nextLiked) {
+        const snippet = `${item.title}${item.linkUrl ? ` (${item.linkUrl})` : ''}`.slice(0, 240);
+        void cuemeshClient
+          .updatePersonalMemory({
+            agentId: get().leadAgentId || get().activeAgentId || 'voxy-lead',
+            action: 'remember',
+            topic: 'feed-favorites',
+            source: 'feed-favorite',
+            content: `Saved feed item [${item.topicTag || 'Feed'}]: ${snippet}`,
+          })
+          .then(() => get().refreshPersonalMemory())
+          .catch(() => {
+            void get().refreshPersonalMemory();
+          });
+        get().showToast(
+          i18n.t('feed.savedToMemoryToast', 'Saved and synced to Agent memory'),
+        );
+      }
+    } catch {
+      // Keep optimistic toggle
+    }
+  },
+
+  discussFeedItemInChat: async (item) => {
+    const summaryText = `${item.summaryBeforeLink} ${item.linkText} ${item.summaryAfterLink}`
+      .replace(/\s+/g, ' ')
+      .trim();
+    const ref: AttachedFeedRef = {
+      id: item.id,
+      title: item.title,
+      linkText: item.linkText || item.metrics.source || item.sourceKind,
+      linkUrl: item.linkUrl,
+      topicTag: item.topicTag,
+      sourceKind: item.sourceKind,
+      summary: summaryText,
+      actionKind: item.actionKind,
+    };
+    const defaultEditableDraft =
+      item.actionKind === 'do_it'
+        ? '帮我拆解这条动态的核心实现，并结合我们本地管线给出最小可落地步骤。'
+        : '结合这条动态的核心信息，帮我梳理关键变化与我们可以借鉴的点。';
+
+    const targetDraft = composerForThread(get(), 'personal_voxy-lead');
+    const targetText = targetDraft.composerText ?? get().composerText;
+    set((s) => ({
+      ...targetDraft,
+      railView: 'home',
+      activeThreadId: 'personal_voxy-lead',
+      activeAgentId: 'voxy-lead',
+      pendingFeedRefs: s.pendingFeedRefs.some((f) => f.id === ref.id)
+        ? s.pendingFeedRefs
+        : [...s.pendingFeedRefs, ref],
+      composerText: targetText.trim() ? targetText : defaultEditableDraft,
+    }));
+
+    void cuemeshClient.postTraceLog({
+      category: 'feed',
+      action: 'feed.referenced_in_chat',
+      summary: `Attached Feed item "${item.title}" to chat composer for user edit/confirmation`,
+      data: {
+        feedId: item.id,
+        title: item.title,
+        url: item.linkUrl,
+        actionKind: item.actionKind,
+      },
+    });
+    void get().refreshTraceLogs(get().traceLogCategory);
+    get().showToast('已将热点动态作为引用卡片加入输入框，确认或编辑后即可发送');
+  },
+
+  setAgentProfileOpen: (open, tab) => {
+    set((s) => ({
+      agentProfileOpen: open,
+      agentProfileTab: tab ?? s.agentProfileTab,
+    }));
+    if (open) {
+      void get().refreshPersonalMemory();
+      void get().refreshTraceLogs(get().traceLogCategory);
+    }
+  },
+
+  setAgentProfileTab: (agentProfileTab) => {
+    set({ agentProfileTab });
+    if (agentProfileTab === 'logs') {
+      void get().refreshTraceLogs(get().traceLogCategory);
+    } else if (agentProfileTab === 'identity' || agentProfileTab === 'activity') {
+      void get().refreshPersonalMemory();
+    }
+  },
+
+  selectRuntime: async (runtimeId) => {
+    const option = getBuiltInRuntimeOption(runtimeId);
+    if (!option) return;
+    const state = get();
+    const targetAgent = state.cuemeshAgents.find((agent) => agent.id === option.agentId);
+    const targetDiscovery = state.cuemeshRuntimeDiscovery.find((runtime) =>
+      option.detectionIds.includes(runtime.id),
+    );
+    const unavailable =
+      targetAgent?.can_chat === false ||
+      targetAgent?.available === false ||
+      (targetDiscovery?.availability && targetDiscovery.availability !== 'available');
+    if (unavailable) {
+      get().showToast(`${option.label} 当前不可用。${option.nextSteps}`);
+      return;
+    }
+    if (get().runtimeChangePending || get().pendingModelWrite) {
+      get().showToast(i18n.t('composer.modelPending'));
+      return;
+    }
+
+    // Keep legacy `backend` synchronized for wrapper runtimes so existing
+    // manifest watchers and model compatibility checks stay consistent.
+    const legacyBackend =
+      runtimeId === 'claude-code' || runtimeId === 'codex' ? runtimeId : undefined;
+    set({ runtimeChangePending: true });
+    try {
+      const updatedConfig = legacyBackend
+        ? await cuemeshClient.updateRuntimeConfig({
+            backend: legacyBackend,
+            selectedRuntimeId: legacyBackend,
+          })
+        : await cuemeshClient
+            .updateRuntimeConfig({ selectedRuntimeId: runtimeId })
+            .catch(() => get().runtimeConfig);
+      if (updatedConfig) set({ runtimeConfig: updatedConfig });
+      // Give CueMesh manifest file watcher ~350ms to pick up a rewritten wrapper runtime type
+      if (legacyBackend) {
+        await new Promise((resolve) => window.setTimeout(resolve, 380));
+      }
+
+      const catalogRequestId = get().modelCatalogRequestId + 1;
+      set({ modelCatalogRequestId: catalogRequestId });
+      const [agents, runtimeData, catalog] = await Promise.all([
+        cuemeshClient.listAgents().catch(() => get().cuemeshAgents),
+        legacyBackend ? cuemeshClient.listRuntimes(true).catch(() => null) : Promise.resolve(null),
+        legacyBackend
+          ? cuemeshClient.discoverModelCatalog('voxy-lead', 'personal_voxy-lead', legacyBackend)
+          : Promise.resolve(null),
+      ]);
+      const effectiveBackend = legacyBackend ?? runtimeId;
+      const revalidatedModel = catalog
+        ? isIncompatibleModelBackendPair(catalog.currentModel, effectiveBackend)
+          ? pickCompatibleModel(catalog.models, effectiveBackend)
+          : catalog.currentModel
+        : undefined;
+      const revalidatedCatalog =
+        catalog && revalidatedModel !== catalog.currentModel
+          ? { ...catalog, currentModel: revalidatedModel ?? '' }
+          : catalog;
+      const isLatestCatalogRequest = get().modelCatalogRequestId === catalogRequestId;
+      if (
+        isLatestCatalogRequest &&
+        revalidatedCatalog &&
+        legacyBackend &&
+        revalidatedCatalog.currentModel &&
+        revalidatedCatalog.currentModel !== 'default' &&
+        !isIncompatibleModelBackendPair(revalidatedCatalog.currentModel, legacyBackend)
+      ) {
+        cuemeshClient.rememberModelSelection(
+          revalidatedCatalog,
+          'voxy-lead',
+          'personal_voxy-lead',
+        );
+      }
+      set({
+        cuemeshAgents: agents,
+        ...(runtimeData
+          ? {
+              cuemeshRuntimes: runtimeData.runtimes,
+              assistantInventory: runtimeData.inventory,
+            }
+          : legacyBackend
+            ? {
+                cuemeshRuntimes: clearStaleWrapperProtocols(get().cuemeshRuntimes, 'voxy-lead'),
+              }
+            : {}),
+        modelCatalog: isLatestCatalogRequest && revalidatedCatalog
+          ? revalidatedCatalog
+          : get().modelCatalog,
+      });
+
+      // For non-wrapper built-in runtimes, switch to a dedicated session draft
+      // and preserve any unsent text in the previous thread.
+      if (!legacyBackend) {
+        const plan = planRuntimeSwitch(runtimeId, state.composerText);
+        const previousThreadId = state.activeThreadId;
+        if (plan.preserveDraft && previousThreadId) {
+          set((current) => ({
+            draftsByThreadId: {
+              ...current.draftsByThreadId,
+              [previousThreadId]: current.composerText,
+            },
+          }));
+        }
+        await get().createNewThread(plan.agentId);
+        const activeDraft = get().threads.find((thread) => thread.id === get().activeThreadId);
+        const runtimeCatalogRequestId = get().modelCatalogRequestId + 1;
+        set({ modelCatalogRequestId: runtimeCatalogRequestId });
+        const runtimeCatalog = await cuemeshClient
+          .discoverModelCatalog(plan.agentId, activeDraft?.cuemeshSessionId, runtimeId)
+          .catch(() => null);
+        if (runtimeCatalog && get().modelCatalogRequestId === runtimeCatalogRequestId) {
+          set({ modelCatalog: runtimeCatalog });
+        }
+        get().showToast(
+          `${option.label} · 已创建独立会话草稿。${plan.preserveDraft ? '原会话草稿已保留。' : ''}`,
+        );
+      }
+      await get().refreshTraceLogs(get().traceLogCategory);
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      set({ runtimeChangePending: false });
+    }
+  },
+
+  switchAgentBackend: async (backend) => {
+    await get().selectRuntime(backend);
+  },
+
+  updateProactiveSettings: async (patch) => {
+    try {
+      const proactive = await cuemeshClient.updateProactiveConfig(patch, 'voxy-lead');
+      set((s) => ({
+        personalMemory: s.personalMemory ? { ...s.personalMemory, proactive } : s.personalMemory,
+      }));
+      void cuemeshClient.postTraceLog({
+        category: 'proactive',
+        action: 'proactive.config_updated',
+        summary: `Updated proactive loop: enabled=${proactive.enabled}, interval=${proactive.interval_minutes ?? proactive.heartbeat_interval_minutes ?? 60}m`,
+        data: proactive as unknown as Record<string, unknown>,
+      });
+      void get().refreshTraceLogs(get().traceLogCategory);
+      get().showToast('已更新 Personal Agent 主动巡检与后台整理策略');
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : String(err));
+    }
+  },
+
+  triggerProactiveCheckIn: async (reason) => {
+    try {
+      const agentDisplayName = resolveAgentDisplayName(get());
+      const res = await cuemeshClient.triggerProactivePulse(
+        reason || `Manual proactive studio pulse for ${agentDisplayName}`,
+        'voxy-lead',
+      );
+      set({
+        ...composerForThread(get(), 'personal_voxy-lead'),
+        railView: 'home',
+        activeThreadId: 'personal_voxy-lead',
+        activeAgentId: 'voxy-lead',
+      });
+      void cuemeshClient.postTraceLog({
+        category: 'proactive',
+        action: 'proactive.pulse_triggered',
+        summary: `Triggered proactive check-in run (${res.run_id || 'queued'})`,
+        runId: res.run_id,
+        sessionId: 'personal_voxy-lead',
+      });
+      get().showToast(`⚡ 已触发 ${agentDisplayName} 主动巡检脉冲，结果将自动写入主时间线`);
+      if (res.run_id) {
+        const runId = res.run_id;
+        const optimisticTurn: ChatTurn = {
+          id: `turn_${runId}`,
+          runId,
+          agentId: 'voxy-lead',
+          source: 'PROACTIVE',
+          userText: `⚡ ${agentDisplayName} 主动巡检脉冲 (HEARTBEAT.md)`,
+          fileRefs: [],
+          imageRefs: [],
+          dccRefs: [],
+          skillChips: [],
+          thoughtText: 'CueMesh background proactive worker dispatched HEARTBEAT.md check-in',
+          thoughtDurationSec: '0.1',
+          steps: [
+            {
+              id: `step_proactive_${runId}`,
+              status: 'running',
+              text: `Proactive Heartbeat Run (${runId.slice(0, 12)})`,
+            },
+          ],
+          steeredNotes: [],
+          replyMarkdown: '',
+          streaming: true,
+          timestamp: formatClock(),
+        };
+        set((s) => ({
+          threads: s.threads.map((t) =>
+            t.id === 'personal_voxy-lead'
+              ? {
+                  ...t,
+                  running: true,
+                  activeRunId: runId,
+                  turns: [...t.turns, optimisticTurn],
+                }
+              : t,
+          ),
+        }));
+        const finalRun = await watchWorkbenchRun({
+          sessionId: 'personal_voxy-lead',
+          runId,
+          initialCursor: -1,
+          onEvents: (events, nextCursor) => {
+            set((s) => ({
+              pendingApprovalsBySession: applyApprovalEventsToMap(
+                s.pendingApprovalsBySession,
+                'personal_voxy-lead',
+                events,
+              ),
+              threads: s.threads.map((t) => {
+                if (t.id !== 'personal_voxy-lead') return t;
+                return {
+                  ...t,
+                  eventCursor: Math.max(t.eventCursor, nextCursor),
+                  turns: t.turns.map((tr) => {
+                    if (tr.runId !== runId) return tr;
+                    let md = tr.replyMarkdown;
+                    for (const ev of events) {
+                      if (ev.event_type === 'prompt.delta' && ev.data.delta) {
+                        md += ev.data.delta;
+                      }
+                    }
+                    return { ...tr, replyMarkdown: md };
+                  }),
+                };
+              }),
+            }));
+          },
+        });
+        if (!finalRun) return;
+        set((s) => ({
+          pendingApprovalsBySession: clearApprovalsForRun(
+            s.pendingApprovalsBySession,
+            'personal_voxy-lead',
+            runId,
+          ),
+          threads: s.threads.map((t) =>
+            t.id === 'personal_voxy-lead'
+              ? updateThreadTurns(t, t.turns.map((tr) =>
+                tr.runId === runId
+                  ? {
+                      ...tr,
+                      streaming: false,
+                      replyMarkdown: tr.replyMarkdown || finalRun.output || '',
+                      steps: tr.steps.map((st) => ({
+                        ...st,
+                        status: finalRun.status === 'failed' ? 'failed' : 'done',
+                      })),
+                    }
+                  : tr,
+                ))
+              : t,
+          ),
+        }));
+      }
+      await get().syncPersonalTimeline();
+      await get().refreshPersonalMemory();
+      await get().refreshTraceLogs(get().traceLogCategory);
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : String(err));
+    }
+  },
+
+  createAutonomyTask: async (params) => {
+    try {
+      await cuemeshClient.saveAutonomyTask(params, 'voxy-lead');
+      await get().refreshPersonalMemory();
+      await get().refreshTraceLogs(get().traceLogCategory);
+      get().showToast(`已添加自主目标：${params.title}`);
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : String(err));
+    }
+  },
+
+  runAutonomyTask: async (taskId) => {
+    try {
+      const res = await cuemeshClient.runAutonomyTaskNow(taskId, 'voxy-lead');
+      const agentDisplayName = resolveAgentDisplayName(get());
+      get().showToast(`▶ ${agentDisplayName} 已开始自主执行任务 (${res.run_id?.slice(0, 10) || taskId})`);
+      set({ railView: 'home' });
+      await get().selectThread('personal_voxy-lead');
+      await get().refreshPersonalMemory();
+      await get().syncPersonalTimeline();
+      await get().refreshTraceLogs(get().traceLogCategory);
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : String(err));
+    }
+  },
+
+  deleteAutonomyTask: async (taskId) => {
+    try {
+      await cuemeshClient.deleteAutonomyTask(taskId, 'voxy-lead');
+      await get().refreshPersonalMemory();
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : String(err));
+    }
+  },
+
+  updateFederationConfig: async (params) => {
+    try {
+      const status = await cuemeshClient.updateFederationSyncConfig(params, 'voxy-lead');
+      set((s) => ({
+        personalMemory: s.personalMemory ? { ...s.personalMemory, federation: status } : null,
+      }));
+      await get().refreshPersonalMemory();
+      await get().refreshTraceLogs(get().traceLogCategory);
+      get().showToast(
+        params.join_pairing_token
+          ? `✓ 已加入统一智能体身份 (${status.agent_uid.slice(0, 16)}…)`
+          : '✓ 已保存跨设备一体身份与云同步配置',
+      );
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : String(err));
+    }
+  },
+
+  syncWithCloudNow: async () => {
+    try {
+      const res = await cuemeshClient.triggerFederationSyncNow('voxy-lead');
+      set((s) => ({
+        personalMemory: s.personalMemory ? { ...s.personalMemory, federation: res.status } : null,
+      }));
+      await Promise.all([
+        get().syncPersonalTimeline(),
+        get().refreshPersonalMemory(),
+        get().refreshTraceLogs(get().traceLogCategory),
+      ]);
+      get().showToast(
+        `✓ 双向同步完成：推送 ${res.pushed_accepted} 条消息 · 拉取 ${res.pulled_applied} 条消息 · 合并 ${res.merged_remote_facts} 条记忆`,
+      );
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : String(err));
+    }
+  },
+
+  refreshTraceLogs: async (category, q) => {
+    const cat = category ?? get().traceLogCategory ?? 'all';
+    set({ traceLogCategory: cat });
+    const res = await cuemeshClient.getTraceLogs({ limit: 150, category: cat, q });
+    set({ traceLogs: res.items, traceLogFile: res.file });
+  },
+
+  clearAllTraceLogs: async () => {
+    await cuemeshClient.clearTraceLogs();
+    await get().refreshTraceLogs(get().traceLogCategory);
+    get().showToast('已清空调试追溯日志');
+  },
+}));
+
+// Long-lived store-level ingestion for live voice approval events so approval cards
+// are never missed while CenterChatPane is unmounted (e.g. while Settings is open).
+if (typeof window !== 'undefined') {
+  const globalKey = '__dccWorkbenchApprovalBridgeBound';
+  const win = window as unknown as Record<string, unknown>;
+  if (!win[globalKey]) {
+    win[globalKey] = true;
+    window.addEventListener('dcc:live-approval-requested', (ev: Event) => {
+      const detail = (
+        ev as CustomEvent<{
+          sessionId?: string | null;
+          approval?: Record<string, unknown>;
+        }>
+      ).detail;
+      const store = useWorkbenchStore.getState();
+      const activeThread = store.threads.find((t) => t.id === store.activeThreadId);
+      const targetSession = (detail?.sessionId || activeThread?.cuemeshSessionId || '').trim();
+      const raw = detail?.approval;
+      if (
+        targetSession &&
+        raw &&
+        typeof raw.approval_id === 'string' &&
+        typeof raw.run_id === 'string'
+      ) {
+        const parsed: CueMeshPendingApproval = {
+          approval_id: raw.approval_id,
+          session_id:
+            typeof raw.session_id === 'string' && raw.session_id.trim()
+              ? raw.session_id.trim()
+              : targetSession,
+          run_id: raw.run_id,
+          title: typeof raw.title === 'string' ? raw.title : 'Permission required',
+          detail: typeof raw.detail === 'string' ? raw.detail : '',
+          expires_at: typeof raw.expires_at === 'string' ? raw.expires_at : undefined,
+          options: Array.isArray(raw.options)
+            ? raw.options.filter(
+                (opt): opt is { id: string; label: string; kind?: string | null } =>
+                  Boolean(
+                    opt &&
+                      typeof (opt as { id?: unknown }).id === 'string' &&
+                      typeof (opt as { label?: unknown }).label === 'string',
+                  ),
+              )
+            : [],
+        };
+        store.upsertPendingApproval(parsed);
+      }
+      if (targetSession) {
+        void store.refreshSessionApprovals(targetSession);
+      }
+    });
+
+    window.addEventListener('dcc:live-approval-resolved', (ev: Event) => {
+      const detail = (
+        ev as CustomEvent<{ sessionId?: string | null; approvalId?: string }>
+      ).detail;
+      const store = useWorkbenchStore.getState();
+      const activeThread = store.threads.find((t) => t.id === store.activeThreadId);
+      const targetSession = (detail?.sessionId || activeThread?.cuemeshSessionId || '').trim();
+      if (targetSession && detail?.approvalId) {
+        store.removePendingApproval(targetSession, detail.approvalId);
+      } else if (targetSession) {
+        void store.refreshSessionApprovals(targetSession);
+      }
+    });
+  }
+}

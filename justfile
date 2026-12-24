@@ -1,0 +1,268 @@
+set windows-shell := ["powershell.exe", "-NoLogo", "-Command"]
+set shell := ["sh", "-cu"]
+
+default:
+    @just --list
+
+toolchain-ci:
+    vx just --version
+    vx lock --check
+
+install:
+    vx node scripts/ci/npm-install.mjs
+    vx node scripts/ci/node-env.mjs node node_modules/esbuild/install.js
+
+dev: install
+    {{ if os_family() == "windows" { "$env:RUSTUP_TOOLCHAIN = '1.98.0-x86_64-pc-windows-msvc'; " } else { "" } }}vx node scripts/ci/node-env.mjs npm run tauri dev
+
+build-frontend: install
+    vx node node_modules/typescript/bin/tsc -b
+    vx node node_modules/vite/bin/vite.js build
+
+test-frontend: install
+    vx node --test tests/*.test.mjs
+    vx node node_modules/vitest/vitest.mjs run
+    vx node scripts/check-locales.mjs
+
+test-ai-ui-audit out=".audit-output": build-frontend
+    vx node scripts/ai-ui-audit.mjs --serve-dist --fail-on-error --out "{{out}}"
+    vx node scripts/bombadil-chaos-verify.mjs --serve-dist --ci --seed 20261217 --steps 30 --out "{{out}}/bombadil-report.json"
+
+# Local autonomous seeded chaos explorer (fresh seed every run, responsive resize + optional fault injection)
+test-chaos steps="45" seed="" fault_rate="0": build-frontend
+    vx node scripts/bombadil-chaos-verify.mjs --serve-dist --steps "{{steps}}" --resize {{ if seed != "" { "--seed " + seed } else { "" } }} {{ if fault_rate != "0" { "--fault-rate " + fault_rate } else { "" } }}
+
+# Synthetic CueMesh transport, real store transitions. No GUI or credentials.
+test-workbench-chaos *args:
+    vx node scripts/workbench-chaos.mjs {{args}}
+
+test-assistant-web:
+    vx python -B scripts/tests/test_stage_assistant_web.py
+
+fetch-sidecars target:
+    vx node scripts/ci/fetch-sidecars.mjs {{target}}
+
+fetch-sidecars-windows:
+    just fetch-sidecars x86_64-pc-windows-msvc
+
+fetch-sidecars-macos-arm64:
+    just fetch-sidecars aarch64-apple-darwin
+
+fetch-sidecars-macos-x64:
+    just fetch-sidecars x86_64-apple-darwin
+
+fetch-sidecars-linux:
+    just fetch-sidecars x86_64-unknown-linux-gnu
+
+check-versions:
+    vx node scripts/ci/check-version.mjs
+
+check-rust:
+    vx cargo check --manifest-path src-tauri/Cargo.toml
+
+fmt-check:
+    vx cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check
+
+clippy target="x86_64-unknown-linux-gnu":
+    just fetch-sidecars {{target}}
+    just build-voice-bridge {{target}}
+    vx cargo clippy --manifest-path src-tauri/Cargo.toml --workspace --all-targets -- -D warnings
+
+test-rust target="x86_64-unknown-linux-gnu":
+    just fetch-sidecars {{target}}
+    just build-voice-bridge {{target}}
+    vx cargo test --manifest-path src-tauri/Cargo.toml --workspace
+
+test target="x86_64-unknown-linux-gnu": test-frontend (test-rust target) check-versions
+
+test-gateway:
+    vx node scripts/tests/gateway-smoke.mjs
+
+test-gateway-headless: (fetch-sidecars "x86_64-pc-windows-msvc")
+    powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File scripts/tests/gateway-headless-startup.ps1
+
+test-versions target="x86_64-pc-windows-msvc":
+    just fetch-sidecars {{target}}
+    vx node scripts/tests/version-matrix.mjs {{target}}
+
+test-dcc-lifecycle:
+    vx node scripts/tests/dcc-lifecycle.mjs
+
+test-maya-gateway-isolated maya_python: (fetch-sidecars "x86_64-pc-windows-msvc")
+    powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File scripts/tests/maya-isolated-gateway-smoke.ps1 -MayaPython "{{maya_python}}" -GatewayExecutable "src-tauri/binaries/dcc-mcp-server-x86_64-pc-windows-msvc.exe" -CliExecutable "src-tauri/binaries/dccmcp-x86_64-pc-windows-msvc.exe"
+
+test-blender-gateway-isolated blender: (fetch-sidecars "x86_64-pc-windows-msvc")
+    powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File scripts/tests/blender-isolated-gateway-smoke.ps1 -BlenderExecutable "{{blender}}" -GatewayExecutable "src-tauri/binaries/dcc-mcp-server-x86_64-pc-windows-msvc.exe" -CliExecutable "src-tauri/binaries/dccmcp-x86_64-pc-windows-msvc.exe"
+
+test-blender-cuemesh-isolated blender cuemesh: (fetch-sidecars "x86_64-pc-windows-msvc")
+    powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File scripts/tests/blender-isolated-gateway-smoke.ps1 -BlenderExecutable "{{blender}}" -GatewayExecutable "src-tauri/binaries/dcc-mcp-server-x86_64-pc-windows-msvc.exe" -CliExecutable "src-tauri/binaries/dccmcp-x86_64-pc-windows-msvc.exe" -CueMeshExecutable "{{cuemesh}}"
+
+test-cuemesh-codebuddy cuemesh:
+    powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File scripts/tests/cuemesh-codebuddy-smoke.ps1 -CueMeshExecutable "{{cuemesh}}"
+
+# Opt-in: exercise CodeBuddy session options without sending a prompt.
+test-cuemesh-codebuddy-desktop-options cuemesh:
+    vx node scripts/tests/cuemesh-desktop-agent-live.mjs "{{cuemesh}}" codebuddy-options
+
+# Synthetic ACP notifications and explicit errors; never loads user hooks.
+test-cuemesh-acp-hook-contract cuemesh:
+    vx node scripts/tests/cuemesh-acp-hook-contract.mjs "{{cuemesh}}"
+
+test-cuemesh-codex cuemesh:
+    vx node scripts/tests/cuemesh-codex-smoke.mjs "{{cuemesh}}"
+
+# Opt-in: one isolated real Codex prompt through the Desktop view component.
+test-cuemesh-codex-desktop-live cuemesh:
+    vx node scripts/tests/cuemesh-desktop-agent-live.mjs "{{cuemesh}}" codex
+
+# Opt-in: one isolated real Claude prompt through the Desktop view component.
+test-cuemesh-claude-desktop-live cuemesh:
+    vx node scripts/tests/cuemesh-desktop-agent-live.mjs "{{cuemesh}}" claude
+
+test-cuemesh-claude cuemesh:
+    vx node scripts/tests/cuemesh-claude-smoke.mjs "{{cuemesh}}"
+
+test-cuemesh-process-cleanup cuemesh:
+    vx python scripts/tests/cuemesh-process-cleanup.py "{{cuemesh}}"
+
+test-cuemesh-workbuddy-config cuemesh:
+    vx node scripts/tests/cuemesh-workbuddy-config-smoke.mjs "{{cuemesh}}"
+
+test-cuemesh-workbuddy-local cuemesh:
+    vx node scripts/tests/cuemesh-workbuddy-local-smoke.mjs "{{cuemesh}}"
+
+test-cuemesh-workbuddy-readiness cuemesh:
+    vx node scripts/tests/cuemesh-workbuddy-readiness.mjs "{{cuemesh}}"
+
+# Opt-in: initializes only a test-owned runtime; does not initiate login.
+test-cuemesh-workbuddy-desktop-initialize cuemesh:
+    vx node scripts/tests/cuemesh-workbuddy-readiness.mjs "{{cuemesh}}" --initialize
+
+# Opt-in: runs the actual settings component against a test-owned runtime without login.
+test-cuemesh-workbuddy-settings-live cuemesh:
+    vx node scripts/tests/cuemesh-workbuddy-readiness.mjs "{{cuemesh}}" --component
+
+# Opt-in: requests and cancels an isolated official auth action; never opens a browser.
+test-cuemesh-workbuddy-auth-component cuemesh:
+    vx node scripts/tests/cuemesh-workbuddy-readiness.mjs "{{cuemesh}}" --component-auth
+
+# Opt-in: starts only an isolated managed runtime; never opens the auth URL.
+test-cuemesh-workbuddy-auth-action cuemesh:
+    vx python scripts/tests/cuemesh-workbuddy-auth-action.py "{{cuemesh}}"
+
+test-workbuddy-bundled-acp:
+    vx node scripts/tests/workbuddy-acp-smoke.mjs
+
+test-cuemesh-podman image:
+    vx node scripts/tests/cuemesh-podman-desktop.mjs "{{image}}"
+
+test-cuemesh-subagents cuemesh:
+    vx node scripts/tests/cuemesh-subagents-desktop.mjs "{{cuemesh}}"
+
+test-cuemesh-provider:
+    vx node --test scripts/tests/cuemesh-provider-integration.test.mjs
+
+test-agent-ui-comparison:
+    vx node scripts/agent-ui-comparison/verify.mjs
+
+test-auroraview-agent-ui:
+    vx node --test tests/agent-ui-dependency.test.mjs tests/agent-ui-composer-availability.test.mjs tests/auroraview-agent-activity.test.mjs tests/cuemesh-skill-completion.test.mjs tests/cuemesh-target-button.test.mjs
+
+test-cuemesh-main-plugin cuemesh:
+    vx node scripts/tests/cuemesh-main-plugin-smoke.mjs "{{cuemesh}}"
+
+test-cuemesh-replay cuemesh:
+    vx node scripts/tests/cuemesh-replay-integration.mjs "{{cuemesh}}"
+
+test-cuemesh-image-scope cuemesh:
+    vx python scripts/tests/cuemesh-image-scope-fixture.py "{{cuemesh}}"
+
+test-native-voice-windows:
+    powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File scripts/tests/windows-native-voice-smoke.ps1
+
+# Uses synthesized audio and a component renderer, not a microphone or Tauri window.
+test-native-voice-component:
+    vx node scripts/tests/windows-voice-component-live.mjs
+
+test-native-voice-component-finish:
+    vx node scripts/tests/windows-voice-component-live.mjs --finish
+
+test-monica-manifest:
+    powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File scripts/tests/monica-manifest-smoke.ps1
+
+test-monica-integration cuemesh:
+    powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File scripts/tests/monica-manifest-smoke.ps1 -CueMeshExecutable "{{cuemesh}}"
+
+test-preview-manifests cuemesh:
+    powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File scripts/tests/preview-manifests-smoke.ps1 -CueMeshExecutable "{{cuemesh}}"
+
+test-preview-launcher-exit:
+    powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts/tests/preview-launcher-exit.ps1
+
+test-desktop-crash-sidecar desktop cuemesh identifier:
+    vx python scripts/tests/desktop-crash-sidecar.py "{{desktop}}" "{{cuemesh}}" "{{identifier}}"
+
+test-preview-launcher-security:
+    powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts/tests/preview-launcher-security.ps1
+
+test-ui-control:
+    vx node scripts/tests/dcc-ui-control-smoke.mjs
+
+test-ui-e2e out="":
+    vx node scripts/tests/ui-e2e-automation.mjs {{ if out != "" { "--out " + out } else { "" } }}
+
+test-ui-scenarios out=".e2e-scenarios-output": build-frontend
+    vx node scripts/tests/desktop-e2e-scenarios.mjs --visual-check --out "{{out}}"
+
+test-ui-scenarios-update-baselines out=".e2e-scenarios-output": build-frontend
+    vx node scripts/tests/desktop-e2e-scenarios.mjs --update-baselines --out "{{out}}"
+
+test-ui-real-window out=".real-window-e2e":
+    vx node scripts/tests/desktop-real-window-e2e.mjs --out "{{out}}"
+
+test-native-tray-close out=".tray-e2e-output":
+    vx node scripts/tests/native-tray-close-e2e.mjs --out "{{out}}"
+
+test-sidecars-1to1 target="x86_64-pc-windows-msvc": (fetch-sidecars target)
+    vx node scripts/ci/smoke-sidecars.mjs {{target}}
+
+test-packaged-1to1 screenshot="": (fetch-sidecars "x86_64-pc-windows-msvc")
+    powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File scripts/tests/packaged-1to1-e2e.ps1 -ScreenshotOutputPath "{{screenshot}}"
+
+lint target="x86_64-unknown-linux-gnu": fmt-check (clippy target)
+
+build: build-frontend check-rust
+
+validate target="x86_64-unknown-linux-gnu": test-assistant-web build-frontend fmt-check (clippy target) test-frontend (test-rust target) check-versions check-rust
+
+desktop-smoke target: install
+    just fetch-sidecars {{target}}
+    just build-voice-bridge {{target}}
+    vx node node_modules/@tauri-apps/cli/tauri.js build --target {{target}} --no-bundle
+
+build-voice-bridge target:
+    vx cargo build --manifest-path src-tauri/Cargo.toml -p dcc-voice-bridge --bin dcc-voice-bridge --target {{target}} --release
+    vx node scripts/ci/stage-voice-bridge.mjs {{target}}
+
+desktop-bundle target bundles: install
+    just fetch-sidecars {{target}}
+    just build-voice-bridge {{target}}
+    vx node node_modules/@tauri-apps/cli/tauri.js build --target {{target}} --bundles {{bundles}}
+
+desktop-preview-windows cuemesh output: install (fetch-sidecars "x86_64-pc-windows-msvc") (build-voice-bridge "x86_64-pc-windows-msvc")
+    powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File scripts/windows/build-preview.ps1 -CueMeshExecutable "{{cuemesh}}" -OutputDirectory "{{output}}"
+
+# Keeps the shared release on CueMesh's HTTP origin, not inside the Tauri webview.
+desktop-preview-windows-assistant cuemesh output archive sha256: install (fetch-sidecars "x86_64-pc-windows-msvc") (build-voice-bridge "x86_64-pc-windows-msvc")
+    powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File scripts/windows/build-preview.ps1 -CueMeshExecutable "{{cuemesh}}" -OutputDirectory "{{output}}" -AssistantWebArchive "{{archive}}" -AssistantWebSha256 "{{sha256}}"
+
+verify-bundle platform target="":
+    vx node scripts/ci/verify-bundle.mjs {{platform}} {{target}}
+
+# Verify a built macOS bundle passes codesign, stapling and Gatekeeper (macOS only).
+verify-macos-gatekeeper bundle_dir="" identifier="dev.dcc-mcp.desktop":
+    vx node scripts/ci/verify-macos-gatekeeper.mjs "{{bundle_dir}}" "{{identifier}}"
+
+contract-check:
+    @vx just --list
+    @vx node scripts/ci/check-repo-contract.mjs

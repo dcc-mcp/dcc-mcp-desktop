@@ -1,0 +1,36 @@
+/* Static preview chrome. Note typography comes from the production component. */
+:root {
+  color-scheme: dark;
+  --dcc-canvas: #1b1b1e; --dcc-card: #222225; --dcc-elevated: #28282d;
+  --dcc-card-border: #444449; --dcc-inset: #0e0e10;
+  --dcc-text: #ececef; --dcc-secondary: #b4b4bc; --dcc-muted: #aaaab1;
+  --mono: 'IBM Plex Mono', Consolas, monospace;
+  background: var(--dcc-canvas); color: var(--dcc-text);
+  font: 100%/1.55 'Instrument Sans', 'Atkinson Hyperlegible Next', system-ui, sans-serif;
+}
+* { box-sizing: border-box; }
+body, p, h1, h2, h3, h4, h5, h6, ol, ul, pre, blockquote { margin: 0; }
+main { max-width: 54rem; margin-inline: auto; padding: clamp(1rem, 5vw, 3rem) clamp(1rem, 4vw, 2.5rem); }
+header { max-width: 64ch; margin-bottom: 2rem; }
+.eyebrow, .origin, footer h2, section > h2, summary code, .source { font-family: var(--mono); }
+.eyebrow, footer h2, section > h2 { color: var(--dcc-muted); font-size: .75rem; font-weight: 500; letter-spacing: .06em; text-transform: uppercase; }
+h1 { margin: .5rem 0 .75rem; font-size: clamp(1.75rem, 4vw, 2.5rem); line-height: 1.2; letter-spacing: -.03em; overflow-wrap: anywhere; }
+h1 span { white-space: normal; font: 500 .8em var(--mono); color: var(--dcc-secondary); }
+header p, footer p, .proof { color: var(--dcc-secondary); }
+section > h2 { margin-bottom: .75rem; }
+.locale-panel { margin: 0 0 .75rem; background: var(--dcc-card); border: 1px solid var(--dcc-card-border); border-radius: 8px; overflow-wrap: anywhere; }
+summary { cursor: pointer; padding: .8rem 1rem; border-radius: 7px; }
+summary::marker { color: var(--dcc-muted); }
+summary:hover, summary:active { background: var(--dcc-elevated); }
+summary:focus-visible { outline: 2px solid var(--dcc-text); outline-offset: -2px; }
+.locale-name { margin-inline: .25rem; font-weight: 650; }
+summary code, .source { color: var(--dcc-muted); font-size: .75rem; }
+.source { display: inline-block; margin-inline-start: .5rem; padding-inline: .45rem; border: 1px solid var(--dcc-card-border); border-radius: 4px; }
+.proof { margin: 0 1rem; padding: 1rem 0; border-top: 1px solid var(--dcc-card-border); font-size: .9375rem; }
+.proof h3 { color: var(--dcc-text); margin-bottom: .45rem; font-size: 1rem; }
+.origin, .shortened { color: var(--dcc-muted); font-size: .8rem; }
+.origin { padding: .6rem 1rem; background: var(--dcc-canvas); border-radius: 0 0 7px 7px; }
+.origin span { margin-inline-end: .5rem; }
+.shortened { margin-top: .5rem; }
+footer { padding-top: 1.25rem; }
+footer p { margin-top: .25rem; max-width: 70ch; font-size: .875rem; }

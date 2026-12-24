@@ -1,0 +1,27 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "useDefineForClassFields": true,
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "allowJs": false,
+    "skipLibCheck": true,
+    "esModuleInterop": true,
+    "allowSyntheticDefaultImports": true,
+    "strict": false,
+    "noEmit": true,
+    "allowImportingTsExtensions": true,
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "resolveJsonModule": true,
+    "isolatedModules": true,
+    "jsx": "react-jsx",
+    "types": ["vite/client", "node"],
+    "baseUrl": ".",
+    "paths": {
+      "@dcc-mcp/live-call": ["packages/live-call/src/index.ts"],
+      "@dcc-mcp/live-call/*": ["packages/live-call/src/*"],
+      "@dcc-mcp/live-call/events": ["packages/live-call/src/realtimeEvents.ts"]
+    }
+  },
+  "include": ["src", "packages/live-call/src", "vite.config.ts"]
+}

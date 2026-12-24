@@ -1,0 +1,16 @@
+apiVersion: cuemesh.dev/v1
+kind: Team
+metadata:
+  manifest: dcc-desktop-workbuddy-local
+agents:
+  - id: workbuddy-local
+    type: workbuddy
+    name: WorkBuddy 本地助理
+    provider: workbuddy
+    description: 授权后向 WorkBuddy 本地助理提交文本
+    entrypoints:
+      acp:
+        protocol: workbuddy-local-assistant
+    capabilities:
+      sessions: supported
+      acp: unsupported

@@ -1,0 +1,42 @@
+/// <reference types="vitest/config" />
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import react from '@vitejs/plugin-react';
+import { defineConfig } from 'vite';
+import { assayDevBridgePlugin } from './scripts/assayDevBridge.mjs';
+
+const projectDir = dirname(fileURLToPath(import.meta.url));
+
+export default defineConfig({
+  plugins: [react(), assayDevBridgePlugin(projectDir)],
+  clearScreen: false,
+  resolve: {
+    alias: [
+      // Exact matches only: a prefix alias would rewrite
+      // `@dcc-mcp/live-call/peer` into `.../index.ts/peer`.
+      { find: /^@dcc-mcp\/live-call$/, replacement: resolve(projectDir, 'packages/live-call/src/index.ts') },
+      { find: /^@dcc-mcp\/live-call\/peer$/, replacement: resolve(projectDir, 'packages/live-call/src/peer.ts') },
+      { find: /^@dcc-mcp\/live-call\/events$/, replacement: resolve(projectDir, 'packages/live-call/src/realtimeEvents.ts') },
+      { find: /^@dcc-mcp\/live-call\/shortcuts$/, replacement: resolve(projectDir, 'packages/live-call/src/shortcuts.ts') },
+      { find: /^@dcc-mcp\/live-call\/ringback$/, replacement: resolve(projectDir, 'packages/live-call/src/ringback.ts') },
+      { find: /^@dcc-mcp\/live-call\/types$/, replacement: resolve(projectDir, 'packages/live-call/src/types.ts') },
+    ],
+  },
+  test: {
+    include: ['src/**/*.test.ts', 'packages/**/*.test.ts'],
+    environment: 'node',
+  },
+  server: {
+    host: '127.0.0.1',
+    port: 1420,
+    strictPort: true,
+  },
+  build: {
+    rollupOptions: {
+      input: {
+        main: resolve(projectDir, 'index.html'),
+        tray: resolve(projectDir, 'tray.html'),
+      },
+    },
+  },
+});

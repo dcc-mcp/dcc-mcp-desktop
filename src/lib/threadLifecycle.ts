@@ -1,0 +1,279 @@
+/**
+ * Conversation and thread lifecycle helpers: draft blank chats, orphan empty
+ * thread filtering, structured turn-failure classification, repeat-stop guard,
+ * and Start Fresh keyboard shortcut matching.
+ */
+
+import type { ChatTurn, WorkbenchThread } from '../types/workbench';
+
+/** Retiring one lane must leave any other streaming turn active. */
+export function updateThreadTurns(thread: WorkbenchThread, turns: ChatTurn[]): WorkbenchThread {
+  const remaining = turns.find((turn) => turn.streaming && turn.runId === thread.activeRunId)
+    ?? turns.find((turn) => turn.streaming);
+  return { ...thread, turns, running: !!remaining, activeRunId: remaining?.runId };
+}
+
+export const DRAFT_THREAD_PREFIX = 'draft:';
+export const STOP_REPEAT_GUARD_MS = 1_000;
+
+export function createDraftThreadId(agentId: string): string {
+  const safeAgent = (agentId || 'voxy-lead').trim() || 'voxy-lead';
+  return `${DRAFT_THREAD_PREFIX}${safeAgent}:${Date.now()}`;
+}
+
+export function isDraftThreadId(threadId: string | null | undefined): boolean {
+  return typeof threadId === 'string' && threadId.startsWith(DRAFT_THREAD_PREFIX);
+}
+
+/** Detect raw internal CueMesh session IDs (`ses_2b833bc7...`) that must never render as visible thread titles. */
+export function isRawSessionIdTitle(title: string | null | undefined): boolean {
+  if (!title) return true;
+  const trimmed = title.trim();
+  if (!trimmed) return true;
+  return /^ses_[a-f0-9]{8,}$/i.test(trimmed) || /^personal_[a-z0-9_-]+$/i.test(trimmed);
+}
+
+/**
+ * Legacy zero-message untitled orphan side-threads (`ses_...` created by earlier builds
+ * when clicking New Chat without ever sending a message) stay hidden from sidebar lists
+ * so the sidebar never fills with empty rows, while remaining purgeable via Clean Empty Threads.
+ */
+export function isOrphanEmptySideThread(
+  thread: {
+    id: string;
+    cuemeshSessionId?: string | null;
+    title?: string | null;
+    rawTitleWasSessionId?: boolean;
+    isDraft?: boolean;
+    pinned?: boolean;
+    hasVoice?: boolean;
+    threadKind?: string;
+    running?: boolean;
+    turns?: unknown[];
+  },
+  activeThreadId: string | null,
+): boolean {
+  if (thread.isDraft) return true;
+  if ((thread.cuemeshSessionId || thread.id || '').startsWith('personal_')) return false;
+  if (thread.id === activeThreadId) return false;
+  if (thread.pinned || thread.hasVoice || thread.threadKind === 'voice' || thread.running) {
+    return false;
+  }
+  if ((thread.turns?.length ?? 0) > 0) return false;
+  return Boolean(thread.rawTitleWasSessionId) || isRawSessionIdTitle(thread.title);
+}
+
+export type TurnFailureKind =
+  | 'input_rejected'
+  | 'reconciliation'
+  | 'predecessor_blocked'
+  | 'rate_limit'
+  | 'auth'
+  | 'model_rejected'
+  | 'timeout'
+  | 'dcc_cua'
+  | 'generic';
+
+export interface ClassifiedTurnFailure {
+  kind: TurnFailureKind;
+  titleKey: string;
+  defaultTitle: string;
+  hintKey: string;
+  defaultHint: string;
+  rawDetail: string;
+  canRetry: boolean;
+  suggestFreshStart: boolean;
+}
+
+export function classifyTurnFailure(rawError: string): ClassifiedTurnFailure {
+  const detail = (rawError || '').trim();
+  const low = detail.toLowerCase();
+
+  if (/^(?:CueMesh HTTP 422|Invalid run input)\b/.test(detail)) {
+    return {
+      kind: 'input_rejected',
+      titleKey: 'chat.failure.inputRejectedTitle',
+      defaultTitle: 'Message not accepted',
+      hintKey: 'chat.failure.inputRejectedHint',
+      defaultHint: 'Check the model and attachments before sending again. See technical details for the rejected field.',
+      rawDetail: detail,
+      canRetry: false,
+      suggestFreshStart: false,
+    };
+  }
+
+  if (
+    low.includes('window_already_held') ||
+    low.includes('queue_unavailable') ||
+    low.includes('target_minimized') ||
+    low.includes('foreground_activation_refused') ||
+    low.includes('dcc-cua') ||
+    low.includes('dcc_cua') ||
+    low.includes('ui-control')
+  ) {
+    return {
+      kind: 'dcc_cua',
+      titleKey: 'chat.failure.dccCuaTitle',
+      defaultTitle: 'DCC control route could not reach the bound window',
+      hintKey: 'chat.failure.dccCuaHint',
+      defaultHint:
+        'Verify the exact DCC PID/HWND and release any stale DCC-CUA task lease, then retry. The desktop client will keep the failed receipt for review.',
+      rawDetail: detail,
+      canRetry: true,
+      suggestFreshStart: false,
+    };
+  }
+
+  if (
+    low.includes('needs_reconciliation') ||
+    low.includes('unconfirmed prompt outcome') ||
+    (low.includes('409') && low.includes('reconcile'))
+  ) {
+    return {
+      kind: 'reconciliation',
+      titleKey: 'chat.failure.reconciliationTitle',
+      defaultTitle: 'Previous turn was interrupted before finishing',
+      hintKey: 'chat.failure.reconciliationHint',
+      defaultHint:
+        'Click Retry to continue cleanly, or Start Fresh to reset the engine session while keeping messages above.',
+      rawDetail: detail,
+      canRetry: true,
+      suggestFreshStart: true,
+    };
+  }
+
+  if (low.includes('blocked_by_uncertain_predecessor')) {
+    return {
+      kind: 'predecessor_blocked',
+      titleKey: 'chat.failure.predecessorBlockedTitle',
+      defaultTitle: 'Queued follow-up paused after previous turn failed',
+      hintKey: 'chat.failure.predecessorBlockedHint',
+      defaultHint: 'Retry this message or Start Fresh to reset the thread engine session.',
+      rawDetail: detail,
+      canRetry: true,
+      suggestFreshStart: true,
+    };
+  }
+
+  if (
+    low.includes('usage limit') ||
+    low.includes('rate_limit') ||
+    low.includes('rate limit') ||
+    low.includes('quota') ||
+    /\b(?:http\s*|status\s*[:=]?\s*)429\b/.test(low)
+  ) {
+    return {
+      kind: 'rate_limit',
+      titleKey: 'chat.failure.rateLimitTitle',
+      defaultTitle: 'Provider usage or rate limit reached',
+      hintKey: 'chat.failure.rateLimitHint',
+      defaultHint: 'Switch models in the composer or wait briefly before retrying.',
+      rawDetail: detail,
+      canRetry: true,
+      suggestFreshStart: false,
+    };
+  }
+
+  if (
+    low.includes('unauthorized') ||
+    /\b(?:http\s*|status\s*[:=]?\s*)401\b/.test(low) ||
+    low.includes('sign in') ||
+    low.includes('missing bearer') ||
+    low.includes('auth_failed')
+  ) {
+    return {
+      kind: 'auth',
+      titleKey: 'chat.failure.authTitle',
+      defaultTitle: 'Provider sign-in or credentials need attention',
+      hintKey: 'chat.failure.authHint',
+      defaultHint: 'Reconnect your Codex / Claude account in Settings, then retry.',
+      rawDetail: detail,
+      canRetry: true,
+      suggestFreshStart: false,
+    };
+  }
+
+  if (
+    low.includes('model_not_found') ||
+    low.includes('not supported') ||
+    low.includes('did not start with the selected model') ||
+    low.includes('did not complete')
+  ) {
+    return {
+      kind: 'model_rejected',
+      titleKey: 'chat.failure.modelRejectedTitle',
+      defaultTitle: 'The selected model could not complete this turn',
+      hintKey: 'chat.failure.modelRejectedHint',
+      defaultHint: 'Try Retry, Start Fresh, or switch to another model in the composer.',
+      rawDetail: detail,
+      canRetry: true,
+      suggestFreshStart: true,
+    };
+  }
+
+  if (low.includes('timed out') || low.includes('timeout') || low.includes('no output for')) {
+    return {
+      kind: 'timeout',
+      titleKey: 'chat.failure.timeoutTitle',
+      defaultTitle: 'Agent run timed out before replying',
+      hintKey: 'chat.failure.timeoutHint',
+      defaultHint: 'Retry the message or Start Fresh to restart the underlying session.',
+      rawDetail: detail,
+      canRetry: true,
+      suggestFreshStart: true,
+    };
+  }
+
+  return {
+    kind: 'generic',
+    titleKey: 'chat.failure.genericTitle',
+    defaultTitle: 'Turn could not be completed',
+    hintKey: 'chat.failure.genericHint',
+    defaultHint: 'Retry this message or Start Fresh if the session became stale.',
+    rawDetail: detail,
+    canRetry: true,
+    suggestFreshStart: true,
+  };
+}
+
+/** A double-click targets one run. A new run in the same thread is independent. */
+const lastStopByThread = new Map<string, { runId: string; at: number }>();
+
+export function shouldSuppressRepeatStop(threadId: string, nowMs = Date.now(), runId = threadId): boolean {
+  const prev = lastStopByThread.get(threadId);
+  if (prev?.runId === runId && nowMs - prev.at < STOP_REPEAT_GUARD_MS) {
+    return true;
+  }
+  lastStopByThread.set(threadId, { runId, at: nowMs });
+  return false;
+}
+
+export function resetStopGuard(threadId?: string): void {
+  if (threadId) {
+    lastStopByThread.delete(threadId);
+  } else {
+    lastStopByThread.clear();
+  }
+}
+
+export interface ShortcutKeyLike {
+  key: string;
+  metaKey: boolean;
+  ctrlKey: boolean;
+  shiftKey: boolean;
+  altKey: boolean;
+  defaultPrevented?: boolean;
+  isComposing?: boolean;
+}
+
+/** `Ctrl+Shift+K` / `Cmd+Shift+K` triggers Start Fresh. */
+export function isStartFreshShortcut(ev: ShortcutKeyLike): boolean {
+  return (
+    !ev.defaultPrevented &&
+    !ev.isComposing &&
+    (ev.metaKey || ev.ctrlKey) &&
+    ev.shiftKey &&
+    !ev.altKey &&
+    ev.key.toLowerCase() === 'k'
+  );
+}

@@ -1,0 +1,18 @@
+apiVersion: cuemesh.dev/v1
+kind: Team
+metadata:
+  manifest: dcc-desktop-workbuddy-cloud
+agents:
+  - id: workbuddy-cloud
+    type: workbuddy
+    name: WorkBuddy 云端任务
+    provider: workbuddy
+    description: 连接已有的 WorkBuddy 开放平台云端任务
+    entrypoints:
+      acp:
+        protocol: workbuddy-cloud-task-acp
+        task_env: CUEMESH_WORKBUDDY_CLOUD_TASK_ID
+        token_env: CUEMESH_WORKBUDDY_CLOUD_TOKEN
+    capabilities:
+      sessions: supported
+      acp: supported

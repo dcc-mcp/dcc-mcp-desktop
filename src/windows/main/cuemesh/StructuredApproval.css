@@ -1,0 +1,110 @@
+.cm-structured-approval {
+  display: grid;
+  gap: 0.7rem;
+  width: 100%;
+  padding: 0.9rem 1rem;
+  border: 1px solid #37352f;
+  border-radius: 0.72rem;
+  background: #23221f;
+  color: var(--cm-text, #ececef);
+  font: inherit;
+  font-size: 0.8rem;
+  line-height: 1.55;
+}
+
+.cm-structured-approval__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.cm-structured-approval__header strong {
+  color: #d8d4ca;
+  font-size: 0.74rem;
+  font-weight: 600;
+  letter-spacing: 0.015em;
+}
+
+.cm-structured-approval__header small {
+  flex: none;
+  color: var(--cm-muted, #8e8e93);
+  font-size: 0.7rem;
+}
+
+.cm-structured-approval__copy {
+  display: grid;
+  gap: 0.3rem;
+}
+
+.cm-structured-approval__copy h3,
+.cm-structured-approval__copy p {
+  margin: 0;
+}
+
+.cm-structured-approval__copy h3 {
+  color: #eceae5;
+  font-size: 0.86rem;
+  font-weight: 560;
+}
+
+.cm-structured-approval__copy p {
+  color: #b9b5ad;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.cm-structured-approval__notice {
+  color: #918d85 !important;
+  font-size: 0.74rem;
+}
+
+.cm-structured-approval__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.cm-structured-approval__actions button {
+  min-height: 1.9rem;
+  padding: 0.35rem 0.68rem;
+  border: 1px solid #555149;
+  border-radius: 0.42rem;
+  background: #2c2a26;
+  color: #e8e4dc;
+  font: inherit;
+  font-size: 0.76rem;
+  font-weight: 560;
+}
+
+.cm-structured-approval__actions button:hover:not(:disabled) {
+  border-color: #726c61;
+  background: #35322d;
+}
+
+.cm-structured-approval__actions button:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+.cm-structured-approval__feedback {
+  display: grid;
+  gap: 0.2rem;
+  color: var(--cm-muted, #8e8e93);
+  font-size: 0.72rem;
+}
+
+.cm-structured-approval__feedback [role='alert'] {
+  color: #d5a39d;
+}
+
+.cm-structured-approval__scope {
+  padding-top: 0.1rem;
+  color: #77736c;
+  font-size: 0.7rem;
+}
+
+.cm-structured-approval[data-state='text'] .cm-structured-approval__scope,
+.cm-structured-approval[data-state='textual-fallback'] .cm-structured-approval__scope {
+  color: #8b867d;
+}
