@@ -829,4 +829,224 @@ mod tests {
             .exact_tool("maya.deadbeef-2222-4222-8222-222222222222.maya_scene__list_objects")
             .is_none());
     }
+
+    #[test]
+    fn maya_bound_inspection_survives_legacy_and_published_diagnostics_gateways() {
+        use std::sync::Mutex;
+        use std::time::Duration;
+
+        const ID: &str = "142aeb98-1111-4111-8111-111111111111";
+        const OTHER: &str = "142aeb98-2222-4222-8222-222222222222";
+
+        #[derive(Default)]
+        struct Fixture {
+            calls: Mutex<Vec<Value>>,
+            publish_diagnostics: AtomicBool,
+            ambiguous: AtomicBool,
+            stale: AtomicBool,
+            wrong_receipt: AtomicBool,
+            replace_after_call: AtomicBool,
+            replaced: AtomicBool,
+        }
+
+        let row = || {
+            json!({
+                "instance_id": ID, "instance_short": "142aeb98", "host_pid": 123,
+                "host": "127.0.0.1", "status": "available", "stale": false, "dcc_type": "maya",
+                "port": 6000, "mcp_url": "http://127.0.0.1:6002/mcp",
+                "discovery_mcp_url": "http://127.0.0.1:6001/mcp",
+                "launch_id": "original"
+            })
+        };
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let fixture = Arc::new(Fixture::default());
+                let call_fixture = Arc::clone(&fixture);
+                let core = Arc::clone(&fixture);
+                let upstream = Router::new()
+                    .route("/v1/instances", get(move || {
+                        let core = Arc::clone(&core);
+                        async move {
+                            let mut current = row();
+                            if core.stale.load(Ordering::Acquire) {
+                                current["stale"] = json!(true);
+                            }
+                            if core.replaced.load(Ordering::Acquire) {
+                                current["launch_id"] = json!("replacement");
+                            }
+                            let mut other = row();
+                            other["instance_id"] = json!(OTHER);
+                            other["host_pid"] = json!(456);
+                            let rows = if core.ambiguous.load(Ordering::Acquire) {
+                                json!([current.clone(), other, current])
+                            } else {
+                                json!([other, current])
+                            };
+                            Json(json!({"instances": rows}))
+                        }
+                    }))
+                    .route("/v1/load_skill", post(|Json(body): Json<Value>| async move {
+                        assert_eq!(body["instance_id"], ID);
+                        assert_eq!(body["skill_name"], "maya-scene");
+                        Json(json!({"instance_id": ID, "loaded": true}))
+                    }))
+                    .route("/v1/call", post(move |Json(body): Json<Value>| {
+                        let core = Arc::clone(&call_fixture);
+                        async move {
+                        core.calls.lock().unwrap().push(body.clone());
+                        let slug = body["tool_slug"].as_str().unwrap_or_default();
+                        if slug.ends_with(INSPECT_INSTANCE) {
+                            if !core.publish_diagnostics.load(Ordering::Acquire) {
+                                return (
+                                    StatusCode::NOT_FOUND,
+                                    Json(json!({"error": "unknown-slug", "code": "unknown-slug"})),
+                                );
+                            }
+                            // A published catalog entry does not guarantee a host handler.
+                            return (
+                                StatusCode::OK,
+                                Json(json!({"error": "no-source-file", "code": "no-source-file"})),
+                            );
+                        }
+                        assert!(matches!(
+                            slug,
+                            "maya.142aeb98-1111-4111-8111-111111111111.maya_scene__get_session_info"
+                                | "maya.142aeb98-1111-4111-8111-111111111111.maya_scene__list_objects"
+                        ));
+                        assert_eq!(body["arguments"], json!({}));
+                        let receipt = if core.wrong_receipt.load(Ordering::Acquire) {
+                            OTHER
+                        } else {
+                            ID
+                        };
+                        if core.replace_after_call.load(Ordering::Acquire) {
+                            core.replaced.store(true, Ordering::Release);
+                        }
+                        (
+                            StatusCode::OK,
+                            Json(json!({
+                                "_meta": {"dcc": {"instance_id": receipt, "dcc_type": "maya", "host_pid": 123}},
+                                "request_id": "turn-read",
+                                "structuredContent": {
+                                    "success": true,
+                                    "context": {"scene_file": "D:/private/Scene.ma", "object_count": 3}
+                                }
+                            })),
+                        )
+                        }
+                    }))
+                    .layer(DefaultBodyLimit::max(16 * 1024));
+                let upstream_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let upstream_base = format!("http://{}", upstream_listener.local_addr().unwrap());
+                let _upstream_server = ScopedListener(tokio::spawn(async move {
+                    axum::serve(upstream_listener, upstream).await.unwrap();
+                }));
+                let scope = Scope {
+                    archive: ContextIndex::open_memory().unwrap(),
+                    gateway: Gateway {
+                        base: upstream_base,
+                        client: Client::builder().no_proxy().timeout(Duration::from_secs(5)).build().unwrap(),
+                    },
+                    instance: Instance { dcc_type: "maya".into(), instance_id: ID.parse().unwrap(), pid: 123 },
+                    registration: row(),
+                    expiry: Instant::now() + Duration::from_secs(30),
+                    revoked: Arc::new(AtomicBool::new(false)),
+                };
+                let (base, _listener) = scope.listen().await.unwrap();
+                let client = Client::builder().no_proxy().timeout(Duration::from_secs(5)).build().unwrap();
+                let inspect = format!("maya.142aeb98.{INSPECT_INSTANCE}");
+                let scene = "maya.142aeb98.maya_scene__list_objects";
+
+                for publish in [false, true] {
+                    fixture.publish_diagnostics.store(publish, Ordering::Release);
+                    fixture.calls.lock().unwrap().clear();
+                    // Greeting turn: CueMesh's diagnostics probe must never break the turn.
+                    let response: Value = client
+                        .post(format!("{base}/v1/call"))
+                        .json(&json!({"tool_slug": inspect, "arguments": {}}))
+                        .send().await.unwrap().json().await.unwrap();
+                    assert_eq!(response["_meta"]["dcc"]["instance_id"], ID);
+                    assert_eq!(response["request_id"], "turn-read");
+                    assert_eq!(response["output"]["context"]["object_count"], 3);
+                    // Read-only scene query: exact full-UUID dispatch and verified receipt.
+                    let response: Value = client
+                        .post(format!("{base}/v1/call"))
+                        .json(&json!({"tool_slug": scene, "arguments": {}}))
+                        .send().await.unwrap().json().await.unwrap();
+                    assert_eq!(response["_meta"]["dcc"]["instance_id"], ID);
+                    assert_eq!(response["output"]["context"]["object_count"], 3);
+                    assert_eq!(*fixture.calls.lock().unwrap(), [
+                        json!({"tool_slug": format!("maya.{ID}.maya_scene__get_session_info"),
+                            "arguments": {}, "response_format": "json"}),
+                        json!({"tool_slug": format!("maya.{ID}.maya_scene__list_objects"),
+                            "arguments": {}, "response_format": "json"})
+                    ]);
+                    fixture.calls.lock().unwrap().clear();
+                }
+                // Hang-up: the scoped listener rejects every unbound or stale route.
+                let ok = client
+                    .get(format!("{base}/v1/instances"))
+                    .send().await.unwrap();
+                assert_eq!(ok.status(), StatusCode::OK);
+                let listed: Value = ok.json().await.unwrap();
+                assert_eq!(listed["instances"].as_array().unwrap().len(), 1);
+                assert_eq!(listed["instances"][0]["instance_id"], ID);
+                let rejected = client
+                    .get(format!("{base}/v1/instances"))
+                    .header(header::ORIGIN, "http://example.invalid")
+                    .send().await.unwrap().status();
+                assert_eq!(rejected, StatusCode::UNAUTHORIZED);
+                for (tool, args) in [
+                    ("maya.142aeb98.maya_scene__create", json!({})),
+                    (format!("maya.{OTHER}.maya_scene__list_objects").as_str(), json!({})),
+                    (inspect.as_str(), json!({"script": "private"})),
+                ] {
+                    let response = client.post(format!("{base}/v1/call"))
+                        .json(&json!({"tool_slug": tool, "arguments": args}))
+                        .send().await.unwrap();
+                    assert!(
+                        matches!(response.status(), StatusCode::UNAUTHORIZED | StatusCode::BAD_REQUEST),
+                        "{tool} returned {}",
+                        response.status()
+                    );
+                }
+                assert!(fixture.calls.lock().unwrap().is_empty());
+                // Ambiguous, stale, wrong-receipt and replaced launches are rejected.
+                fixture.ambiguous.store(true, Ordering::Release);
+                assert_eq!(
+                    client.post(format!("{base}/v1/call"))
+                        .json(&json!({"tool_slug": inspect, "arguments": {}}))
+                        .send().await.unwrap().status(),
+                    StatusCode::CONFLICT
+                );
+                fixture.ambiguous.store(false, Ordering::Release);
+                fixture.stale.store(true, Ordering::Release);
+                assert_eq!(
+                    client.post(format!("{base}/v1/call"))
+                        .json(&json!({"tool_slug": inspect, "arguments": {}}))
+                        .send().await.unwrap().status(),
+                    StatusCode::CONFLICT
+                );
+                fixture.stale.store(false, Ordering::Release);
+                fixture.wrong_receipt.store(true, Ordering::Release);
+                assert_eq!(
+                    client.post(format!("{base}/v1/call"))
+                        .json(&json!({"tool_slug": inspect, "arguments": {}}))
+                        .send().await.unwrap().status(),
+                    StatusCode::SERVICE_UNAVAILABLE
+                );
+                fixture.wrong_receipt.store(false, Ordering::Release);
+                fixture.replaced.store(false, Ordering::Release);
+                fixture.replace_after_call.store(true, Ordering::Release);
+                assert_eq!(
+                    client.post(format!("{base}/v1/call"))
+                        .json(&json!({"tool_slug": inspect, "arguments": {}}))
+                        .send().await.unwrap().status(),
+                    StatusCode::CONFLICT
+                );
+            });
+    }
 }

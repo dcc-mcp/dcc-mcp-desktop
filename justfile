@@ -78,6 +78,9 @@ test target="x86_64-unknown-linux-gnu": test-frontend (test-rust target) check-v
 test-gateway:
     vx node scripts/tests/gateway-smoke.mjs
 
+test-maya-bound-live-diagnostics:
+    vx node --test scripts/tests/maya-bound-live-diagnostics.test.mjs
+
 test-gateway-headless: (fetch-sidecars "x86_64-pc-windows-msvc")
     powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File scripts/tests/gateway-headless-startup.ps1
 
@@ -233,7 +236,7 @@ lint target="x86_64-unknown-linux-gnu": fmt-check (clippy target)
 
 build: build-frontend check-rust
 
-validate target="x86_64-unknown-linux-gnu": test-assistant-web build-frontend fmt-check (clippy target) test-frontend (test-rust target) check-versions check-rust
+validate target="x86_64-unknown-linux-gnu": test-assistant-web test-maya-bound-live-diagnostics build-frontend fmt-check (clippy target) test-frontend (test-rust target) check-versions check-rust
 
 desktop-smoke target: install
     just fetch-sidecars {{target}}
