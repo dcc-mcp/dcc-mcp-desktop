@@ -576,8 +576,8 @@ async function connectCdp(cdpHttpOrigin) {
   throw new Error(`Could not connect to CDP at ${cdpHttpOrigin}`);
 }
 
-async function runSuite() {
-  const opts = parseArgs(process.argv.slice(2));
+async function runUiSuite(argv) {
+  const opts = parseArgs(argv);
   const report = {
     startedAt: new Date().toISOString(),
     mode: opts.cdp ? 'live-cdp' : 'headless',
@@ -1006,10 +1006,20 @@ async function runSuite() {
       }
     }
     if (reportError && !failure) throw reportError;
+    if (reportError) {
+      console.error('Original UI E2E failure:', failure);
+      throw failure;
+    }
   }
 }
 
-runSuite().catch((err) => {
-  console.error(err);
-  process.exit(1);
-});
+export async function run(argv = process.argv.slice(2)) {
+  return runUiSuite(argv);
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  run().catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });
+}

@@ -56,10 +56,15 @@ test('allows only the bounded per-file noise tolerance for existing files', () =
   assert.equal(result.failures[0].metric, 'lines');
 });
 
-test('allows functions and branches to become empty when their last construct moves out', () => {
+test('allows functions and branches to become empty while line coverage remains nonempty', () => {
   const before = createBaseline(summary({ [abs('src/a.ts')]: summaryFile({}) }), root);
   const after = summary({
-    [abs('src/a.ts')]: summaryFile({ functions: [0, 0], branches: [0, 0] }),
+    [abs('src/a.ts')]: summaryFile({
+      lines: [70, 100],
+      statements: [70, 100],
+      functions: [0, 0],
+      branches: [0, 0],
+    }),
   });
 
   const result = compareCoverage({ summary: after, baseline: before, root, fileExists: () => true });

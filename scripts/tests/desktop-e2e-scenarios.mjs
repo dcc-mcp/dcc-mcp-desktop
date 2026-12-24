@@ -261,8 +261,8 @@ async function submitComposerPrompt(evalFn, promptText) {
   assert.ok(clicked, 'Send button or Enter submit must succeed');
 }
 
-async function run() {
-  const opts = parseArgs(process.argv.slice(2));
+async function runScenarios(argv) {
+  const opts = parseArgs(argv);
   if (opts.updateBaselines && process.env.CI === 'true') {
     throw new Error('Refusing to update visual baselines in CI; run the read-only --visual-check gate.');
   }
@@ -796,10 +796,20 @@ async function run() {
       console.error('Failed to write scenarios-report.json:', error);
     }
     if (reportError && !failure) throw reportError;
+    if (reportError) {
+      console.error('Original E2E failure:', failure);
+      throw failure;
+    }
   }
 }
 
-run().catch((err) => {
-  console.error(err);
-  process.exit(1);
-});
+export async function run(argv = process.argv.slice(2)) {
+  return runScenarios(argv);
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  run().catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });
+}

@@ -42,6 +42,10 @@ test('captures uncaught exceptions and console errors, but ignores browser exten
   });
   tripwire.observe({
     method: 'Runtime.exceptionThrown',
+    params: { exceptionDetails: { url: 'moz-extension://abc/content.js', text: 'Uncaught' } },
+  });
+  tripwire.observe({
+    method: 'Runtime.exceptionThrown',
     params: { exceptionDetails: { url: 'http://127.0.0.1:1420/app.js', text: 'Uncaught app failure' } },
   });
   tripwire.observe(errorEvent({ value: 'invoke failed: gateway offline' }));
