@@ -4,6 +4,14 @@
 
 Cross-platform desktop client for the `dcc-mcp` ecosystem (repository: `dcc-mcp-desktop`). Built with Tauri v2, React, TypeScript, and a Rust shell for tray behavior, local gateway lifecycle, and companion status integration with [`agent-buddy`](https://github.com/dcc-mcp/agent-buddy).
 
+## Download
+
+Always grab the latest verified multi-platform build from [GitHub Releases (Latest)](https://github.com/dcc-mcp/dcc-mcp-desktop/releases/latest) (`DCC Buddy vX.Y.Z`). Releases remain drafts until all platform installers and updater checksums are uploaded and verified, so `Latest` always points to a complete build.
+
+- **Windows (x64)**: NSIS installer (`*-setup.exe`, per-user) or MSI (`*_x64_en-US.msi`, managed deployment)
+- **macOS**: Apple Silicon (`*_aarch64.dmg`) or Intel (`*_x64.dmg`)
+- **Linux (x64)**: `*.AppImage` or `*.deb`
+
 ## Brand assets
 
 Canonical Voxy logo sources are maintained in [`dcc-mcp/agent-buddy/brand`](https://github.com/dcc-mcp/agent-buddy/tree/main/brand) and mirrored here for desktop packaging:
