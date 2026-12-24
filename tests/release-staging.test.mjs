@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { pendingRelease, promoteRelease, releasePlan, selectRelease, stageRelease } from '../scripts/ci/release-draft.mjs';
+import {
+  pendingRelease, promoteRelease, reconcileRelease, releasePlan, selectRelease,
+  stageRelease, verifyReconciledAssets,
+} from '../scripts/ci/release-draft.mjs';
 import { verifyAssets } from '../scripts/ci/verify-release-assets.mjs';
 
 const version = '0.1.18';
@@ -139,10 +142,65 @@ test('nightly only replaces the rolling prerelease and never claims latest', asy
   assert.equal(api.release.make_latest, 'false');
 });
 
+test('an accepted promotion with a lost response reconciles labels without republishing', () => {
+  const sourceWith = (release, pointed = commit) => ({
+    find: () => release, pending: () => merged, tagCommit: () => pointed,
+  });
+  const published = {
+    ...draft, draft: false,
+    assets: [
+      { name: 'bundle', state: 'uploaded', size: 1, digest: 'sha256:' + '1'.repeat(64) },
+      { name: 'latest.json', state: 'uploaded', size: 1, digest: 'sha256:' + '2'.repeat(64) },
+    ],
+  };
+  const hashes = new Map([['bundle', '1'.repeat(64)], ['latest.json', '2'.repeat(64)]]);
+  const recovery = { ...main, GITHUB_SHA: commit, GITHUB_REF: `refs/tags/${tag}` };
+  for (const event of [main, recovery, { ...main, GITHUB_EVENT_NAME: 'workflow_dispatch', REQUESTED_CHANNEL: 'stable' }]) {
+    const plan = releasePlan(event, version, sourceWith(published));
+    assert.equal(plan.should_reconcile, true);
+    assert.equal(plan.should_build, false);
+    assert.equal(plan.should_publish, false);
+    assert.equal(plan.checkout_ref, commit);
+    assert.equal(plan.release_pr, '42');
+  }
+  const api = { ...sourceWith(published), latest: () => 'v0.1.19' };
+  assert.equal(reconcileRelease(api, identity, hashes), '42');
+  assert.throws(() => releasePlan(main, version, sourceWith({ ...published, prerelease: true })), /public/);
+  assert.throws(() => releasePlan(main, version, sourceWith({ ...published, target_commitish: 'b'.repeat(40) })), /public/);
+  assert.throws(() => releasePlan(main, version, sourceWith(published, 'b'.repeat(40))), /public/);
+  assert.throws(() => reconcileRelease(api, identity, new Map()), /assets/);
+  assert.throws(() => reconcileRelease(api, identity, new Map([...hashes, ['extra', '3'.repeat(64)]])), /assets/);
+  assert.throws(() => reconcileRelease({ ...api, find: () => undefined }, identity, hashes), /public release/);
+  assert.equal(releasePlan({ ...main, GITHUB_EVENT_NAME: 'workflow_dispatch', REQUESTED_CHANNEL: 'dry-run', CUSTOM_TAG: tag }, version, sourceWith(published)).should_reconcile, false);
+});
+
+test('reconciled assets must match their downloaded bytes and GitHub digests', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'release-reconcile-'));
+  const rows = join(dir, 'assets.txt');
+  const flat = join(dir, 'flat');
+  mkdirSync(flat);
+  try {
+    writeFileSync(join(flat, 'bundle'), 'verified');
+    writeFileSync(join(flat, 'latest.json'), '{}');
+    const digest = createHash('sha256').update('verified').digest('hex');
+    const manifestDigest = createHash('sha256').update('{}').digest('hex');
+    writeFileSync(rows, `11 bundle sha256:${digest}\n12 latest.json sha256:${manifestDigest}\n`);
+    assert.equal(verifyReconciledAssets(rows, flat).length, 2);
+    writeFileSync(join(flat, 'bundle'), 'tampered');
+    assert.throws(() => verifyReconciledAssets(rows, flat), /Digest mismatch/);
+    writeFileSync(join(flat, 'bundle'), 'verified');
+    writeFileSync(join(flat, 'extra'), 'unexpected');
+    assert.throws(() => verifyReconciledAssets(rows, flat), /Incomplete/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('release workflow requires every build, private readback and a single promotion', () => {
   const workflow = readFileSync(new URL('../.github/workflows/release.yml', import.meta.url), 'utf8');
   assert.match(workflow, /skip-github-release: true/);
   assert.match(workflow, /mark-released:[\s\S]*needs.publish.result == 'success'[\s\S]*autorelease: tagged/);
+  assert.match(workflow, /reconcile-promotion:[\s\S]*should_reconcile == 'true'[\s\S]*release-draft\.mjs reconcile[\s\S]*verify-release-assets\.mjs[\s\S]*reconcile-assets[\s\S]*autorelease: tagged/);
   const publish = workflow.slice(workflow.indexOf('\n  publish:'), workflow.indexOf('\n  public-feed:'));
   assert.match(publish, /!cancelled\(\).*needs\.build\.result == 'success'/);
   assert.match(publish, /verify-release-assets\.mjs[\s\S]+release-draft\.mjs stage[\s\S]+cmp --[\s\S]+verify-updater-manifest\.mjs[\s\S]+steps.readback.outcome == 'success'[\s\S]+release-draft\.mjs publish/);

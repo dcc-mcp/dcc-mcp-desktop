@@ -1,7 +1,8 @@
 // Stable releases stay private until all uploaded assets have been read back.
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, createReadStream, readFileSync, statSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { createHash } from 'node:crypto';
+import { appendFileSync, createReadStream, readFileSync, readdirSync, statSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { changelogSection, githubReleaseBody, releaseVersion } from './release-notes.mjs';
 
@@ -43,12 +44,29 @@ export function releasePlan(env, version, api) {
   }
 
   const pending = channel === 'stable' && api.pending(tag);
+  let reconcile = false;
   if (pending) {
     if (tagPush && checkout !== pending.mergeCommit.oid) throw new Error('Tag differs from release PR');
     checkout = pending.mergeCommit.oid;
-    build = true;
-  }
-  if (channel === 'stable' && build) {
+    const existing = api.find(tag);
+    if (existing) {
+      if (existing.draft === false && !existing.prerelease &&
+          existing.target_commitish === pending.mergeCommit.oid && api.tagCommit(tag) === pending.mergeCommit.oid) {
+        // Promotion was accepted but its response was lost: only reconcile the PR labels.
+        reconcile = true;
+        build = false;
+      } else if (!existing.draft || existing.prerelease || !sha.test(existing.target_commitish)) {
+        throw new Error('Refusing to replace a public release or an unpinned draft');
+      } else if (existing.target_commitish !== checkout) {
+        throw new Error('Draft commit mismatch');
+      } else {
+        checkout = existing.target_commitish;
+        draftId = String(existing.id);
+      }
+    } else {
+      build = true;
+    }
+  } else if (channel === 'stable' && build) {
     const existing = api.find(tag);
     if (tagPush && existing?.draft === false) {
       // A tag event for a release already promoted by the main job is a no-op.
@@ -57,19 +75,61 @@ export function releasePlan(env, version, api) {
       if (!existing.draft || existing.prerelease || !sha.test(existing.target_commitish)) {
         throw new Error('Refusing to replace a public release or an unpinned draft');
       }
-      if ((pending || !manual) && existing.target_commitish !== checkout) throw new Error('Draft commit mismatch');
+      if (!manual && existing.target_commitish !== checkout) throw new Error('Draft commit mismatch');
       checkout = existing.target_commitish;
       draftId = String(existing.id);
-    } else if (manual && !pending) {
+    } else if (manual) {
       checkout = `refs/tags/${tag}`;
     }
   }
   if (draftId && !positiveId.test(draftId)) throw new Error('Invalid draft ID');
   return {
     should_build: build, should_publish: build && channel !== 'dry-run',
+    should_reconcile: reconcile,
     channel, tag, checkout_ref: checkout, draft_id: draftId, release_pr: String(pending?.number ?? ''),
     manifest_name: nightly ? 'latest-nightly.json' : 'latest.json',
   };
+}
+
+const verifiedAssets = (release, hashes) => {
+  if (!hashes.size || release.assets.length !== hashes.size ||
+      new Set(release.assets.map(a => a.name)).size !== hashes.size) return false;
+  return release.assets.every(asset =>
+    hashes.has(asset.name) && asset.state === 'uploaded' && asset.size > 0 &&
+    asset.digest === `sha256:${hashes.get(asset.name)}`);
+};
+
+export function reconcileRelease(api, identity, hashes) {
+  const release = api.find(identity.tag);
+  const pointed = api.tagCommit(identity.tag);
+  if (!release || release.draft !== false || release.prerelease !== false ||
+      release.target_commitish !== identity.commit || pointed !== identity.commit) {
+    throw new Error('Expected the public release at the pending PR commit');
+  }
+  if (!verifiedAssets(release, hashes)) throw new Error('Public release assets do not match the verified manifest');
+  return String(release.id);
+}
+
+export function verifyReconciledAssets(assetsFile, directory) {
+  const rows = readFileSync(assetsFile, 'utf8').trimEnd().split(/\r?\n/).filter(Boolean);
+  const files = readdirSync(directory);
+  if (!rows.length || rows.length !== files.length) throw new Error('Incomplete reconciled asset set');
+  const expected = new Set();
+  for (const row of rows) {
+    const parts = row.split(' ');
+    if (parts.length !== 3 || !positiveId.test(parts[0]) || !/^[\w.-]+$/.test(parts[1])) {
+      throw new Error('Invalid reconciled asset row');
+    }
+    if (parts[2] && !/^sha256:[a-f0-9]{64}$/.test(parts[2])) throw new Error('Invalid reconciled asset digest');
+    if (expected.has(parts[1])) throw new Error('Duplicate reconciled asset');
+    expected.add(parts[1]);
+    if (!files.includes(parts[1])) throw new Error(`Missing reconciled asset: ${parts[1]}`);
+    if (parts[2]) {
+      const actual = 'sha256:' + createHash('sha256').update(readFileSync(join(directory, parts[1]))).digest('hex');
+      if (actual !== parts[2]) throw new Error(`Digest mismatch for reconciled asset: ${parts[1]}`);
+    }
+  }
+  return [...expected];
 }
 
 export function selectRelease(releases, tag) {
@@ -128,11 +188,12 @@ export function promoteRelease(api, identity, hashes, notes) {
       throw new Error('Refusing to supersede a newer or equal stable version');
     }
   }
-  if (!hashes.size || release.assets.length !== hashes.size ||
-      new Set(release.assets.map(a => a.name)).size !== hashes.size) throw new Error('Unexpected draft asset set');
-  for (const asset of release.assets) {
-    if (!hashes.has(asset.name) || asset.state !== 'uploaded' || !(asset.size > 0) ||
-        asset.digest !== `sha256:${hashes.get(asset.name)}`) throw new Error(`Invalid uploaded asset: ${asset.name}`);
+  if (!verifiedAssets(release, hashes)) {
+    for (const asset of release.assets) {
+      if (!hashes.has(asset.name) || asset.state !== 'uploaded' || !(asset.size > 0) ||
+          asset.digest !== `sha256:${hashes.get(asset.name)}`) throw new Error(`Invalid uploaded asset: ${asset.name}`);
+    }
+    throw new Error('Unexpected draft asset set');
   }
   const technical = release.body?.trim() ? release.body : api.notes(tag, commit);
   const body = githubReleaseBody(notes, technical);
@@ -214,6 +275,13 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       output('id', await stageRelease(api, { ...identity, draftId: env.DRAFT_ID, releasePr: env.RELEASE_PR }, hashes));
     } else if (process.argv[2] === 'publish') {
       promoteRelease(api, { ...identity, id: env.DRAFT_ID }, hashes, json('release-inputs/prepared-notes.json'));
-    } else throw new Error('Expected plan, stage or publish');
+    } else if (process.argv[2] === 'reconcile') {
+      const data = JSON.parse(readFileSync(process.argv[3], 'utf8'));
+      const release = selectRelease(Array.isArray(data) ? data.flat() : [data], env.TAG);
+      const assets = new Map(release.assets.map(a => [a.name, a.digest]));
+      reconcileRelease({ find: () => release, tagCommit: () => api.tagCommit(env.TAG) }, identity, assets);
+    } else if (process.argv[2] === 'reconcile-assets') {
+      verifyReconciledAssets(process.argv[3], process.argv[4]);
+    } else throw new Error('Expected plan, stage, publish, reconcile or reconcile-assets');
   }
 }

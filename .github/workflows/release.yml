@@ -59,6 +59,7 @@ jobs:
     outputs:
       should_build: ${{ steps.resolve.outputs.should_build }}
       should_publish: ${{ steps.resolve.outputs.should_publish }}
+      should_reconcile: ${{ steps.resolve.outputs.should_reconcile }}
       channel: ${{ steps.resolve.outputs.channel }}
       tag: ${{ steps.resolve.outputs.tag }}
       checkout_ref: ${{ steps.resolve.outputs.checkout_ref }}
@@ -336,6 +337,54 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           DRAFT_ID: ${{ steps.stage.outputs.id }}
         run: node release-tools/scripts/ci/release-draft.mjs publish
+
+  reconcile-promotion:
+    name: Reconcile an accepted stable promotion
+    needs: plan
+    if: ${{ needs.plan.result == 'success' && needs.plan.outputs.should_reconcile == 'true' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: read
+    concurrency:
+      group: desktop-publish-stable
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            package.json
+            src-tauri/tauri.conf.json
+            scripts/ci
+      - name: Verify the public release assets and identity
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          CHECKOUT_REF: ${{ needs.plan.outputs.checkout_ref }}
+        run: |
+          set -euo pipefail
+          node -e "const p=require('./package.json');if('v'+p.version!==process.env.TAG)throw new Error('Tag differs from checkout version')"
+          mkdir -p reconcile-flat
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" > reconcile-release.json
+          jq -s '.' reconcile-release.json > reconcile-releases.json
+          node scripts/ci/release-draft.mjs reconcile "$CHECKOUT_REF" reconcile-releases.json
+          jq -r '.assets[] | "\(.id) \(.name) \(.digest // "")"' reconcile-release.json > reconcile-assets.txt
+          while read -r asset_id name digest; do
+            [ -n "$name" ] || continue
+            gh api -H 'Accept: application/octet-stream' "repos/$GITHUB_REPOSITORY/releases/assets/$asset_id" > "reconcile-flat/$name"
+            [ -z "$digest" ] || printf '%s  %s\n' "${digest#sha256:}" "$name"
+          done < reconcile-assets.txt > reconcile-flat/SHA256SUMS.txt
+          node scripts/ci/verify-release-assets.mjs latest.json
+          (cd reconcile-flat && sha256sum --check --strict SHA256SUMS.txt)
+          node scripts/ci/release-draft.mjs reconcile-assets reconcile-assets.txt reconcile-flat > /dev/null
+      - name: Complete the label transition without republishing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_PR: ${{ needs.plan.outputs.release_pr }}
+        run: |
+          gh pr edit "$RELEASE_PR" --repo "$GITHUB_REPOSITORY" --add-label 'autorelease: tagged' --remove-label 'autorelease: pending'
 
   mark-released:
     name: Mark the merged version PR as tagged
