@@ -7,9 +7,6 @@ import { stripTypeScriptTypes } from 'node:module';
 
 registerHooks({
   resolve(specifier, context, nextResolve) {
-    if (specifier === './client' && context.parentURL?.includes('permissionModeSync')) {
-      return nextResolve('./client.ts', context);
-    }
     if (specifier === './permissionModes' && context.parentURL?.includes('permissionModeSync')) {
       return nextResolve('./permissionModes.ts', context);
     }
@@ -31,7 +28,7 @@ const { permissionModeIsEffective, syncPermissionMode } = await import(
   '../src/windows/main/cuemesh/permissionModeSync.ts'
 );
 
-const connection = { instanceId: 'test', baseUrl: 'http://127.0.0.1:7474' };
+const connection = { baseUrl: 'http://127.0.0.1:7474', token: 'test' };
 const modeOption = (currentValue, ...values) => ({
   id: 'mode', name: 'Permission Mode', category: 'mode', type: 'select',
   currentValue,
@@ -39,117 +36,151 @@ const modeOption = (currentValue, ...values) => ({
 });
 
 function fakeTransport(handler) {
-  const originalWindow = globalThis.window;
-  globalThis.window = {
-    __TAURI_INTERNALS__: {
-      invoke: async (_command, args) => handler(args),
-    },
+  const readOptions = async (conn, request) => {
+    assert.equal(conn, connection);
+    return handler(request);
   };
-  return () => {
-    if (originalWindow === undefined) delete globalThis.window;
-    else globalThis.window = originalWindow;
-  };
+  return readOptions;
 }
 
 test('negotiates Auto before dispatch and verifies the confirmed native mode', async () => {
   const calls = [];
-  const restore = fakeTransport((args) => {
-    calls.push(args.request);
-    if (args.request.kind === 'session_acp_options') {
-      return { data: { configOptions: [modeOption('default', 'default', 'auto')] } };
+  const readOptions = fakeTransport((request) => {
+    calls.push(request);
+    if (request.kind === 'session_acp_options') {
+      return { configOptions: [modeOption('default', 'default', 'auto')] };
     }
-    assert.equal(args.request.kind, 'set_session_acp_option');
-    return { data: { configOptions: [modeOption('auto', 'default', 'auto')] } };
+    assert.equal(request.kind, 'set_session_acp_option');
+    return { configOptions: [modeOption('auto', 'default', 'auto')] };
   });
-  try {
-    const result = await syncPermissionMode({ connection, sessionId: 's1', desired: 'auto' });
-    assert.deepEqual(calls.map((item) => item.kind), ['session_acp_options', 'set_session_acp_option']);
-    assert.equal(calls[1].config_id, 'mode');
-    assert.equal(calls[1].value, 'auto');
-    assert.equal(result.changed, true);
-    assert.equal(result.negotiation.effectiveMode, 'auto');
-    assert.equal(result.negotiation.fallback, false);
-    assert.equal(result.negotiation.notice, null);
-    assert.equal(permissionModeIsEffective(result.negotiation, 'auto'), true);
-  } finally {
-    restore();
-  }
+  const result = await syncPermissionMode({
+    connection, sessionId: 's1', desired: 'auto', readOptions,
+  });
+  assert.deepEqual(calls.map((item) => item.kind), ['session_acp_options', 'set_session_acp_option']);
+  assert.equal(calls[1].config_id, 'mode');
+  assert.equal(calls[1].value, 'auto');
+  assert.equal(result.changed, true);
+  assert.equal(result.failed, false);
+  assert.equal(result.negotiation.effectiveMode, 'auto');
+  assert.equal(result.negotiation.fallback, false);
+  assert.equal(result.negotiation.notice, null);
+  assert.equal(permissionModeIsEffective(result.negotiation, 'auto'), true);
 });
 
 test('skips the write when the effective mode already matches and explains fallback', async () => {
   const calls = [];
-  const restore = fakeTransport((args) => {
-    calls.push(args.request);
-    return { data: { configOptions: [modeOption('bypassPermissions', 'default', 'bypassPermissions')] } };
+  const readOptions = fakeTransport((request) => {
+    calls.push(request);
+    return { configOptions: [modeOption('acceptEdits', 'default', 'acceptEdits')] };
   });
-  try {
-    const result = await syncPermissionMode({
-      connection, sessionId: 's2', desired: 'auto',
-      options: [modeOption('bypassPermissions', 'default', 'bypassPermissions')],
-    });
-    assert.deepEqual(calls, []);
-    assert.equal(result.changed, false);
-    assert.equal(result.negotiation.effectiveMode, 'bypassPermissions');
-    assert.equal(result.negotiation.fallback, false);
-  } finally {
-    restore();
-  }
+  const result = await syncPermissionMode({
+    connection, sessionId: 's2', desired: 'auto',
+    options: [modeOption('acceptEdits', 'default', 'acceptEdits')], readOptions,
+  });
+  assert.deepEqual(calls, []);
+  assert.equal(result.changed, false);
+  assert.equal(result.negotiation.effectiveMode, 'acceptEdits');
+  assert.equal(result.negotiation.fallback, false);
+});
 
-  const fallbackRestore = fakeTransport((args) => {
-    assert.equal(args.request.kind, 'set_session_acp_option');
-    return { data: { configOptions: [modeOption('default', 'default', 'acceptEdits')] } };
+test('never switches to unrestricted modes and shows a fallback notice instead', async () => {
+  const calls = [];
+  const readOptions = fakeTransport((request) => {
+    calls.push(request);
+    return { configOptions: [modeOption('default', 'default', 'bypassPermissions')] };
   });
-  try {
-    const fallback = await syncPermissionMode({
-      connection, sessionId: 's3', desired: 'auto',
-      options: [modeOption('default', 'default', 'acceptEdits')],
-    });
-    assert.equal(fallback.changed, true);
-    assert.equal(fallback.negotiation.targetMode, 'acceptEdits');
-    assert.equal(fallback.negotiation.effectiveMode, 'default');
-    assert.equal(fallback.negotiation.fallback, true);
-    assert.match(fallback.negotiation.notice, /Auto 不可用/);
-    assert.equal(permissionModeIsEffective(fallback.negotiation, 'auto'), false);
-  } finally {
-    fallbackRestore();
-  }
+  const result = await syncPermissionMode({
+    connection, sessionId: 's2b', desired: 'auto', readOptions,
+  });
+  assert.deepEqual(calls.map((item) => item.kind), ['session_acp_options']);
+  assert.equal(result.changed, false);
+  assert.equal(result.negotiation.targetMode, null);
+  assert.equal(result.negotiation.effectiveMode, 'default');
+  assert.equal(result.negotiation.fallback, true);
+  assert.match(result.negotiation.notice, /无法确认 Auto 已生效/);
+});
+
+test('missing confirmed value after PUT is treated as unknown, never the previous mode', async () => {
+  const calls = [];
+  const readOptions = fakeTransport((request) => {
+    calls.push(request);
+    if (request.kind === 'set_session_acp_option') {
+      return { configOptions: [modeOption(undefined, 'default', 'auto')] };
+    }
+    return { configOptions: [modeOption('default', 'default', 'auto')] };
+  });
+  const result = await syncPermissionMode({
+    connection, sessionId: 's2c', desired: 'auto', readOptions,
+  });
+  assert.deepEqual(calls.map((item) => item.kind), ['session_acp_options', 'set_session_acp_option']);
+  assert.equal(result.changed, true);
+  assert.equal(result.negotiation.effectiveMode, null);
+  assert.equal(result.negotiation.fallback, true);
+  assert.match(result.negotiation.notice, /无法确认 Auto 已生效/);
+});
+
+test('empty cached options never skip GET acp-options', async () => {
+  const calls = [];
+  const readOptions = fakeTransport((request) => {
+    calls.push(request);
+    if (request.kind === 'session_acp_options') {
+      return { configOptions: [modeOption('default', 'default', 'auto')] };
+    }
+    return { configOptions: [modeOption('auto', 'default', 'auto')] };
+  });
+  const result = await syncPermissionMode({
+    connection, sessionId: 's2d', desired: 'auto', options: [], readOptions,
+  });
+  assert.deepEqual(calls.map((item) => item.kind), ['session_acp_options', 'set_session_acp_option']);
+  assert.equal(result.negotiation.effectiveMode, 'auto');
+  assert.equal(result.negotiation.fallback, false);
 });
 
 test('switching back to approval takes effect before the next prompt', async () => {
   const calls = [];
-  const restore = fakeTransport((args) => {
-    calls.push(args.request);
-    if (args.request.kind === 'set_session_acp_option') {
-      return { data: { configOptions: [modeOption('default', 'default', 'auto')] } };
+  const readOptions = fakeTransport((request) => {
+    calls.push(request);
+    if (request.kind === 'set_session_acp_option') {
+      return { configOptions: [modeOption('default', 'default', 'auto')] };
     }
-    return { data: { configOptions: [modeOption('auto', 'default', 'auto')] } };
+    return { configOptions: [modeOption('auto', 'default', 'auto')] };
   });
-  try {
-    const result = await syncPermissionMode({
-      connection, sessionId: 's4', desired: 'approval',
-      options: [modeOption('auto', 'default', 'auto')],
-    });
-    assert.equal(calls.length, 1);
-    assert.equal(calls[0].kind, 'set_session_acp_option');
-    assert.equal(calls[0].value, 'default');
-    assert.equal(result.changed, true);
-    assert.equal(result.negotiation.effectiveMode, 'default');
-    assert.equal(permissionModeIsEffective(result.negotiation, 'approval'), true);
-  } finally {
-    restore();
-  }
+  const result = await syncPermissionMode({
+    connection, sessionId: 's4', desired: 'approval',
+    options: [modeOption('auto', 'default', 'auto')], readOptions,
+  });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].kind, 'set_session_acp_option');
+  assert.equal(calls[0].value, 'default');
+  assert.equal(result.changed, true);
+  assert.equal(result.negotiation.effectiveMode, 'default');
+  assert.equal(permissionModeIsEffective(result.negotiation, 'approval'), true);
 });
 
 test('reports a visible fallback when no native mode option is advertised', async () => {
-  const restore = fakeTransport(() => ({ data: { configOptions: [] } }));
-  try {
-    const result = await syncPermissionMode({ connection, sessionId: 's5', desired: 'auto' });
-    assert.equal(result.changed, false);
-    assert.equal(result.negotiation.targetMode, null);
-    assert.equal(result.negotiation.effectiveMode, null);
-    assert.equal(result.negotiation.fallback, true);
-    assert.match(result.negotiation.notice, /无法确认 Auto 已生效/);
-  } finally {
-    restore();
-  }
+  const readOptions = fakeTransport(() => ({ configOptions: [] }));
+  const result = await syncPermissionMode({ connection, sessionId: 's5', desired: 'auto', readOptions });
+  assert.equal(result.changed, false);
+  assert.equal(result.failed, false);
+  assert.equal(result.negotiation.targetMode, null);
+  assert.equal(result.negotiation.effectiveMode, null);
+  assert.equal(result.negotiation.fallback, true);
+  assert.match(result.negotiation.notice, /无法确认 Auto 已生效/);
+});
+
+test('transport errors degrade to an explicit unknown state without widening permissions', async () => {
+  const readOptions = async () => { throw new Error('CueMesh HTTP 404'); };
+  const result = await syncPermissionMode({ connection, sessionId: 's6', desired: 'auto', readOptions });
+  assert.equal(result.changed, false);
+  assert.equal(result.failed, true);
+  assert.equal(result.negotiation.effectiveMode, null);
+  assert.equal(result.negotiation.fallback, true);
+  assert.match(result.negotiation.notice, /不会自动放行/);
+  assert.equal(permissionModeIsEffective(result.negotiation, 'auto'), false);
+});
+
+test('missing reader marks sync failed rather than blocking the approval flow', async () => {
+  const result = await syncPermissionMode({ connection, sessionId: 's7', desired: 'approval' });
+  assert.equal(result.failed, true);
+  assert.equal(result.negotiation.fallback, true);
 });

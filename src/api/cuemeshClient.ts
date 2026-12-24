@@ -486,7 +486,15 @@ export class CueMeshClient {
     path: string,
     init?: RequestInit & { jsonBody?: unknown; extraHeaders?: Record<string, string> },
   ): Promise<{ data: T; etag: number | null }> {
-    const resp = await fetch(`${this.baseUrl}${path}`, {
+    return this.requestJsonAt<T>(`${this.baseUrl}${path}`, path, init);
+  }
+
+  private async requestJsonAt<T>(
+    url: string,
+    path: string,
+    init?: RequestInit & { jsonBody?: unknown; extraHeaders?: Record<string, string> },
+  ): Promise<{ data: T; etag: number | null }> {
+    const resp = await fetch(url, {
       method: init?.method ?? 'GET',
       credentials: 'include',
       headers: this.headers(init?.jsonBody !== undefined, init?.extraHeaders),
@@ -1275,6 +1283,29 @@ export class CueMeshClient {
       method: 'PUT',
       jsonBody: { configId, value },
     });
+  }
+
+  /** Perform a native ACP option request for the workbench permission-mode sync. */
+  async requestAcpOptions<T>(
+    operation:
+      | { kind: 'session_acp_options'; session_id: string }
+      | { kind: 'set_session_acp_option'; session_id: string; config_id: string; value: string },
+    baseUrl?: string,
+  ): Promise<T> {
+    const path = `/api/v1/sessions/${encodeURIComponent(operation.session_id)}/acp-options`;
+    const requestJson = <R>(targetPath: string, init?: RequestInit & { jsonBody?: unknown; extraHeaders?: Record<string, string> }) =>
+      baseUrl && baseUrl.replace(/\/$/, '') !== this.baseUrl
+        ? this.requestJsonAt<R>(baseUrl.replace(/\/$/, '') + targetPath, targetPath, init)
+        : this.requestJson<R>(targetPath, init);
+    if (operation.kind === 'session_acp_options') {
+      const { data } = await requestJson<T>(path);
+      return data;
+    }
+    const { data } = await requestJson<T>(path, {
+      method: 'PUT',
+      jsonBody: { configId: operation.config_id, value: operation.value },
+    });
+    return data;
   }
 
   async getSessionImage(sessionId: string, id: string, signal: AbortSignal): Promise<SessionImage> {

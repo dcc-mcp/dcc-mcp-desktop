@@ -37,9 +37,9 @@ import type { StructuredApprovalDecision } from './cuemesh/structuredApproval.ts
 import { createSpecialistDraft, delegateDraft, hasRuntimeProvider, isRemoteRuntimeProvider, isWorkBuddyLocalRuntime, preferredChatAgent, readAgentProposal, readHandoff, readSkillDraft, skillGenerationDraft, supportsCueMeshConversation, supportsRunOptionsCatalog, supportsRuntimeProviderFeature, supportsSessionOptionCategory, supportsSessionOptions, type AgentProposal, type ChatDraft, type CueMeshRequest, type SkillDraft } from './cuemesh/chatRequests';
 import { dccAssignmentConfirmationKey, dccSourceMatchesInventory, errorMessage, field, forkSession, mapDccInventory, mergeSubagentChildren, primary, read, readDccAssignmentSource, resolveRuntimeProvider, subagentAssignmentErrorMessage, subagentAssignmentKey, supportsDccReadAssignment, unsupportedSessionFork, unsupportedSubagentAssignment, type AcpOption, type Agent, type AgentResourceList, type AgentRuntime, type AgentSkill, type Connection, type DccAssignmentSource, type DccInstance, type Message, type MessageHistory, type Run, type RunApproval, type RunOptions, type RunOptionsCatalog, type Session, type SessionEventPage, type SubagentAssignmentOptions, type SubagentAssignmentResult, type SubagentRecipient, type SubagentState } from './cuemesh/client';
 import { loadInstances, loadMainAgent, localDefaultAddress, localInstanceId, storeInstances, storeMainAgent, type RemoteInstance } from './cuemesh/instanceProfiles';
-import { resolvePermissionModeNegotiation, supportsNativePermissionMode, type PermissionAcpOption } from './cuemesh/permissionModes';
+import { effectiveModeMatchesDesired, resolvePermissionModeNegotiation, supportsNativePermissionMode, type PermissionAcpOption } from './cuemesh/permissionModes';
 import { syncPermissionMode } from './cuemesh/permissionModeSync';
-import { loadWorkbenchPermissionMode } from '../../stores/workbenchPermissionMode';
+import { loadWorkbenchPermissionMode, type ComposerPermissionMode } from '../../stores/workbenchPermissionMode';
 import {
   QUICK_PANEL_SNAPSHOT_EVENT,
   QUICK_PANEL_SNAPSHOT_REQUEST_EVENT,
@@ -299,11 +299,12 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
   const forkRetries = useRef(new ForkRetries());
   const forkInFlight = useRef(false);
   const [acpOptions, setAcpOptions] = useState<AcpOption[]>([]);
-  const permissionMode = loadWorkbenchPermissionMode();
+  const [permissionMode, setPermissionMode] = useState<ComposerPermissionMode>(loadWorkbenchPermissionMode);
   const [permissionNotice, setPermissionNotice] = useState<string | null>(null);
   const [acpOptionsLoading, setAcpOptionsLoading] = useState(false);
   const [acpOptionsSlow, setAcpOptionsSlow] = useState(false);
   const [acpOptionsStale, setAcpOptionsStale] = useState(false);
+  const [acpOptionsLoaded, setAcpOptionsLoaded] = useState(false);
   const [acpOptionsRevision, setAcpOptionsRevision] = useState(0);
   const [acpMutationRevision, setAcpMutationRevision] = useState(0);
   const [instances, setInstances] = useState<DccInstance[]>([]);
@@ -408,6 +409,12 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
     matchesAcpOptionMutation(mutation, connection, agentId, sessionId));
   const acpOptionsBusy = !!currentAcpMutation;
   const nativePermissionModeSupported = supportsNativePermissionMode(agent, agentRuntime);
+
+  useEffect(() => {
+    const syncMode = () => setPermissionMode(loadWorkbenchPermissionMode());
+    window.addEventListener('storage', syncMode);
+    return () => window.removeEventListener('storage', syncMode);
+  }, []);
   const filterSessionOptions = useCallback((configOptions: AcpOption[]) => configOptions.filter((option) =>
     nativePermissionModeSupported && option.id === 'mode' && option.category === 'mode'
     || option.category !== 'mode'
@@ -804,6 +811,7 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
     setAcpOptions([]);
     setAcpOptionsSlow(false);
     setAcpOptionsStale(false);
+    setAcpOptionsLoaded(false);
     setPermissionNotice(null);
   }, [connection, sessionId, sessionOptionsAvailable, nativePermissionModeSupported]);
 
@@ -827,6 +835,7 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
           const filtered = filterSessionOptions(configOptions);
           setAcpOptions(filtered);
           setAcpOptionsStale(false);
+          setAcpOptionsLoaded(true);
           if (nativePermissionModeSupported) {
             const negotiation = resolvePermissionModeNegotiation({
               desired: permissionMode,
@@ -1524,14 +1533,23 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
       if (negotiatePermissions) {
         const result = await syncPermissionMode({
           connection: request, sessionId: id, desired: desiredPermissionMode,
-          ...(id === sessionId && !acpOptionsStale
+          ...(id === sessionId && acpOptionsLoaded && !acpOptionsStale && acpOptions.length > 0
             ? { options: acpOptions as PermissionAcpOption[] } : {}),
+          readOptions: (conn, operation) => read(conn, operation),
         });
         assertCurrent();
-        setAcpOptions((current) => current.map((item) =>
-          item.id === 'mode' && item.category === 'mode'
-            ? { ...item, currentValue: result.negotiation.effectiveMode } : item));
+        if (result.negotiation.effectiveMode !== null) {
+          setAcpOptions((current) => current.map((item) =>
+            item.id === 'mode' && item.category === 'mode'
+              ? { ...item, currentValue: result.negotiation.effectiveMode } : item));
+        }
         setPermissionNotice(result.negotiation.notice);
+        if (desiredPermissionMode === 'approval' && (result.failed
+          || (result.negotiation.effectiveMode !== null
+            && !effectiveModeMatchesDesired(result.negotiation.effectiveMode, 'approval')))) {
+          setError(result.negotiation.notice ?? '无法确认已退出 Auto 权限模式');
+          throw new MessageNotSentError();
+        }
       }
       if (reference && !enterprise) {
         if (!context) throw new Error('DCC context is unavailable');
@@ -1921,6 +1939,7 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
       const filtered = filterSessionOptions(result.configOptions);
       setAcpOptions(filtered);
       setAcpOptionsStale(false);
+      setAcpOptionsLoaded(true);
       if (isNativeMode && nativePermissionModeSupported) {
         setPermissionNotice(resolvePermissionModeNegotiation({
           desired: permissionMode, options: filtered as PermissionAcpOption[],

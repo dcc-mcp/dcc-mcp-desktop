@@ -49,6 +49,52 @@ import {
   resolveExecutionBackend,
 } from '../lib/modelCompatibility';
 import { buildRunOptions, resolveDispatchCatalog } from '../lib/runOptions';
+import {
+  effectiveModeMatchesDesired,
+  supportsNativePermissionMode,
+  type ApprovalPermissionMode,
+} from '../windows/main/cuemesh/permissionModes';
+import type { Agent, AgentRuntime } from '../windows/main/cuemesh/client';
+import { syncPermissionMode } from '../windows/main/cuemesh/permissionModeSync';
+
+/**
+ * Negotiate the native ACP permission mode before the desktop workbench
+ * dispatches a CodeBuddy turn. Approval requests still go through the existing
+ * approval UI; an unverified or unsupported Auto mode is reported by a toast
+ * rather than silently widening permissions.
+ */
+async function syncWorkbenchPermissionMode(params: {
+  sessionId: string;
+  agentId: string;
+  desired: ApprovalPermissionMode;
+  state: {
+    cuemeshAgents: CueMeshAgentProfile[];
+    cuemeshRuntimes: CueMeshRuntimeEntry[];
+  };
+}): Promise<boolean> {
+  const agent = params.state.cuemeshAgents.find((item) => item.id === params.agentId) as Agent | undefined;
+  const runtime = params.state.cuemeshRuntimes.find(
+    (item) => item.agent_id === params.agentId,
+  ) as AgentRuntime | undefined;
+  if (!supportsNativePermissionMode(agent, runtime)) return true;
+  const result = await syncPermissionMode({
+    connection: { baseUrl: cuemeshClient.getBaseUrl(), token: '' },
+    sessionId: params.sessionId,
+    desired: params.desired,
+    readOptions: (connection, operation) =>
+      cuemeshClient.requestAcpOptions(operation, connection.baseUrl),
+  });
+  const matched = effectiveModeMatchesDesired(result.negotiation.effectiveMode, params.desired);
+  if (!matched || result.failed) {
+    useWorkbenchStore.getState().showToast(result.negotiation.notice ?? '当前权限模式无法确认，权限请求仍会进入审批流程。');
+    // Only block when the user asked for approval and we cannot confirm the
+    // runtime left Auto; otherwise keep the approval flow intact.
+    if (params.desired === 'approval' && (result.failed
+      || !effectiveModeMatchesDesired(result.negotiation.effectiveMode, 'approval'))) return false;
+  }
+  return true;
+}
+
 import { deferToIdle, runStages } from '../lib/stagedRefresh';
 import { endSpan, logTelemetry, startSpan } from '../lib/telemetryLogger';
 import { normalizeWorkspaceFileRequest } from '../lib/fileUri';
@@ -5099,6 +5145,18 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       if (cuemeshClient.getConnectionRevision() !== connection) {
         throw new Error(i18n.t('conversationNav.connectionChanged'));
       }
+      const permissionAllowed = await syncWorkbenchPermissionMode({
+        sessionId, agentId, desired: get().permissionMode, state: get(),
+      }).catch(() => false);
+      if (admission.stopped) return;
+      if (cuemeshClient.getConnectionRevision() !== connection) {
+        throw new Error(i18n.t('conversationNav.connectionChanged'));
+      }
+      if (!permissionAllowed) {
+        withdrawTurn(admission.threadId, turnId);
+        endSpan(turnSpan.spanId, { status: 'error', meta: { permissionModeUnconfirmed: true } });
+        return;
+      }
       admission.submitted = true;
       const startCursor = thread.eventCursor;
       const isCanonicalPersonal = sessionId === 'personal_voxy-lead';
@@ -5603,6 +5661,14 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     let accepted = false;
     try {
       const currentCatalog = get().modelCatalog;
+      const steerSessionId = get().threads.find((t) => t.id === personalId)?.cuemeshSessionId
+        || resolvePersonalSessionId(get().threads, get().leadAgentId);
+      const steerAgentId = get().threads.find((t) => t.id === personalId)?.agentId
+        || get().activeAgentId || get().leadAgentId;
+      const steerAllowed = await syncWorkbenchPermissionMode({
+        sessionId: steerSessionId, agentId: steerAgentId, desired: get().permissionMode, state: get(),
+      }).catch(() => false);
+      if (!steerAllowed) return;
       const runOptions = buildRunOptions({
         modelCatalog: currentCatalog,
         permissionMode: get().permissionMode,

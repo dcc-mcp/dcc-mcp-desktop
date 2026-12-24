@@ -6,6 +6,7 @@ import {
   effectiveModeMatchesDesired,
   flattenPermissionOptionValues,
   isPermissionAcpOption,
+  isUnrestrictedPermissionMode,
   resolvePermissionModeNegotiation,
   selectNativePermissionMode,
   supportsNativePermissionMode,
@@ -43,18 +44,24 @@ test('only recognizes selectable native mode options', () => {
   );
 });
 
-test('negotiates Auto against advertised native modes without granting unrestricted access', () => {
-  const auto = modeOption('default', 'default', 'bypassPermissions');
-  assert.equal(selectNativePermissionMode(auto, 'auto'), 'bypassPermissions');
+test('never selects unrestricted modes as an Auto candidate', () => {
+  assert.deepEqual([...AUTO_PERMISSION_MODE_CANDIDATES], ['auto', 'acceptEdits', 'workspace-write']);
+  assert.equal(isUnrestrictedPermissionMode('bypassPermissions'), true);
+  assert.equal(isUnrestrictedPermissionMode('danger-full-access'), true);
+  assert.equal(isUnrestrictedPermissionMode('acceptEdits'), false);
+  assert.equal(selectNativePermissionMode(modeOption('default', 'default', 'bypassPermissions'), 'auto'), null);
+  assert.equal(selectNativePermissionMode(modeOption('default', 'default', 'danger-full-access', 'acceptEdits'), 'auto'), 'acceptEdits');
   assert.equal(selectNativePermissionMode(modeOption('default', 'default', 'acceptEdits'), 'auto'), 'acceptEdits');
   assert.equal(selectNativePermissionMode(modeOption('default', 'default', 'plan'), 'auto'), null);
-  assert.equal(AUTO_PERMISSION_MODE_CANDIDATES[0], 'auto');
+  assert.equal(effectiveModeMatchesDesired('bypassPermissions', 'auto'), false);
+  assert.equal(effectiveModeMatchesDesired('bypassPermissions', 'approval'), false);
 });
 
 test('negotiates approval mode and preserves the current non-auto mode', () => {
   assert.equal(selectNativePermissionMode(modeOption('default', 'default', 'auto'), 'approval'), 'default');
   assert.equal(selectNativePermissionMode(modeOption('plan', 'plan', 'auto'), 'approval'), 'plan');
   assert.equal(selectNativePermissionMode(modeOption('default', 'auto', 'bypassPermissions'), 'approval'), null);
+  assert.equal(selectNativePermissionMode(modeOption('bypassPermissions', 'default', 'auto', 'bypassPermissions'), 'approval'), 'default');
 });
 
 test('reports an effective fallback with an explanation when Auto is unavailable', () => {
@@ -88,7 +95,23 @@ test('reports an effective fallback with an explanation when Auto is unavailable
   assert.equal(effectiveModeMatchesDesired('default', 'auto'), false);
   assert.equal(effectiveModeMatchesDesired('acceptEdits', 'auto'), true);
   assert.equal(effectiveModeMatchesDesired('default', 'approval'), true);
-  assert.match(describePermissionModeFallback('acceptEdits', 'default'), /仅支持 acceptEdits（当前 default）/);
+  assert.match(describePermissionModeFallback('auto', 'acceptEdits', 'default'), /仅支持 acceptEdits（当前 default）/);
+});
+
+test('fallback explanation names the requested approval mode, never Auto', () => {
+  const approval = resolvePermissionModeNegotiation({
+    desired: 'approval',
+    options: [modeOption('default', 'default', 'auto')],
+    effectiveMode: 'auto',
+  });
+  assert.equal(approval.fallback, true);
+  assert.match(approval.notice, /审批模式 未生效（当前 auto）/);
+  assert.doesNotMatch(approval.notice, /Auto 不可用/);
+  assert.match(approval.notice, /不会自动放行/);
+
+  const unknown = describePermissionModeFallback('approval', null, null);
+  assert.match(unknown, /无法确认 审批模式 已生效/);
+  assert.doesNotMatch(unknown, /Auto/);
 });
 
 test('opts in only the local CodeBuddy ACP runtime', () => {

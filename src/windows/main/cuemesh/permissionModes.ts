@@ -2,11 +2,9 @@ import type { Agent, AgentRuntime } from './client';
 
 export type ApprovalPermissionMode = 'auto' | 'approval';
 
-/** Native ACP mode identifiers ordered by how closely they match desktop Auto. */
+/** Native ACP mode identifiers ordered by how closely they match desktop Auto. Unrestricted access is never a candidate. */
 export const AUTO_PERMISSION_MODE_CANDIDATES = Object.freeze([
   'auto',
-  'bypassPermissions',
-  'danger-full-access',
   'acceptEdits',
   'workspace-write',
 ]);
@@ -14,6 +12,10 @@ export const APPROVAL_PERMISSION_MODE_CANDIDATES = Object.freeze([
   'default',
   'plan',
   'read-only',
+]);
+export const UNRESTRICTED_PERMISSION_MODES = Object.freeze([
+  'bypassPermissions',
+  'danger-full-access',
 ]);
 
 export type PermissionOptionCategory = 'mode' | 'model' | 'thought_level';
@@ -38,7 +40,7 @@ export interface PermissionModeNegotiation {
   effectiveMode: string | null;
   /** True when the effective mode does not match the requested desktop mode. */
   fallback: boolean;
-  /** User-visible explanation when Auto is unavailable or the effective mode is unknown. */
+  /** User-visible explanation when the requested mode is unavailable or unconfirmed. */
   notice: string | null;
 }
 
@@ -63,34 +65,45 @@ export function selectNativePermissionMode(
     : APPROVAL_PERMISSION_MODE_CANDIDATES;
   if (desired === 'approval' && typeof option.currentValue === 'string'
     && choices.includes(option.currentValue)
+    && !isUnrestrictedPermissionMode(option.currentValue)
     && !AUTO_PERMISSION_MODE_CANDIDATES.includes(option.currentValue)) {
     return option.currentValue;
   }
   return candidates.find((candidate) => choices.includes(candidate)) ?? null;
 }
 
+export function isUnrestrictedPermissionMode(mode: string | null | undefined): boolean {
+  return !!mode && (UNRESTRICTED_PERMISSION_MODES.includes(mode) || /bypass|unrestricted|danger/i.test(mode));
+}
+
 export function effectiveModeMatchesDesired(
   effectiveMode: string | null | undefined,
   desired: ApprovalPermissionMode,
 ): boolean {
-  if (!effectiveMode) return false;
+  if (!effectiveMode || isUnrestrictedPermissionMode(effectiveMode)) return false;
   const candidates = desired === 'auto'
     ? AUTO_PERMISSION_MODE_CANDIDATES
     : APPROVAL_PERMISSION_MODE_CANDIDATES;
   return candidates.includes(effectiveMode);
 }
 
-export function describePermissionModeFallback(targetMode: string | null, effectiveMode: string | null): string {
+export function describePermissionModeFallback(
+  desired: ApprovalPermissionMode,
+  targetMode: string | null,
+  effectiveMode: string | null,
+): string {
+  const requested = desired === 'auto' ? 'Auto' : '审批模式';
+  const suffix = effectiveMode ? `（当前 ${effectiveMode}）` : '';
   if (targetMode && targetMode !== 'auto') {
-    const suffix = effectiveMode && effectiveMode !== targetMode ? `（当前 ${effectiveMode}）` : '';
-    return `当前运行时仅支持 ${targetMode}${suffix}，Auto 不可用；权限请求仍会进入审批流程，不会自动放行。`;
+    const detail = effectiveMode && effectiveMode !== targetMode ? `（当前 ${effectiveMode}）` : '';
+    return desired === 'auto'
+      ? `当前运行时仅支持 ${targetMode}${detail}，Auto 不可用；权限请求仍会进入审批流程，不会自动放行。`
+      : `${requested} 未生效${suffix}；权限请求仍会进入审批流程，不会自动放行。`;
   }
   if (targetMode === 'auto') {
-    const suffix = effectiveMode && effectiveMode !== targetMode ? `（当前 ${effectiveMode}）` : '';
-    return `原生 Auto 模式未生效${suffix}，无法确认 Auto 已生效；权限请求仍会进入审批流程，不会自动放行。`;
+    return `${requested} 未生效${suffix}，无法确认 ${requested} 已生效；权限请求仍会进入审批流程，不会自动放行。`;
   }
-  const suffix = effectiveMode ? `（当前 ${effectiveMode}）` : '';
-  return `当前运行时未公开原生权限模式${suffix}，无法确认 Auto 已生效；权限请求仍会进入审批流程，不会自动放行。`;
+  return `当前运行时未公开原生权限模式${suffix}，无法确认 ${requested} 已生效；权限请求仍会进入审批流程，不会自动放行。`;
 }
 
 /**
@@ -116,7 +129,9 @@ export function resolvePermissionModeNegotiation(params: {
 }): PermissionModeNegotiation {
   const option = params.options.find(isPermissionAcpOption);
   const targetMode = option ? selectNativePermissionMode(option, params.desired) : null;
-  const effectiveMode = params.effectiveMode ?? option?.currentValue ?? null;
+  const effectiveMode = params.effectiveMode !== undefined
+    ? params.effectiveMode
+    : option?.currentValue ?? null;
   const matched = effectiveModeMatchesDesired(effectiveMode, params.desired);
   const fallback = !matched;
   return {
@@ -124,6 +139,6 @@ export function resolvePermissionModeNegotiation(params: {
     targetMode,
     effectiveMode,
     fallback,
-    notice: fallback ? describePermissionModeFallback(targetMode, effectiveMode) : null,
+    notice: fallback ? describePermissionModeFallback(params.desired, targetMode, effectiveMode) : null,
   };
 }
