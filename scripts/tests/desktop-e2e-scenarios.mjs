@@ -777,24 +777,25 @@ async function run() {
     report.error = error instanceof Error ? error.message : String(error);
     throw error;
   } finally {
-    let cleanupError = null;
-    try { liveCdp?.close(); } catch (error) { cleanupError ??= error; }
-    try { await headless?.close?.(); } catch (error) { cleanupError ??= error; }
-    try { await fixture?.close?.(); } catch (error) { cleanupError ??= error; }
+    // Browser profile removal can briefly race Chrome exit on Windows. Cleanup
+    // is best-effort and must not hide a primary failure or a passing run.
+    try { liveCdp?.close(); } catch (error) { console.error('Cleanup warning (live CDP):', error); }
+    try { await headless?.close?.(); } catch (error) { console.error('Cleanup warning (headless browser):', error); }
+    try { await fixture?.close?.(); } catch (error) { console.error('Cleanup warning (preview fixture):', error); }
     report.finishedAt = new Date().toISOString();
     report.runtimeIssues = runtimeTripwire.issuesSince(suiteIssueMark);
+    let reportError = null;
     try {
       fs.mkdirSync(opts.outDir, { recursive: true });
       fs.writeFileSync(
         path.join(opts.outDir, 'scenarios-report.json'),
         JSON.stringify(report, null, 2),
       );
-    } catch (reportError) {
-      console.error('Failed to write scenarios-report.json:', reportError);
-      cleanupError ??= failure ? null : reportError;
+    } catch (error) {
+      reportError = error;
+      console.error('Failed to write scenarios-report.json:', error);
     }
-    if (failure && cleanupError) console.error('Cleanup also failed:', cleanupError);
-    if (!failure && cleanupError) throw cleanupError;
+    if (reportError && !failure) throw reportError;
   }
 }
 

@@ -27,12 +27,12 @@ test-frontend: install
 # Run the full Vitest suite under V8 coverage and enforce the tracked per-file
 # ratchet. A new file must meet the new-file floor; an existing file may improve
 # but must not lose coverage on any metric.
-test-coverage:
+test-coverage: install
     vx node node_modules/vitest/vitest.mjs run --coverage
     vx node scripts/ci/check-coverage-ratchet.mjs
 
 # Local-only platform baseline refresh. CI never rewrites these files.
-coverage-baseline:
+coverage-baseline: install
     vx node node_modules/vitest/vitest.mjs run --coverage
     vx node scripts/ci/check-coverage-ratchet.mjs --write-baseline
 

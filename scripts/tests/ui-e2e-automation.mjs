@@ -972,7 +972,6 @@ async function runSuite() {
     report.error = error instanceof Error ? error.stack || error.message : String(error);
     throw error;
   } finally {
-    let cleanupError = null;
     try {
       cdp?.close();
       if (browserProc) {
@@ -987,25 +986,26 @@ async function runSuite() {
       if (userDataDir) {
         try {
           fs.rmSync(userDataDir, { recursive: true, force: true });
-        } catch (error) {
-          cleanupError ??= error;
+        } catch {
+          // Best-effort removal of the temporary browser profile; Windows may
+          // still hold files briefly while the killed browser process exits.
         }
       }
     } catch (error) {
-      cleanupError ??= error;
+      console.error('Cleanup warning:', error);
     }
     report.finishedAt ??= new Date().toISOString();
+    let reportError = null;
     if (opts.outDir) {
       try {
         fs.mkdirSync(opts.outDir, { recursive: true });
         fs.writeFileSync(path.join(opts.outDir, 'report.json'), JSON.stringify(report, null, 2));
-      } catch (reportError) {
-        console.error('Failed to write report.json:', reportError);
-        cleanupError ??= failure ? null : reportError;
+      } catch (error) {
+        reportError = error;
+        console.error('Failed to write report.json:', error);
       }
     }
-    if (failure && cleanupError) console.error('Cleanup also failed:', cleanupError);
-    if (!failure && cleanupError) throw cleanupError;
+    if (reportError && !failure) throw reportError;
   }
 }
 
