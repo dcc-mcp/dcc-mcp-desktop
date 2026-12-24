@@ -1496,9 +1496,10 @@ export class CueMeshClient {
     return acknowledged;
   }
 
-  async getRun(runId: string): Promise<CueMeshRunRecord> {
+  async getRun(runId: string, signal?: AbortSignal): Promise<CueMeshRunRecord> {
     const { data } = await this.requestJson<CueMeshRunRecord>(
       `/api/v1/runs/${encodeURIComponent(runId)}`,
+      { signal },
     );
     return data;
   }
@@ -1535,15 +1536,38 @@ export class CueMeshClient {
       let terminalRun: CueMeshRunRecord | null = null;
       let tick = 0;
       let lastKnownRun: CueMeshRunRecord | null = null;
+      const isAbortError = (error: unknown): boolean =>
+        error instanceof Error && error.name === 'AbortError';
+      // A HTTP abort can race with a freshly completed backend run; confirm the
+      // authoritative status before reporting a timeout or cancellation.
+      const confirmRunStatus = async (): Promise<CueMeshRunRecord | null> => {
+        try {
+          const run = await this.getRun(params.runId, AbortSignal.timeout(3000));
+          assertRunOwner(run, params.runId, params.sessionId);
+          return run;
+        } catch {
+          return null;
+        }
+      };
+      const terminalStatus = (run: CueMeshRunRecord | null): CueMeshRunRecord | null =>
+        run && ['completed', 'failed', 'cancelled'].includes(run.status) ? run : null;
       try {
         while (!watchController.signal.aborted) {
           const sawTerminalBefore = terminalRun !== null;
           const shouldCheckRun = tick % 3 === 0 || terminalRun !== null || lastKnownRun?.status !== 'running';
-          const [snapshot, page] = await Promise.all([
-            shouldCheckRun ? this.getRun(params.runId) : Promise.resolve(lastKnownRun!),
-            this.getSessionEvents(params.sessionId, cursor, watchController.signal),
-          ]);
+          let snapshot: CueMeshRunRecord | null = null;
+          let page: CueMeshEventPage | null = null;
+          try {
+            [snapshot, page] = await Promise.all([
+              shouldCheckRun ? this.getRun(params.runId, watchController.signal) : Promise.resolve(lastKnownRun!),
+              this.getSessionEvents(params.sessionId, cursor, watchController.signal),
+            ]);
+          } catch (error) {
+            if (!watchController.signal.aborted && !isAbortError(error)) throw error;
+            break;
+          }
           if (watchController.signal.aborted) break;
+          if (!snapshot || !page) break;
           assertEventCursor(cursor, page);
           const matching = page.events.filter(
             (ev) => belongsToRun(ev, params.runId, params.sessionId),
@@ -1551,7 +1575,15 @@ export class CueMeshClient {
           // A cached running snapshot must not revive a late tool on a terminal run.
           const needsConfirmation = !shouldCheckRun && matching.some(event =>
             event.event_type === 'prompt.tool.started' || event.event_type === 'prompt.tool.updated');
-          const run = needsConfirmation ? await this.getRun(params.runId) : snapshot;
+          let run: CueMeshRunRecord;
+          try {
+            run = needsConfirmation
+              ? await this.getRun(params.runId, watchController.signal)
+              : snapshot;
+          } catch (error) {
+            if (!watchController.signal.aborted && !isAbortError(error)) throw error;
+            break;
+          }
           if (watchController.signal.aborted) break;
           assertRunOwner(run, params.runId, params.sessionId);
           lastKnownRun = run;
@@ -1585,15 +1617,35 @@ export class CueMeshClient {
             watchController.signal.addEventListener('abort', done, { once: true });
           });
         }
-        // Distinguish an explicit user stop from the idle watchdog aborting a stuck run.
+        // An explicit user stop stays cancelled; a watchdog expiry reconciles
+        // with the backend first so a racing completion is never reported as a
+        // timeout, and a still-running backend prompt is never auto-replayed.
+        const confirmed = await confirmRunStatus();
+        const confirmedTerminal = terminalStatus(confirmed);
+        if (confirmedTerminal) return confirmedTerminal;
         if (params.signal.aborted && !idleWatchdog.expired) {
           return { id: params.runId, session_id: params.sessionId, status: 'cancelled' };
+        }
+        if (confirmed && !['completed', 'failed', 'cancelled'].includes(confirmed.status)) {
+          if (!params.signal.aborted) {
+            try {
+              await this.cancelRun(params.runId);
+            } catch {
+              // Best-effort cancellation; the backend still owns the running prompt.
+            }
+          }
+          return {
+            id: params.runId,
+            session_id: params.sessionId,
+            status: 'failed',
+            error: 'needs_reconciliation: CueMesh prompt timed out after a period of inactivity; backend run status unconfirmed, inspect before continuing',
+          };
         }
         return {
           id: params.runId,
           session_id: params.sessionId,
           status: 'failed',
-          error: 'CueMesh prompt timed out after a period of inactivity',
+          error: 'needs_reconciliation: CueMesh prompt timed out after a period of inactivity; backend run status unconfirmed, inspect before continuing',
         };
       } finally {
         idleWatchdog.dispose();

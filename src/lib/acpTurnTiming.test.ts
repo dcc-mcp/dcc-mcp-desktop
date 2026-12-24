@@ -156,12 +156,17 @@ describe('AcpIdleWatchdog', () => {
       try {
         watchdog.observe([
           { event_type: 'prompt.started', created_at: new Date(startedAtMs).toISOString() },
+        ]);
+        watchdog.arm();
+        vi.advanceTimersByTime(180_000);
+        vi.setSystemTime(startedAtMs + 180_000);
+        watchdog.observe([
           { event_type: 'prompt.tool.started', created_at: new Date(startedAtMs + 180_000).toISOString() },
         ]);
         watchdog.arm();
-        vi.advanceTimersByTime(IDLE_MS + 179_000);
+        vi.advanceTimersByTime(IDLE_MS - 1);
         expect(onExpire).not.toHaveBeenCalled();
-        vi.advanceTimersByTime(1_000);
+        vi.advanceTimersByTime(1);
         expect(onExpire).toHaveBeenCalledTimes(1);
         expect(watchdog.expired).toBe(true);
       } finally {
@@ -180,13 +185,14 @@ describe('AcpIdleWatchdog', () => {
       const onExpire = vi.fn();
       const watchdog = new AcpIdleWatchdog(onExpire);
       try {
+        vi.setSystemTime(startedAtMs + 215_000);
         watchdog.observe([{
           event_type: 'prompt.approval.requested',
           created_at: new Date(startedAtMs + 215_000).toISOString(),
           data: { expires_at: new Date(startedAtMs + 245_000).toISOString() },
         } as never]);
         watchdog.arm();
-        vi.advanceTimersByTime(244_999);
+        vi.advanceTimersByTime(29_999);
         expect(onExpire).not.toHaveBeenCalled();
         vi.advanceTimersByTime(1);
         expect(onExpire).toHaveBeenCalledTimes(1);
@@ -206,12 +212,79 @@ describe('AcpIdleWatchdog', () => {
       const onExpire = vi.fn();
       const watchdog = new AcpIdleWatchdog(onExpire);
       try {
+        vi.advanceTimersByTime(10_000);
         watchdog.observe([{
           event_type: 'prompt.approval.requested',
           created_at: new Date(startedAtMs + 10_000).toISOString(),
         } as never]);
         watchdog.arm();
-        vi.advanceTimersByTime(10_000 + APPROVAL_MS - 1);
+        vi.advanceTimersByTime(APPROVAL_MS - 1);
+        expect(onExpire).not.toHaveBeenCalled();
+        vi.advanceTimersByTime(1);
+        expect(onExpire).toHaveBeenCalledTimes(1);
+      } finally {
+        watchdog.dispose();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('AcpIdleWatchdog ceiling and replay boundaries', () => {
+  it('enforces startedAtMs + ceilingMs even when progress events keep arriving', () => {
+    vi.useFakeTimers();
+    try {
+      const startedAtMs = Date.parse('2026-12-24T10:00:00.000Z');
+      vi.setSystemTime(startedAtMs);
+      const onExpire = vi.fn();
+      const watchdog = new AcpIdleWatchdog(onExpire, {
+        startedAtMs,
+        ceilingMs: 600_000,
+        idleTimeoutMs: 120_000,
+      });
+      try {
+        for (let step = 1; step <= 5; step += 1) {
+          vi.advanceTimersByTime(100_000);
+          watchdog.observe([{
+            event_type: 'prompt.delta',
+            created_at: new Date(startedAtMs + step * 100_000).toISOString(),
+          }]);
+          watchdog.arm();
+        }
+        expect(onExpire).not.toHaveBeenCalled();
+        vi.advanceTimersByTime(99_999);
+        expect(onExpire).not.toHaveBeenCalled();
+        vi.advanceTimersByTime(1);
+        expect(onExpire).toHaveBeenCalledTimes(1);
+        expect(watchdog.expired).toBe(true);
+      } finally {
+        watchdog.dispose();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('ignores out-of-order or ahead-of-clock created_at values from replay', () => {
+    vi.useFakeTimers();
+    try {
+      const startedAtMs = Date.parse('2026-12-24T10:00:00.000Z');
+      vi.setSystemTime(startedAtMs);
+      const onExpire = vi.fn();
+      const watchdog = new AcpIdleWatchdog(onExpire, {
+        startedAtMs,
+        idleTimeoutMs: 300_000,
+        ceilingMs: 7_200_000,
+      });
+      try {
+        watchdog.observe([
+          { event_type: 'prompt.started', created_at: new Date(startedAtMs - 3_600_000).toISOString() },
+          { event_type: 'prompt.delta', created_at: new Date(startedAtMs + 86_400_000).toISOString() },
+          { event_type: 'prompt.tool.completed', created_at: new Date(startedAtMs - 180_000).toISOString() },
+        ]);
+        watchdog.arm();
+        vi.advanceTimersByTime(299_999);
         expect(onExpire).not.toHaveBeenCalled();
         vi.advanceTimersByTime(1);
         expect(onExpire).toHaveBeenCalledTimes(1);

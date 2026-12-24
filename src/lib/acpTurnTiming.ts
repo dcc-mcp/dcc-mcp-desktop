@@ -50,12 +50,14 @@ export function isAcpProgressEvent(eventType: string): boolean {
 
 /**
  * Watchdog for CueMesh's whole-read deadline: progress renews the idle
- * deadline, while a pending approval card is bounded separately by its own
- * expiry (or the approval wait window). Once the extended ceiling is reached
- * we stop waiting rather than holding an unresponsive turn for two hours.
+ * deadline while a pending approval is bounded by its own expiry. Both the
+ * idle deadline and the total turn ceiling are measured from the real clock
+ * start (`startedAtMs`), so catch-up replay and clock skew cannot extend a
+ * turn past its ceiling or kill a still-progressing turn prematurely.
  */
 export class AcpIdleWatchdog {
   private timer: ReturnType<typeof setTimeout> | null = null;
+  private readonly startedAtMs: number;
   private lastProgressAtMs: number;
   private approvalRequestedAtMs: number | null = null;
   private approvalExpiresAtMs: number | null = null;
@@ -66,22 +68,37 @@ export class AcpIdleWatchdog {
     private readonly onExpire: () => void,
     private readonly options: {
       now?: () => number;
+      startedAtMs?: number;
       idleTimeoutMs?: number;
       approvalTimeoutMs?: number;
       ceilingMs?: number;
     } = {},
   ) {
-    this.lastProgressAtMs = this.now();
+    const nowMs = this.now();
+    this.startedAtMs = options.startedAtMs ?? nowMs;
+    this.lastProgressAtMs = this.startedAtMs;
   }
 
   private now(): number {
     return this.options.now?.() ?? Date.now();
   }
 
+  /** Bound event timestamps to [startedAtMs, nowMs] to absorb clock skew. */
+  private clampAtMs(atMs: number): number {
+    return Math.min(Math.max(this.startedAtMs, atMs), this.now());
+  }
+
+  /** Guard against event timestamps far ahead of the local wall clock. */
+  private isPlausibleEventTime(atMs: number): boolean {
+    return atMs <= this.now() + 60_000;
+  }
+
   observe(events: readonly AcpEventLike[]): void {
     if (this.disposed || this.expired) return;
     for (const ev of events) {
       const atMs = acpEventTimeMs(ev);
+      if (!this.isPlausibleEventTime(atMs)) continue;
+      const boundedAtMs = this.clampAtMs(atMs);
       switch (ev.event_type) {
         case 'prompt.approval.requested':
           this.approvalRequestedAtMs = atMs;
@@ -94,10 +111,16 @@ export class AcpIdleWatchdog {
         case 'prompt.cancelled':
           this.approvalRequestedAtMs = null;
           this.approvalExpiresAtMs = null;
-          if (ev.event_type === 'prompt.approval.resolved') this.lastProgressAtMs = atMs;
+          if (ev.event_type === 'prompt.approval.resolved') {
+            this.lastProgressAtMs = Math.max(this.lastProgressAtMs, boundedAtMs);
+          }
           break;
         default:
-          if (isAcpProgressEvent(ev.event_type)) this.lastProgressAtMs = atMs;
+          if (isAcpProgressEvent(ev.event_type)) {
+            // Monotonic advance: out-of-order replay, reconnect catch-up, and
+            // client/server clock skew must never move the deadline backwards.
+            this.lastProgressAtMs = Math.max(this.lastProgressAtMs, boundedAtMs);
+          }
           break;
       }
     }
@@ -110,16 +133,17 @@ export class AcpIdleWatchdog {
     const ceilingMs = this.options.ceilingMs ?? ACP_PROMPT_CEILING_MS;
     const idleMs = this.options.idleTimeoutMs ?? DEFAULT_ACP_IDLE_TIMEOUT_MS;
     const approvalMs = this.options.approvalTimeoutMs ?? DEFAULT_ACP_APPROVAL_WAIT_MS;
+    const ceilingDeadlineMs = this.startedAtMs + ceilingMs;
     let remainingMs: number;
     if (this.approvalRequestedAtMs !== null) {
       const approvalDeadlineMs = this.approvalExpiresAtMs
         ?? this.approvalRequestedAtMs + approvalMs;
       // A pending approval is bounded by its own expiry, not by idle silence.
-      remainingMs = Math.min(approvalDeadlineMs - nowMs, this.lastProgressAtMs + ceilingMs - nowMs);
+      remainingMs = Math.min(approvalDeadlineMs - nowMs, ceilingDeadlineMs - nowMs);
     } else {
       remainingMs = Math.min(
         this.lastProgressAtMs + idleMs - nowMs,
-        this.lastProgressAtMs + ceilingMs - nowMs,
+        ceilingDeadlineMs - nowMs,
       );
     }
     this.timer = setTimeout(() => {
