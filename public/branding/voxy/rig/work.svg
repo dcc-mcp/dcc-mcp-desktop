@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" role="img">
+<title>关节豆 / work</title>
+<g data-part="tab.L"><path fill="#9781D2" d="M13 53C13 30 27 17 46 17C68 17 68 39 87 39C106 39 117 54 116 72C115 97 92 112 68 112C37 112 13 87 13 53Z"/></g>
+<g data-part="body"><path fill="#CAB7F1" d="M13 53C13 30 27 17 46 17C68 17 68 39 87 39C96 39 104 43 108 49C117 79 91 101 60 100C39 99 21 84 15 69Q13 62 13 53Z"/></g>
+<g data-part="face"><g transform="translate(60 65) scale(1)"><ellipse cx="-13" cy="0" rx="4.25" ry="6.5" fill="#102544"/><ellipse cx="13" cy="0" rx="4.25" ry="6.5" fill="#102544"/></g></g>
+<g transform="translate(92 85) scale(0.8)"><g data-part="tool"><path fill="none" stroke="#102544" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round" d="M-12 6L0 -6L12 6"/><ellipse cx="-12" cy="6" rx="4.5" ry="4.5" fill="#102544"/><ellipse cx="0" cy="-6" rx="5" ry="5" fill="#102544"/><ellipse cx="12" cy="6" rx="4.5" ry="4.5" fill="#102544"/></g>
+</g>
+</svg>

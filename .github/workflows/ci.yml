@@ -2,47 +2,96 @@ name: CI
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, labeled]
     branches: [main]
   push:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
   cancel-in-progress: true
 
 jobs:
+  scope:
+    name: Select desktop validation scope
+    runs-on: ubuntu-latest
+    outputs:
+      mode: ${{ steps.scope.outputs.mode }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: scope
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: node scripts/ci/desktop-validation-mode.mjs
+
   contract:
     name: Contract and versions
+    needs: scope
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: loonghao/vx@v0.9.39
+      - uses: vx-org/vx@b642d13c7df30fba2f90bb4b3a71b880553e9dab
         with:
-          version: "0.9.34"
-          cache-key-prefix: "vx-tools-v0.9.34"
+          version: "0.9.40"
+          cache-key-prefix: "vx-tools-v0.9.40"
           setup: "true"
       - name: Validate all versioned release notes (offline)
         run: vx node scripts/ci/prepared-release-notes.mjs validate
       - run: vx just contract-check
       - name: Upload the Desktop brand kit
+        if: needs.scope.outputs.mode != 'docs'
         uses: actions/upload-artifact@v4
         with:
           name: dcc-mcp-desktop-brand-kit
+          retention-days: ${{ github.event_name == 'pull_request' && 3 || 7 }}
           path: docs/brand/dcc-mcp-desktop-brand-kit.zip
           if-no-files-found: error
       - name: Install Linux desktop dependencies
+        if: needs.scope.outputs.mode != 'docs'
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file \
             libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
-      - run: vx just validate x86_64-unknown-linux-gnu
+      - if: needs.scope.outputs.mode != 'docs'
+        run: vx just validate x86_64-unknown-linux-gnu
+
+  ai-ui-audit:
+    name: AI-native UI audit & Bombadil chaos
+    needs: scope
+    if: needs.scope.outputs.mode != 'docs'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: vx-org/vx@b642d13c7df30fba2f90bb4b3a71b880553e9dab
+        with:
+          version: "0.9.40"
+          cache-key-prefix: "vx-tools-v0.9.40"
+          setup: "true"
+      - name: Run AI-native UI audit and Bombadil chaos invariants
+        run: vx just test-ai-ui-audit .audit-output
+      - name: Run deterministic core desktop E2E scenarios & visual baseline checks
+        run: vx node scripts/tests/desktop-e2e-scenarios.mjs --visual-check --out .audit-output/e2e-scenarios
+      - name: Upload UI audit screenshots and reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ai-ui-audit-report
+          retention-days: ${{ github.event_name == 'pull_request' && 3 || 7 }}
+          path: .audit-output
+          include-hidden-files: true
+          if-no-files-found: warn
 
   desktop-smoke:
     name: Desktop smoke (${{ matrix.platform }})
-    needs: contract
+    needs: [scope, contract]
+    if: needs.scope.outputs.mode != 'docs'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -50,16 +99,14 @@ jobs:
         include:
           - os: windows-latest
             platform: x86_64-pc-windows-msvc
-          - os: macos-latest
-            platform: aarch64-apple-darwin
           - os: ubuntu-latest
             platform: x86_64-unknown-linux-gnu
     steps:
       - uses: actions/checkout@v4
-      - uses: loonghao/vx@v0.9.39
+      - uses: vx-org/vx@b642d13c7df30fba2f90bb4b3a71b880553e9dab
         with:
-          version: "0.9.34"
-          cache-key-prefix: "vx-tools-v0.9.34"
+          version: "0.9.40"
+          cache-key-prefix: "vx-tools-v0.9.40"
           setup: "true"
       - name: Install Linux desktop dependencies
         if: runner.os == 'Linux'
@@ -70,3 +117,66 @@ jobs:
       - run: vx just desktop-smoke ${{ matrix.platform }}
       - name: Start all pinned sidecars on the target OS
         run: vx node scripts/ci/smoke-sidecars.mjs ${{ matrix.platform }}
+      - name: Run real desktop window E2E tier (Windows WebView2 CDP port 9333)
+        if: runner.os == 'Windows'
+        run: vx node scripts/tests/desktop-real-window-e2e.mjs --desktop src-tauri/target/x86_64-pc-windows-msvc/release/dcc-mcp-desktop.exe --out .real-window-e2e
+      - name: Upload real desktop window E2E report and screenshots
+        if: always() && runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: real-window-e2e-windows
+          retention-days: ${{ github.event_name == 'pull_request' && 3 || 7 }}
+          path: .real-window-e2e
+          include-hidden-files: true
+          if-no-files-found: warn
+
+  desktop-smoke-macos:
+    name: Desktop smoke (aarch64-apple-darwin)
+    needs: [scope, contract]
+    if: needs.scope.outputs.mode == 'full' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:macos'))
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: vx-org/vx@b642d13c7df30fba2f90bb4b3a71b880553e9dab
+        with:
+          version: "0.9.40"
+          cache-key-prefix: "vx-tools-v0.9.40"
+          setup: "true"
+      - run: vx just desktop-smoke aarch64-apple-darwin
+      - name: Build macOS x86_64 local voice bridge sidecar
+        run: |
+          rustup target add x86_64-apple-darwin || vx rustup target add x86_64-apple-darwin || true
+          vx just build-voice-bridge x86_64-apple-darwin
+      - name: Start all pinned sidecars on the target OS
+        run: vx node scripts/ci/smoke-sidecars.mjs aarch64-apple-darwin
+
+  result:
+    name: Desktop CI result
+    needs: [scope, contract, ai-ui-audit, desktop-smoke, desktop-smoke-macos]
+    if: always()
+    runs-on: ubuntu-latest
+    env:
+      MODE: ${{ needs.scope.outputs.mode }}
+      SCOPE: ${{ needs.scope.result }}
+      CONTRACT: ${{ needs.contract.result }}
+      UI: ${{ needs.ai-ui-audit.result }}
+      SMOKE: ${{ needs.desktop-smoke.result }}
+      MAC: ${{ needs.desktop-smoke-macos.result }}
+      EVENT: ${{ github.event_name }}
+      HAS_MAC_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'ci:macos') }}
+    steps:
+      - name: Require all checks selected for this change
+        run: |
+          test "$SCOPE" = success && test "$CONTRACT" = success || exit 1
+          case "$MODE" in
+            docs) test "$UI/$SMOKE/$MAC" = skipped/skipped/skipped ;;
+            web)  test "$UI/$SMOKE/$MAC" = success/success/skipped ;;
+            full)
+              if [ "$EVENT" = "pull_request" ] && [ "$HAS_MAC_LABEL" != "true" ]; then
+                test "$UI/$SMOKE/$MAC" = success/success/skipped
+              else
+                test "$UI/$SMOKE/$MAC" = success/success/success
+              fi
+              ;;
+            *)    exit 1 ;;
+          esac
