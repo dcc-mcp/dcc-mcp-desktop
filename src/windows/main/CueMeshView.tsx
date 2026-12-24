@@ -37,6 +37,9 @@ import type { StructuredApprovalDecision } from './cuemesh/structuredApproval.ts
 import { createSpecialistDraft, delegateDraft, hasRuntimeProvider, isRemoteRuntimeProvider, isWorkBuddyLocalRuntime, preferredChatAgent, readAgentProposal, readHandoff, readSkillDraft, skillGenerationDraft, supportsCueMeshConversation, supportsRunOptionsCatalog, supportsRuntimeProviderFeature, supportsSessionOptionCategory, supportsSessionOptions, type AgentProposal, type ChatDraft, type CueMeshRequest, type SkillDraft } from './cuemesh/chatRequests';
 import { dccAssignmentConfirmationKey, dccSourceMatchesInventory, errorMessage, field, forkSession, mapDccInventory, mergeSubagentChildren, primary, read, readDccAssignmentSource, resolveRuntimeProvider, subagentAssignmentErrorMessage, subagentAssignmentKey, supportsDccReadAssignment, unsupportedSessionFork, unsupportedSubagentAssignment, type AcpOption, type Agent, type AgentResourceList, type AgentRuntime, type AgentSkill, type Connection, type DccAssignmentSource, type DccInstance, type Message, type MessageHistory, type Run, type RunApproval, type RunOptions, type RunOptionsCatalog, type Session, type SessionEventPage, type SubagentAssignmentOptions, type SubagentAssignmentResult, type SubagentRecipient, type SubagentState } from './cuemesh/client';
 import { loadInstances, loadMainAgent, localDefaultAddress, localInstanceId, storeInstances, storeMainAgent, type RemoteInstance } from './cuemesh/instanceProfiles';
+import { resolvePermissionModeNegotiation, supportsNativePermissionMode, type PermissionAcpOption } from './cuemesh/permissionModes';
+import { syncPermissionMode } from './cuemesh/permissionModeSync';
+import { loadWorkbenchPermissionMode } from '../../stores/workbenchPermissionMode';
 import {
   QUICK_PANEL_SNAPSHOT_EVENT,
   QUICK_PANEL_SNAPSHOT_REQUEST_EVENT,
@@ -296,6 +299,8 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
   const forkRetries = useRef(new ForkRetries());
   const forkInFlight = useRef(false);
   const [acpOptions, setAcpOptions] = useState<AcpOption[]>([]);
+  const permissionMode = loadWorkbenchPermissionMode();
+  const [permissionNotice, setPermissionNotice] = useState<string | null>(null);
   const [acpOptionsLoading, setAcpOptionsLoading] = useState(false);
   const [acpOptionsSlow, setAcpOptionsSlow] = useState(false);
   const [acpOptionsStale, setAcpOptionsStale] = useState(false);
@@ -402,8 +407,12 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
   const currentAcpMutation = [...acpMutations.current.values()].find((mutation) =>
     matchesAcpOptionMutation(mutation, connection, agentId, sessionId));
   const acpOptionsBusy = !!currentAcpMutation;
+  const nativePermissionModeSupported = supportsNativePermissionMode(agent, agentRuntime);
   const filterSessionOptions = useCallback((configOptions: AcpOption[]) => configOptions.filter((option) =>
-    supportsSessionOptionCategory(agentRuntime, option.category, agent, 'session')), [agent, agentRuntime]);
+    nativePermissionModeSupported && option.id === 'mode' && option.category === 'mode'
+    || option.category !== 'mode'
+      && supportsSessionOptionCategory(agentRuntime, option.category, agent, 'session')),
+  [agent, agentRuntime, nativePermissionModeSupported]);
   const selected = sessions.find((item) => item.id === sessionId);
   const available = agents.filter((item) => supportsCueMeshConversation(item,
     runtimes.find((candidate) => candidate.agent_id === item.id)));
@@ -795,7 +804,8 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
     setAcpOptions([]);
     setAcpOptionsSlow(false);
     setAcpOptionsStale(false);
-  }, [connection, sessionId, sessionOptionsAvailable]);
+    setPermissionNotice(null);
+  }, [connection, sessionId, sessionOptionsAvailable, nativePermissionModeSupported]);
 
   useEffect(() => {
     if (!acpOptionsLoading) {
@@ -808,11 +818,23 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
 
   useEffect(() => {
     let active = true;
-    if (connection && sessionId && sessionOptionsAvailable && runsLoaded && !runStatusError && !sessionRunning
-      && !currentAcpMutation) {
+    if (connection && sessionId && (sessionOptionsAvailable || nativePermissionModeSupported)
+      && runsLoaded && !runStatusError && !sessionRunning && !currentAcpMutation) {
       setAcpOptionsLoading(true);
       void read<{ configOptions: AcpOption[] }>(connection, { kind: 'session_acp_options', session_id: sessionId })
-        .then(({ configOptions }) => { if (active) { setAcpOptions(filterSessionOptions(configOptions)); setAcpOptionsStale(false); } })
+        .then(({ configOptions }) => {
+          if (!active) return;
+          const filtered = filterSessionOptions(configOptions);
+          setAcpOptions(filtered);
+          setAcpOptionsStale(false);
+          if (nativePermissionModeSupported) {
+            const negotiation = resolvePermissionModeNegotiation({
+              desired: permissionMode,
+              options: filtered as PermissionAcpOption[],
+            });
+            setPermissionNotice(negotiation.notice);
+          } else setPermissionNotice(null);
+        })
         .catch((cause: unknown) => {
           if (active) {
             setAcpOptionsStale(true);
@@ -825,7 +847,8 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
       if (currentAcpMutation) acpRefreshDeferred.current.add(currentAcpMutation.id);
     }
     return () => { active = false; };
-  }, [connection, sessionId, sessionOptionsAvailable, runsLoaded, runStatusError, sessionRunning, acpOptionsRevision, filterSessionOptions]);
+  }, [connection, sessionId, sessionOptionsAvailable, nativePermissionModeSupported, permissionMode,
+    runsLoaded, runStatusError, sessionRunning, acpOptionsRevision, filterSessionOptions]);
 
   useEffect(() => {
     if (!connection) return;
@@ -1424,6 +1447,8 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
       setError('当前 Agent 不支持参考图，请移除图片后重试。');
       throw new MessageNotSentError();
     }
+    const desiredPermissionMode = permissionMode;
+    const negotiatePermissions = nativePermissionModeSupported;
     const key = crypto.randomUUID();
     const runOptions: RunOptions = { ...options,
       ...(turnSkills.catalog && turnSkills.selection !== undefined ? { skill_ids: [...turnSkills.selection] } : {}) };
@@ -1495,6 +1520,18 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
         }
         assertCurrent();
         setSessionId(id);
+      }
+      if (negotiatePermissions) {
+        const result = await syncPermissionMode({
+          connection: request, sessionId: id, desired: desiredPermissionMode,
+          ...(id === sessionId && !acpOptionsStale
+            ? { options: acpOptions as PermissionAcpOption[] } : {}),
+        });
+        assertCurrent();
+        setAcpOptions((current) => current.map((item) =>
+          item.id === 'mode' && item.category === 'mode'
+            ? { ...item, currentValue: result.negotiation.effectiveMode } : item));
+        setPermissionNotice(result.negotiation.notice);
       }
       if (reference && !enterprise) {
         if (!context) throw new Error('DCC context is unavailable');
@@ -1854,7 +1891,10 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
   }
 
   async function setAcpOption(option: AcpOption, value: string) {
-    if (!connection || !sessionId || !supportsSessionOptionCategory(agentRuntime, option.category, agent, 'session')
+    const isNativeMode = nativePermissionModeSupported && option.id === 'mode' && option.category === 'mode';
+    if (!connection || !sessionId || !(isNativeMode
+      || option.category !== 'mode'
+        && supportsSessionOptionCategory(agentRuntime, option.category, agent, 'session'))
       || locked || acpOptionsLoading || acpOptionsStale || value === option.currentValue
       || [...acpMutations.current.values()].some((mutation) =>
         matchesAcpOptionMutation(mutation, connection, agentId, sessionId))) return;
@@ -1878,8 +1918,14 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
         kind: 'set_session_acp_option', session_id: requestSessionId, config_id: option.id, value,
       });
       if (!isCurrent()) return;
-      setAcpOptions(filterSessionOptions(result.configOptions));
+      const filtered = filterSessionOptions(result.configOptions);
+      setAcpOptions(filtered);
       setAcpOptionsStale(false);
+      if (isNativeMode && nativePermissionModeSupported) {
+        setPermissionNotice(resolvePermissionModeNegotiation({
+          desired: permissionMode, options: filtered as PermissionAcpOption[],
+        }).notice);
+      }
       confirmed = true;
     } catch {
       if (isCurrent()) {
@@ -2111,6 +2157,7 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
   ]);
 
   const runControls = <div className="cm-run-controls">
+    {permissionNotice && <span className="cm-run-option" role="status" data-permission-fallback="true" title={permissionNotice}>{permissionNotice}</span>}
     {acpOptionsLoading && <span className="cm-run-option" role="status">正在读取模型选项…</span>}
     {acpOptionsLoading && acpOptionsSlow && <span className="cm-run-option" role="status">
       首次连接该 Agent 时上游初始化可能需要数秒，连接建立后切换会更快。
@@ -2137,8 +2184,8 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
         disabled={locked || acpOptionsBusy} onClick={() => { setError(''); setAcpOptionsRevision((revision) => revision + 1); }}>重试模型选项</button>
     </>}
     {acpOptions.map((option) => <label key={option.id} className="cm-run-option">
-      <span>{option.category === 'model' ? '模型' : '思考强度'}</span>
-      <select aria-label={option.category === 'model' ? '模型' : '思考强度'} value={option.currentValue ?? ''}
+      <span>{option.category === 'mode' ? '权限模式' : option.category === 'model' ? '模型' : '思考强度'}</span>
+      <select aria-label={option.category === 'mode' ? '权限模式' : option.category === 'model' ? '模型' : '思考强度'} value={option.currentValue ?? ''}
         disabled={locked || acpOptionsBusy || acpOptionsLoading || acpOptionsStale} onChange={(event) => void setAcpOption(option, event.target.value)}>
         {option.currentValue == null && <option value="" disabled>当前值未确认</option>}
         {option.currentValue != null && !option.options.some((item) => 'options' in item
