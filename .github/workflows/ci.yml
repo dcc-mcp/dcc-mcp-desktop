@@ -12,12 +12,25 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
+  group: >-
+    ci-${{ github.event_name == 'workflow_dispatch' && github.run_id
+      || (github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name == 'ci:macos'
+        && format('pr-macos-{0}', github.event.pull_request.number))
+      || github.ref }}
   cancel-in-progress: true
 
 jobs:
+  macos-label-gate:
+    name: Gate ci:macos label events
+    if: github.event_name != 'pull_request' || github.event.action != 'labeled' || github.event.label.name == 'ci:macos'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Accept ci:macos label or non-label event
+        run: echo "Proceeding with CI"
+
   scope:
     name: Select desktop validation scope
+    needs: macos-label-gate
     runs-on: ubuntu-latest
     outputs:
       mode: ${{ steps.scope.outputs.mode }}
