@@ -871,6 +871,75 @@ describe('Live call environment switching, automated voice loop & thread schedul
     });
   });
 
+  it('keeps a DCC call on its admitted session, PID and model across view changes', async () => {
+    const voice = createFakeVoiceDeps();
+    const dccTarget = { app: 'blender', instanceId: '6c8fc058-ac66-4dca-8efa-ca4ed9a14633', pid: 43 };
+    const binding = { dccTarget, stillCurrent: () => true };
+    const media = vi.spyOn(voice.voiceDeps, 'getUserMedia');
+    const update = vi.fn();
+    const stop = vi.fn().mockResolvedValue(undefined);
+    const start = vi.fn().mockResolvedValue({
+      callId: 'call_bound', sessionId: 'ses_bound', agentId: 'assistant', dccTarget,
+      provider: 'openai', model: 'local-session-model', sdp: 'v=0', eventsUrl: '/events',
+    });
+    configureLiveCallTransportForTest({
+      voiceDeps: voice.voiceDeps,
+      getLiveConfig: async () => ({
+        approval: { mode: 'auto', voice_max_risk: 'read', always_ui: [] },
+        execution_model: 'other-saved-model',
+      }),
+      startLiveSession: start, updateLiveSession: update, deleteLiveSession: stop,
+      subscribeLiveEvents: () => () => undefined,
+    });
+    const options = { binding, sessionId: 'ses_bound', agentId: 'assistant', model: 'local-session-model' };
+    const store = useLiveCallStore.getState;
+    await Promise.all([store().toggleCall(options), store().toggleCall(options)]);
+    await store().toggleCall(options);
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(media).toHaveBeenCalledTimes(1);
+    expect(start).toHaveBeenCalledWith(expect.objectContaining({
+      dccTarget, sessionId: options.sessionId, model: options.model, replaceExisting: false,
+    }));
+    expect(stop).not.toHaveBeenCalled();
+    await store().syncEnvironmentContext({ sessionId: 'ses_foreign', dccApp: 'maya' });
+    await store().syncRunOptions({ sessionId: 'ses_foreign', model: 'foreign' });
+    expect(update).not.toHaveBeenCalled();
+    expect(store().activeSessionId).toBe('ses_bound');
+    expect(store().activeDccTarget).toEqual(dccTarget);
+    expect(store().activeModel).toBe(options.model);
+    store().toggleMute();
+    expect(voice.fakeTrack.enabled).toBe(false);
+    await store().hangUp();
+    expect(stop).toHaveBeenCalledTimes(1);
+    expect(voice.fakeTrack.stop).toHaveBeenCalled();
+    expect(store().activeDccTarget).toBeNull();
+  });
+
+  it('refuses stale bindings both before media and before the session POST', async () => {
+    const voice = createFakeVoiceDeps();
+    const media = vi.spyOn(voice.voiceDeps, 'getUserMedia');
+    const start = vi.fn();
+    let live = false;
+    const binding = {
+      dccTarget: { app: 'maya', instanceId: '6c8fc058-ac66-4dca-8efa-ca4ed9a14633', pid: 33 },
+      stillCurrent: () => live,
+    };
+    configureLiveCallTransportForTest({
+      voiceDeps: voice.voiceDeps,
+      getLiveConfig: async () => { live = false; return null; },
+      startLiveSession: start,
+    });
+    const options = { binding, sessionId: 'ses_bound' };
+    await expect(useLiveCallStore.getState().toggleCall(options)).rejects.toThrow();
+    expect(media).not.toHaveBeenCalled();
+    live = true;
+    await useLiveCallStore.getState().toggleCall(options);
+    expect(media).toHaveBeenCalledTimes(1);
+    expect(voice.fakeTrack.stop).toHaveBeenCalled();
+    expect(start).not.toHaveBeenCalled();
+    expect(useLiveCallStore.getState().activeDccTarget).toBeNull();
+  });
+
   it('serializes concurrent dials from two UI entries into a single call', async () => {
     const fakeVoice = createFakeVoiceDeps();
     let getUserMediaCalls = 0;

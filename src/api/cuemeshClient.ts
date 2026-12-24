@@ -56,6 +56,7 @@ import type {
   LoadedWorkspaceFile,
   ModelOptionItem,
   PersonalAgentBackend,
+  RuntimeDiscoveryEntry,
   PersonalEpisodeSummary,
   PersonalMemoryGauge,
   PersonalMemoryOverview,
@@ -263,6 +264,8 @@ export interface CueMeshPromptEvent {
   seq: number;
   event_type: string;
   data: ToolEventData & {
+    turn_id?: string;
+    agent_request_id?: string;
     message_id?: string;
     role?: string;
     model?: string;
@@ -387,7 +390,7 @@ export class CueMeshClient {
     const local = ['127.0.0.1', 'localhost', '[::1]'].includes(endpoint.hostname);
     let userId: string | null = 'local';
     if (this.bearerToken || !local) {
-      this.preferenceAccount ??= this.requestJson<{account_id?: string}>('/api/v1/accounts/me')
+      this.preferenceAccount ??= this.requestJson<{account_id?: string}>('/api/v1/accounts/me', { signal: AbortSignal.timeout(8000) })
         .then(({data}) => data?.account_id ? 'account-' + data.account_id : null)
         .catch(() => null);
       const account = this.preferenceAccount;
@@ -568,6 +571,8 @@ export class CueMeshClient {
     inventory: AssistantInventory;
     runtimes: CueMeshRuntimeEntry[];
     installedCommands: Array<{ id: string; name: string; command: string }>;
+    runtimeDiscovery?: RuntimeDiscoveryEntry[];
+    discoveryPending?: boolean;
   }> {
     const { data } = await this.requestJson<{
       runtimes?: CueMeshRuntimeEntry[];
@@ -576,10 +581,21 @@ export class CueMeshClient {
       discovery_pending?: boolean;
       default_agent_id?: string;
     }>(refresh ? '/api/v1/runtimes?refresh=true' : '/api/v1/runtimes', { signal: AbortSignal.timeout(5000) });
+    const localDiscovery = Array.isArray(data?.local_discovery?.runtimes)
+      ? data.local_discovery.runtimes.map((runtime) => ({
+          id: String(runtime.id ?? ''),
+          installed: true,
+          available: runtime.availability === 'available',
+          availability: runtime.availability as RuntimeDiscoveryEntry['availability'],
+          probePending: runtime.availability === 'checking',
+        }))
+      : [];
     return {
       inventory: readInventory(data ?? {}),
       runtimes: Array.isArray(data?.runtimes) ? data.runtimes : [],
       installedCommands: Array.isArray(data?.installed_commands) ? data.installed_commands : [],
+      runtimeDiscovery: localDiscovery,
+      discoveryPending: Boolean(data?.discovery_pending),
     };
   }
 
@@ -952,13 +968,45 @@ export class CueMeshClient {
     backendOverride?: PersonalAgentBackend,
   ): Promise<SessionModelCatalog> {
     const generation = this.endpointGeneration;
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<SessionModelCatalog>((resolve) => {
+      timer = setTimeout(() => {
+        controller.abort();
+        resolve({ source: 'default', models: [], currentModel: '', efforts: [], currentEffort: '',
+          tiers: [], currentTier: 'standard' });
+      }, 8000);
+    });
+    try {
+      const catalog = await Promise.race([
+        this.readModelCatalog(controller.signal, agentId, sessionId, backendOverride), deadline,
+      ]);
+      if (this.endpointGeneration !== generation) throw new Error('CueMesh endpoint changed');
+      return catalog;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private async readModelCatalog(
+    signal: AbortSignal,
+    agentId: string,
+    sessionId?: string,
+    backendOverride?: PersonalAgentBackend,
+  ): Promise<SessionModelCatalog> {
+    const generation = this.endpointGeneration;
     const preferenceScope = await this.preferenceScope(agentId, sessionId, backendOverride);
+    const assertCurrent = () => {
+      signal.throwIfAborted();
+      if (generation !== this.endpointGeneration) throw new Error('CueMesh endpoint changed');
+    };
+    assertCurrent();
     const remember = (
       catalog: SessionModelCatalog,
       backend = backendOverride as string | undefined,
       catalogBackendMatches = true,
     ) => {
-      if (generation !== this.endpointGeneration) throw new Error('CueMesh endpoint changed');
+      assertCurrent();
       const inferredBackend =
         backend ??
         (/codex/i.test(agentId)
@@ -1018,12 +1066,13 @@ export class CueMeshClient {
       };
     };
     const fromAgent = async () => {
+      assertCurrent();
       const { data } = await this.requestJson<{
         models?: Array<string | { value?: string; label?: string }>;
         model_labels?: Record<string, string>;
         efforts?: Array<string | { value?: string; label?: string }>;
         tiers?: string[];
-      }>(`/api/v1/agents/${encodeURIComponent(agentId)}/run-options`);
+      }>(`/api/v1/agents/${encodeURIComponent(agentId)}/run-options`, { signal });
       if (!data?.models?.length) return null;
       const models = data.models
         .map((entry) => {
@@ -1070,7 +1119,13 @@ export class CueMeshClient {
 
     // 1. Native Tauri host discovery (reads ~/.codex/config.toml `model_catalog_json` +
     //    `models_cache.json`, ~/.claude/settings.json, and loopback proxy `/models`).
-    const nativeCatalog = await discoverHostModelsNative(backendOverride);
+    const nativeHostBackend = backendOverride === 'claude-code' || backendOverride === 'codex'
+      ? backendOverride
+      : undefined;
+    assertCurrent();
+    const nativeCatalog = nativeHostBackend
+      ? await discoverHostModelsNative(nativeHostBackend)
+      : null;
     if (nativeCatalog && Array.isArray(nativeCatalog.models) && nativeCatalog.models.length > 0) {
       const bk = backendOverride || nativeCatalog.backend || 'codex';
       const isCodex = bk === 'codex';
@@ -1107,7 +1162,8 @@ export class CueMeshClient {
     // 1. Query Studio Bridge unified model catalog (reads full ~/.claude/settings.json 70+ models + ~/.codex/models_cache.json + CueMesh run-options)
     try {
       const qs = backendOverride ? `?backend=${encodeURIComponent(backendOverride)}` : '';
-      const resp = await fetch(`${this.studioBridgeUrl}/api/models/catalog${qs}`);
+      assertCurrent();
+      const resp = await fetch(`${this.studioBridgeUrl}/api/models/catalog${qs}`, { signal });
       if (resp.ok) {
         const payload = (await resp.json()) as {
           backend?: PersonalAgentBackend;
@@ -1155,8 +1211,9 @@ export class CueMeshClient {
     // 2. Try session ACP options (Codex app-server live model + reasoning effort discovery)
     if (sessionId) {
       try {
+        assertCurrent();
         const { data } = await this.requestJson<{ configOptions?: RawAcpOption[] }>(
-          `/api/v1/sessions/${encodeURIComponent(sessionId)}/acp-options`,
+          `/api/v1/sessions/${encodeURIComponent(sessionId)}/acp-options`, { signal },
         );
         const options = Array.isArray(data?.configOptions) ? data.configOptions : [];
         const modelOpt = options.find((o) => o.category === 'model');
@@ -1448,9 +1505,9 @@ export class CueMeshClient {
     });
   }
 
-  async getSessionEvents(sessionId: string, after: number): Promise<CueMeshEventPage> {
+  async getSessionEvents(sessionId: string, after: number, signal?: AbortSignal): Promise<CueMeshEventPage> {
     const { data } = await this.requestJson<CueMeshEventPage>(
-      `/api/v1/sessions/${encodeURIComponent(sessionId)}/events.json?after=${after}`,
+      `/api/v1/sessions/${encodeURIComponent(sessionId)}/events.json?after=${after}`, { signal },
     );
     return {
       events: Array.isArray(data?.events) ? data.events : [],
@@ -3070,6 +3127,10 @@ export class CueMeshClient {
     const merged: StudioRuntimeConfig = {
       agentName: buddyName(patch?.agentName ?? saved.agentName),
       backend: patch?.backend ?? saved.backend ?? 'claude-code',
+      selectedRuntimeId:
+        patch?.backend && patch.backend !== saved.backend
+          ? patch.backend
+          : (patch?.selectedRuntimeId ?? saved.selectedRuntimeId ?? patch?.backend ?? saved.backend ?? 'claude-code'),
       replyLanguage: patch?.replyLanguage ?? saved.replyLanguage ?? 'zh-CN',
       personalAgentHomeDir: patch?.personalAgentHomeDir ?? saved.personalAgentHomeDir ?? '~/.dcc-buddy',
       studioWorkspaceDir: patch?.studioWorkspaceDir ?? saved.studioWorkspaceDir ?? '',
@@ -3483,7 +3544,7 @@ export class CueMeshClient {
     return invoke<DccAdapterInstallResult>('install_dcc_adapter', { request: params });
   }
 
-  async refreshDccScene(dcc: string): Promise<{
+  async refreshDccScene(dcc: string, instanceId?: string): Promise<{
     ok: boolean;
     dcc: string;
     scene?: string;
@@ -3494,7 +3555,7 @@ export class CueMeshClient {
     const resp = await fetch(`${this.studioBridgeUrl}/api/dcc/refresh-scene`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ dcc }),
+      body: JSON.stringify({ dcc, ...(instanceId ? { instanceId } : {}) }),
     });
     if (!resp.ok) {
       throw new Error(`Refresh scene failed (${resp.status})`);
@@ -3506,7 +3567,11 @@ export class CueMeshClient {
       objects?: DccSceneObjectItem[];
       selectedPaths?: string[];
       refreshedAt?: string;
+      instanceId?: string;
     };
+    if (instanceId && body.ok && body.instanceId && body.instanceId !== instanceId) {
+      return { ok: false, dcc: body.dcc, objects: [] };
+    }
     return {
       ok: Boolean(body.ok),
       dcc: body.dcc || dcc,

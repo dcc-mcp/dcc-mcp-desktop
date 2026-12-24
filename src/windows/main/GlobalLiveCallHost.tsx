@@ -43,6 +43,7 @@ export function GlobalLiveCallHost({ embedded = false }: { embedded?: boolean })
     playbackReady,
     skipPlayback,
     activeSessionId,
+    activeDccTarget,
     activeEnvironmentLabel,
     muted,
     speakerMuted,
@@ -73,8 +74,11 @@ export function GlobalLiveCallHost({ embedded = false }: { embedded?: boolean })
   );
   const projectDir = activeThread?.projectDir || draftProjectDir || '';
   const onlineDcc = useMemo(
-    () => instances.find((inst) => inst.online) ?? instances[0] ?? null,
-    [instances],
+    () => activeDccTarget
+      ? instances.find((inst) => inst.online && inst.id === activeDccTarget.instanceId
+        && (inst.hostPid ?? inst.pid) === activeDccTarget.pid) ?? null
+      : null,
+    [instances, activeDccTarget],
   );
 
   const computedEnvLabel = useMemo(() => {

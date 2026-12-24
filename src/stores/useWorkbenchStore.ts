@@ -1,10 +1,12 @@
+import { acceptedAgentRequest } from '../lib/turnReceipt';
 import { RunInputError } from '../api/runAdmission';
 import { startupAgents, type AssistantInventory } from '../lib/assistantReadiness';
 import {
   appendReply, hasPersistedReply, mergeTimelinePages, recordPrompt, retainTimelinePrefix, updateLiveHistory,
 } from '../lib/personalTimeline';
 import { sessionImageIds } from '../lib/conversationMedia';
-import { sceneHosts, sceneReadback, sceneSource } from '../lib/sceneOutliner';
+import { matchesBlenderObject, sceneHosts, sceneReadback, sceneSource } from '../lib/sceneOutliner';
+import { blenderObjectLink } from '../lib/blenderObjectLink.mjs';
 import { publishedPictures } from '../vendor/conversation/images';
 import { hostPolicy } from '../vendor/conversation/HostTheme';
 import { agentSkin, BUDDY_NAME, buddyName, buddyWindowTitle } from '../lib/buddyIdentity';
@@ -112,6 +114,10 @@ import {
   deregisterGatewayDccEndpoint,
   emitBuddyEvent,
   getEcosystemStatus,
+  activateLegacyBlenderScope,
+  activateNativeBlenderObject,
+  hasNativeBlenderTarget,
+  isTauriRuntime,
   hydrateSkill,
   invokeNativeDeleteBotBinding,
   invokeNativeDispatchFeedToChannels,
@@ -140,6 +146,12 @@ import { speakCompanionReply } from '../api/voiceClient';
 import i18n, { getLocaleMeta, normalizeLocaleCode, setAppLocale } from '../i18n';
 import type { DetectedAgent, IngressMode } from '../types/agent';
 import type { ReasoningDisplayMode } from '../types/ecosystem';
+import {
+  getBuiltInRuntimeOption,
+  planRuntimeSwitch,
+  runtimeAgentId,
+  runtimeIdForAgent,
+} from '../lib/runtimeCatalog';
 import type {
   ActivePersonalLane,
   AgentDccAffinity,
@@ -157,6 +169,7 @@ import type {
   CueMeshAgentProfile,
   CueMeshBotJob,
   CueMeshRuntimeEntry,
+  RuntimeDiscoveryEntry,
   DccAdapterInstallResult,
   DccInstanceBinding,
   DccRunIntent,
@@ -207,6 +220,8 @@ import type {
 const RUN_TRACE_CACHE_KEY = 'dcc_buddy_run_traces_v1';
 
 interface CachedRunTrace {
+  agentRequestId?: string;
+  sessionId?: string;
   thoughtText: string;
   thoughtDurationSec: string;
   steps: ExecutionStep[];
@@ -238,6 +253,8 @@ function persistRunTrace(runId: string | undefined, trace: CachedRunTrace): void
       thoughtText: trace.thoughtText.slice(0, 16_000),
       thoughtDurationSec: trace.thoughtDurationSec,
       steps: trace.steps.slice(0, 32),
+      agentRequestId: trace.agentRequestId,
+      sessionId: trace.sessionId,
       modelUsed: trace.modelUsed,
       effortUsed: trace.effortUsed,
     };
@@ -547,6 +564,7 @@ export function parsePersistedMessagesToTurns(
         feedRefs: attrFeedRefs.length > 0 ? attrFeedRefs : parsed.feedRefs,
         dccRefs: attrDccRefs.length > 0 ? attrDccRefs : parsed.dccRefs,
         skillChips: attrSkillChips,
+        agentRequestId: msg.session_id && cached?.sessionId === msg.session_id ? cached.agentRequestId : undefined,
         modelUsed: cached?.modelUsed,
         effortUsed: cached?.effortUsed,
         thoughtText: cached?.thoughtText || '',
@@ -586,6 +604,7 @@ export function parsePersistedMessagesToTurns(
           imageRefs: [],
           dccRefs: [],
           skillChips: [],
+          agentRequestId: msg.session_id && cached?.sessionId === msg.session_id ? cached.agentRequestId : undefined,
           modelUsed: cached?.modelUsed,
           effortUsed: cached?.effortUsed,
           thoughtText: cached?.thoughtText || '',
@@ -614,6 +633,7 @@ export function parsePersistedMessagesToTurns(
           if (matchedTurn.steps.length === 0 && cached.steps.length > 0) {
             matchedTurn.steps = cached.steps;
           }
+          if (msg.session_id && cached.sessionId === msg.session_id) matchedTurn.agentRequestId = cached.agentRequestId;
           matchedTurn.modelUsed = matchedTurn.modelUsed || cached.modelUsed;
           matchedTurn.effortUsed = matchedTurn.effortUsed || cached.effortUsed;
         }
@@ -1051,6 +1071,8 @@ export interface WorkbenchState {
   cuemeshRuntimes: CueMeshRuntimeEntry[];
   assistantInventory?: AssistantInventory;
   preferredAssistantId?: string;
+  cuemeshRuntimeDiscovery: RuntimeDiscoveryEntry[];
+  cuemeshRuntimeDiscoveryPending: boolean;
   leadAgentId: string;
   activeAgentId: string;
   modelCatalog: SessionModelCatalog;
@@ -1235,6 +1257,7 @@ export interface WorkbenchState {
   refreshLiveDccsAndFiles: () => Promise<void>;
   selectAgent: (agentId: string) => Promise<void>;
   setLeadAgent: (agentId: string) => Promise<void>;
+  selectRuntime: (runtimeId: PersonalAgentBackend) => Promise<void>;
   selectModelOption: (modelValue: string) => Promise<void>;
   selectEffortOption: (effortValue: string) => Promise<void>;
   selectTierOption: (tierValue: 'standard' | 'fast') => Promise<void>;
@@ -1416,7 +1439,7 @@ export interface WorkbenchState {
 
   // Agent Affinity, Live Scene Outliner, dcc:// Deep-Link & Automations Actions
   setAgentDccAffinity: (agentId: string, affinity: AgentDccAffinity) => void;
-  refreshSceneOutliner: (dcc?: string, forceRefresh?: boolean) => Promise<void>;
+  refreshSceneOutliner: (dcc?: string, forceRefresh?: boolean, instanceId?: string) => Promise<void>;
   triggerDccDeepLink: (uriOrParams: string | { uri?: string; dcc?: string; target?: string }) => Promise<DccDeepLinkResult | null>;
   openDccSetupDrawer: (dccId: string | null) => Promise<void>;
   refreshDccSetupStatus: (dccId: string) => Promise<DccSetupStatus | null>;
@@ -1545,11 +1568,13 @@ function applyLiveCueMeshEventsToTurn(
 ): ChatTurn {
   let md = tr.replyMarkdown;
   let modelUsed = tr.modelUsed;
+  let agentRequestId = tr.agentRequestId;
   let effortUsed = tr.effortUsed;
   let thought = tr.thoughtText;
   let steps: ExecutionStep[] = [...tr.steps];
 
   for (const ev of events) {
+    if (ev.event_type === 'prompt.started') agentRequestId = undefined;
     if (ev.event_type === 'prompt.delta' && ev.data.delta) {
       md += ev.data.delta;
     } else if (ev.event_type === 'prompt.thought.delta' && ev.data.delta) {
@@ -1758,6 +1783,7 @@ function applyLiveCueMeshEventsToTurn(
         durationMs: elapsedSec ? `${elapsedSec}s` : step.durationMs,
       };
     } else if (ev.event_type === 'prompt.options.accepted') {
+      if (ev.data.run_id === tr.runId && tr.runId) agentRequestId = acceptedAgentRequest(ev);
       modelUsed = ev.data.model || modelUsed;
       effortUsed = ev.data.effort || effortUsed;
       const receiptLine = `Runtime confirmed: provider=${ev.data.provider || 'acp'}, model=${modelUsed}, reasoning_effort=${effortUsed}`;
@@ -1787,6 +1813,7 @@ function applyLiveCueMeshEventsToTurn(
   return {
     ...tr,
     replyMarkdown: md,
+    agentRequestId,
     modelUsed,
     effortUsed,
     thoughtText: thought,
@@ -1978,7 +2005,15 @@ const initialNav = createNavHistory({
 function composerForThread(s: WorkbenchState, next: string | null, mode: 'voice' | 'select' | 'discard' = 'voice') {
   const previous = s.activeThreadId;
   if (previous === next) return {};
-  if (mode !== 'select' && !s.composerVoiceMeta && !(next && s.voiceDraftsByThreadId[next])) return {};
+  if (
+    mode !== 'select' &&
+    !s.composerText &&
+    !s.composerVoiceMeta &&
+    !(next && s.draftsByThreadId[next]) &&
+    !(next && s.voiceDraftsByThreadId[next])
+  ) {
+    return {};
+  }
   const draftsByThreadId = { ...s.draftsByThreadId };
   const voiceDraftsByThreadId = { ...s.voiceDraftsByThreadId };
   if (previous) {
@@ -2236,21 +2271,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     : [],
   cuemeshRuntimes: [],
   preferredAssistantId: initialPrefs.activeAgentId ?? initialPrefs.leadAgentId,
+  cuemeshRuntimeDiscovery: [],
+  cuemeshRuntimeDiscoveryPending: false,
   leadAgentId: initialLeadId,
   activeAgentId: initialPrefs.activeAgentId ?? initialBootstrapCache.activeAgentId ?? 'voxy-lead',
-  modelCatalog: {
-    source: 'default',
-    models: [{ value: 'default', label: 'Loading CueMesh ACP…' }],
-    currentModel: 'default',
-    efforts: [
-      { value: 'low', label: 'Low' },
-      { value: 'medium', label: 'Medium' },
-      { value: 'high', label: 'High' },
-    ],
-    currentEffort: 'medium',
-    tiers: ['standard', 'fast'],
-    currentTier: 'standard',
-  },
+  modelCatalog: { ...pendingCatalog(), source: 'default' },
   modelCatalogRequestId: 0,
   pendingModelWrite: null,
   runtimeChangePending: false,
@@ -2778,7 +2803,13 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       const nativeBindings = await invokeNativeListBotBindings().catch(() => null);
       const [agents, runtimeData, rawSessions, botBindings, bots] = await Promise.all([
         cuemeshClient.listAgents(),
-        cuemeshClient.listRuntimes().catch(() => ({ runtimes: [], installedCommands: [], inventory: undefined })),
+        cuemeshClient.listRuntimes().catch(() => ({
+          inventory: undefined,
+          runtimes: [],
+          installedCommands: [],
+          runtimeDiscovery: [],
+          discoveryPending: false,
+        })),
         cuemeshClient.listSessions().catch(() => []),
         cuemeshClient.listBotBindings(nativeBindings).catch(() => []),
         cuemeshClient.listBots().catch(() => []),
@@ -2866,6 +2897,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         skin: loadPrefs().skin ?? agentSkin(agents.find((agent) => agent.id === preferredLead), hostProfile),
         cuemeshRuntimes: runtimeData.runtimes,
         assistantInventory: runtimeData.inventory,
+        cuemeshRuntimeDiscovery: runtimeData.runtimeDiscovery ?? [],
+        cuemeshRuntimeDiscoveryPending: runtimeData.discoveryPending ?? false,
         leadAgentId: preferredLead,
         activeAgentId: preferredActive,
         threads: hydratedThreads,
@@ -2935,6 +2968,20 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       if (refreshedCatalog && get().activeThreadId === bootThreadId &&
           get().modelCatalogRequestId === backendCatalogRequestId) {
         set({ modelCatalog: refreshedCatalog });
+      }
+    }
+
+    const selectedRuntimeId = get().runtimeConfig?.selectedRuntimeId;
+    if (selectedRuntimeId) {
+      const selectedAgentId = runtimeAgentId(selectedRuntimeId);
+      const selectedAgent = get().cuemeshAgents.find((agent) => agent.id === selectedAgentId);
+      if (
+        selectedAgent &&
+        selectedAgentId !== get().activeAgentId &&
+        selectedAgent.can_chat !== false &&
+        selectedAgent.available !== false
+      ) {
+        await get().createNewThread(selectedAgentId);
       }
     }
 
@@ -3090,7 +3137,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       const catalog = await cuemeshClient.discoverModelCatalog(
         agentId,
         existing.cuemeshSessionId,
-        wrapperBackendOverride(get(), agentId),
+        isWrapperAgentId(agentId) ? wrapperBackendOverride(get(), agentId) : runtimeIdForAgent(agentId),
       );
       if (get().activeThreadId === existing.id && get().modelCatalogRequestId === catalogRequestId) {
         set({ modelCatalog: catalog });
@@ -3352,7 +3399,15 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     };
     set((s) => ({
       activeAgentId: agentId,
-      threads: [draft, ...s.threads.filter((t) => !t.isDraft)],
+      threads: [
+        draft,
+        ...s.threads.filter(
+          (thread) =>
+            !thread.isDraft ||
+            (thread.id === existingActive?.id &&
+              Boolean(s.composerText || s.draftsByThreadId[thread.id])),
+        ),
+      ],
       ...composerForThread(s, draftId),
       activeThreadId: draftId,
       railView: 'home',
@@ -3536,7 +3591,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         const draftCatalogRequestId = get().modelCatalogRequestId + 1;
         set({ modelCatalogRequestId: draftCatalogRequestId });
         void cuemeshClient
-          .discoverModelCatalog(agentId, sess.id, wrapperBackendOverride(get(), agentId))
+          .discoverModelCatalog(
+            agentId,
+            sess.id,
+            isWrapperAgentId(agentId) ? wrapperBackendOverride(get(), agentId) : runtimeIdForAgent(agentId),
+          )
           .then((catalog) => {
             if (get().activeThreadId === sess.id && get().modelCatalogRequestId === draftCatalogRequestId) {
               set({ modelCatalog: catalog });
@@ -3791,7 +3850,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     const catalog = await cuemeshClient.discoverModelCatalog(
       thread.agentId,
       thread.cuemeshSessionId,
-      wrapperBackendOverride(get(), thread.agentId),
+      isWrapperAgentId(thread.agentId) ? wrapperBackendOverride(get(), thread.agentId) : runtimeIdForAgent(thread.agentId),
     );
     if (get().activeThreadId === resolvedId && get().modelCatalogRequestId === threadCatalogRequestId) {
       set({ modelCatalog: catalog });
@@ -5215,6 +5274,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
               durationMs: st.durationMs || `${totalSec}s`,
             }));
             persistRunTrace(run.id, {
+              agentRequestId: tr.agentRequestId, sessionId: t.cuemeshSessionId,
               thoughtText: nextThought,
               thoughtDurationSec: totalSec,
               steps: finishedSteps,
@@ -6606,42 +6666,54 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     set({ agentAffinities: next });
   },
 
-  refreshSceneOutliner: async (dcc, forceRefresh = false) => {
+  refreshSceneOutliner: async (dcc, forceRefresh = false, instanceId?: string) => {
     const targetDcc = (dcc || get().sceneOutlinerDcc || 'maya').toLowerCase();
     const requestId = get().sceneOutlinerRequestId + 1;
-    const source = sceneSource(get().instances, targetDcc, cuemeshClient);
+    const source = sceneSource(get().instances, targetDcc, cuemeshClient, instanceId);
+    if (!source) {
+      set({ selectingSceneUri: null });
+      return;
+    }
+    const hosts = sceneHosts(get().instances, targetDcc);
+    if (hosts.length > 1 && !instanceId) {
+      // Without an exact instance we cannot read back a unique outliner; keep the current view.
+      set({ selectingSceneUri: null, sceneOutlinerLoading: false });
+      return;
+    }
+    // Keep the current rows visible while an instance-scoped readback is in flight.
+    const preserveRows = Boolean(instanceId) && get().sceneOutlinerDcc === targetDcc;
     set({
       sceneOutlinerRequestId: requestId,
       sceneOutlinerDcc: targetDcc,
       selectingSceneUri: null,
       sceneOutlinerLoading: true,
-      sceneOutlinerObjects: [],
-      activeSelectedSceneUri: null,
+      ...(preserveRows ? {} : { sceneOutlinerObjects: [], activeSelectedSceneUri: null }),
     });
 
-    if (sceneHosts(get().instances, targetDcc).length > 1) {
-      set({ sceneOutlinerLoading: false });
-      return;
-    }
-
-    let items: DccSceneObjectItem[];
+    let items: DccSceneObjectItem[] | null = null;
     try {
       if (forceRefresh) {
-        const refreshed = await cuemeshClient.refreshDccScene(targetDcc);
-        items = refreshed.ok && refreshed.dcc.toLowerCase() === targetDcc ? refreshed.objects : [];
+        const refreshed = await cuemeshClient.refreshDccScene(targetDcc, instanceId);
+        items = refreshed.ok && refreshed.dcc.toLowerCase() === targetDcc ? refreshed.objects : null;
       } else {
         items = await cuemeshClient.listDccSceneObjects(targetDcc);
       }
     } catch {
-      items = [];
+      items = null;
     }
 
     if (get().sceneOutlinerRequestId !== requestId) return;
     // The Studio Bridge can change independently of the CueMesh connection revision.
     if (
       get().sceneOutlinerDcc !== targetDcc ||
-      sceneSource(get().instances, targetDcc, cuemeshClient) !== source
+      sceneSource(get().instances, targetDcc, cuemeshClient, instanceId) !== source
     ) {
+      set({ sceneOutlinerLoading: false });
+      return;
+    }
+
+    // A failed scoped readback must not erase the rows already on screen.
+    if (items === null) {
       set({ sceneOutlinerLoading: false });
       return;
     }
@@ -6658,21 +6730,77 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     const targetUri = typeof uriOrParams === 'string' ? uriOrParams : uriOrParams.uri || null;
     const app = (targetUri?.match(/^dcc:\/\/([^/]+)\//i)?.[1] ??
       (typeof uriOrParams !== 'string' ? uriOrParams.dcc : null) ?? get().sceneOutlinerDcc).toLowerCase();
-    const hosts = sceneHosts(get().instances, app);
-    if (hosts.length > 1) {
+    const link = app === 'blender' && targetUri ? blenderObjectLink(targetUri) : null;
+    const source = sceneSource(get().instances, app, cuemeshClient, link?.instanceId);
+    if (app === 'blender' && (!link || !source)) {
+      get().showToast(i18n.t('sidebar.outliner.invalidBlenderLink'));
+      return null;
+    }
+    if (!link && sceneHosts(get().instances, app).length > 1) {
       get().showToast(i18n.t('sidebar.outliner.ambiguous', { app: app.toUpperCase() }));
       return null;
     }
-    const source = sceneSource(get().instances, app, cuemeshClient);
     const requestId = get().sceneOutlinerRequestId + 1;
+    const { activeThreadId, activeAgentId } = get();
+    const sessionId = get().threads.find(t => t.id === activeThreadId)?.cuemeshSessionId;
     const current = () => get().sceneOutlinerRequestId === requestId &&
-      sceneSource(get().instances, app, cuemeshClient) === source;
+      get().activeThreadId === activeThreadId && get().activeAgentId === activeAgentId &&
+      get().threads.find(t => t.id === activeThreadId)?.cuemeshSessionId === sessionId &&
+      sceneSource(get().instances, app, cuemeshClient, link?.instanceId) === source;
     set({ sceneOutlinerRequestId: requestId, selectingSceneUri: targetUri, sceneOutlinerLoading: false });
     try {
-      const payload =
-        typeof uriOrParams === 'string' ? { uri: uriOrParams, focusWindow: true } : uriOrParams;
-      const res = await cuemeshClient.executeDccDeepLink(payload);
+      if (link && isTauriRuntime()) {
+        if (link.ref) {
+          const host = sceneHosts(get().instances, app).find(row => row.id === link.instanceId);
+          const confirmed = host && await hasNativeBlenderTarget(host);
+          if (!current()) return null;
+          if (!confirmed) {
+            get().showToast(i18n.t('sidebar.outliner.invalidBlenderLink'));
+            return null;
+          }
+        }
+      }
+      const res = link && isTauriRuntime()
+        ? (link.ref ? await activateNativeBlenderObject(link, current) : await activateLegacyBlenderScope(link, current))
+        : await cuemeshClient.executeDccDeepLink(
+          typeof uriOrParams === 'string' ? { uri: uriOrParams, focusWindow: true } : uriOrParams,
+        );
       if (!current() || res.dcc?.toLowerCase() !== app) return null;
+      if (link) {
+        let pendingRefresh = false;
+        if (res.instanceId !== link.instanceId) {
+          get().showToast(i18n.t('sidebar.outliner.invalidBlenderLink'));
+          return null;
+        }
+        if (res.staleScene) {
+          pendingRefresh = get().sceneOutlinerDcc === app;
+          get().showToast(i18n.t(pendingRefresh ? 'sidebar.outliner.staleBlenderScene' : 'sidebar.outliner.invalidBlenderLink'));
+        } else if (res.ok !== true ||
+            !Array.isArray(res.selected) || res.selected.length !== 1 || res.selected[0] !== link.target) {
+          get().showToast(i18n.t('sidebar.outliner.invalidBlenderLink'));
+          return null;
+        } else {
+          // Never project a selection by object name into a different Blender instance.
+          const rows = get().sceneOutlinerObjects;
+          const match = rows.find(row => matchesBlenderObject(row.uri, link));
+          if (get().sceneOutlinerDcc === app && match) {
+            set({
+              activeSelectedSceneUri: match.uri,
+              sceneOutlinerObjects: rows.map(row => {
+                if (blenderObjectLink(row.uri)?.instanceId !== link.instanceId) return row;
+                return { ...row, selected: row === match };
+              }),
+            });
+          } else if (get().sceneOutlinerDcc === app) {
+            pendingRefresh = true;
+          }
+          const key = !link.frame ? 'selected' : res.framed === true ? 'framed' : 'notFramed';
+          get().showToast(i18n.t('sidebar.outliner.' + key, { name: link.target }));
+        }
+        if (pendingRefresh) void get().refreshSceneOutliner(app, true, link.instanceId);
+        else set({ selectingSceneUri: null });
+        return res.staleScene ? null : res;
+      }
       // Inspecting an object must not redirect the next conversation turn.
       const message = res.ok ? `已定位并选中：${res.selected?.[0] || res.detail}` : res.detail;
       if (get().sceneOutlinerDcc !== app) {
@@ -7102,6 +7230,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
                   ? lt.thoughtDurationSec
                   : existing.thoughtDurationSec,
               steps: lt.steps.length > 0 ? lt.steps : existing.steps,
+              agentRequestId: lt.agentRequestId ?? (lt.runId === existing.runId ? existing.agentRequestId : undefined),
               modelUsed: lt.modelUsed || existing.modelUsed,
               effortUsed: lt.effortUsed || existing.effortUsed,
             };
@@ -7182,6 +7311,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
                   const cleanOut = (finalRun.output || '').trim();
                   const resolvedReply = cleanOut || tr.replyMarkdown;
                   persistRunTrace(remoteRunId, {
+                    agentRequestId: tr.agentRequestId, sessionId: t.cuemeshSessionId,
                     thoughtText: tr.thoughtText,
                     thoughtDurationSec: totalSec,
                     steps: tr.steps,
@@ -7657,39 +7787,80 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     }
   },
 
-  switchAgentBackend: async (backend) => {
+  selectRuntime: async (runtimeId) => {
+    const option = getBuiltInRuntimeOption(runtimeId);
+    if (!option) return;
+    const state = get();
+    const targetAgent = state.cuemeshAgents.find((agent) => agent.id === option.agentId);
+    const targetDiscovery = state.cuemeshRuntimeDiscovery.find((runtime) =>
+      option.detectionIds.includes(runtime.id),
+    );
+    const unavailable =
+      targetAgent?.can_chat === false ||
+      targetAgent?.available === false ||
+      (targetDiscovery?.availability && targetDiscovery.availability !== 'available');
+    if (unavailable) {
+      get().showToast(`${option.label} 当前不可用。${option.nextSteps}`);
+      return;
+    }
     if (get().runtimeChangePending || get().pendingModelWrite) {
       get().showToast(i18n.t('composer.modelPending'));
       return;
     }
+
+    // Keep legacy `backend` synchronized for wrapper runtimes so existing
+    // manifest watchers and model compatibility checks stay consistent.
+    const legacyBackend =
+      runtimeId === 'claude-code' || runtimeId === 'codex' ? runtimeId : undefined;
     set({ runtimeChangePending: true });
     try {
-      const updatedConfig = await cuemeshClient.updateRuntimeConfig({ backend });
-      set({ runtimeConfig: updatedConfig });
-      // Give CueMesh manifest file watcher ~350ms to pick up the rewritten runtime type
-      await new Promise((resolve) => window.setTimeout(resolve, 380));
-      const backendCatalogRequestId = get().modelCatalogRequestId + 1;
-      set({ modelCatalogRequestId: backendCatalogRequestId });
+      const updatedConfig = legacyBackend
+        ? await cuemeshClient.updateRuntimeConfig({
+            backend: legacyBackend,
+            selectedRuntimeId: legacyBackend,
+          })
+        : await cuemeshClient
+            .updateRuntimeConfig({ selectedRuntimeId: runtimeId })
+            .catch(() => get().runtimeConfig);
+      if (updatedConfig) set({ runtimeConfig: updatedConfig });
+      // Give CueMesh manifest file watcher ~350ms to pick up a rewritten wrapper runtime type
+      if (legacyBackend) {
+        await new Promise((resolve) => window.setTimeout(resolve, 380));
+      }
+
+      const catalogRequestId = get().modelCatalogRequestId + 1;
+      set({ modelCatalogRequestId: catalogRequestId });
       const [agents, runtimeData, catalog] = await Promise.all([
         cuemeshClient.listAgents().catch(() => get().cuemeshAgents),
-        cuemeshClient.listRuntimes(true).catch(() => null),
-        cuemeshClient.discoverModelCatalog('voxy-lead', 'personal_voxy-lead', backend),
+        legacyBackend ? cuemeshClient.listRuntimes(true).catch(() => null) : Promise.resolve(null),
+        legacyBackend
+          ? cuemeshClient.discoverModelCatalog('voxy-lead', 'personal_voxy-lead', legacyBackend)
+          : Promise.resolve(null),
       ]);
-      const revalidatedModel = isIncompatibleModelBackendPair(catalog.currentModel, backend)
-        ? pickCompatibleModel(catalog.models, backend)
-        : catalog.currentModel;
+      const effectiveBackend = legacyBackend ?? runtimeId;
+      const revalidatedModel = catalog
+        ? isIncompatibleModelBackendPair(catalog.currentModel, effectiveBackend)
+          ? pickCompatibleModel(catalog.models, effectiveBackend)
+          : catalog.currentModel
+        : undefined;
       const revalidatedCatalog =
-        revalidatedModel !== catalog.currentModel
-          ? { ...catalog, currentModel: revalidatedModel }
+        catalog && revalidatedModel !== catalog.currentModel
+          ? { ...catalog, currentModel: revalidatedModel ?? '' }
           : catalog;
-      const isLatestCatalogRequest = get().modelCatalogRequestId === backendCatalogRequestId;
+      const isLatestCatalogRequest = get().modelCatalogRequestId === catalogRequestId;
       if (
         isLatestCatalogRequest &&
+        revalidatedCatalog &&
+        legacyBackend &&
         revalidatedCatalog.currentModel &&
         revalidatedCatalog.currentModel !== 'default' &&
-        !isIncompatibleModelBackendPair(revalidatedCatalog.currentModel, backend)
+        !isIncompatibleModelBackendPair(revalidatedCatalog.currentModel, legacyBackend)
       ) {
-        cuemeshClient.rememberModelSelection(revalidatedCatalog, 'voxy-lead', 'personal_voxy-lead');
+        cuemeshClient.rememberModelSelection(
+          revalidatedCatalog,
+          'voxy-lead',
+          'personal_voxy-lead',
+        );
       }
       set({
         cuemeshAgents: agents,
@@ -7698,20 +7869,53 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
               cuemeshRuntimes: runtimeData.runtimes,
               assistantInventory: runtimeData.inventory,
             }
-          : {
-              cuemeshRuntimes: clearStaleWrapperProtocols(get().cuemeshRuntimes, 'voxy-lead'),
-            }),
-        modelCatalog: isLatestCatalogRequest ? revalidatedCatalog : get().modelCatalog,
+          : legacyBackend
+            ? {
+                cuemeshRuntimes: clearStaleWrapperProtocols(get().cuemeshRuntimes, 'voxy-lead'),
+              }
+            : {}),
+        modelCatalog: isLatestCatalogRequest && revalidatedCatalog
+          ? revalidatedCatalog
+          : get().modelCatalog,
       });
+
+      // For non-wrapper built-in runtimes, switch to a dedicated session draft
+      // and preserve any unsent text in the previous thread.
+      if (!legacyBackend) {
+        const plan = planRuntimeSwitch(runtimeId, state.composerText);
+        const previousThreadId = state.activeThreadId;
+        if (plan.preserveDraft && previousThreadId) {
+          set((current) => ({
+            draftsByThreadId: {
+              ...current.draftsByThreadId,
+              [previousThreadId]: current.composerText,
+            },
+          }));
+        }
+        await get().createNewThread(plan.agentId);
+        const activeDraft = get().threads.find((thread) => thread.id === get().activeThreadId);
+        const runtimeCatalogRequestId = get().modelCatalogRequestId + 1;
+        set({ modelCatalogRequestId: runtimeCatalogRequestId });
+        const runtimeCatalog = await cuemeshClient
+          .discoverModelCatalog(plan.agentId, activeDraft?.cuemeshSessionId, runtimeId)
+          .catch(() => null);
+        if (runtimeCatalog && get().modelCatalogRequestId === runtimeCatalogRequestId) {
+          set({ modelCatalog: runtimeCatalog });
+        }
+        get().showToast(
+          `${option.label} · 已创建独立会话草稿。${plan.preserveDraft ? '原会话草稿已保留。' : ''}`,
+        );
+      }
       await get().refreshTraceLogs(get().traceLogCategory);
-      get().showToast(
-        `已切换 Personal Agent 后端至 ${backend === 'codex' ? 'Codex' : 'Claude Code'}（共 ${catalog.models.length} 个模型）`,
-      );
     } catch (err) {
       get().showToast(err instanceof Error ? err.message : String(err));
     } finally {
       set({ runtimeChangePending: false });
     }
+  },
+
+  switchAgentBackend: async (backend) => {
+    await get().selectRuntime(backend);
   },
 
   updateProactiveSettings: async (patch) => {

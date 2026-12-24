@@ -1,12 +1,11 @@
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import {
-  blenderOutlinerTools, blenderReference, blenderSceneHost, blenderToolCatalog,
-  dedupeDccEndpoints, readBlenderRows, selectBlenderRow,
+  blenderOutlinerTools, blenderSceneHost, blenderToolCatalog,
+  dedupeDccEndpoints, readBlenderRows,
 } from './lib/blender-outliner.mjs';
-import {
-  blenderSceneProgram, blenderScriptRows, blenderScriptSelection, blenderSelectionProgram,
-} from './lib/blender-legacy-scene.mjs';
+import { blenderSceneProgram, blenderScriptRows } from './lib/blender-legacy-scene.mjs';
+import { activateBlenderObject, blenderChatSources } from './lib/blender-chat.mjs';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -34,6 +33,14 @@ const RUNTIME_CONFIG_PATH = path.join(CUEMESH_DATA_DIR, 'runtime-config.json');
 const MANIFEST_LIVE_PATH = path.join(CUEMESH_DATA_DIR, 'manifests', 'dcc-buddy-studio.cuemesh.yaml');
 const TRACE_LOG_DIR = path.join(CUEMESH_DATA_DIR, 'logs');
 const TRACE_LOG_PATH = path.join(TRACE_LOG_DIR, 'trace.jsonl');
+const SUPPORTED_MAIN_CHAT_RUNTIMES = new Set([
+  'claude-code',
+  'codex',
+  'workbuddy',
+  'codebuddy',
+  'antigravity',
+  'cursor',
+]);
 
 fs.mkdirSync(ARTIFACT_DIR, { recursive: true });
 fs.mkdirSync(path.join(CUEMESH_DATA_DIR, 'manifests'), { recursive: true });
@@ -223,6 +230,7 @@ function discoverHostBackendModels(backend = 'claude-code') {
 const DEFAULT_RUNTIME_CONFIG = {
   agentName: 'DCC Buddy',
   backend: 'claude-code',
+  selectedRuntimeId: 'claude-code',
   replyLanguage: 'zh-CN',
   studioWorkspaceDir: ARTIFACT_DIR.replace(/\\/g, '/'),
   dccAppPaths: {},
@@ -284,6 +292,11 @@ function loadRuntimeConfig() {
       return {
         agentName: String(parsed.agentName || 'DCC Buddy').trim() || 'DCC Buddy',
         backend: parsed.backend === 'codex' ? 'codex' : 'claude-code',
+        selectedRuntimeId: SUPPORTED_MAIN_CHAT_RUNTIMES.has(parsed.selectedRuntimeId)
+          ? parsed.selectedRuntimeId
+          : parsed.backend === 'codex'
+            ? 'codex'
+            : 'claude-code',
         replyLanguage,
         studioWorkspaceDir:
           String(parsed.studioWorkspaceDir || ARTIFACT_DIR).replace(/\\/g, '/') ||
@@ -328,6 +341,12 @@ async function saveRuntimeConfig(patch = {}) {
     patch.backend === 'codex' || patch.backend === 'claude-code'
       ? patch.backend
       : prev.backend || 'claude-code';
+  const backendChanged = nextBackend !== prev.backend;
+  const nextSelectedRuntimeId = backendChanged
+    ? nextBackend
+    : SUPPORTED_MAIN_CHAT_RUNTIMES.has(patch.selectedRuntimeId)
+      ? patch.selectedRuntimeId
+      : prev.selectedRuntimeId || nextBackend;
   const validLangs = ['zh-CN', 'en-US', 'ja-JP', 'auto'];
   const nextReplyLanguage = validLangs.includes(patch.replyLanguage)
     ? patch.replyLanguage
@@ -339,6 +358,7 @@ async function saveRuntimeConfig(patch = {}) {
   const next = {
     agentName: String(patch.agentName ?? prev.agentName).trim() || 'DCC Buddy',
     backend: nextBackend,
+    selectedRuntimeId: nextSelectedRuntimeId,
     replyLanguage: nextReplyLanguage,
     studioWorkspaceDir:
       String(patch.studioWorkspaceDir ?? prev.studioWorkspaceDir ?? ARTIFACT_DIR).replace(
@@ -889,6 +909,9 @@ async function discoverDccSources(force = false) {
             const shortVer = ver.split('.').slice(0, 2).join('.');
             verified.push({
               id: inst.instance_id || `${inst.dcc_type}-${host}-${port}`,
+              pid: inst.pid,
+              host_pid: inst.host_pid,
+              launch_id: inst.launch_id,
               name: `${appTitle} ${shortVer || ver}`.trim(),
               dcc_app: inst.dcc_type.toLowerCase(),
               version: ver,
@@ -1132,6 +1155,7 @@ async function discoverDccSources(force = false) {
               : dcc.charAt(0).toUpperCase() + dcc.slice(1);
           return {
             id: `${dcc}-pid-${w.pid}`,
+            pid: w.pid,
             name: `${appTitle} (pid ${w.pid})`,
             dcc_app: dcc,
             version: '',
@@ -1215,7 +1239,8 @@ async function resolveDccInstanceByTarget(target) {
 }
 
 async function inspectAllLiveScenesFast() {
-  const dccs = await discoverLiveDccs();
+  const { visible, endpoints } = await discoverDccSources();
+  const dccs = blenderChatSources({ visible, endpoints });
   const snapshots = await Promise.all(
     dccs.map(async (inst) => {
       if (inst.dcc_app === 'maya') {
@@ -1291,13 +1316,17 @@ result = {
       }
 
       if (inst.dcc_app === 'blender') {
+        if (!inst.endpoint_url) return inst;
         try {
-          const evalRes = await runBlenderPythonSmart(
-            inst.endpoint_url,
-            'import bpy\n{"scene": bpy.data.filepath or "untitled.blend", "object_count": len(bpy.data.objects), "mesh_count": len(bpy.data.meshes), "top_objects": [{"name": o.name, "type": o.type, "uri": f"dcc://blender/select/{o.name}"} for o in list(bpy.data.objects)[:8]]}',
-            2500,
-          );
-          return { ...inst, metrics: evalRes };
+          const rows = await blenderRows(blenderSceneHost(endpoints, inst.id));
+          // The bounded outliner may be a prefix. Never claim a total for a full page.
+          return { ...inst, metrics: {
+            scene: inst.scene,
+            ...(rows.length < 80 && {
+              object_count: rows.length, mesh_count: rows.filter(row => row.type === 'MESH').length,
+            }),
+            top_objects: rows.slice(0, 8),
+          } };
         } catch (err) {
           return { ...inst, error: String(err) };
         }
@@ -1340,11 +1369,18 @@ async function blenderTools(endpointUrl) {
   return blenderToolCatalog(endpointUrl, mcpJsonRpc);
 }
 
+async function blenderRows(host) {
+  const tools = await blenderOutlinerTools(host, mcpJsonRpc);
+  const rows = await readBlenderRows(host, tools, mcpJsonRpc);
+  if (rows) return rows;
+  const result = await runBlenderPythonSmart(host.endpoint_url, blenderSceneProgram(host.id), 6000, tools);
+  return blenderScriptRows(result, host.id);
+}
+
 async function runBlenderPythonSmart(endpointUrl, code, timeoutMs = 6_000, tools, noRetry = false) {
   const toolNames = new Set((tools ?? await blenderTools(endpointUrl)).map((t) => t.name));
-  if (toolNames.has('execute_python')) {
-    return mcpCallAndAwaitJob(endpointUrl, 'execute_python', { code: String(code || '') }, timeoutMs, noRetry);
-  }
+  const python = ['execute_python', 'blender_scripting__execute_python'].find(name => toolNames.has(name));
+  if (python) return mcpCallAndAwaitJob(endpointUrl, python, { code: String(code || '') }, timeoutMs, noRetry);
   if (toolNames.has('dcc_introspect__eval')) {
     return mcpCallAndAwaitJob(endpointUrl, 'dcc_introspect__eval', { code: String(code || '') }, timeoutMs, noRetry);
   }
@@ -3272,6 +3308,24 @@ function scanRealLocalCliAgents(forceRefresh = false) {
       config_path: path.join(home, '.claude', 'plugins', 'dcc-mcp', '.claude-plugin', 'plugin.json'),
     },
     {
+      id: 'codebuddy',
+      display_name: 'CodeBuddy',
+      bin: 'codebuddy',
+      config_path: path.join(home, '.codebuddy'),
+    },
+    {
+      id: 'workbuddy',
+      display_name: 'WorkBuddy',
+      bin: 'workbuddy',
+      config_path: path.join(home, '.workbuddy'),
+    },
+    {
+      id: 'antigravity',
+      display_name: 'Google Antigravity',
+      bin: 'agy',
+      config_path: path.join(home, '.gemini', 'antigravity'),
+    },
+    {
       id: 'gemini-cli',
       display_name: 'Gemini CLI',
       bin: 'gemini',
@@ -3286,7 +3340,7 @@ function scanRealLocalCliAgents(forceRefresh = false) {
     {
       id: 'cursor',
       display_name: 'Cursor Agent',
-      bin: 'cursor',
+      bin: 'cursor-agent',
       config_path: path.join(home, '.cursor', 'mcp.json'),
     },
   ];
@@ -4849,7 +4903,7 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (req.method === 'GET' && urlObj.pathname === '/api/live/dccs') {
-    const dccs = await discoverLiveDccs();
+    const dccs = blenderChatSources(await discoverDccSources());
     res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
     res.end(JSON.stringify(dccs));
     return;
@@ -5201,10 +5255,33 @@ const server = http.createServer(async (req, res) => {
     try {
       const body = await readJsonBody(req);
       const dcc = String(body.dcc || 'maya').toLowerCase();
+      const instanceId = typeof body.instanceId === 'string' && body.instanceId.trim()
+        ? body.instanceId.trim() : null;
       cachedDccDiscovery = null;
-      const liveDccs = await discoverLiveDccs();
-      const objects = await queryLiveDccSceneObjects(dcc);
-      const matched = liveDccs.find((d) => d.dcc_app === dcc);
+      // Scoped Blender refreshes must resolve from registered endpoints, not the
+      // GUI-preferred visible list which can hide a live service ID.
+      let scopedBlenderHost = null;
+      if (instanceId && dcc === 'blender') {
+        try {
+          scopedBlenderHost = blenderSceneHost((await discoverDccSources(true)).endpoints, instanceId);
+        } catch {
+          res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify({ ok: false, dcc, instanceId, objects: [], error: 'Blender instance not found' }));
+          return;
+        }
+      }
+      const liveDccs = scopedBlenderHost ? [scopedBlenderHost] : await discoverLiveDccs();
+      const matched = instanceId
+        ? liveDccs.find((d) => d.id === instanceId && d.dcc_app === dcc)
+        : liveDccs.find((d) => d.dcc_app === dcc);
+      if (instanceId && !matched) {
+        res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ ok: false, dcc, objects: [], error: 'Blender instance not found' }));
+        return;
+      }
+      const objects = scopedBlenderHost
+        ? await blenderRows(scopedBlenderHost)
+        : await queryLiveDccSceneObjects(dcc);
       const selectedPaths = objects.filter((o) => o.selected).map((o) => o.path);
       appendTraceLog(
         'dcc',
@@ -5217,6 +5294,7 @@ const server = http.createServer(async (req, res) => {
         JSON.stringify({
           ok: true,
           dcc,
+          ...(instanceId ? { instanceId } : {}),
           scene: matched?.scene || null,
           objects,
           selectedPaths,
@@ -6452,7 +6530,6 @@ function parseDccDeepLinkInput(body) {
       dcc,
       action,
       target,
-      ...(dcc === 'blender' ? blenderReference(qs) : {}),
       frame: qs.get('frame') !== 'false',
       focusWindow: qs.get('focus') !== 'false',
     };
@@ -6660,17 +6737,8 @@ except Exception as exc:
   }
 
   if (dcc === 'blender') {
-    if (parsed.action !== 'select') throw new Error('Unsupported Blender object action');
-    const { instanceId, scope } = parsed;
-    const blInst = blenderSceneHost((await discoverDccSources(true)).endpoints, instanceId);
-    if (!blInst) throw new Error('No online Blender instance found in DCC-MCP Gateway');
-    const tools = parsed.ref
-      ? await blenderOutlinerTools(blInst, mcpJsonRpc, true)
-      : await blenderTools(blInst.endpoint_url);
-    if (parsed.ref) return selectBlenderRow(blInst, tools, mcpJsonRpc, target, parsed.ref);
-    const py = blenderSelectionProgram(blInst.id, target, scope);
-    const res = await runBlenderPythonSmart(blInst.endpoint_url, py, 6000, tools, true);
-    return blenderScriptSelection(res, target);
+    return activateBlenderObject(body.uri, (await discoverDccSources(true)).endpoints,
+      mcpJsonRpc, runBlenderPythonSmart);
   }
 
   if (dcc === 'unreal') {
@@ -6878,12 +6946,7 @@ result = items
   if (dcc === 'blender') {
     const blInst = blenderSceneHost((await discoverDccSources()).endpoints);
     if (!blInst) return [];
-    const tools = await blenderOutlinerTools(blInst, mcpJsonRpc);
-    const rows = await readBlenderRows(blInst, tools, mcpJsonRpc);
-    if (rows) return rows;
-    const py = blenderSceneProgram(blInst.id);
-    const res = await runBlenderPythonSmart(blInst.endpoint_url, py, 6000, tools);
-    return blenderScriptRows(res, blInst.id);
+    return blenderRows(blInst);
   }
 
   return [];

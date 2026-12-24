@@ -59,7 +59,13 @@ export interface ComposerVoiceMeta {
   possibleHomophones: boolean;
 }
 
-export type PersonalAgentBackend = 'claude-code' | 'codex';
+export type PersonalAgentBackend =
+  | 'claude-code'
+  | 'codex'
+  | 'workbuddy'
+  | 'codebuddy'
+  | 'antigravity'
+  | 'cursor';
 
 export type OraPhase = 'idle' | 'observe' | 'reason' | 'act' | 'verify';
 
@@ -138,6 +144,8 @@ export interface CueMeshRuntimeEntry {
   name?: string;
   provider?: string;
   type?: string;
+  available?: boolean;
+  availability?: RuntimeAvailabilityStatus;
   entrypoints?: Record<
     string,
     {
@@ -152,6 +160,27 @@ export interface CueMeshRuntimeEntry {
       } | null;
     }
   >;
+}
+
+export type RuntimeAvailabilityStatus =
+  | 'available'
+  | 'checking'
+  | 'needs_login'
+  | 'needs_configuration'
+  | 'needs_verification'
+  | 'unavailable'
+  | 'missing'
+  | 'unknown';
+
+export interface RuntimeDiscoveryEntry {
+  id: string;
+  name?: string;
+  command?: string;
+  installed?: boolean;
+  available?: boolean;
+  availability?: RuntimeAvailabilityStatus;
+  probePending?: boolean;
+  lastAvailability?: RuntimeAvailabilityStatus;
 }
 
 export interface ModelOptionItem {
@@ -378,6 +407,7 @@ export interface ChatTurn {
   /** Optional structural row kind; `'fresh-start'` renders an engine-reset divider. */
   kind?: 'turn' | 'fresh-start';
   runId?: string;
+  agentRequestId?: string;
   seq?: number;
   agentId: string;
   source?: string;
@@ -506,6 +536,8 @@ export interface RightTab {
     | 'dcc_scene'
     | 'directory'
     | 'pending';
+  /** Source-declared constant FPS for video; omit when unknown or variable-rate. */
+  sourceFps?: number;
   presentationUrl?: string;
   editorPath?: string;
   editorScope?: 'personal-memory' | 'workspace';
@@ -545,6 +577,8 @@ export type ReplyLanguageMode = 'zh-CN' | 'en-US' | 'ja-JP' | 'auto';
 export interface StudioRuntimeConfig {
   agentName: string;
   backend?: PersonalAgentBackend;
+  /** Selected main-chat runtime. `backend` remains for legacy Personal Agent config compatibility. */
+  selectedRuntimeId?: PersonalAgentBackend;
   replyLanguage?: ReplyLanguageMode;
   /** Configurable Personal Agent data root (`DCC_BUDDY_HOME`, defaults to `~/.dcc-buddy`). */
   personalAgentHomeDir?: string;
@@ -671,6 +705,8 @@ export interface DccSceneObjectItem {
 export interface DccDeepLinkResult {
   ok: boolean;
   dcc: string;
+  instanceId?: string;
+  framed?: boolean;
   selected: string[];
   activeSelection?: string[];
   nodeType?: string;

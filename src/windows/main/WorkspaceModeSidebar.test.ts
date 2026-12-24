@@ -72,6 +72,29 @@ afterEach(async () => {
 
 
 describe('Muse personal navigation', () => {
+  it('keeps minimal and full sidebar choices independent across collapse', () => {
+    mount();
+    click('sidebar-more-trigger');
+    click('sidebar-more-customize');
+    click('sidebar-toggle-minimal');
+    const count = (id: string) => view.root.findAllByProps({ 'data-testid': id }).length;
+    for (const id of ['sidebar-main-chat', 'sidebar-nav-files', 'sidebar-nav-plugins', 'sidebar-more-trigger']) {
+      expect(count(id)).toBe(1);
+    }
+    for (const id of ['sidebar-nav-feed', 'sidebar-work-nav-btn', 'sidebar-spaces-trigger', 'sidebar-footer-settings-btn']) {
+      expect(count(id)).toBe(0);
+    }
+    click('sidebar-toggle-showFeed');
+    expect(count('sidebar-nav-feed')).toBe(1);
+    click('sidebar-toggle-minimal');
+    expect(count('sidebar-work-nav-btn')).toBe(1);
+    click('sidebar-toggle-minimal');
+    act(() => useWorkbenchStore.setState({ sidebarCollapsed: true }));
+    expect(count('compact-rail-work')).toBe(0);
+    expect(count('compact-rail-feed')).toBe(1);
+    expect(count('compact-rail-files')).toBe(1);
+  });
+
   it('keeps profile, preferences and pinned conversations available when switching languages', async () => {
     useWorkbenchStore.setState({ threads: [thread(personalId), thread('side', 0, { pinned: true })] });
     mount();

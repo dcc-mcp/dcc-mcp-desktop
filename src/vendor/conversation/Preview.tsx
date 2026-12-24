@@ -1,13 +1,16 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import { nextPicture, type Picture } from './images.js';
 
-export default function Preview({ pictures, index, select }: {
+export default function Preview({ pictures, index, select, focusFallback }: {
   pictures: readonly Picture[]; index: number; select: (index: number | null) => void;
+  focusFallback?: () => HTMLElement | null;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const stage = useRef<HTMLSpanElement>(null);
   const [zoom, setZoom] = useState(false);
   const touch = useRef<{x: number; y: number} | null>(null);
+  const fallback = useRef(focusFallback);
+  fallback.current = focusFallback;
   const current = pictures[index];
   useLayoutEffect(() => {
     stage.current?.scrollTo(0, 0);
@@ -22,7 +25,9 @@ export default function Preview({ pictures, index, select }: {
     node.showModal();
     return () => {
       node.close();
-      if (trigger instanceof HTMLElement && trigger.isConnected) trigger.focus({ preventScroll: true });
+      const target = trigger instanceof HTMLElement && trigger.isConnected
+        ? trigger : fallback.current?.();
+      if (target && target.isConnected) target.focus({ preventScroll: true });
     };
   }, []);
   return <dialog ref={dialog} className="dc-preview" aria-label="图片预览"

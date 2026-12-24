@@ -92,6 +92,7 @@ import { useGuidanceStore } from '../../stores/useGuidanceStore';
 import { useOverlayOcclusion } from '../../lib/useOverlayOcclusion';
 import { submitAction, submitShortcut, type SubmitMode } from '../../platform/dockTheme';
 import { useLiveCallStore } from '../../stores/useLiveCallStore';
+import { captureCallBinding } from '../../lib/liveCallBinding';
 import { resolveCallShortcut } from '@dcc-mcp/live-call/shortcuts';
 import { isLiveCallActive } from '@dcc-mcp/live-call/types';
 import { userFacingGoals } from '../../lib/autonomy';
@@ -99,6 +100,12 @@ import { isDraftThreadId } from '../../lib/threadLifecycle';
 import { AudioLines, Crosshair, GitPullRequest, Globe, History, PhoneCall } from 'lucide-react';
 import { extractStandaloneComposerHyperlink } from '../../lib/markdownLinks';
 import { readNativeClipboardFiles } from '../../api/clipboardClient';
+import {
+  BUILT_IN_RUNTIME_OPTIONS,
+  getBuiltInRuntimeOption,
+  resolveRuntimeStatus,
+  runtimeIdForAgent,
+} from '../../lib/runtimeCatalog';
 
 /**
  * Skin and font presets.
@@ -225,8 +232,13 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
     personalMemory,
     personalMemoryGauge,
     cuemeshAgents,
+    cuemeshRuntimes,
+    cuemeshRuntimeDiscovery,
+    cuemeshRuntimeDiscoveryPending,
+    detectedAgents,
     leadAgentId,
     modelCatalog,
+    bootstrapPhase,
     permissionMode,
     skills,
     instances,
@@ -246,6 +258,8 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
     pendingSkillIds,
     queuedPrompts,
     setRailView,
+    setCustomizeSection,
+    switchAgentBackend,
     createNewThread,
     setGoalsPanelOpen,
     runAutonomyTask,
@@ -1208,12 +1222,15 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
     if (liveCallBusyRef.current) return;
     liveCallBusyRef.current = true;
     try {
-      const liveDccSummary =
-        instances.length > 0
-          ? `Online DCC instances: ${instances
-              .map((inst) => `${inst.dccApp}${inst.scene ? ` (${inst.scene})` : ''}`)
-              .join(', ')}`
-          : 'No DCC instances currently connected';
+      if (isLiveCallActive(livePhase)) {
+        await useLiveCallStore.getState().hangUp();
+        return;
+      }
+      const binding = captureCallBinding(useWorkbenchStore.getState);
+      if (!binding) {
+        showToast(t('chat.dccTargetUnavailable'));
+        return;
+      }
       let sessionId = activeThread?.cuemeshSessionId ?? null;
       if (
         !isLiveCallActive(livePhase) &&
@@ -1226,22 +1243,25 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
         sessionId = materialized ?? null;
       }
       await toggleStoreLiveCall({
+        binding,
         sessionId,
         agentId: activeThread?.agentId ?? leadAgentId ?? null,
-        context: `Workspace mode: ${workspaceMode}; ${liveDccSummary}`,
+        context: `Workspace mode: ${workspaceMode}`,
         model: modelCatalog.currentModel,
         modelLabel: currentModelObj?.label ?? modelCatalog.currentModel,
         effort: modelCatalog.currentEffort,
         permissionMode,
         channelNotOpenMessage: t('liveCall.channelNotOpen'),
       });
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : String(error));
     } finally {
       liveCallBusyRef.current = false;
     }
   }, [
     activeThread,
     currentModelObj?.label,
-    instances,
+    showToast,
     leadAgentId,
     livePhase,
     modelCatalog.currentEffort,
@@ -1273,12 +1293,14 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
     };
     if (!changed || !isLiveCallActive(livePhase)) return;
     void syncLiveRunOptions({
+      sessionId: activeThread?.cuemeshSessionId,
       model: modelCatalog.currentModel,
       modelLabel: currentModelObj?.label ?? modelCatalog.currentModel,
       effort: modelCatalog.currentEffort,
       permissionMode,
     });
   }, [
+    activeThread?.cuemeshSessionId,
     currentModelObj?.label,
     livePhase,
     modelCatalog.currentEffort,
@@ -1302,18 +1324,36 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [embedded, livePhase, toggleLiveCall, toggleLiveMute]);
 
-  const activeBackend = runtimeConfig?.backend || 'claude-code';
+  const activeBackend =
+    runtimeIdForAgent(activeThread?.agentId || activeAgentId) ??
+    runtimeConfig?.selectedRuntimeId ??
+    runtimeConfig?.backend ??
+    'claude-code';
+  const starting = bootstrapPhase !== 'ready';
+  const declaredModel = cuemeshAgents.find(agent =>
+    agent.id === (activeThread?.agentId || activeAgentId || leadAgentId))?.model?.trim();
   const resolvedCurrentModelLabel =
-    modelCatalog.source === 'default' && modelCatalog.currentModel === 'default'
-      ? activeBackend === 'codex'
-        ? 'Auto (Codex)'
-        : activeBackend === 'claude-code'
-          ? 'Auto (Claude Code)'
-          : 'Auto (Runtime unavailable)'
-      : (currentModelObj?.label || modelCatalog.currentModel).replace(
-          /\s*\(Default Alias\)/i,
-          '',
-        );
+    modelCatalog.source === 'default'
+      ? (declaredModel && declaredModel !== 'default' ? declaredModel : t(starting ? 'chat.loadingModels' : 'chat.noModels'))
+      : (currentModelObj?.label || modelCatalog.currentModel || t('chat.loadingModels')).replace(/\s*\(Default Alias\)/i, '');
+  const runtimeStatuses = useMemo(
+    () =>
+      new Map(
+        BUILT_IN_RUNTIME_OPTIONS.map((option) => {
+          const detection = cuemeshRuntimeDiscovery.find((runtime) =>
+            option.detectionIds.includes(runtime.id),
+          );
+          const detected = detectedAgents.find((agent) => option.detectionIds.includes(agent.id));
+          const agent = cuemeshAgents.find((candidate) => candidate.id === option.agentId);
+          const runtime = cuemeshRuntimes.find((candidate) => candidate.agent_id === option.agentId);
+          return [
+            option.id,
+            resolveRuntimeStatus(option, { agent, runtime, discovery: detection, detected }),
+          ] as const;
+        }),
+      ),
+    [cuemeshAgents, cuemeshRuntimes, cuemeshRuntimeDiscovery, detectedAgents],
+  );
   const groupedModels = useMemo(() => {
     const q = modelSearchQuery.trim().toLowerCase();
     const base = !q
@@ -1336,7 +1376,8 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
         if (/haiku|default/i.test(hay)) return 1;
         return 2;
       }
-      if (/codex|gpt-5|o3|o4/i.test(hay)) return 0;
+      if (activeBackend === 'codex' && /codex|gpt-5|o3|o4/i.test(hay)) return 0;
+      if (activeBackend !== 'codex' && /claude|sonnet|opus|gemini|workbuddy|cursor|default/i.test(hay)) return 0;
       if (/gpt-4|default/i.test(hay)) return 1;
       return 2;
     };
@@ -1362,9 +1403,11 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
           id,
           name: id === leadAgentId ? agentDisplayName : agent?.name || id,
           avatar: agent?.avatar,
+          source: normalizeExternalSourceId(
+            id.startsWith('workbuddy-') ? 'workbuddy' : id === 'codex-app-server' ? 'codex' : id,
+          ),
         };
-      })
-      .slice(0, 8);
+      });
   }, [cuemeshAgents, leadAgentId, agentDisplayName]);
 
   const currentEffortObj =
@@ -2785,7 +2828,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
                 </AnchoredPopover>
               </div>
 
-              {/* 1. Decoupled Model & Backend Pill (Prioritizes primary Claude/Codex models at top!) */}
+              {/* 1. Decoupled runtime and model pill. Runtime selection always creates a clean session draft. */}
               <div className="relative min-w-[44px] shrink overflow-hidden">
                 <button
                   ref={modelBtnRef}
@@ -2796,7 +2839,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
                     setEffortPopoverOpen(false);
                     setSkinPopoverOpen(false);
                   }}
-                  title="切换智能体后端 (Claude Code / Codex) 与模型"
+                  title="切换主对话运行时与模型"
                   className={`inline-flex h-[30px] max-w-full min-w-0 items-center gap-1.5 rounded-full border px-2.5 text-[12px] transition-all active:scale-[0.98] ${
                     modelPopoverOpen
                       ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] text-[var(--dcc-text)]'
@@ -2817,14 +2860,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
                     size={13.5}
                   />
                   <span className="dcc-toolbar-model-label min-w-0 max-w-[136px] truncate font-medium">
-                    {(() => {
-                      const customActive = cuemeshAgents.find(
-                        (a) =>
-                          a.id === (activeThread?.agentId || activeAgentId) &&
-                          (a.tags || []).includes('custom-runtime'),
-                      );
-                      return customActive?.name || customActive?.id || resolvedCurrentModelLabel;
-                    })()}
+                    {resolvedCurrentModelLabel}
                   </span>
                   <ChevronDown size={11.5} className="shrink-0 opacity-70" />
                 </button>
@@ -2837,8 +2873,83 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
                   align="start"
                    estimatedWidth={500}
                   estimatedHeight={340}
-                   className="dcc-composer-popover w-[min(500px,calc(100vw-16px))] overflow-y-auto rounded-[13px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-2 text-[12px]"
+                   className="dcc-composer-popover dcc-scroll-thin max-h-[calc(100vh-32px)] w-[min(500px,calc(100vw-24px))] overflow-y-auto rounded-[13px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-2 text-[12px]"
                 >
+                    {/* Built-in runtime directory. Every item is backed by a CueMesh agent and ACP route. */}
+                    <div className="mb-1.5 space-y-1 rounded-[9px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] p-1.5">
+                      <div className="flex items-center justify-between px-1 text-[10.5px] font-medium text-[var(--dcc-muted)]">
+                        <span>主对话运行时</span>
+                        <span className="font-mono-tabular">
+                          {cuemeshRuntimeDiscoveryPending ? '正在探测' : `${BUILT_IN_RUNTIME_OPTIONS.length} 个预设`}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-2 gap-1">
+                        {BUILT_IN_RUNTIME_OPTIONS.map((option) => {
+                          const active = activeBackend === option.id;
+                          const runtimeStatus = runtimeStatuses.get(option.id);
+                          const disabled = !runtimeStatus?.selectable;
+                          return (
+                            <button
+                              key={option.id}
+                              type="button"
+                              disabled={disabled}
+                              data-testid={`composer-runtime-${option.id}`}
+                              title={disabled ? `${runtimeStatus?.label ?? '待验证'} · ${runtimeStatus?.detail ?? option.nextSteps}` : option.description}
+                              onClick={() => {
+                                setModelSearchQuery('');
+                                void switchAgentBackend(option.id);
+                              }}
+                              className={`flex min-w-0 flex-col items-start gap-1 rounded-[8px] border px-2 py-1.5 text-left transition-colors ${
+                                active
+                                  ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] text-[var(--dcc-text)]'
+                                  : disabled
+                                    ? 'cursor-not-allowed border-transparent text-[var(--dcc-subtle)] opacity-70'
+                                    : 'border-transparent text-[var(--dcc-secondary)] hover:border-[var(--dcc-border-strong)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
+                              }`}
+                            >
+                              <span className="flex w-full min-w-0 items-center gap-1.5">
+                                <ExternalSourceIcon source={option.id} size={13} />
+                                <span className="min-w-0 flex-1 truncate text-[11px] font-medium">
+                                  {option.shortLabel}
+                                </span>
+                                <span
+                                  className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                                    runtimeStatus?.status === 'available'
+                                      ? 'bg-[var(--dcc-connected)]'
+                                      : runtimeStatus?.status === 'checking'
+                                        ? 'bg-[var(--dcc-running)]'
+                                        : 'bg-[var(--dcc-subtle)]'
+                                  }`}
+                                />
+                              </span>
+                              <span className="flex w-full min-w-0 items-center justify-between gap-1 text-[9.5px] text-[var(--dcc-muted)]">
+                                <span className="min-w-0 truncate">{runtimeStatus?.label ?? '待验证'}</span>
+                                {active && <Check size={11} className="shrink-0 text-[var(--dcc-connected)]" />}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                      {(() => {
+                        const option = getBuiltInRuntimeOption(activeBackend);
+                        const status = runtimeStatuses.get(activeBackend);
+                        if (!option || !status) return null;
+                        return (
+                          <div className="rounded-[7px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 py-1.5 text-[10px] text-[var(--dcc-muted)]">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="min-w-0 truncate font-medium text-[var(--dcc-text)]">
+                                {option.label} · {status.label}
+                              </span>
+                              <span className="shrink-0 font-mono-tabular">
+                                {modelCatalog.currentModel || '模型待读取'}
+                              </span>
+                            </div>
+                            <div className="mt-0.5 min-w-0 truncate">{status.detail}</div>
+                          </div>
+                        );
+                      })()}
+                    </div>
+
                     <button
                       type="button"
                       onClick={() => {
@@ -2851,8 +2962,8 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
                       <span className="font-mono-tabular text-[10px] text-[var(--dcc-muted)]">内嵌 WebView2</span>
                     </button>
 
-                    <div className="grid min-w-0 grid-cols-[58px_minmax(0,1fr)_150px] gap-2">
-                    <div className="dcc-scroll-thin flex max-h-[300px] min-w-0 flex-col items-center gap-1 overflow-y-auto border-r border-[var(--dcc-divider)] pr-2">
+                    <div className="grid min-w-0 grid-cols-[68px_minmax(0,1fr)] gap-2">
+                    <div className="dcc-scroll-thin row-span-2 flex max-h-[min(420px,60vh)] min-w-0 flex-col items-center gap-1 overflow-y-auto border-r border-[var(--dcc-divider)] pr-2">
                       <div className="px-1 pb-1 text-[10px] font-medium text-[var(--dcc-muted)]">Agent</div>
                       {modelPickerAgents.map((agent) => {
                         const selected = agent.id === (activeThread?.agentId || activeAgentId || leadAgentId);
@@ -2861,22 +2972,106 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
                             key={agent.id}
                             type="button"
                             title={agent.name}
-                            aria-label={`选择 Agent ${agent.name}`}
+                            aria-label={t('chat.pickAgent', { name: agent.name })}
                             aria-pressed={selected}
                             onClick={() => { if (!selected) void selectAgent(agent.id); }}
-                            className={`grid w-full place-items-center gap-0.5 rounded-[8px] px-1 py-1 transition-colors ${
+                            className={`grid w-full shrink-0 place-items-center gap-0.5 rounded-[8px] px-1 py-1 transition-colors [@media(pointer:coarse)]:min-h-11 ${
                               selected
                                 ? 'bg-[var(--dcc-active)] text-[var(--dcc-text)] ring-1 ring-[var(--dcc-border-strong)]'
                                 : 'text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
                             }`}
                           >
-                            <AssistantAvatar avatar={agent.avatar} size={24} history />
+                            {agent.id === leadAgentId || (agent.avatar && externalSourceLabel(agent.source) === agent.source)
+                              ? <AssistantAvatar avatar={agent.avatar} size={24} history />
+                              : <ExternalSourceIcon source={agent.source} size={22} />}
                             <span className="w-full truncate text-center text-[9px]">{agent.name}</span>
                           </button>
                         );
                       })}
                     </div>
+
                     <div className="min-w-0">
+                    {/* Direct Main-Chat Custom Runtimes (Reuse Local CLI Subscriptions & Private Token Pools) */}
+                    {(() => {
+                      const customChatRuntimes = cuemeshAgents.filter(
+                        (a) =>
+                          a.can_chat !== false &&
+                          ((a.tags || []).includes('custom-runtime') ||
+                            a.provider === 'custom-model-api' ||
+                            a.provider === 'codex-app-server' ||
+                            a.provider === 'acp-cli'),
+                      );
+                      const currentChatAgentId = activeThread?.agentId || activeAgentId;
+                      return (
+                        <div
+                          data-testid="composer-custom-runtimes-section"
+                          className="mb-1.5 space-y-1 rounded-[9px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] p-1.5"
+                        >
+                          <div className="flex items-center justify-between px-1 text-[10px] font-medium text-[var(--dcc-muted)]">
+                            <span>自定义 Runtime · 直聊 / 复用订阅</span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setModelPopoverOpen(false);
+                                setCustomizeSection('runtimes');
+                                setRailView('settings');
+                              }}
+                              className="text-[var(--dcc-running)] hover:underline"
+                            >
+                              + 配置
+                            </button>
+                          </div>
+                          {customChatRuntimes.length === 0 ? (
+                            <div className="px-1 py-0.5 text-[10.5px] text-[var(--dcc-muted)]">
+                              在设置中注册本地 CLI / 私有网关后可直接在此切换直聊
+                            </div>
+                          ) : (
+                            <div className="max-h-[104px] space-y-0.5 overflow-y-auto">
+                              {customChatRuntimes.map((rt) => {
+                                const isCurrent = currentChatAgentId === rt.id;
+                                const subTag = (rt.tags || []).find((tg) => tg.startsWith('sub:'));
+                                const authTag = (rt.tags || []).find((tg) => tg.startsWith('auth:'));
+                                const badge = subTag
+                                  ? subTag.slice(4)
+                                  : authTag === 'auth:inherit_session'
+                                    ? '订阅复用'
+                                    : authTag === 'auth:oauth_local'
+                                      ? '本地 OAuth'
+                                      : '私有 Runtime';
+                                return (
+                                  <button
+                                    key={rt.id}
+                                    type="button"
+                                    data-testid={`composer-runtime-opt-${rt.id}`}
+                                    onClick={() => {
+                                      setModelPopoverOpen(false);
+                                      void createNewThread(rt.id);
+                                      showToast(`已切换主对话运行时：${rt.name || rt.id} (${badge})`);
+                                    }}
+                                    className={`flex w-full items-center justify-between gap-2 rounded-[7px] px-2 py-1 text-left transition-colors ${
+                                      isCurrent
+                                        ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
+                                        : 'text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
+                                    }`}
+                                  >
+                                    <span className="flex min-w-0 items-center gap-1.5">
+                                      <Cpu size={12} className="shrink-0 text-[var(--dcc-running)]" />
+                                      <span className="truncate text-[11.5px]">
+                                        {rt.name || rt.id}
+                                      </span>
+                                    </span>
+                                    <span className="shrink-0 rounded bg-[var(--dcc-card)] px-1.5 py-0.5 font-mono-tabular text-[9.5px] text-[var(--dcc-connected)]">
+                                      {badge}
+                                    </span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
+
                     <div className="mb-1.5 px-0.5">
                       <div className="relative">
                         <Search
@@ -2887,18 +3082,18 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
                           autoFocus
                           value={modelSearchQuery}
                           onChange={(e) => setModelSearchQuery(e.target.value)}
-                          placeholder={`搜索全部 ${modelCatalog.models.length} 个模型…`}
+                          placeholder={t('chat.searchModels', { total: modelCatalog.models.length })}
                           className="h-[28px] w-full rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] pl-7 pr-2 text-[11.5px] text-[var(--dcc-text)]"
                         />
                       </div>
                     </div>
 
-                    <div className="max-h-[300px] space-y-1.5 overflow-y-auto pr-0.5">
+                    <div className="dcc-scroll-thin max-h-[min(244px,34vh)] space-y-1.5 overflow-y-auto pr-0.5">
                       {groupedModels.primary.length > 0 && (
                         <div className="space-y-0.5">
                           <div className="flex items-center justify-between px-2 py-0.5 text-[10.5px] font-medium text-[var(--dcc-muted)]">
                             <span>
-                              {activeBackend === 'claude-code' ? '推荐主力模型' : 'Codex 主力模型'}
+                              {getBuiltInRuntimeOption(activeBackend)?.label ?? '当前运行时'}
                             </span>
                             <span className="font-mono-tabular text-[10px]">
                               {groupedModels.primary.length}
@@ -2982,34 +3177,15 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
 
                       {groupedModels.total === 0 && (
                         <div className="py-4 text-center text-[11.5px] text-[var(--dcc-muted)]">
-                          未匹配到模型
+                          {modelCatalog.models.length ? t('chat.noMatchingModels') : t(starting || modelCatalog.source !== 'default' ? 'chat.loadingModels' : 'chat.noModels')}
                         </div>
                       )}
                     </div>
                     </div>
 
-                    <div className="min-w-0 border-l border-[var(--dcc-divider)] pl-2">
-                      <div className="flex items-center justify-between px-1 pb-1.5 text-[10.5px] font-medium text-[var(--dcc-muted)]">
-                        <span>思考强度</span>
-                        <span className="font-mono-tabular text-[var(--dcc-text)]">
-                          {Math.min(100, activeEffortMeta.level * 20)}%
-                        </span>
-                      </div>
-                      <div className="mb-2 grid grid-cols-5 gap-1 px-1">
-                        {[1, 2, 3, 4, 5].map((seg) => {
-                          const lit = activeEffortMeta.level >= seg;
-                          const tone =
-                            activeEffortMeta.level >= 5
-                              ? 'bg-[var(--dcc-deferred)]'
-                              : activeEffortMeta.level >= 4
-                                ? 'bg-[var(--dcc-running)]'
-                                : activeEffortMeta.level >= 3
-                                  ? 'bg-[var(--dcc-brand-cyan)]'
-                                  : 'bg-[var(--dcc-text)]';
-                          return <span key={seg} className={`h-[5px] rounded-full ${lit ? tone : 'bg-[var(--dcc-divider)]'}`} />;
-                        })}
-                      </div>
-                      <div className="space-y-0.5">
+                    {modelCatalog.efforts.length > 0 && <div className="col-start-2 min-w-0 border-t border-[var(--dcc-divider)] pt-2">
+                      <div className="mb-1 px-1 text-xs font-medium text-[var(--dcc-secondary)]">{t('chat.effort')}</div>
+                      <div className="grid grid-cols-[repeat(auto-fit,minmax(min(108px,100%),1fr))] gap-1">
                         {modelCatalog.efforts.map((ef) => {
                           const selected = ef.value === modelCatalog.currentEffort;
                           const meta = getEffortMeta(ef.value);
@@ -3034,7 +3210,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
                           );
                         })}
                       </div>
-                    </div>
+                    </div>}
                     </div>
                 </AnchoredPopover>
               </div>

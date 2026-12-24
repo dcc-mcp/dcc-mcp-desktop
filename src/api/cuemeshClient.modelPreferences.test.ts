@@ -44,6 +44,25 @@ function sessionPref(model: string): string {
 }
 
 describe('CueMeshClient model catalog recovery', () => {
+  it('bounds a stalled native catalog and ignores its late result without selecting a fake model', async () => {
+    vi.useFakeTimers();
+    try {
+      let finish!: (catalog: unknown) => void;
+      discoverHostModelsNative.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+      const client = new CueMeshClient('http://127.0.0.1:7474', 'http://127.0.0.1:7474');
+      const pending = client.discoverModelCatalog('codex', 'original', 'codex');
+      await vi.advanceTimersByTimeAsync(8000);
+      const result = await pending;
+      expect(result).toMatchObject({ models: [], currentModel: '', efforts: [] });
+      finish({ backend: 'codex', models: [{ value: 'late', label: 'Late' }] });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(result.models).toEqual([]);
+      expect(mockFetch).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('ignores an old catalog after switching away and back to the same endpoint', async () => {
     const url = 'http://127.0.0.1:7474';
     const client = new CueMeshClient(url, url);
