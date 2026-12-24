@@ -898,6 +898,108 @@ fn run_startup_migrations(
     report
 }
 
+/// Read-only description of a startup blocked by newer user data, used only
+/// to render recovery guidance. Never writes to the ledger, guard, or database.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileCompatibility {
+    pub downgrade_detected: bool,
+    pub required_version: Option<String>,
+    pub source: Option<String>,
+}
+
+/// Inspect on-disk compatibility hints without opening or mutating the profile.
+/// The minimum compatible version is reported only when a ledger, guard, or
+/// explicit native error states it; an unknown floor is never guessed.
+pub fn inspect_profile_compatibility(
+    paths: &MigrationRuntimePaths,
+    running_version: &str,
+    native_error: Option<&str>,
+) -> ProfileCompatibility {
+    let mut required: Option<String> = None;
+    let mut source: Option<String> = None;
+    let mut downgrade_detected = false;
+    let running = SimpleSemver::parse(running_version);
+
+    if let Ok(raw) = fs::read_to_string(ledger_path(&paths.dcc_buddy_home)) {
+        if let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) {
+            for key in ["last_app_version", "lastAppVersion", "pending_app_version", "pendingAppVersion"] {
+                if let (Some(text), Some(running)) = (value.get(key).and_then(|v| v.as_str()), &running) {
+                    if SimpleSemver::parse(text).is_some_and(|v| v > *running)
+                        && required.as_ref().is_none_or(|current: &String| {
+                            SimpleSemver::parse(current).is_none_or(|c| SimpleSemver::parse(text).is_some_and(|v| v > c))
+                        })
+                    {
+                        required = Some(text.trim_start_matches(['v', 'V']).to_string());
+                        source = Some("desktop-ledger".into());
+                    }
+                }
+            }
+            if value
+                .get("schema_version")
+                .or_else(|| value.get("schemaVersion"))
+                .and_then(|v| v.as_u64())
+                .is_some_and(|v| v > CURRENT_DISK_SCHEMA_VERSION as u64)
+            {
+                downgrade_detected = true;
+            }
+        }
+    }
+
+    let guard_path = paths.cuemesh_home.join(CUEMESH_GUARD_FILE);
+    if let Ok(raw) = fs::read_to_string(&guard_path) {
+        if let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) {
+            if let (Some(text), Some(running)) = (
+                value.get("app_version").or_else(|| value.get("appVersion")).and_then(|v| v.as_str()),
+                &running,
+            ) {
+                if SimpleSemver::parse(text).is_some_and(|v| v > *running)
+                    && required.as_ref().is_none_or(|current: &String| {
+                        SimpleSemver::parse(current).is_none_or(|c| SimpleSemver::parse(text).is_some_and(|v| v > c))
+                    })
+                {
+                    required = Some(text.trim_start_matches(['v', 'V']).to_string());
+                    source = Some("cuemesh-guard".into());
+                }
+            }
+            if value
+                .get("schema_version")
+                .or_else(|| value.get("schemaVersion"))
+                .and_then(|v| v.as_u64())
+                .is_some_and(|v| v > CURRENT_DISK_SCHEMA_VERSION as u64)
+            {
+                downgrade_detected = true;
+            }
+        }
+    }
+
+    if let Some(message) = native_error {
+        let lower = message.to_ascii_lowercase();
+        if lower.contains("newer") || lower.contains("downgrade") || lower.contains("cannot open this profile") {
+            downgrade_detected = true;
+        }
+        for token in message.split_whitespace() {
+            let candidate = token.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '.');
+            if let (Some(parsed), Some(running)) = (SimpleSemver::parse(candidate), &running) {
+                if parsed > *running
+                    && required.as_ref().is_none_or(|current: &String| {
+                        SimpleSemver::parse(current).is_none_or(|c| parsed > c)
+                    })
+                {
+                    required = Some(candidate.trim_start_matches(['v', 'V']).to_string());
+                    source = Some("native-error".into());
+                }
+            }
+        }
+    }
+
+    ProfileCompatibility {
+        downgrade_detected,
+        required_version: required,
+        source,
+    }
+}
+
 impl MigrationRunReport {
     pub fn ensure_ready(&self) -> Result<(), String> {
         if let Some(error) = &self.error {

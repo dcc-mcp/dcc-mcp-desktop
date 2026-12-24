@@ -1,12 +1,13 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { STORAGE_LEDGER_KEY } from './lib/storageMigration';
 
-const { invoke, emit, loadRenderer, loadWorkbench, render } = vi.hoisted(() => ({
+const { invoke, emit, loadRenderer, loadWorkbench, render, recoveryRender } = vi.hoisted(() => ({
   invoke: vi.fn(),
   emit: vi.fn(),
   loadRenderer: vi.fn(),
   loadWorkbench: vi.fn(),
   render: vi.fn(),
+  recoveryRender: vi.fn(),
 }));
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke }));
@@ -65,13 +66,20 @@ function stubDesktop(search = '', locale = 'en-US') {
   return { label, dots, status, setHidden, saved };
 }
 
+function stubRecoveryRenderer() {
+  vi.doMock('react-dom/client', () => ({
+    createRoot: () => ({ render: (element: unknown) => recoveryRender(element) }),
+  }));
+}
+
 it.each([
   ['{broken', 'storage access'],
   ['{"schemaVersion":99,"lastAppVersion":"1.0.0"}', 'newer version'],
 ])(
-  'blocks hydration and signals startup failure for ledger %s',
+  'blocks hydration and shows recovery guidance for ledger %s',
   async (value, expected) => {
-    const { status, saved } = stubDesktop();
+    const { saved } = stubDesktop();
+    stubRecoveryRenderer();
     saved.set(STORAGE_LEDGER_KEY, value);
     vi.spyOn(console, 'error').mockImplementation(() => {});
     invoke.mockResolvedValue(undefined);
@@ -79,22 +87,24 @@ it.each([
     await vi.dynamicImportSettled();
     expect(loadWorkbench).not.toHaveBeenCalled();
     expect(loadRenderer).not.toHaveBeenCalled();
-    expect(status.textContent).toContain(expected);
-    expect(status.textContent).toContain('profile');
+    expect(recoveryRender).toHaveBeenCalledOnce();
+    const element = recoveryRender.mock.calls[0][0];
+    expect(element.props.reason).toBe(expected === 'newer version' ? 'newerProfile' : 'storageFailure');
     expect(invoke).toHaveBeenCalledExactlyOnceWith('complete_startup', { failed: true });
     expect([...saved.entries()]).toEqual([[STORAGE_LEDGER_KEY, value]]);
   },
 );
 
 it('shows recovery steps in the saved language when storage is full', async () => {
-  const { status, saved } = stubDesktop('', 'zh-CN');
+  const { saved } = stubDesktop('', 'zh-CN');
+  stubRecoveryRenderer();
   saved.set('dcc_desktop_workbench_mode', 'gateway');
   vi.spyOn(window.localStorage, 'setItem').mockImplementation(() => { throw new Error('quota'); });
   vi.spyOn(console, 'error').mockImplementation(() => {});
   invoke.mockResolvedValue(undefined);
   await import('./main');
   await vi.dynamicImportSettled();
-  expect(status.textContent).toContain('可用空间');
+  expect(recoveryRender).toHaveBeenCalledOnce();
   expect(saved.get('dcc_desktop_workbench_mode')).toBe('gateway');
   expect(loadWorkbench).not.toHaveBeenCalled();
 });
@@ -168,14 +178,15 @@ it('never signals main window readiness from the pet entry', async () => {
 });
 
 it('reveals a startup error without claiming that the workspace committed', async () => {
-  const { status } = stubDesktop('?workbench=gateway');
+  stubDesktop('?workbench=gateway');
+  stubRecoveryRenderer();
   vi.spyOn(console, 'error').mockImplementation(() => {});
   vi.doMock('./windows/main/DesktopApp', () => { throw new Error('module unavailable'); });
   invoke.mockResolvedValue('http://127.0.0.1:19787');
   try {
     await import('./main');
     await vi.dynamicImportSettled();
-    expect(status.textContent).toContain('Startup failed');
+    expect(recoveryRender).toHaveBeenCalledOnce();
     expect(invoke).toHaveBeenCalledWith('complete_startup', { failed: true });
     expect(emit).not.toHaveBeenCalledWith('startup-progress', expect.objectContaining({ stage: 'ready' }));
   } finally {
@@ -184,6 +195,16 @@ it('reveals a startup error without claiming that the workspace committed', asyn
 });
 
 it('continues with the existing fallback after an origin timeout without reporting success', async () => {
+  const { label } = stubDesktop('', 'zh-CN');
+  invoke.mockReturnValueOnce(new Promise(() => {}));
+  await import('./main');
+  await vi.dynamicImportSettled();
+  expect(label.textContent).toBe('正在等待本地 CueMesh 服务');
+  expect(loadWorkbench).not.toHaveBeenCalled();
+  expect(render).not.toHaveBeenCalled();
+});
+
+it('uses the default CueMesh origin when lookup fails without reporting success', async () => {
   const { label } = stubDesktop();
   invoke.mockRejectedValueOnce(new Error('timeout'));
   await import('./main');

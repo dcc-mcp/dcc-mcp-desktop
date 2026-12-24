@@ -427,9 +427,124 @@ fn start_portable_launcher() -> Result<bool, String> {
     Ok(true)
 }
 
+const OFFICIAL_RELEASES_URL: &str = "https://github.com/dcc-mcp/dcc-mcp-desktop/releases";
+const STABLE_MANIFEST_URL: &str =
+    "https://github.com/dcc-mcp/dcc-mcp-desktop/releases/latest/download/latest.json";
+
+/// Guide a profile-open failure to a verified compatible Stable release,
+/// without downloading, installing, or touching the existing profile.
 fn startup_blocked(error: &str) {
-    let message = format!("DCC Buddy could not open this profile.\n\n{error}\n\nKeep your data. Check free space and access permissions before retrying.");
+    let running = env!("CARGO_PKG_VERSION");
+    let compatibility = dcc_mcp_desktop::app_migration::inspect_profile_compatibility(
+        &migration_paths(),
+        running,
+        Some(error),
+    );
+    let probe = probe_native_compatible_release(running);
+    let (missing_manifest, verified_version, download_url) = match probe {
+        Some((version, url)) => (false, Some(version), Some(url)),
+        None => (true, None, None),
+    };
+    let message = format_native_recovery_message(
+        running,
+        error,
+        compatibility.required_version.as_deref(),
+        verified_version.as_deref(),
+        download_url.as_deref(),
+        missing_manifest,
+    );
+    let _ = std::fs::write(recovery_message_path(), &message);
     report_startup_error(&message);
+}
+
+fn recovery_message_path() -> std::path::PathBuf {
+    dcc_mcp_desktop::resolve_dcc_buddy_home().join("startup-recovery.txt")
+}
+
+#[derive(serde::Deserialize)]
+struct NativeStableManifest {
+    version: Option<String>,
+    platforms: Option<std::collections::BTreeMap<String, serde_json::Value>>,
+}
+
+fn stable_platform_key() -> Option<&'static str> {
+    if cfg!(windows) {
+        Some("windows-x86_64")
+    } else if cfg!(target_os = "macos") {
+        if cfg!(target_arch = "aarch64") { Some("darwin-aarch64") } else { Some("darwin-x86_64") }
+    } else if cfg!(target_os = "linux") {
+        Some("linux-x86_64")
+    } else {
+        None
+    }
+}
+
+fn probe_native_compatible_release(running: &str) -> Option<(String, String)> {
+    let platform = stable_platform_key()?;
+    let client = reqwest::blocking::Client::builder()
+        .https_only(true)
+        .user_agent("dcc-buddy-startup-recovery")
+        .timeout(Duration::from_secs(8))
+        .build()
+        .ok()?;
+    let manifest: NativeStableManifest = client
+        .get(STABLE_MANIFEST_URL)
+        .send()
+        .ok()?
+        .error_for_status()
+        .ok()?
+        .json()
+        .ok()?;
+    let version = manifest.version?.trim().to_string();
+    let signed = manifest
+        .platforms
+        .as_ref()?
+        .get(platform)?
+        .get("signature")
+        .and_then(|v| v.as_str())
+        .is_some_and(|s| !s.trim().is_empty());
+    if !signed
+        || dcc_mcp_desktop::app_migration::SimpleSemver::parse(&version)
+            .is_none_or(|v| dcc_mcp_desktop::app_migration::SimpleSemver::parse(running).is_some_and(|r| v <= r))
+    {
+        return None;
+    }
+    let tag = format!("v{}", version.trim_start_matches(['v', 'V']));
+    let url = format!("https://github.com/dcc-mcp/dcc-mcp-desktop/releases/tag/{tag}");
+    let parsed = tauri::Url::parse(&url).ok()?;
+    if parsed.scheme() != "https" || parsed.host_str() != Some("github.com") {
+        return None;
+    }
+    Some((version, url))
+}
+
+fn format_native_recovery_message(
+    running: &str,
+    error: &str,
+    required_version: Option<&str>,
+    verified_version: Option<&str>,
+    download_url: Option<&str>,
+    missing_manifest: bool,
+) -> String {
+    let mut message = format!(
+        "DCC Buddy (v{running}) could not open this profile.\n\n{error}\n\nYour existing data is untouched."
+    );
+    if let Some(version) = verified_version {
+        message.push_str(&format!("\n\nVerified compatible release: v{version}"));
+        if let Some(url) = download_url {
+            message.push_str(&format!("\nDownload: {url}"));
+        }
+    } else if let Some(version) = required_version {
+        message.push_str(&format!("\nMinimum compatible version: v{version} or newer."));
+    } else {
+        message.push_str("\nMinimum compatible version: unknown; do not install an older release.");
+    }
+    if missing_manifest {
+        message.push_str(
+            &format!("\n\nA verified compatible package is not published yet.\nOfficial releases: {OFFICIAL_RELEASES_URL}"),
+        );
+    }
+    message
 }
 
 fn report_startup_error(message: &str) {
@@ -1967,6 +2082,34 @@ mod startup_lifecycle_tests {
             assert!(!snapshot.window_visible);
         }
         assert!(unready.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn native_recovery_message_guides_without_guessing_a_release() {
+        let missing = format_native_recovery_message(
+            "0.1.17",
+            "Newer DCC Buddy data detected. Startup stopped.",
+            None,
+            None,
+            None,
+            true,
+        );
+        assert!(missing.contains("v0.1.17"));
+        assert!(missing.contains("Minimum compatible version: unknown"));
+        assert!(missing.contains(OFFICIAL_RELEASES_URL));
+        assert!(missing.contains("Your existing data is untouched"));
+
+        let verified = format_native_recovery_message(
+            "0.1.17",
+            "Newer DCC Buddy data detected. Startup stopped.",
+            Some("0.1.18"),
+            Some("0.1.16"),
+            Some("https://github.com/dcc-mcp/dcc-mcp-desktop/releases/tag/v0.1.16"),
+            false,
+        );
+        assert!(verified.contains("Verified compatible release: v0.1.16"));
+        assert!(verified.contains("releases/tag/v0.1.16"));
+        assert!(!verified.contains("is not published yet"));
     }
 
     #[test]

@@ -36,6 +36,69 @@
       }
       .dcc-startup-detail .dc-activity-dots { width: 18px; }
       #desktop-startup [hidden] { display: none; }
+      .dcc-startup-recovery {
+        height: 100%;
+        min-height: 100vh;
+        box-sizing: border-box;
+        overflow-y: auto;
+        gap: 14px;
+        padding: 32px 20px;
+        font-weight: 400;
+      }
+      .dcc-startup-recovery-title {
+        margin: 0;
+        max-width: 560px;
+        font: 600 22px/30px system-ui, sans-serif;
+      }
+      .dcc-startup-recovery-detail,
+      .dcc-startup-recovery-meta,
+      .dcc-startup-recovery-note,
+      .dcc-startup-recovery-preserve {
+        margin: 0;
+        max-width: 560px;
+        font: 400 14px/22px system-ui, sans-serif;
+        color: var(--dcc-secondary, #b4b4bc);
+      }
+      .dcc-startup-recovery-meta {
+        font: 500 12px/18px ui-monospace, monospace;
+        opacity: 0.85;
+      }
+      .dcc-startup-recovery-note a {
+        color: var(--dcc-text, #ececef);
+        text-decoration: underline;
+      }
+      .dcc-startup-recovery-actions {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: center;
+        gap: 10px;
+        max-width: 560px;
+        margin-top: 4px;
+      }
+      .dcc-startup-recovery-button {
+        min-height: 38px;
+        padding: 8px 16px;
+        border: 1px solid var(--dcc-border-strong, #45454d);
+        border-radius: 8px;
+        background: var(--dcc-card, #242428);
+        color: var(--dcc-text, #ececef);
+        font: 600 13px/20px system-ui, sans-serif;
+        cursor: pointer;
+      }
+      .dcc-startup-recovery-button:disabled { opacity: 0.6; cursor: progress; }
+      .dcc-startup-recovery-button-primary {
+        border-color: transparent;
+        background: var(--dcc-ink-btn, #f0f0f2);
+        color: var(--dcc-ink-btn-fg, #18181b);
+      }
+      .dcc-startup-recovery-button:focus-visible {
+        outline: 2px solid var(--dcc-accent, #16b9e6);
+        outline-offset: 2px;
+      }
+      @media (max-width: 420px) {
+        .dcc-startup-recovery-actions { flex-direction: column; width: 100%; }
+        .dcc-startup-recovery-button { width: 100%; }
+      }
     </style>
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />

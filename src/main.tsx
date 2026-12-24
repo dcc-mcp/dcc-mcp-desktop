@@ -2,6 +2,8 @@ import { invoke } from '@tauri-apps/api/core';
 import { emit } from '@tauri-apps/api/event';
 import { version as appVersion } from '../package.json';
 import { runFrontendStorageMigrations } from './lib/storageMigration';
+import { StartupRecoveryScreen } from './lib/StartupRecoveryScreen';
+import type { StartupRecoveryReason } from './lib/startupRecovery';
 import { resolveWorkbenchEntrySurface, setDesktopCueMeshOrigin } from './platform/platformAdapter';
 import { installTelemetryBridge } from './lib/telemetryLogger';
 import { installUiAuditBridge } from './lib/uiAuditRuntime';
@@ -69,15 +71,36 @@ const revealMainWindow = (failed = false) => {
     });
 };
 
-const reportStartupFailure = (error: unknown, text = 'Startup failed. Please reopen DCC Buddy.') => {
+const renderStartupRecovery = (reason: StartupRecoveryReason) => {
+  const container = document.getElementById('root');
+  if (!container) return;
+  void Promise.all([import('react'), import('react-dom/client'), import('./i18n'), import('./styles/tokens.css')])
+    .then(([React, ReactDOM]) => {
+      if (typeof ReactDOM.createRoot !== 'function') {
+        throw new Error('Recovery renderer unavailable');
+      }
+      ReactDOM.createRoot(container).render(
+        React.createElement(StartupRecoveryScreen, { reason }),
+      );
+    })
+    .catch(() => {
+      const message = document.getElementById('desktop-startup');
+      if (message) {
+        message.textContent = reason === 'newerProfile'
+          ? 'Open this profile with a newer version of DCC Buddy.'
+          : 'Keep this profile. Check storage access and free space, then retry.';
+      }
+    });
+};
+
+const reportStartupFailure = (error: unknown, reason: StartupRecoveryReason = 'storageFailure') => {
   console.error('Desktop startup failed', error);
-  const message = document.getElementById('desktop-startup');
-  if (message) message.textContent = text;
+  renderStartupRecovery(reason);
   revealMainWindow(true);
 };
 
 function prepareStorage(): boolean {
-  let reason: 'storageFailure' | 'newerProfile' = 'storageFailure';
+  let reason: StartupRecoveryReason = 'storageFailure';
   try {
     const storage = window.localStorage;
     const report = runFrontendStorageMigrations(storage, appVersion);
@@ -91,11 +114,7 @@ function prepareStorage(): boolean {
       console.error('Pet storage initialization failed', error);
     } else {
       // Localization reads the saved language but does not hydrate workspace stores.
-      void import('./i18n')
-        .then(({ default: i18n }) => reportStartupFailure(error, i18n.t(`lifecycle.${reason}`)))
-        .catch(() => reportStartupFailure(error, reason === 'newerProfile'
-          ? 'Open this profile with a newer version of DCC Buddy.'
-          : 'Keep this profile. Check storage access and free space, then retry.'));
+      reportStartupFailure(error, reason);
     }
     return false;
   }
@@ -165,13 +184,13 @@ if (container && resolveWorkbenchEntrySurface() === 'monitor') {
           ),
         );
       })
-      .catch(reportStartupFailure);
+      .catch((error) => reportStartupFailure(error, 'storageFailure'));
   } else {
     void loadWorkspace(() => import('./windows/main/DesktopApp'))
       .then(({ mountDesktop }) => {
         renderMs = navigationMs();
         mountDesktop(container, revealMainWindow);
       })
-      .catch(reportStartupFailure);
+      .catch((error) => reportStartupFailure(error, 'storageFailure'));
   }
 }
