@@ -1,23 +1,22 @@
+import { BUDDY_NAME } from '../../lib/buddyIdentity';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   Bot,
   CalendarClock,
   Clock,
-  Crosshair,
-  FileCode2,
-  Layers,
   Play,
   Plus,
-  RefreshCw,
   Send,
   Trash2,
 } from 'lucide-react';
 import { DccBrandLogo } from '../../components/DccBrandLogo';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
+import { CodeReviewPrView } from './CodeReviewPrView';
 import { PluginsMarketplaceView } from './PluginsMarketplaceView';
 import { CodexSettingsWorkspace } from './settings/CodexSettingsWorkspace';
 import { PlatformPill } from './SpecialistAgentModals';
+import { LibraryView } from './LibraryView';
 
 const SCHEDULE_PRESETS = [
   { expr: '*/30 * * * *', label: '每 30 分钟巡检 (*/30 * * * *)' },
@@ -26,7 +25,7 @@ const SCHEDULE_PRESETS = [
   { expr: '0 22 * * *', label: '每日 22:00 夜间资产烘焙 (0 22 * * *)' },
 ];
 
-export function RailSecondaryView() {
+export function RailSecondaryView({ onReturnToChat }: { onReturnToChat?: () => void }) {
   const { t } = useTranslation();
   const {
     railView,
@@ -34,18 +33,11 @@ export function RailSecondaryView() {
     cuemeshAgents,
     instances,
     botBindings,
-    workspaceFiles,
-    sceneOutlinerDcc,
-    sceneOutlinerObjects,
     automations,
     runtimeConfig,
     selectThread,
     setBotDrawerAgentId,
     testBotChannelMessage,
-    openFileInRightPane,
-    attachWorkspaceFile,
-    refreshSceneOutliner,
-    triggerDccDeepLink,
     saveAutomationJob,
     toggleAutomationJob,
     runAutomationJobNow,
@@ -60,134 +52,9 @@ export function RailSecondaryView() {
     '请调用 inspect_live_scenes 巡检当前网关内所有在线 DCC 场景的网格顶点数、灯光状态与主要节点，以 Markdown 表格整理并附上 dcc:// 模型定位链接。',
   );
 
-  // 1. Live DCC Scene Objects (`dcc://` Deep-Link Jump) & Workspace Files View
+  // 1. Muse-Style Global Deliverable Library & Live DCC Scene Objects (`dcc://`)
   if (railView === 'files') {
-    return (
-      <div className="min-w-0 flex-1 overflow-y-auto overflow-x-hidden bg-[var(--dcc-canvas)] p-4 sm:p-6">
-        <div className="mx-auto max-w-[900px] space-y-6">
-          <div className="flex items-start justify-between gap-4">
-            <div>
-              <h1 className="text-[19px] font-semibold text-[var(--dcc-text)]">
-                实时场景模型跳转（dcc://）与工作区资产
-              </h1>
-              <p className="mt-1 text-[12.5px] text-[var(--dcc-muted)]">
-                点击任一实时场景模型即可通过 `dcc://&lt;app&gt;/select/&lt;object&gt;` 协议进入对应 DCC 软件并高亮选中聚焦。
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => void refreshSceneOutliner(sceneOutlinerDcc)}
-              className="inline-flex h-[32px] items-center gap-1.5 rounded-[9px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-3 text-[12px] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]"
-            >
-              <RefreshCw size={13} />
-              <span>刷新场景物体</span>
-            </button>
-          </div>
-
-          <section className="space-y-3 rounded-[15px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] p-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-[13px] font-semibold text-[var(--dcc-text)]">
-                <Layers size={15} className="text-[var(--dcc-secondary)]" />
-                <span>在线软件场景大纲（点击即跳转高亮选中）</span>
-              </div>
-              <div className="flex gap-1.5">
-                {instances.map((inst) => (
-                  <button
-                    key={inst.id}
-                    type="button"
-                    onClick={() => void refreshSceneOutliner(inst.dccApp)}
-                    className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11.5px] ${
-                      sceneOutlinerDcc === inst.dccApp
-                        ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
-                        : 'border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] text-[var(--dcc-muted)] hover:text-[var(--dcc-text)]'
-                    }`}
-                  >
-                    <DccBrandLogo dccApp={inst.dccApp} size={13} />
-                    <span>{inst.name}</span>
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {sceneOutlinerObjects.length === 0 ? (
-              <div className="rounded-[12px] border border-dashed border-[var(--dcc-divider)] p-5 text-center text-[12px] text-[var(--dcc-muted)]">
-                当前 {sceneOutlinerDcc.toUpperCase()} 场景中暂无可枚举对象
-              </div>
-            ) : (
-              <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-                {sceneOutlinerObjects.slice(0, 24).map((obj) => (
-                  <button
-                    key={obj.uri}
-                    type="button"
-                    onClick={() => void triggerDccDeepLink(obj.uri)}
-                    className="group flex items-center justify-between gap-2 rounded-[10px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-3 py-2 text-left transition-colors hover:border-[var(--dcc-border-strong)] hover:bg-[var(--dcc-hover)]"
-                  >
-                    <div className="min-w-0">
-                      <div className="truncate font-mono-tabular text-[12px] font-medium text-[var(--dcc-text)] group-hover:text-[var(--dcc-link)]">
-                        {obj.name}
-                      </div>
-                      <div className="truncate font-mono-tabular text-[10px] text-[var(--dcc-muted)]">
-                        {obj.uri}
-                      </div>
-                    </div>
-                    <Crosshair size={13} className="shrink-0 text-[var(--dcc-muted)] group-hover:text-[var(--dcc-text)]" />
-                  </button>
-                ))}
-              </div>
-            )}
-          </section>
-
-          <section className="space-y-2.5">
-            <h2 className="text-[13.5px] font-semibold text-[var(--dcc-text)]">
-              {t('views.filesTitle')}
-            </h2>
-            <div className="grid gap-2">
-              {workspaceFiles.slice(0, 32).map((f) => (
-                <div
-                  key={f.path}
-                  className="flex items-center justify-between gap-3 rounded-[12px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-4 py-2.5"
-                >
-                  <div className="flex min-w-0 items-center gap-3">
-                    <FileCode2 size={17} className="shrink-0 text-[var(--dcc-link)]" />
-                    <div className="min-w-0">
-                      <div className="truncate font-mono-tabular text-[13px] font-medium text-[var(--dcc-text)]">
-                        {f.relativePath}
-                      </div>
-                      <div className="font-mono-tabular text-[11px] text-[var(--dcc-muted)]">
-                        {(f.sizeBytes / 1024).toFixed(1)} KB · {f.language}
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="flex shrink-0 items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        void openFileInRightPane(f.path, f.name);
-                        setRailView('home');
-                      }}
-                      className="rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-3 py-1 text-[12px] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]"
-                    >
-                      {t('views.viewCode')}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        void attachWorkspaceFile(f);
-                        setRailView('home');
-                      }}
-                      className="rounded-[8px] bg-[var(--dcc-ink-btn)] px-3 py-1 text-[12px] font-medium text-[var(--dcc-ink-btn-fg)] hover:opacity-90"
-                    >
-                      {t('views.attachFile')}
-                    </button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </section>
-        </div>
-      </div>
-    );
+    return <LibraryView />;
   }
 
   // 2. Persistent Cron Scheduled Automations + Personal Agent Bot Channels View (100% Theme-Clean Contrast!)
@@ -217,7 +84,7 @@ export function RailSecondaryView() {
                 <span>定时触发与自动化编排</span>
               </h1>
               <p className="mt-1 text-[13px] text-[var(--dcc-muted)]">
-                按标准 5 段 Cron 周期自动触发 {runtimeConfig?.agentName || 'Voxy'} 执行跨 DCC 场景巡检、夜间资产烘焙或飞书/钉钉群同步。
+                按标准 5 段 Cron 周期自动触发 {runtimeConfig?.agentName || BUDDY_NAME} 执行跨 DCC 场景巡检、夜间资产烘焙或飞书/钉钉群同步。
               </p>
             </div>
 
@@ -352,7 +219,7 @@ export function RailSecondaryView() {
                             <span>{job.scheduleExpr}</span>
                           </span>
                           <span className="text-[11.5px] text-[var(--dcc-muted)]">
-                            → {ag?.name || runtimeConfig?.agentName || 'Voxy'}
+                            → {ag?.name || runtimeConfig?.agentName || BUDDY_NAME}
                           </span>
                           {job.targetDcc && (
                             <span className="inline-flex items-center gap-1 rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-2 py-0.5 text-[11px] text-[var(--dcc-secondary)]">
@@ -446,7 +313,7 @@ export function RailSecondaryView() {
                       <PlatformPill platform={b.platform} />
                       <strong className="text-[13.5px] text-[var(--dcc-text)]">{b.botName}</strong>
                       <span className="font-mono-tabular text-[11px] text-[var(--dcc-muted)]">
-                        → {runtimeConfig?.agentName || 'Voxy'}
+                        → {runtimeConfig?.agentName || BUDDY_NAME}
                       </span>
                     </div>
                     <div className="font-mono-tabular text-[11px] text-[var(--dcc-muted)]">
@@ -483,11 +350,20 @@ export function RailSecondaryView() {
     );
   }
 
-  // 3. Codex-style Customize (`plugins` / `skills` / `mcp`)
+  // 3. Codex-style Code Review & Hookable PR Status Workspace (`assay` / `review`)
+  if (railView === 'assay') {
+    return <CodeReviewPrView />;
+  }
+
+  // 4. Codex-style Customize (`plugins` / `skills` / `mcp`)
   if (railView === 'plugins') {
     return <PluginsMarketplaceView />;
   }
 
-  // 4. Codex-aligned Two-Column Settings Workspace (`settings`)
-  return <CodexSettingsWorkspace />;
+  // Measure the space left by the host, not the desktop window.
+  return (
+    <div className="dcc-settings-pane flex min-h-0 min-w-0 flex-1">
+      <CodexSettingsWorkspace onReturnToChat={onReturnToChat} />
+    </div>
+  );
 }

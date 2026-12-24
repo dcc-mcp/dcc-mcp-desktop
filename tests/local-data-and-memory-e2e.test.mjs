@@ -24,9 +24,8 @@ async function loadTsModule(entryPoint) {
         name: 'externalize-node-modules',
         setup(builder) {
           builder.onResolve({ filter: /^[^./]/ }, (args) => {
-            if (args.kind === 'entry-point' || path.isAbsolute(args.path)) return null;
-            if (args.path === '@auroraview/agent-ui') {
-              return { path: path.resolve('try-auroraview/auroraview-agent-ui/src/index.ts') };
+            if (args.kind === 'entry-point' || path.isAbsolute(args.path) || args.path.startsWith('@auroraview/agent-ui')) {
+              return null;
             }
             return {
               path: pathToFileURL(require.resolve(args.path)).href,
@@ -174,8 +173,20 @@ async function startLocalMemoryServer(workspaceDir) {
 }
 
 test('@auroraview/agent-ui resolveAgentHostSurface never defaults to maya', async () => {
-  const { resolveAgentHostSurface, AGENT_HOST_CONTRACT_SCHEMA } = await loadTsModule(
-    'try-auroraview/auroraview-agent-ui/src/host-contract.ts',
+  const hostContractBuild = await build({
+    stdin: {
+      contents: `export { resolveAgentHostSurface, AGENT_HOST_CONTRACT_SCHEMA } from '@auroraview/agent-ui';`,
+      resolveDir: process.cwd(),
+      loader: 'js',
+    },
+    bundle: true,
+    platform: 'node',
+    format: 'esm',
+    write: false,
+    logLevel: 'silent',
+  });
+  const { resolveAgentHostSurface, AGENT_HOST_CONTRACT_SCHEMA } = await import(
+    `data:text/javascript;base64,${Buffer.from(hostContractBuild.outputFiles[0].text).toString('base64')}`,
   );
   const { normalizeDccKey } = await loadTsModule('src/config/dccCatalog.ts');
 

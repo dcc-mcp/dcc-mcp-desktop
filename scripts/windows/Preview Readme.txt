@@ -1,6 +1,6 @@
-DCC-MCP Desktop Windows Preview
+DCC Buddy Windows Preview
 
-Extract this entire folder and open Launch DCC-MCP Desktop.vbs.
+Extract this entire folder and open Launch DCC Buddy.vbs.
 The preview requires Windows x64 with WebView2. Chat requires a supported local
 Agent runtime, such as Claude Code, CodeBuddy or Codex, installed and signed in.
 New preview profiles enable CueMesh's subagent delegation for these local
@@ -77,6 +77,13 @@ The launcher opens a private CueMesh gateway on loopback and starts Desktop.
 Use Quit in the tray to exit.
 CueMesh conversations and Agent settings persist in the preview's local
 app-data directory across launches. Your existing CueMesh service is separate.
+The launcher checks the profile before preparing manifests or starting CueMesh.
+The portable database is CueMesh\cue.db beneath the preview data directory.
+To inspect a separate recovery copy, run start-preview.ps1 -DataDirectory
+with the copied root in an isolated account. Keep the original profile intact.
+Earlier previews kept handoffs under the desktop home in context\handoffs-v1.sqlite3.
+Keep both copies and compare handoff IDs before recovering older work. Never
+replace a newer handoff database with the older copy.
 
 This is a portable local preview. The build manifest records each executable's
 SHA-256 and the bundled CueMesh version.

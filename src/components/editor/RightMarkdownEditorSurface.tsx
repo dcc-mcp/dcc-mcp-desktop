@@ -1,3 +1,4 @@
+import { BUDDY_NAME } from '../../lib/buddyIdentity';
 import { useEffect, useRef, useState } from 'react';
 import { Bold, Eye, FileText, Italic, List, ListOrdered, Pencil, Save } from 'lucide-react';
 import { cuemeshClient } from '../../api/cuemeshClient';
@@ -53,7 +54,7 @@ export function RightMarkdownEditorSurface({ tab }: { tab: RightTab }) {
   }, [tab.id, tab.editorPath, tab.editorScope, tab.markdown, tab.editorHash]);
 
   const isDirty = draft !== savedBaseline;
-  const agentName = runtimeConfig?.agentName || 'Voxy';
+  const agentName = runtimeConfig?.agentName || BUDDY_NAME;
   const headerNote = getPersonalDocHeaderNote(tab.title, agentName);
 
   const applyWrap = (before: string, after = '') => {

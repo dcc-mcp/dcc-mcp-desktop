@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" role="img">
+<title>笔尖团 / work</title>
+<g data-part="tab.L"><path fill="#58B599" d="M59 13Q63 6 68 13C80 31 110 49 110 72C110 98 91 113 64 113C37 113 18 98 18 72C18 49 47 31 59 13Z"/></g>
+<g data-part="body"><path fill="#AFDFBF" d="M59 13Q63 6 68 13C76 25 85 39 90 54C102 91 69 117 32 103Q18 92 18 72C18 49 47 31 59 13Z"/></g>
+<g data-part="face"><g transform="translate(61 73) scale(1)"><ellipse cx="-13" cy="0" rx="4.25" ry="6.5" fill="#102544"/><ellipse cx="13" cy="0" rx="4.25" ry="6.5" fill="#102544"/></g></g>
+<g transform="translate(90 92) scale(0.8)"><g data-part="tool"><path fill="#102544" d="M-4 0Q-3 -2 9 -13Q13 -15 14 -11Q14 -9 2 3Z"/><path fill="#102544" d="M-5 2Q0 2 0 7C0 14 -9 13 -15 13C-10 10 -12 3 -5 2Z"/></g>
+</g>
+</svg>
