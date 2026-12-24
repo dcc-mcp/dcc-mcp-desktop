@@ -1,3 +1,4 @@
+import { isVoxySkin, nextVoxySkin } from '../../types/workbench';
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -17,27 +18,18 @@ import {
   windowSetAlwaysOnTop,
   windowStartDragging,
 } from '../../api/workbenchCommands';
+import { readCompanionSkin } from '../../lib/companionPreferences';
+import { isPersonaState } from '../../lib/assistantExecution';
 import { VoxyDeskScene } from '../../components/VoxyMascot';
 import { setAppLocale } from '../../i18n';
-import type { OraPhase, VoxySkin } from '../../types/workbench';
+import type { AssistantAppearance, OraPhase, VoxySkin } from '../../types/workbench';
 
 export default function PetApp() {
   const { t } = useTranslation();
-  const [skin, setSkin] = useState<VoxySkin>(() => {
-    try {
-      const raw = localStorage.getItem('dcc_buddy_workbench_prefs_v1');
-      if (raw) {
-        const parsed = JSON.parse(raw) as { skin?: VoxySkin };
-        if (parsed.skin === 'classic' || parsed.skin === 'fold') {
-          return parsed.skin;
-        }
-      }
-    } catch {
-      // Ignore storage error
-    }
-    return 'classic';
-  });
-
+  const [appearance, setAppearance] = useState<AssistantAppearance>(() => ({
+    skin: readCompanionSkin(), state: 'idle',
+  }));
+  const { skin, state } = appearance;
   const [agentName, setAgentName] = useState<string>('');
   const [phase, setPhase] = useState<OraPhase>('idle');
   const [keyCount, setKeyCount] = useState(0);
@@ -49,6 +41,8 @@ export default function PetApp() {
 
   const [pinned, setPinned] = useState(true);
   const [yieldHidden, setYieldHidden] = useState(false);
+  const [hoverTranslucent, setHoverTranslucent] = useState(false);
+  const [draggingPet, setDraggingPet] = useState(false);
   const [promptOpen, setPromptOpen] = useState(false);
   const [promptText, setPromptText] = useState('');
   const [contextMenuOpen, setContextMenuOpen] = useState(false);
@@ -62,9 +56,19 @@ export default function PetApp() {
       })
       .catch(() => undefined);
 
+    let yieldTimer: number | undefined;
+    let revision = -1;
+    let disposed = false;
     const unlistenPromise = subscribeBuddyEvents((ev) => {
-      if (ev.type === 'skin_changed' && (ev.skin === 'classic' || ev.skin === 'fold')) {
-        setSkin(ev.skin);
+      if (disposed) return;
+      if (ev.type === 'assistant_changed') {
+        if (!Number.isSafeInteger(ev.revision) || ev.revision <= revision ||
+          !isVoxySkin(ev.appearance?.skin) || !isPersonaState(ev.appearance?.state) ||
+          (ev.appearance.avatar != null && typeof ev.appearance.avatar !== 'string')) return;
+        revision = ev.revision;
+        setAppearance(ev.appearance);
+      } else if (ev.type === 'skin_changed' && isVoxySkin(ev.skin)) {
+        setAppearance((current) => ({ ...current, skin: ev.skin! }));
       } else if (ev.type === 'agent_renamed' && ev.message) {
         setAgentName(ev.message);
       } else if (ev.type === 'locale_changed' && ev.locale) {
@@ -73,11 +77,16 @@ export default function PetApp() {
         setPhase(ev.phase);
       } else if (ev.type === 'yield_overlay') {
         setYieldHidden(true);
-        window.setTimeout(() => setYieldHidden(false), ev.ttl_ms ?? 600);
+        window.clearTimeout(yieldTimer);
+        yieldTimer = window.setTimeout(() => setYieldHidden(false), ev.ttl_ms ?? 600);
       } else if (ev.type === 'approval' && ev.command) {
         setApprovalCmd(ev.command);
       }
     });
+
+    void unlistenPromise.then(() => {
+      if (!disposed) return emitBuddyEvent({ type: 'assistant_requested' });
+    }).catch(() => undefined);
 
     const onKeyDown = () => {
       const randomKey = Math.floor(Math.random() * 27);
@@ -95,6 +104,8 @@ export default function PetApp() {
 
     window.addEventListener('keydown', onKeyDown);
     return () => {
+      disposed = true;
+      window.clearTimeout(yieldTimer);
       window.removeEventListener('keydown', onKeyDown);
       void unlistenPromise.then((fn) => fn());
     };
@@ -114,8 +125,8 @@ export default function PetApp() {
   };
 
   const switchOfficialSkin = () => {
-    const next: VoxySkin = skin === 'classic' ? 'fold' : 'classic';
-    setSkin(next);
+    const next: VoxySkin = nextVoxySkin(skin);
+    setAppearance((current) => ({ ...current, skin: next }));
     void emitBuddyEvent({ type: 'skin_changed', skin: next });
     setContextMenuOpen(false);
   };
@@ -129,7 +140,6 @@ export default function PetApp() {
   const sendMiniPrompt = (ev: React.FormEvent) => {
     ev.preventDefault();
     if (!promptText.trim()) return;
-    setPhase('act');
     void emitBuddyEvent({
       type: 'orav',
       phase: 'act',
@@ -138,7 +148,6 @@ export default function PetApp() {
     });
     setPromptText('');
     setPromptOpen(false);
-    window.setTimeout(() => setPhase('idle'), 1400);
   };
 
   const phaseLabel: Record<OraPhase, string> = {
@@ -149,14 +158,23 @@ export default function PetApp() {
     verify: t('pet.phaseVerify'),
   };
 
+  const isInteracting = promptOpen || contextMenuOpen || Boolean(approvalCmd) || draggingPet;
+  const resolvedOpacity = yieldHidden ? 0 : hoverTranslucent && !isInteracting ? 0.34 : 1;
+
   return (
     <div
+      data-pet-hover-fade={hoverTranslucent && !isInteracting ? 'true' : 'false'}
+      onPointerEnter={() => setHoverTranslucent(true)}
+      onPointerLeave={() => {
+        setHoverTranslucent(false);
+        setDraggingPet(false);
+      }}
       onContextMenu={(ev) => {
         ev.preventDefault();
         setContextMenuOpen((v) => !v);
       }}
-      style={{ opacity: yieldHidden ? 0 : 1 }}
-      className="relative flex h-full w-full flex-col items-center justify-end p-2 transition-opacity duration-75 select-none"
+      style={{ opacity: resolvedOpacity }}
+      className="relative flex h-full w-full flex-col items-center justify-end p-2 transition-opacity duration-200 select-none"
     >
       {approvalCmd && (
         <div className="mb-1 flex w-[248px] items-center justify-between gap-2 rounded-xl border border-[#3b82f6]/40 bg-[#18191f]/95 px-2.5 py-1.5 text-[11px] text-[#eef0f4] shadow-lg">
@@ -212,7 +230,7 @@ export default function PetApp() {
           >
             <span>{t('pet.switchPersona')}</span>
             <span className="text-[#60a5fa]">
-              {skin === 'classic' ? t('personas.fold') : t('personas.classic')}
+              {t('personas.' + nextVoxySkin(skin))}
             </span>
           </button>
           <button
@@ -243,9 +261,11 @@ export default function PetApp() {
       <div
         onMouseDown={(ev) => {
           if ((ev.target as HTMLElement).closest('button,input')) return;
+          setDraggingPet(true);
           triggerPawTap();
           windowStartDragging();
         }}
+        onMouseUp={() => setDraggingPet(false)}
         className="group relative flex w-[252px] flex-col items-center rounded-2xl border border-white/10 bg-[#16171c]/90 px-2.5 pb-2 pt-1.5 shadow-xl backdrop-blur-md"
         data-tauri-drag-region
       >
@@ -253,7 +273,9 @@ export default function PetApp() {
           <span className="inline-flex items-center gap-1 font-medium text-[#eef0f4]">
             <span
               className={`h-1.5 w-1.5 rounded-full ${
-                phase === 'idle' ? 'bg-[#22c55e]' : 'bg-[#3b82f6]'
+                state === 'failed' ? 'bg-[var(--dcc-failed)]'
+                  : state === 'waiting' || approvalCmd ? 'bg-[var(--dcc-deferred)]'
+                    : state === 'idle' ? 'bg-[var(--dcc-connected)]' : 'bg-[var(--dcc-running)]'
               }`}
             />
             <span>{t(`personas.${skin}`)}</span>
@@ -310,8 +332,8 @@ export default function PetApp() {
 
         <div className="h-[124px] w-[228px] cursor-grab active:cursor-grabbing">
           <VoxyDeskScene
-            skin={skin}
-            phase={phase}
+            animate={!yieldHidden}
+            appearance={approvalCmd ? { ...appearance, state: 'waiting' } : appearance}
             activeKeyIndex={activeKeyIdx}
             leftPawHit={leftHit}
             rightPawHit={rightHit}
@@ -320,7 +342,9 @@ export default function PetApp() {
         </div>
 
         <div className="mt-0.5 flex w-full items-center justify-between font-mono-tabular text-[9.5px] text-[#8b92a2]">
-          <span className="truncate pr-1">{phaseLabel[phase]}</span>
+          <span role="status" className="truncate pr-1">
+            {approvalCmd ? t('personaStatus.waiting') : state === 'idle' ? phaseLabel[phase] : t(`personaStatus.${state}`)}
+          </span>
           <span className="shrink-0">
             ⌨ {keyCount} · 🖱 {clickCount}
           </span>
