@@ -76,6 +76,9 @@ jobs:
             libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
       - if: needs.scope.outputs.mode != 'docs'
         run: vx just validate x86_64-unknown-linux-gnu
+      - name: Enforce per-file coverage ratchet
+        if: needs.scope.outputs.mode != 'docs'
+        run: vx just test-coverage
 
   ai-ui-audit:
     name: AI-native UI audit & Bombadil chaos
@@ -93,6 +96,8 @@ jobs:
         run: vx just test-ai-ui-audit .audit-output
       - name: Run deterministic core desktop E2E scenarios & visual baseline checks
         run: vx node scripts/tests/desktop-e2e-scenarios.mjs --visual-check --out .audit-output/e2e-scenarios
+      - name: Run automated UI E2E suites
+        run: vx node scripts/tests/ui-e2e-automation.mjs --out .audit-output/ui-e2e-automation
       - name: Upload UI audit screenshots and reports
         if: always()
         uses: actions/upload-artifact@v4

@@ -146,6 +146,33 @@ describe('mobile conversation and live author', () => {
     expect(JSON.stringify(view.toJSON())).not.toContain('/work.svg');
   });
 
+  it('retires a settled empty assistant turn after cancellation instead of leaving a ghost header', () => {
+    update({ reasoningDisplayMode: 'hidden', threads: [thread([turn('cancelled')])] });
+    mount();
+    expect(find({ 'data-assistant-turn': true })).toHaveLength(0);
+  });
+
+  it('does not render an empty author header while a cancelled turn is still marked streaming but idle', () => {
+    update({
+      reasoningDisplayMode: 'hidden',
+      threads: [thread([turn('cancelled', true)])],
+      runActivity: new Map([['cancelled', { sessionId: id, state: 'idle' }]]),
+    });
+    mount();
+    expect(find({ 'data-assistant-turn': true })).toHaveLength(0);
+    expect(find({ 'data-testid': 'muse-typing-indicator' })).toHaveLength(0);
+  });
+
+  it('does not render an empty author header for activity that the trace disclosure filters out', () => {
+    const internalOnly = {
+      ...turn('internal-only'),
+      steps: [{ id: 'step_cuemesh_internal', text: 'CueMesh run opened', status: 'done' as const }],
+    };
+    update({ reasoningDisplayMode: 'minimal', threads: [thread([internalOnly])] });
+    mount();
+    expect(find({ 'data-assistant-turn': true })).toHaveLength(0);
+  });
+
   it.each(['minimal', 'expanded', 'steps_only', 'hidden'] as const)(
     'shows one busy indicator, suppresses it for approvals, failures and stop in %s', mode => {
       const live = turn('r', true);
@@ -175,7 +202,8 @@ describe('mobile conversation and live author', () => {
     mount();
     const author = () => view.root.findByProps({ 'data-turn-anchor': 'r' }).findAllByType('img')[0].props;
     expect(author()).toMatchObject({ width: 36, src: '/branding/voxy/fold/work.svg' });
-    update({ threads: [thread([old, turn('r')])], lastResult: { sessionId: id, runId: 'r', state: 'success' } });
+    const settled = { ...turn('r'), replyMarkdown: 'Settled reply' };
+    update({ threads: [thread([old, settled])], lastResult: { sessionId: id, runId: 'r', state: 'success' } });
     expect(author()).toMatchObject({ width: 36, src: '/branding/voxy/fold/happy.svg' });
     expect(view.root.findAllByProps({ className: 'dc-persona shrink-0 object-contain dcc-persona-css-motion' }).length).toBeGreaterThanOrEqual(1);
     update({ lastResult: undefined });

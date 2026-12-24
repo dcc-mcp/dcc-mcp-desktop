@@ -22,6 +22,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createRuntimeTripwire } from '../lib/e2e-runtime-tripwire.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '../..');
@@ -472,8 +473,18 @@ class CdpSession {
     this.ws = ws;
     this.nextId = 1;
     this.pending = new Map();
-    this.consoleErrors = [];
-    this.pageErrors = [];
+    this.runtimeTripwire = createRuntimeTripwire({
+      // The deterministic fixture does not implement every optional background
+      // endpoint. Keep those known connection failures out of the application
+      // error assertion; any other console error still fails the suite.
+      ignoreConsoleErrors: [
+        /Failed to load resource/i,
+        /ERR_CONNECTION_REFUSED/i,
+        /127\.0\.0\.1:18789/i,
+      ],
+    });
+    this.consoleErrors = this.runtimeTripwire.consoleErrors;
+    this.pageErrors = this.runtimeTripwire.pageErrors;
     ws.addEventListener('message', (ev) => {
       const msg = JSON.parse(String(ev.data));
       if (msg.id && this.pending.has(msg.id)) {
@@ -481,18 +492,8 @@ class CdpSession {
         this.pending.delete(msg.id);
         if (msg.error) reject(new Error(`CDP ${msg.error.code}: ${msg.error.message}`));
         else resolve(msg.result);
-      } else if (msg.method === 'Runtime.exceptionThrown') {
-        const text =
-          msg.params?.exceptionDetails?.exception?.description ||
-          msg.params?.exceptionDetails?.text ||
-          'Uncaught page exception';
-        this.pageErrors.push(text);
-      } else if (msg.method === 'Runtime.consoleAPICalled' && msg.params?.type === 'error') {
-        const text = (msg.params.args || []).map((a) => a.value ?? a.description ?? '').join(' ');
-        if (!/Failed to load resource|ERR_CONNECTION_REFUSED|127\.0\.0\.1:18789/i.test(text)) {
-          this.consoleErrors.push(text);
-        }
       }
+      this.runtimeTripwire.observe(msg);
     });
   }
 
@@ -577,7 +578,13 @@ async function connectCdp(cdpHttpOrigin) {
 
 async function runSuite() {
   const opts = parseArgs(process.argv.slice(2));
-  const report = { startedAt: new Date().toISOString(), mode: opts.cdp ? 'live-cdp' : 'headless', tests: [] };
+  const report = {
+    startedAt: new Date().toISOString(),
+    mode: opts.cdp ? 'live-cdp' : 'headless',
+    tests: [],
+    passed: false,
+    error: null,
+  };
   const recordSkipped = (name, reason) => {
     report.tests.push({ name, status: 'skipped', durationMs: 0, reason });
     console.log(`  SKIP  ${name} — ${reason}`);
@@ -598,7 +605,17 @@ async function runSuite() {
             )
             .catch(() => null)
         : null;
-      report.tests.push({ name, status: 'fail', durationMs: ms, error: String(err), diag });
+      report.tests.push({
+        name,
+        status: 'fail',
+        durationMs: ms,
+        error: String(err),
+        diag,
+        runtimeIssues: {
+          pageErrors: [...(cdp?.pageErrors ?? [])],
+          consoleErrors: [...(cdp?.consoleErrors ?? [])],
+        },
+      });
       console.error(`  FAIL  ${name} (${ms}ms): ${err instanceof Error ? err.message : err}`);
       if (diag) console.error('  DIAG ', JSON.stringify(diag));
       if (cdp?.pageErrors?.length) console.error('  PAGE_ERRORS ', cdp.pageErrors);
@@ -729,9 +746,9 @@ async function runSuite() {
     } else {
     await record('1. Boot, patrol banner hidden, and zero horizontal overflow', async () => {
       await cdp.waitFor(
-        `document.querySelector('aside[aria-label="Codex + Dots Threads Sidebar"]') !== null`,
+        `document.querySelector('aside[aria-label="DCC Buddy Threads Sidebar"], [data-testid="muse-sidebar"], [data-testid="muse-compact-rail"]') !== null`,
         15000,
-        'Codex+Dots sidebar mounted',
+        'workspace sidebar mounted',
       );
       await cdp.waitFor(
         `document.querySelector('[data-testid="thread-row-ses_voice_demo"]') !== null`,
@@ -802,47 +819,40 @@ async function runSuite() {
       );
     });
 
-    await record('3. GrokBot mode roster, collapsible 56px mini mascot rail, and Create Bot modal', async () => {
-      // Open Codex mode switcher dropdown and switch to Grok Bots
-      await cdp.eval(`(() => {
-        const btn = [...document.querySelectorAll('aside button')].find(b => b.textContent.trim() === 'Codex');
+    await record('3. Workspace mode menu exposes only the supported Muse and Studio layouts', async () => {
+      const trigger = `[...document.querySelectorAll('aside button')].find(b => /研发工作台|Bots 与项目|专注助理/.test(b.textContent.trim()))`;
+      const opened = await cdp.eval(`(() => {
+        const btn = ${trigger};
+        if (!btn) return false;
         btn.click();
+        return true;
       })()`);
+      assert.equal(opened, true, 'Workspace mode switcher button must be available');
       await cdp.waitFor(
-        `[...document.querySelectorAll('button')].some(b => /Grok/i.test(b.textContent))`,
+        `[...document.querySelectorAll('button')].some(b => b.textContent.trim() === '专注助理')`,
         4000,
-        'Workspace mode menu open',
+        'workspace mode menu open',
       );
-      await cdp.eval(`(() => {
-        const btn = [...document.querySelectorAll('button')].find(b => /Grok/i.test(b.textContent));
+      const labels = await cdp.eval(`[...document.querySelectorAll('button')].map(b => b.textContent.trim()).filter(text => ['专注助理', '专员名册', 'Bots 与项目'].includes(text))`);
+      assert.ok(labels.includes('专注助理'), `Muse option missing: ${JSON.stringify(labels)}`);
+      assert.ok(labels.includes('Bots 与项目'), `Studio option missing: ${JSON.stringify(labels)}`);
+      assert.equal(
+        labels.includes('专员名册'),
+        false,
+        'Retired Grok Bots mode must not reappear; it now normalizes to Studio',
+      );
+      // Close the menu without changing the active Studio layout.
+      const closed = await cdp.eval(`(() => {
+        const btn = ${trigger};
+        if (!btn) return false;
         btn.click();
+        return true;
       })()`);
+      assert.equal(closed, true, 'Workspace mode switcher must close the open menu');
       await cdp.waitFor(
-        `document.querySelector('aside[aria-label="Grok Bots Roster Sidebar"]') !== null`,
-        5000,
-        'Grok Bots sidebar mounted',
-      );
-      if (opts.outDir) await cdp.screenshot(path.join(opts.outDir, '02-grokbot-roster.png'));
-
-      // Collapse GrokBot sidebar -> assert 56px mini mascot rail renders
-      await cdp.eval(`document.querySelector('aside[aria-label="Grok Bots Roster Sidebar"] button[title*="收起"]').click()`);
-      await cdp.waitFor(
-        `document.querySelector('[data-testid="grok-bots-mini-rail"]') !== null`,
-        4000,
-        'GrokBot 56px collapsed mini icon rail',
-      );
-      const railWidth = await cdp.eval(
-        `document.querySelector('[data-testid="grok-bots-mini-rail"]').getBoundingClientRect().width`,
-      );
-      assert.ok(railWidth >= 48 && railWidth <= 64, `Expected ~56px mini rail, got ${railWidth}px`);
-      if (opts.outDir) await cdp.screenshot(path.join(opts.outDir, '03-grokbot-mini-rail.png'));
-
-      // Expand back from mini rail
-      await cdp.eval(`document.querySelector('[data-testid="grok-bots-mini-rail"] button[aria-label="展开 Bot 列表"]').click()`);
-      await cdp.waitFor(
-        `document.querySelector('aside[aria-label="Grok Bots Roster Sidebar"]') !== null`,
-        4000,
-        'GrokBot full roster restored',
+        `[...document.querySelectorAll('button')].every(b => b.textContent.trim() !== '专注助理')`,
+        3000,
+        'workspace mode menu closed',
       );
     });
 
@@ -954,27 +964,35 @@ async function runSuite() {
 
     report.finishedAt = new Date().toISOString();
     report.passed = true;
-    if (opts.outDir) {
-      fs.mkdirSync(opts.outDir, { recursive: true });
-      fs.writeFileSync(path.join(opts.outDir, 'report.json'), JSON.stringify(report, null, 2));
-    }
     console.log(`\nALL ${report.tests.length} AUTOMATED UI E2E SUITES PASSED.`);
+  } catch (error) {
+    report.passed = false;
+    report.error = error instanceof Error ? error.stack || error.message : String(error);
+    throw error;
   } finally {
-    cdp?.close();
-    if (browserProc) {
-      try {
-        browserProc.kill();
-      } catch {
-        // ignore
+    try {
+      cdp?.close();
+      if (browserProc) {
+        try {
+          browserProc.kill();
+        } catch {
+          // ignore
+        }
       }
-    }
-    staticSrv?.server?.close();
-    mockSrv?.server?.close();
-    if (userDataDir) {
-      try {
-        fs.rmSync(userDataDir, { recursive: true, force: true });
-      } catch {
-        // ignore
+      staticSrv?.server?.close();
+      mockSrv?.server?.close();
+      if (userDataDir) {
+        try {
+          fs.rmSync(userDataDir, { recursive: true, force: true });
+        } catch {
+          // ignore
+        }
+      }
+    } finally {
+      report.finishedAt ??= new Date().toISOString();
+      if (opts.outDir) {
+        fs.mkdirSync(opts.outDir, { recursive: true });
+        fs.writeFileSync(path.join(opts.outDir, 'report.json'), JSON.stringify(report, null, 2));
       }
     }
   }

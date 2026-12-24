@@ -56,6 +56,7 @@ import { playUiSound } from '../../lib/uiSounds';
 import { AttachedFileCardList } from '../../components/AgUiWidgets';
 import { BotGeometricAvatar } from '../../components/BotGeometricAvatar';
 import { ActivityTraceDisclosure } from '../../components/chat/ActivityTraceDisclosure';
+import { resolveAssistantTurnPresentation } from '../../lib/assistantTurnPresentation';
 import { GeneratedImageCard } from '../../components/chat/GeneratedImageCard';
 import { InlineApprovalCard } from '../../components/chat/InlineApprovalCard';
 import {
@@ -224,8 +225,6 @@ const TurnItem = memo(function TurnItem({
       useWorkbenchStore.getState().showToast(t('chat.receiptFailed'));
     }
   };
-  const phase = turn.errorText ? 'failed' : outcome ?? appearance.state;
-  const busy = turn.streaming && isBusyActivity(phase);
   const livePortrait = latestPortrait && (turn.streaming || !!outcome);
   const agentName = useWorkbenchStore((state) => turn.agentId === state.leadAgentId
     ? resolveAgentDisplayName(state)
@@ -272,6 +271,13 @@ const TurnItem = memo(function TurnItem({
     showToast: state.showToast,
   })));
 
+  const presentation = resolveAssistantTurnPresentation({
+    turn,
+    appearanceState: appearance.state,
+    outcome,
+    reasoningDisplayMode,
+  });
+  const phase = presentation.phase;
   const [copiedKind, setCopiedKind] = useState<'reply' | 'thought' | 'user' | null>(null);
   const classifiedFailure = useMemo(
     () => (turn.errorText ? classifyTurnFailure(turn.errorText) : null),
@@ -576,23 +582,7 @@ const TurnItem = memo(function TurnItem({
 
       {/* 2. Assistant Turn — Guarded so interrupted/superseded empty turns never render ghost avatar rows */}
       {(() => {
-        const hasVisibleTrace =
-          reasoningDisplayMode !== 'hidden' &&
-          (Boolean(turn.thoughtText?.trim()) || turn.steps.length > 0);
-        const hasFailedSteps = turn.steps.some((st) => st.status === 'failed');
-        const hasGeneratedImages = turn.steps.some((st) => Boolean(st.generatedImage));
-        const hasAssistantBody =
-          latestPortrait ||
-          turn.streaming ||
-          Boolean(outcome) ||
-          Boolean(turn.replyMarkdown?.trim()) ||
-          Boolean(turn.replyPictures?.length) ||
-          Boolean(turn.errorText) ||
-          hasVisibleTrace ||
-          hasFailedSteps ||
-          hasGeneratedImages;
-
-        if (!hasAssistantBody) {
+        if (!presentation.hasAssistantBody) {
           return null;
         }
 
@@ -601,7 +591,7 @@ const TurnItem = memo(function TurnItem({
         <div className="flex min-w-0 items-center gap-1.5 text-[12px] leading-4 text-[var(--dcc-muted)]">
           <AssistantAvatar {...appearance} state={phase} size={latestPortrait ? 36 : 20} animate={livePortrait} history={!turn.streaming && !outcome} className="shrink-0 object-contain" />
           <span className="min-w-0 truncate text-[12px] font-medium text-[var(--dcc-secondary)]">{agentName}</span>
-          {(turn.streaming || outcome) && phase !== 'idle' && (!busy || reasoningDisplayMode === 'hidden') && (
+          {presentation.showStatusPill && (
             <span
               role="status"
               data-turn-status={phase}
@@ -612,7 +602,7 @@ const TurnItem = memo(function TurnItem({
           )}
         </div>
         {reasoningDisplayMode === 'hidden' ? (
-          busy && !turn.replyMarkdown && !turn.replyPictures?.length ? (
+          presentation.showTypingIndicator ? (
             <div
               aria-hidden="true"
               data-testid="muse-typing-indicator"
@@ -620,11 +610,7 @@ const TurnItem = memo(function TurnItem({
             >
               <ActivityDots size="typing" />
             </div>
-          ) : !turn.streaming &&
-            !turn.replyMarkdown &&
-            !turn.replyPictures?.length &&
-            !turn.errorText &&
-            (phase === 'failed' || hasFailedSteps) ? (
+          ) : presentation.showFailureCard ? (
             <div
               role="alert"
               aria-live="polite"
@@ -663,7 +649,7 @@ const TurnItem = memo(function TurnItem({
               </div>
             </div>
           ) : null
-        ) : (
+        ) : presentation.showTrace ? (
           <ActivityTraceDisclosure
             sessionId={sessionId}
             runKey={turn.runId || turn.id}
@@ -677,9 +663,9 @@ const TurnItem = memo(function TurnItem({
             onOpenFile={(fp, name) => void openFileInRightPane(fp, name)}
             onOpenWebLink={(url, label) => openBrowserTab(url, label)}
           />
-        )}
+        ) : null}
 
-        {(Boolean(turn.replyMarkdown) || Boolean(turn.replyPictures?.length) || Boolean(turn.errorText) || hasGeneratedImages) && (
+        {presentation.showReply && (
           <div data-dcc-slot="reply" className="min-w-0 w-full py-0.5">
             {turn.steps
               .filter((st) => Boolean(st.generatedImage))
