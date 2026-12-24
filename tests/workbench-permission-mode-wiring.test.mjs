@@ -32,18 +32,30 @@ test('workbench sendMessage negotiates the native permission mode before run dis
 });
 
 test('workbench steer negotiates the native permission mode before steering', () => {
-  const steer = region(store, 'const runOptions = buildRunOptions({', 'steerPersonalRun({');
-  assert.match(steer, /syncWorkbenchPermissionMode\(/,
-    'steer must negotiate the native ACP permission mode');
+  const steer = region(store, 'const steerAllowed = await syncWorkbenchPermissionMode', 'steerPersonalRun({');
+  assert.match(steer, /buildRunOptions\(/,
+    'steer must build run options after permission-mode negotiation');
+  assert.match(steer, /pendingStops\.delete\(targetRunId\)/,
+    'steer must roll back pendingStops when negotiation blocks dispatch');
+  assert.match(steer, /t\.turns\.filter\(\(turn\) => turn !== optimisticTurn\)/,
+    'steer must remove the optimistic turn when negotiation blocks dispatch');
+  assert.match(steer, /restoreOriginatingDraft\(\)/,
+    'steer must restore the originating draft when negotiation blocks dispatch');
 });
 
-test('CueMeshView subscribes to mode changes and only reuses loaded options', () => {
-  assert.match(view, /window\.addEventListener\('storage', syncMode\)/,
-    'CueMeshView must react to composer permission-mode changes');
+test('CueMeshView subscribes to same-window mode changes and only reuses loaded options', () => {
+  assert.match(view, /subscribeWorkbenchPermissionMode\(syncMode\)/,
+    'CueMeshView must react to same-window composer permission-mode changes');
+  assert.match(view, /addEventListener\(WORKBENCH_PERMISSION_MODE_EVENT, onModeEvent\)/,
+    'CueMeshView must also handle same-window custom mode events');
+  assert.match(store, /notifyWorkbenchPermissionMode\(permissionMode\)/,
+    'setPermissionMode must broadcast same-window composer changes');
   assert.match(view, /acpOptionsLoaded && !acpOptionsStale && acpOptions\.length > 0/,
     'an empty acpOptions cache must not skip GET acp-options');
-  assert.match(view, /effectiveModeMatchesDesired\(result\.negotiation\.effectiveMode, 'approval'\)/,
+  assert.match(view, /permissionModeSyncBlocksDispatch\(result, desiredPermissionMode\)/,
     'approval mode must be confirmed before the next prompt');
+  assert.match(view, /currentValue: result\.negotiation\.effectiveMode/,
+    'an unconfirmed mode must clear the displayed current value');
 });
 
 test('the workbench client exposes a single native acp-options request entrypoint', () => {

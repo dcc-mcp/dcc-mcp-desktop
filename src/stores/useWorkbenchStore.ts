@@ -50,12 +50,12 @@ import {
 } from '../lib/modelCompatibility';
 import { buildRunOptions, resolveDispatchCatalog } from '../lib/runOptions';
 import {
-  effectiveModeMatchesDesired,
   supportsNativePermissionMode,
   type ApprovalPermissionMode,
 } from '../windows/main/cuemesh/permissionModes';
 import type { Agent, AgentRuntime } from '../windows/main/cuemesh/client';
-import { syncPermissionMode } from '../windows/main/cuemesh/permissionModeSync';
+import { permissionModeSyncBlocksDispatch, syncPermissionMode } from '../windows/main/cuemesh/permissionModeSync';
+import { notifyWorkbenchPermissionMode } from './workbenchPermissionMode';
 
 /**
  * Negotiate the native ACP permission mode before the desktop workbench
@@ -84,15 +84,10 @@ async function syncWorkbenchPermissionMode(params: {
     readOptions: (connection, operation) =>
       cuemeshClient.requestAcpOptions(operation, connection.baseUrl),
   });
-  const matched = effectiveModeMatchesDesired(result.negotiation.effectiveMode, params.desired);
-  if (!matched || result.failed) {
+  if (result.negotiation.fallback) {
     useWorkbenchStore.getState().showToast(result.negotiation.notice ?? '当前权限模式无法确认，权限请求仍会进入审批流程。');
-    // Only block when the user asked for approval and we cannot confirm the
-    // runtime left Auto; otherwise keep the approval flow intact.
-    if (params.desired === 'approval' && (result.failed
-      || !effectiveModeMatchesDesired(result.negotiation.effectiveMode, 'approval'))) return false;
   }
-  return true;
+  return !permissionModeSyncBlocksDispatch(result, params.desired);
 }
 
 import { deferToIdle, runStages } from '../lib/stagedRefresh';
@@ -2797,6 +2792,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   setPermissionMode: (permissionMode) => {
     savePrefs({ permissionMode });
     set({ permissionMode });
+    notifyWorkbenchPermissionMode(permissionMode);
   },
 
   setPersistentMode: (persistentMode) => {
@@ -5668,7 +5664,22 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       const steerAllowed = await syncWorkbenchPermissionMode({
         sessionId: steerSessionId, agentId: steerAgentId, desired: get().permissionMode, state: get(),
       }).catch(() => false);
-      if (!steerAllowed) return;
+      if (!steerAllowed) {
+        if (effectiveMode === 'preempt') pendingStops.delete(targetRunId);
+        set((s) => ({
+          threads: s.threads.map((t) =>
+            t.id !== personalId
+              ? t
+              : updateThreadTurns(
+                  t,
+                  t.turns.filter((turn) => turn !== optimisticTurn),
+                ),
+          ),
+        }));
+        restoreOriginatingDraft();
+        settleOraPhase();
+        return;
+      }
       const runOptions = buildRunOptions({
         modelCatalog: currentCatalog,
         permissionMode: get().permissionMode,

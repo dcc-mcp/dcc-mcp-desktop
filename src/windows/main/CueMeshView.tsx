@@ -37,9 +37,9 @@ import type { StructuredApprovalDecision } from './cuemesh/structuredApproval.ts
 import { createSpecialistDraft, delegateDraft, hasRuntimeProvider, isRemoteRuntimeProvider, isWorkBuddyLocalRuntime, preferredChatAgent, readAgentProposal, readHandoff, readSkillDraft, skillGenerationDraft, supportsCueMeshConversation, supportsRunOptionsCatalog, supportsRuntimeProviderFeature, supportsSessionOptionCategory, supportsSessionOptions, type AgentProposal, type ChatDraft, type CueMeshRequest, type SkillDraft } from './cuemesh/chatRequests';
 import { dccAssignmentConfirmationKey, dccSourceMatchesInventory, errorMessage, field, forkSession, mapDccInventory, mergeSubagentChildren, primary, read, readDccAssignmentSource, resolveRuntimeProvider, subagentAssignmentErrorMessage, subagentAssignmentKey, supportsDccReadAssignment, unsupportedSessionFork, unsupportedSubagentAssignment, type AcpOption, type Agent, type AgentResourceList, type AgentRuntime, type AgentSkill, type Connection, type DccAssignmentSource, type DccInstance, type Message, type MessageHistory, type Run, type RunApproval, type RunOptions, type RunOptionsCatalog, type Session, type SessionEventPage, type SubagentAssignmentOptions, type SubagentAssignmentResult, type SubagentRecipient, type SubagentState } from './cuemesh/client';
 import { loadInstances, loadMainAgent, localDefaultAddress, localInstanceId, storeInstances, storeMainAgent, type RemoteInstance } from './cuemesh/instanceProfiles';
-import { effectiveModeMatchesDesired, resolvePermissionModeNegotiation, supportsNativePermissionMode, type PermissionAcpOption } from './cuemesh/permissionModes';
-import { syncPermissionMode } from './cuemesh/permissionModeSync';
-import { loadWorkbenchPermissionMode, type ComposerPermissionMode } from '../../stores/workbenchPermissionMode';
+import { resolvePermissionModeNegotiation, supportsNativePermissionMode, type PermissionAcpOption } from './cuemesh/permissionModes';
+import { permissionModeSyncBlocksDispatch, syncPermissionMode } from './cuemesh/permissionModeSync';
+import { loadWorkbenchPermissionMode, subscribeWorkbenchPermissionMode, WORKBENCH_PERMISSION_MODE_EVENT, type ComposerPermissionMode } from '../../stores/workbenchPermissionMode';
 import {
   QUICK_PANEL_SNAPSHOT_EVENT,
   QUICK_PANEL_SNAPSHOT_REQUEST_EVENT,
@@ -411,9 +411,20 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
   const nativePermissionModeSupported = supportsNativePermissionMode(agent, agentRuntime);
 
   useEffect(() => {
-    const syncMode = () => setPermissionMode(loadWorkbenchPermissionMode());
-    window.addEventListener('storage', syncMode);
-    return () => window.removeEventListener('storage', syncMode);
+    const syncMode = (mode: ComposerPermissionMode) => setPermissionMode(mode);
+    const unsubscribe = subscribeWorkbenchPermissionMode(syncMode);
+    const onStorage = () => setPermissionMode(loadWorkbenchPermissionMode());
+    const onModeEvent = (event: Event) => {
+      const mode = (event as CustomEvent<ComposerPermissionMode>).detail;
+      if (mode === 'auto' || mode === 'approval') setPermissionMode(mode);
+    };
+    window.addEventListener(WORKBENCH_PERMISSION_MODE_EVENT, onModeEvent);
+    window.addEventListener('storage', onStorage);
+    return () => {
+      unsubscribe();
+      window.removeEventListener(WORKBENCH_PERMISSION_MODE_EVENT, onModeEvent);
+      window.removeEventListener('storage', onStorage);
+    };
   }, []);
   const filterSessionOptions = useCallback((configOptions: AcpOption[]) => configOptions.filter((option) =>
     nativePermissionModeSupported && option.id === 'mode' && option.category === 'mode'
@@ -1538,15 +1549,11 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
           readOptions: (conn, operation) => read(conn, operation),
         });
         assertCurrent();
-        if (result.negotiation.effectiveMode !== null) {
-          setAcpOptions((current) => current.map((item) =>
-            item.id === 'mode' && item.category === 'mode'
-              ? { ...item, currentValue: result.negotiation.effectiveMode } : item));
-        }
+        setAcpOptions((current) => current.map((item) =>
+          item.id === 'mode' && item.category === 'mode'
+            ? { ...item, currentValue: result.negotiation.effectiveMode } : item));
         setPermissionNotice(result.negotiation.notice);
-        if (desiredPermissionMode === 'approval' && (result.failed
-          || (result.negotiation.effectiveMode !== null
-            && !effectiveModeMatchesDesired(result.negotiation.effectiveMode, 'approval')))) {
+        if (permissionModeSyncBlocksDispatch(result, desiredPermissionMode)) {
           setError(result.negotiation.notice ?? '无法确认已退出 Auto 权限模式');
           throw new MessageNotSentError();
         }

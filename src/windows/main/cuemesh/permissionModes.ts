@@ -81,9 +81,10 @@ export function effectiveModeMatchesDesired(
   desired: ApprovalPermissionMode,
 ): boolean {
   if (!effectiveMode || isUnrestrictedPermissionMode(effectiveMode)) return false;
-  const candidates = desired === 'auto'
-    ? AUTO_PERMISSION_MODE_CANDIDATES
-    : APPROVAL_PERMISSION_MODE_CANDIDATES;
+  // Desktop Auto means the runtime's native `auto` mode; nearby modes such as
+  // acceptEdits are fallbacks and must remain visibly explained to the user.
+  if (desired === 'auto') return effectiveMode === 'auto';
+  const candidates = APPROVAL_PERMISSION_MODE_CANDIDATES;
   return candidates.includes(effectiveMode);
 }
 

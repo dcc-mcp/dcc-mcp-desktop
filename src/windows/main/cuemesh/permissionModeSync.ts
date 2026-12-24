@@ -39,11 +39,14 @@ export async function syncPermissionMode(params: {
   readOptions?: AcpOptionsReader;
 }): Promise<PermissionModeSyncResult> {
   const readOptions = params.readOptions;
+  // Preserve the last known mode so callers can distinguish "GET 404 / timeout on
+  // a legacy runtime" from "PUT failed while the runtime was confirmed in Auto".
+  const knownMode = (params.options ?? []).find(isPermissionAcpOption)?.currentValue ?? null;
   const failedResult = (): PermissionModeSyncResult => ({
     changed: false,
     failed: true,
     negotiation: resolvePermissionModeNegotiation({
-      desired: params.desired, options: params.options ?? [], effectiveMode: null,
+      desired: params.desired, options: params.options ?? [], effectiveMode: knownMode,
     }),
   });
   if (!readOptions) return failedResult();
@@ -89,6 +92,16 @@ export async function syncPermissionMode(params: {
   } catch {
     return failedResult();
   }
+}
+
+export function permissionModeSyncBlocksDispatch(
+  result: PermissionModeSyncResult,
+  desired: ApprovalPermissionMode,
+): boolean {
+  // Only block approval mode when the runtime was explicitly observed in Auto
+  // and we could not switch it back. Unknown/legacy runtimes keep the approval
+  // flow; an unverified Auto is always visibly reported via the fallback notice.
+  return desired === 'approval' && effectiveModeMatchesDesired(result.negotiation.effectiveMode, 'auto');
 }
 
 export function permissionModeIsEffective(

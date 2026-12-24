@@ -93,7 +93,9 @@ test('reports an effective fallback with an explanation when Auto is unavailable
   assert.equal(stale.fallback, true);
   assert.match(stale.notice, /无法确认 Auto 已生效/);
   assert.equal(effectiveModeMatchesDesired('default', 'auto'), false);
-  assert.equal(effectiveModeMatchesDesired('acceptEdits', 'auto'), true);
+  assert.equal(effectiveModeMatchesDesired('acceptEdits', 'auto'), false);
+  assert.equal(effectiveModeMatchesDesired('workspace-write', 'auto'), false);
+  assert.equal(effectiveModeMatchesDesired('auto', 'auto'), true);
   assert.equal(effectiveModeMatchesDesired('default', 'approval'), true);
   assert.match(describePermissionModeFallback('auto', 'acceptEdits', 'default'), /仅支持 acceptEdits（当前 default）/);
 });
