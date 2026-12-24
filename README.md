@@ -6,7 +6,7 @@ Cross-platform desktop client for the `dcc-mcp` ecosystem (repository: `dcc-mcp-
 
 ## Download
 
-Always grab the latest verified multi-platform build from [GitHub Releases (Latest)](https://github.com/dcc-mcp/dcc-mcp-desktop/releases/latest) (`DCC Buddy vX.Y.Z`). Releases remain drafts until all platform installers and updater checksums are uploaded and verified, so `Latest` always points to a complete build.
+Download the latest multi-platform build from [GitHub Releases (Latest)](https://github.com/dcc-mcp/dcc-mcp-desktop/releases/latest) (`DCC Buddy vX.Y.Z`).
 
 - **Windows (x64)**: NSIS installer (`*-setup.exe`, per-user) or MSI (`*_x64_en-US.msi`, managed deployment)
 - **macOS**: Apple Silicon (`*_aarch64.dmg`) or Intel (`*_x64.dmg`)
