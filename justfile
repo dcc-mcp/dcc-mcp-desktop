@@ -28,12 +28,12 @@ test-frontend: install
 # ratchet. A new file must meet the new-file floor; an existing file may improve
 # but must not lose coverage on any metric.
 test-coverage: install
-    vx node node_modules/vitest/vitest.mjs run --coverage
+    vx node node_modules/vitest/vitest.mjs run --coverage --no-cache
     vx node scripts/ci/check-coverage-ratchet.mjs
 
 # Local-only platform baseline refresh. CI never rewrites these files.
 coverage-baseline: install
-    vx node node_modules/vitest/vitest.mjs run --coverage
+    vx node node_modules/vitest/vitest.mjs run --coverage --no-cache
     vx node scripts/ci/check-coverage-ratchet.mjs --write-baseline
 
 test-ai-ui-audit out=".audit-output": build-frontend
