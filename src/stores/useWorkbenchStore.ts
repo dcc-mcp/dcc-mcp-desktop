@@ -19,6 +19,11 @@ import {
 } from '../config/workspaceModes';
 import type { MagpieArtifactSummary } from '../types/artifacts';
 import { normalizeDccKey, resolveDccReferenceMeta } from '../components/DccBrandLogo';
+import {
+  describeRunPolicy,
+  resolveRunCapabilities,
+  type CueMeshRunCapabilities,
+} from '../api/runAdmission';
 import { buildRunOptions } from '../lib/runOptions';
 import { deferToIdle, runStages } from '../lib/stagedRefresh';
 import {
@@ -636,6 +641,8 @@ export interface WorkbenchState {
   activeAgentId: string;
   modelCatalog: SessionModelCatalog;
   permissionMode: 'auto' | 'approval';
+  persistentMode: boolean;
+  runCapabilities: CueMeshRunCapabilities;
 
   // Specialist Agent Creator & IM Bot Bindings (Feishu / DingTalk / WeCom)
   specialistModalOpen: boolean;
@@ -772,6 +779,7 @@ export interface WorkbenchState {
   setAutoSpeakReplies: (enabled: boolean) => void;
   setVoiceListening: (listening: boolean) => void;
   setPermissionMode: (mode: 'auto' | 'approval') => void;
+  setPersistentMode: (enabled: boolean) => void;
   showToast: (msg: string) => void;
 
   // Multi-Agent & CueMesh Session Actions
@@ -1351,6 +1359,15 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     currentTier: 'standard',
   },
   permissionMode: initialPrefs.permissionMode ?? 'auto',
+  persistentMode: (() => {
+    try {
+      return typeof window !== 'undefined' &&
+        window.localStorage.getItem('dcc.execution.continuous') === '1';
+    } catch {
+      return false;
+    }
+  })(),
+  runCapabilities: { persistent: false },
 
   specialistModalOpen: false,
   botDrawerAgentId: null,
@@ -1758,6 +1775,21 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     set({ permissionMode });
   },
 
+  setPersistentMode: (persistentMode) => {
+    try {
+      if (typeof window !== 'undefined') {
+        window.localStorage.setItem('dcc.execution.continuous', persistentMode ? '1' : '0');
+      }
+    } catch {
+      // Ignore storage quota errors.
+    }
+    set({ persistentMode });
+    const policy = describeRunPolicy(persistentMode, get().runCapabilities);
+    if (policy === 'unsupported') {
+      get().showToast(i18n.t('chat.persistentUnsupportedHint'));
+    }
+  },
+
   showToast: (msg) => {
     set({ toastMessage: msg });
     if (typeof window !== 'undefined') {
@@ -1790,7 +1822,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
     // 1. Connect to REAL CueMesh server (http://127.0.0.1:7474)
     try {
-      await cuemeshClient.getRuntime();
+      const runtime = await cuemeshClient.getRuntime();
+      set({ runCapabilities: resolveRunCapabilities(runtime) });
       const nativeBindings = await invokeNativeListBotBindings().catch(() => null);
       const [agents, runtimeData, rawSessions, botBindings, bots] = await Promise.all([
         cuemeshClient.listAgents(),
@@ -3421,10 +3454,16 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       const turnContextBlock = contextBlocks.join('\n\n');
 
       const currentCatalog = get().modelCatalog;
+      const persistentMode = get().persistentMode;
+      const runCapabilities = get().runCapabilities;
       const runOptions = buildRunOptions({
         modelCatalog: currentCatalog,
         permissionMode: get().permissionMode,
+        persistentMode: persistentMode && runCapabilities.persistent,
       });
+      if (describeRunPolicy(persistentMode, runCapabilities) === 'unsupported') {
+        get().showToast(i18n.t('chat.persistentUnsupportedHint'));
+      }
 
       const explicitMentionedDcc =
         dccRefs.length > 0
@@ -3523,12 +3562,14 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
             dccLock: resolvedDccLock,
             context: runContextPayload,
             options: runOptions,
+            capabilities: runCapabilities,
           })
         : await cuemeshClient.startSessionRun({
             sessionId,
             content: cleanUserPrompt,
             context: runContextPayload,
             options: runOptions,
+            capabilities: runCapabilities,
           });
       void get().refreshActiveLanes();
 
@@ -3865,9 +3906,12 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
     try {
       const currentCatalog = get().modelCatalog;
+      const persistentMode = get().persistentMode;
+      const runCapabilities = get().runCapabilities;
       const runOptions = buildRunOptions({
         modelCatalog: currentCatalog,
         permissionMode: get().permissionMode,
+        persistentMode: persistentMode && runCapabilities.persistent,
       });
       const steeredRun = await cuemeshClient.steerPersonalRun({
         runId: targetRunId,
@@ -3875,6 +3919,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         mode,
         source: 'desktop',
         options: runOptions,
+        capabilities: runCapabilities,
       });
       void get().refreshActiveLanes();
 

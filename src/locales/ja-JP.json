@@ -150,6 +150,7 @@
     "readReceipt": "既読",
     "typingLabel": "入力中…",
     "runFailedCompact": "実行に失敗しました。再試行してください",
+    "persistentUnsupportedHint": "接続中のバックエンドは Persistent 継続実行に対応していません",
     "copyReply": "コピー",
     "quoteReply": "引用",
     "forkBranch": "Fork 分岐",
