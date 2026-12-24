@@ -1,6 +1,7 @@
 import {
   effectiveModeMatchesDesired,
   isPermissionAcpOption,
+  isUnrestrictedPermissionMode,
   resolvePermissionModeNegotiation,
   selectNativePermissionMode,
   type ApprovalPermissionMode,
@@ -41,21 +42,27 @@ export async function syncPermissionMode(params: {
   const readOptions = params.readOptions;
   // Preserve the last known mode so callers can distinguish "GET 404 / timeout on
   // a legacy runtime" from "PUT failed while the runtime was confirmed in Auto".
-  const knownMode = (params.options ?? []).find(isPermissionAcpOption)?.currentValue ?? null;
+  // A GET response also advances the last known mode when no options were cached.
+  let knownOptions = params.options ?? [];
+  let knownMode = knownOptions.find(isPermissionAcpOption)?.currentValue ?? null;
   const failedResult = (): PermissionModeSyncResult => ({
     changed: false,
     failed: true,
     negotiation: resolvePermissionModeNegotiation({
-      desired: params.desired, options: params.options ?? [], effectiveMode: knownMode,
+      desired: params.desired, options: knownOptions, effectiveMode: knownMode,
     }),
   });
   if (!readOptions) return failedResult();
   try {
-    const initial = params.options && params.options.length > 0
-      ? params.options
+    const initial = knownOptions.length > 0
+      ? knownOptions
       : await readOptions<{ configOptions: PermissionAcpOption[] }>(
         params.connection, { kind: 'session_acp_options', session_id: params.sessionId },
       ).then((payload) => payload.configOptions ?? []);
+    if (initial !== knownOptions) {
+      knownOptions = initial;
+      knownMode = initial.find(isPermissionAcpOption)?.currentValue ?? null;
+    }
     const modeOption = initial.find(isPermissionAcpOption);
     if (!modeOption) {
       return {
@@ -98,10 +105,14 @@ export function permissionModeSyncBlocksDispatch(
   result: PermissionModeSyncResult,
   desired: ApprovalPermissionMode,
 ): boolean {
-  // Only block approval mode when the runtime was explicitly observed in Auto
-  // and we could not switch it back. Unknown/legacy runtimes keep the approval
-  // flow; an unverified Auto is always visibly reported via the fallback notice.
-  return desired === 'approval' && effectiveModeMatchesDesired(result.negotiation.effectiveMode, 'auto');
+  // Only block approval mode when the runtime was explicitly observed in a mode
+  // that bypasses approval (Auto or unrestricted) and we could not switch it back.
+  // Unknown/legacy runtimes keep the approval flow; an unverified mode is always
+  // visibly reported via the fallback notice.
+  if (desired !== 'approval') return false;
+  const effectiveMode = result.negotiation.effectiveMode;
+  return effectiveModeMatchesDesired(effectiveMode, 'auto')
+    || isUnrestrictedPermissionMode(effectiveMode);
 }
 
 export function permissionModeIsEffective(

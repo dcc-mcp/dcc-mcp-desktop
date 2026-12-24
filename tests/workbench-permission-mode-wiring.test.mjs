@@ -37,8 +37,10 @@ test('workbench steer negotiates the native permission mode before steering', ()
     'steer must build run options after permission-mode negotiation');
   assert.match(steer, /pendingStops\.delete\(targetRunId\)/,
     'steer must roll back pendingStops when negotiation blocks dispatch');
-  assert.match(steer, /t\.turns\.filter\(\(turn\) => turn !== optimisticTurn\)/,
+  assert.match(steer, /\.filter\(\(turn\) => turn !== optimisticTurn\)/,
     'steer must remove the optimistic turn when negotiation blocks dispatch');
+  assert.match(steer, /settledTurnIds\.has\(turn\.id\) \? \{ \.\.\.turn, streaming: true \}/,
+    'steer must restore the preempted turn streaming state when negotiation blocks dispatch');
   assert.match(steer, /restoreOriginatingDraft\(\)/,
     'steer must restore the originating draft when negotiation blocks dispatch');
 });

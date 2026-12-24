@@ -230,18 +230,20 @@ test('approval dispatch is allowed on legacy 404 or no native mode option', asyn
     readOptions: fakeTransport(() => ({ configOptions: [modeOption('bypassPermissions', 'bypassPermissions', 'auto')] })),
   });
   assert.equal(unrestricted.negotiation.effectiveMode, 'bypassPermissions');
-  assert.equal(permissionModeSyncBlocksDispatch(unrestricted, 'approval'), false);
+  assert.equal(permissionModeSyncBlocksDispatch(unrestricted, 'approval'), true);
 });
 
-test('approval dispatch is blocked only when Auto is confirmed and cannot be switched back', async () => {
+test('approval dispatch is blocked when Auto or an unrestricted mode is confirmed', async () => {
+  const calls = [];
   const failedPut = await syncPermissionMode({
     connection, sessionId: 's11', desired: 'approval',
-    options: [modeOption('auto', 'default', 'auto')],
     readOptions: async (conn, operation) => {
+      calls.push(operation.kind);
       if (operation.kind === 'set_session_acp_option') throw new Error('PUT failed');
       return { configOptions: [modeOption('auto', 'default', 'auto')] };
     },
   });
+  assert.deepEqual(calls, ['session_acp_options', 'set_session_acp_option']);
   assert.equal(failedPut.failed, true);
   assert.equal(failedPut.negotiation.effectiveMode, 'auto');
   assert.equal(permissionModeSyncBlocksDispatch(failedPut, 'approval'), true);

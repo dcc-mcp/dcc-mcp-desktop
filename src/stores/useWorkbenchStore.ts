@@ -5143,7 +5143,10 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       }
       const permissionAllowed = await syncWorkbenchPermissionMode({
         sessionId, agentId, desired: get().permissionMode, state: get(),
-      }).catch(() => false);
+      }).catch(() => {
+        get().showToast('当前权限模式无法确认，权限请求仍会进入审批流程。');
+        return false;
+      });
       if (admission.stopped) return;
       if (cuemeshClient.getConnectionRevision() !== connection) {
         throw new Error(i18n.t('conversationNav.connectionChanged'));
@@ -5637,6 +5640,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       timestamp: formatClock(),
     };
 
+    const settledTurnIds = new Set<string>();
     set((s) => ({
       threads: s.threads.map((t) => {
         if (t.id !== personalId) return t;
@@ -5644,11 +5648,13 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         // personal steer keeps background runs alive in place.
         const settledTurns =
           effectiveMode === 'preempt'
-            ? t.turns.map((tr) =>
-                tr.streaming && (!targetRunId || !tr.runId || tr.runId === targetRunId)
-                  ? { ...tr, streaming: false }
-                  : tr,
-              )
+            ? t.turns.map((tr) => {
+                if (tr.streaming && (!targetRunId || !tr.runId || tr.runId === targetRunId)) {
+                  settledTurnIds.add(tr.id);
+                  return { ...tr, streaming: false };
+                }
+                return tr;
+              })
             : t.turns;
         return updateThreadTurns(t, [...settledTurns, optimisticTurn]);
       }),
@@ -5663,7 +5669,10 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         || get().activeAgentId || get().leadAgentId;
       const steerAllowed = await syncWorkbenchPermissionMode({
         sessionId: steerSessionId, agentId: steerAgentId, desired: get().permissionMode, state: get(),
-      }).catch(() => false);
+      }).catch(() => {
+        get().showToast('当前权限模式无法确认，权限请求仍会进入审批流程。');
+        return false;
+      });
       if (!steerAllowed) {
         if (effectiveMode === 'preempt') pendingStops.delete(targetRunId);
         set((s) => ({
@@ -5672,7 +5681,9 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
               ? t
               : updateThreadTurns(
                   t,
-                  t.turns.filter((turn) => turn !== optimisticTurn),
+                  t.turns
+                    .filter((turn) => turn !== optimisticTurn)
+                    .map((turn) => settledTurnIds.has(turn.id) ? { ...turn, streaming: true } : turn),
                 ),
           ),
         }));
