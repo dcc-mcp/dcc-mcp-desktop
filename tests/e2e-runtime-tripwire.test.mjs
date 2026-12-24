@@ -36,10 +36,18 @@ test('captures uncaught exceptions and console errors, but ignores browser exten
     method: 'Runtime.exceptionThrown',
     params: { exceptionDetails: { exception: { description: 'chrome-extension://abc/content.js failed' } } },
   });
+  tripwire.observe({
+    method: 'Runtime.exceptionThrown',
+    params: { exceptionDetails: { url: 'chrome-extension://abc/content.js', text: 'Uncaught' } },
+  });
+  tripwire.observe({
+    method: 'Runtime.exceptionThrown',
+    params: { exceptionDetails: { url: 'http://127.0.0.1:1420/app.js', text: 'Uncaught app failure' } },
+  });
   tripwire.observe(errorEvent({ value: 'invoke failed: gateway offline' }));
   tripwire.observe({ method: 'Runtime.consoleAPICalled', params: { type: 'log', args: [{ value: 'ok' }] } });
 
-  assert.deepEqual(tripwire.pageErrors, ['TypeError: broken render']);
+  assert.deepEqual(tripwire.pageErrors, ['TypeError: broken render', 'Uncaught app failure']);
   assert.deepEqual(tripwire.consoleErrors, ['invoke failed: gateway offline']);
 });
 

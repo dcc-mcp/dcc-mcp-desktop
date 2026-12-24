@@ -98,7 +98,7 @@ describe('assistant turn presentation properties', () => {
     );
   });
 
-  it('never shows an empty header for a settled, content-free turn', () => {
+  it('shows only explicit failure recovery for a settled, content-free turn', () => {
     fc.assert(
       fc.property(
         fc.constantFrom(...reasoningModes),
@@ -123,10 +123,63 @@ describe('assistant turn presentation properties', () => {
             outcome: undefined,
             reasoningDisplayMode,
           });
-          expect(presentation.hasAssistantBody).toBe(false);
+          const showsFailureRecovery = reasoningDisplayMode === 'hidden' && appearanceState === 'failed';
+          expect(presentation.showFailureCard).toBe(showsFailureRecovery);
+          expect(presentation.hasAssistantBody).toBe(showsFailureRecovery);
         },
       ),
       { numRuns: 100, seed: 0x5eed1235 },
     );
+  });
+
+  it('keeps restored internal failure evidence visible with recovery in hidden mode', () => {
+    const turn = turnFrom({
+      streaming: false,
+      appearanceState: 'idle',
+      outcome: undefined,
+      reasoningDisplayMode: 'hidden',
+      replyMarkdown: '',
+      replyPictures: undefined,
+      errorText: undefined,
+      thoughtText: '',
+      steps: [
+        { id: 'step_cuemesh_internal', status: 'failed', text: 'CueMesh run failed' },
+      ],
+    });
+    const presentation = resolveAssistantTurnPresentation({
+      turn,
+      appearanceState: 'idle',
+      outcome: undefined,
+      reasoningDisplayMode: 'hidden',
+    });
+
+    expect(presentation.showFailureCard).toBe(true);
+    expect(presentation.hasAssistantBody).toBe(true);
+  });
+
+  it('keeps internal-only failure evidence from creating a ghost header in trace mode', () => {
+    const turn = turnFrom({
+      streaming: false,
+      appearanceState: 'idle',
+      outcome: undefined,
+      reasoningDisplayMode: 'minimal',
+      replyMarkdown: '',
+      replyPictures: undefined,
+      errorText: undefined,
+      thoughtText: '',
+      steps: [
+        { id: 'step_cuemesh_internal', status: 'failed', text: 'CueMesh run failed' },
+      ],
+    });
+    const presentation = resolveAssistantTurnPresentation({
+      turn,
+      appearanceState: 'idle',
+      outcome: undefined,
+      reasoningDisplayMode: 'minimal',
+    });
+
+    expect(presentation.showFailureCard).toBe(false);
+    expect(presentation.showTrace).toBe(false);
+    expect(presentation.hasAssistantBody).toBe(false);
   });
 });

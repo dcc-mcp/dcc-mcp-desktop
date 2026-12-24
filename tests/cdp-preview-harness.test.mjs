@@ -2,11 +2,25 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
+  isFaultEligiblePreviewRequest,
   waitForJson,
   withLaunchRetry,
 } from '../scripts/lib/cdp-preview-harness.mjs';
 
 const noSleep = () => Promise.resolve();
+
+test('fault injection targets real API routes but keeps boot, health, and streams reliable', () => {
+  assert.equal(isFaultEligiblePreviewRequest('GET', '/api/v1/sessions'), true);
+  assert.equal(isFaultEligiblePreviewRequest('POST', '/api/v1/sessions'), true);
+  assert.equal(isFaultEligiblePreviewRequest('POST', '/api/v1/runs/run_1/cancel'), true);
+  assert.equal(isFaultEligiblePreviewRequest('GET', '/api/v1/personal/voxy-lead/timeline'), true);
+  assert.equal(isFaultEligiblePreviewRequest('GET', '/api/v1/runtime'), false);
+  assert.equal(isFaultEligiblePreviewRequest('GET', '/api/health'), false);
+  assert.equal(isFaultEligiblePreviewRequest('GET', '/api/v1/sessions/s1/events'), false);
+  assert.equal(isFaultEligiblePreviewRequest('GET', '/api/v1/artifacts/events'), false);
+  assert.equal(isFaultEligiblePreviewRequest('GET', '/assets/main.js'), false);
+  assert.equal(isFaultEligiblePreviewRequest('OPTIONS', '/api/v1/sessions'), false);
+});
 
 test('waitForJson returns parsed JSON once the endpoint responds', async () => {
   let calls = 0;

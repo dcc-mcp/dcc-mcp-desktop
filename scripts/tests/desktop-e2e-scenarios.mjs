@@ -328,6 +328,7 @@ async function run() {
   };
 
   const suiteIssueMark = runtimeTripwire.mark();
+  let failure = null;
   try {
     if (opts.cdp) {
       liveCdp = await connectToMainWindowCdp(opts.cdp, runtimeTripwire);
@@ -771,23 +772,29 @@ async function run() {
     report.passed = true;
     console.log(`\nALL ${report.scenarios.length} E2E SCENARIOS PASSED.`);
   } catch (error) {
+    failure = error;
     report.passed = false;
     report.error = error instanceof Error ? error.message : String(error);
     throw error;
   } finally {
+    let cleanupError = null;
+    try { liveCdp?.close(); } catch (error) { cleanupError ??= error; }
+    try { await headless?.close?.(); } catch (error) { cleanupError ??= error; }
+    try { await fixture?.close?.(); } catch (error) { cleanupError ??= error; }
+    report.finishedAt = new Date().toISOString();
+    report.runtimeIssues = runtimeTripwire.issuesSince(suiteIssueMark);
     try {
-      liveCdp?.close();
-      await headless?.close?.();
-      await fixture?.close?.();
-    } finally {
-      report.finishedAt = new Date().toISOString();
-      report.runtimeIssues = runtimeTripwire.issuesSince(suiteIssueMark);
       fs.mkdirSync(opts.outDir, { recursive: true });
       fs.writeFileSync(
         path.join(opts.outDir, 'scenarios-report.json'),
         JSON.stringify(report, null, 2),
       );
+    } catch (reportError) {
+      console.error('Failed to write scenarios-report.json:', reportError);
+      cleanupError ??= failure ? null : reportError;
     }
+    if (failure && cleanupError) console.error('Cleanup also failed:', cleanupError);
+    if (!failure && cleanupError) throw cleanupError;
   }
 }
 

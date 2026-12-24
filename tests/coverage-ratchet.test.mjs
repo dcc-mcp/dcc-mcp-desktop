@@ -56,6 +56,32 @@ test('allows only the bounded per-file noise tolerance for existing files', () =
   assert.equal(result.failures[0].metric, 'lines');
 });
 
+test('allows functions and branches to become empty when their last construct moves out', () => {
+  const before = createBaseline(summary({ [abs('src/a.ts')]: summaryFile({}) }), root);
+  const after = summary({
+    [abs('src/a.ts')]: summaryFile({ functions: [0, 0], branches: [0, 0] }),
+  });
+
+  const result = compareCoverage({ summary: after, baseline: before, root, fileExists: () => true });
+  assert.equal(result.ok, true);
+});
+
+test('does not allow line or statement metrics to become empty unexpectedly', () => {
+  const before = createBaseline(summary({ [abs('src/a.ts')]: summaryFile({}) }), root);
+  const after = summary({
+    [abs('src/a.ts')]: summaryFile({
+      lines: [0, 0],
+      statements: [0, 0],
+      functions: [0, 0],
+      branches: [0, 0],
+    }),
+  });
+
+  const result = compareCoverage({ summary: after, baseline: before, root, fileExists: () => true });
+  assert.equal(result.ok, false);
+  assert.deepEqual(result.failures.map((failure) => failure.metric), ['lines', 'statements']);
+});
+
 test('fails when any metric of an existing file decreases', () => {
   const before = createBaseline(summary({ [abs('src/a.ts')]: summaryFile({}) }), root);
   const after = summary({

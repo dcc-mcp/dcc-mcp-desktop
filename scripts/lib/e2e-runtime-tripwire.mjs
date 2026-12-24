@@ -61,7 +61,10 @@ export function createRuntimeTripwire(options = {}) {
   const observe = (message) => {
     if (message?.method === 'Runtime.exceptionThrown') {
       const text = exceptionTextFromCdp(message.params);
-      if (!/chrome-extension:\/\/|extension:\/\//i.test(text)) pageErrors.push(text);
+      const origin = typeof message.params?.exceptionDetails?.url === 'string'
+        ? message.params.exceptionDetails.url
+        : '';
+      if (!/chrome-extension:\/\/|extension:\/\//i.test(`${origin} ${text}`)) pageErrors.push(text);
       return;
     }
     if (message?.method !== 'Runtime.consoleAPICalled') return;

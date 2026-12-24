@@ -16,7 +16,7 @@ for a higher one.
 | 2 | Deterministic workbench E2E with the fixture backend | User-visible UI flows against a synthetic service, and that the fixture path produced no unexpected runtime errors | Real WebView2 behavior, real sidecars, or an installed build |
 | 3 | Real-window desktop smoke and packaged checks | The built executable starts its window, loads the bundled UI, and can reach its service boundary in a clean process | A real signed install, an in-place upgrade, data migration, or rollback |
 | 4 | Installed upgrade qualification | The signed installer updates an existing installation, the new binary starts, migrations and backups settle, user data is retained, and owned processes exit cleanly | Rollback of an already-upgraded machine; recovery requires a separate procedure |
-| 5 | Feed qualification | The public startup output points at the intended version and verified artifact bytes | Whether any individual user has installed or run that version |
+| 5 | Feed qualification | The public startup output points at the intended version, and the manifest bytes and referenced artifact names match the retained candidate | Whether the downloaded installer bytes match their recorded checksum, whether any individual user has installed the version, or whether it ran successfully |
 
 The automated UI lanes now fail on unexpected `pageerror` events and console
 errors. The visual E2E scenario runner also attributes new runtime issues to
@@ -30,8 +30,10 @@ diagnostic evidence only and must not be recorded as a qualified UI pass.
 2. Build every target from the release commit, with signing and notarization
    enabled for production packages. Keep the generated artifacts, checksums,
    updater signatures, and release notes snapshot together.
-3. Let the release workflow read back the published manifest and assets. A
-   successful upload is not the same as a verified public feed.
+3. Let the release workflow read back the published manifest and assets. This
+   verifies manifest bytes and that referenced asset names exist; it does not
+   download the installers and compare their bytes. A successful upload is not
+   the same as verified public installer bytes or a verified public feed.
 4. When the change affects the updater, installer, sidecars, migrations, or
    persisted data formats, complete the installed upgrade matrix below on every
    affected OS and architecture.

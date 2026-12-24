@@ -629,6 +629,7 @@ async function runSuite() {
   let browserProc = null;
   let userDataDir = null;
   let cdp = null;
+  let failure = null;
 
   try {
     if (!opts.cdp) {
@@ -966,10 +967,12 @@ async function runSuite() {
     report.passed = true;
     console.log(`\nALL ${report.tests.length} AUTOMATED UI E2E SUITES PASSED.`);
   } catch (error) {
+    failure = error;
     report.passed = false;
     report.error = error instanceof Error ? error.stack || error.message : String(error);
     throw error;
   } finally {
+    let cleanupError = null;
     try {
       cdp?.close();
       if (browserProc) {
@@ -984,17 +987,25 @@ async function runSuite() {
       if (userDataDir) {
         try {
           fs.rmSync(userDataDir, { recursive: true, force: true });
-        } catch {
-          // ignore
+        } catch (error) {
+          cleanupError ??= error;
         }
       }
-    } finally {
-      report.finishedAt ??= new Date().toISOString();
-      if (opts.outDir) {
+    } catch (error) {
+      cleanupError ??= error;
+    }
+    report.finishedAt ??= new Date().toISOString();
+    if (opts.outDir) {
+      try {
         fs.mkdirSync(opts.outDir, { recursive: true });
         fs.writeFileSync(path.join(opts.outDir, 'report.json'), JSON.stringify(report, null, 2));
+      } catch (reportError) {
+        console.error('Failed to write report.json:', reportError);
+        cleanupError ??= failure ? null : reportError;
       }
     }
+    if (failure && cleanupError) console.error('Cleanup also failed:', cleanupError);
+    if (!failure && cleanupError) throw cleanupError;
   }
 }
 

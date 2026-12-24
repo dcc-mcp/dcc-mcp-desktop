@@ -37,7 +37,7 @@ function normalizeFile(root, key) {
 }
 
 /** Convert a Vitest json-summary report to the stable tracked baseline shape. */
-export function createBaseline(summary, root = ROOT) {
+export function createBaseline(summary, root = ROOT, platform = process.platform) {
   const files = {};
   for (const key of Object.keys(summary ?? {})) {
     if (key === 'total') continue;
@@ -49,6 +49,7 @@ export function createBaseline(summary, root = ROOT) {
   }
   return {
     schemaVersion: 1,
+    platform,
     minimumNewFilePercent: NEW_FILE_MINIMUMS,
     existingRegressionTolerancePercent: EXISTING_REGRESSION_TOLERANCE_PERCENT,
     files: Object.fromEntries(Object.entries(files).sort(([a], [b]) => a.localeCompare(b))),
@@ -61,6 +62,7 @@ export function serializeBaseline(baseline) {
   const lines = [
     '{',
     `  "schemaVersion": ${JSON.stringify(baseline.schemaVersion)},`,
+    `  "platform": ${JSON.stringify(baseline.platform)},`,
     `  "minimumNewFilePercent": ${JSON.stringify(baseline.minimumNewFilePercent)},`,
     `  "existingRegressionTolerancePercent": ${JSON.stringify(baseline.existingRegressionTolerancePercent)},`,
     '  "files": {',
@@ -76,9 +78,13 @@ function percent(metric) {
   return metric.total === 0 ? 100 : (metric.covered / metric.total) * 100;
 }
 
-function sameOrBetter(current, previous, tolerancePercent) {
+function sameOrBetter(metric, current, previous, tolerancePercent) {
   if (previous.total === 0) return true;
-  if (current.total === 0) return previous.covered === 0;
+  if (current.total === 0) {
+    // Functions and branches can legitimately disappear when their last
+    // construct moves out. Lines and statements must not silently vanish.
+    return metric === 'functions' || metric === 'branches' ? true : previous.covered === 0;
+  }
   return percent(current) + tolerancePercent >= percent(previous);
 }
 
@@ -116,7 +122,7 @@ export function compareCoverage({ summary, baseline, root = ROOT, fileExists }) 
       continue;
     }
     for (const metric of METRICS) {
-      if (!sameOrBetter(after[metric], before[metric], tolerancePercent)) {
+      if (!sameOrBetter(metric, after[metric], before[metric], tolerancePercent)) {
         const beforePct = percent(before[metric]);
         const afterPct = percent(after[metric]);
         failures.push({
@@ -149,9 +155,10 @@ export function compareCoverage({ summary, baseline, root = ROOT, fileExists }) 
 }
 
 function parseArgs(argv) {
+  const platformBaseline = path.join(ROOT, 'config', `coverage-baseline.${process.platform}.json`);
   const options = {
     summary: path.join(ROOT, 'coverage', 'coverage-summary.json'),
-    baseline: path.join(ROOT, 'config', 'coverage-baseline.json'),
+    baseline: platformBaseline,
     writeBaseline: false,
   };
   for (let index = 0; index < argv.length; index += 1) {
@@ -185,9 +192,17 @@ function main() {
     return;
   }
   if (!fs.existsSync(options.baseline)) {
-    throw new Error(`Coverage baseline not found: ${options.baseline}`);
+    throw new Error(
+      `Coverage baseline not found for ${process.platform}: ${options.baseline}. ` +
+        'Run `npm run coverage:baseline` on this platform and commit the reviewed file.',
+    );
   }
   const baseline = readJson(options.baseline);
+  if (baseline.platform && baseline.platform !== process.platform) {
+    throw new Error(
+      `Coverage baseline platform ${baseline.platform} does not match ${process.platform}: ${options.baseline}`,
+    );
+  }
   const result = compareCoverage({ summary, baseline });
   if (!result.ok) {
     console.error(`Coverage ratchet failed with ${result.failures.length} regression(s):`);
