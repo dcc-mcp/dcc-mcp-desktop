@@ -26,7 +26,8 @@ const STREAM: &str = include_str!("preview-stream.json");
 const WORKSPACE: &str = include_str!("preview-workspace.json");
 const UNIFIED: &str = include_str!("preview-unified.json");
 const LINKED: &str = include_str!("preview-preferences.json");
-const RELEASE_PINS: [&str; 6] = [LINKED, UNIFIED, WORKSPACE, STREAM, HANDOFF, PIN];
+const CURRENT: &str = include_str!("preview-current.json");
+const RELEASE_PINS: [&str; 7] = [CURRENT, LINKED, UNIFIED, WORKSPACE, STREAM, HANDOFF, PIN];
 type Checked<T> = Result<T, &'static str>;
 
 #[derive(Deserialize)]
@@ -166,11 +167,10 @@ mod tests {
             assert!(pin.assets.contains_key(&pin.css));
             assert!(pin.assets.contains_key("host.js"));
         }
-        let release: MotionPin = serde_json::from_str(LINKED).unwrap();
-        assert_eq!(
-            release.sha256,
-            crate::embedded_assistant::preview::BUNDLE_SHA256
-        );
+        let release: MotionPin = serde_json::from_str(CURRENT).unwrap();
+        let source: serde_json::Value =
+            serde_json::from_str(include_str!("../../../docs/assistant-build-pin.json")).unwrap();
+        assert_eq!(source["sha256"], release.sha256);
     }
 
     #[test]

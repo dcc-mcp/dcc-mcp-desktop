@@ -1,7 +1,13 @@
 import { invoke } from '@tauri-apps/api/core';
 import { emit } from '@tauri-apps/api/event';
 import { version as appVersion } from '../package.json';
-import { runFrontendStorageMigrations } from './lib/storageMigration';
+import {
+  compareSimpleSemver,
+  runFrontendStorageMigrations,
+  STORAGE_LEDGER_KEY,
+  type StorageLike,
+} from './lib/storageMigration';
+import { nativeRecoveryHints, type StartupRecoveryReason } from './lib/startupRecovery';
 import { resolveWorkbenchEntrySurface, setDesktopCueMeshOrigin } from './platform/platformAdapter';
 import { installTelemetryBridge } from './lib/telemetryLogger';
 import { installUiAuditBridge } from './lib/uiAuditRuntime';
@@ -69,40 +75,109 @@ const revealMainWindow = (failed = false) => {
     });
 };
 
-const reportStartupFailure = (error: unknown, text = 'Startup failed. Please reopen DCC Buddy.') => {
+const renderStartupRecovery = (
+  reason: StartupRecoveryReason,
+  options: { requiredVersion?: string | null; detail?: string | null; preWriteFailure?: boolean } = {},
+) => {
+  const container = document.getElementById('root');
+  if (!container) return;
+  void Promise.all([
+    import('react'),
+    import('react-dom/client'),
+    import('./i18n'),
+    import('./styles/tokens.css'),
+    import('./lib/StartupRecoveryScreen'),
+  ])
+    .then(([React, ReactDOM, , , { StartupRecoveryScreen }]) => {
+      if (typeof ReactDOM.createRoot !== 'function') {
+        throw new Error('Recovery renderer unavailable');
+      }
+      ReactDOM.createRoot(container).render(
+        React.createElement(StartupRecoveryScreen, {
+          reason,
+          requiredVersion: options.requiredVersion ?? null,
+          detail: options.detail ?? null,
+          preWriteFailure: options.preWriteFailure ?? true,
+          onRetry: () => window.location.reload(),
+        }),
+      );
+    })
+    .catch(() => {
+      const message = document.getElementById('desktop-startup');
+      if (message) {
+        message.textContent = reason === 'newerProfile'
+          ? 'Open this profile with a newer version of DCC Buddy.'
+          : 'Keep this profile. Check storage access and free space, then retry.';
+      }
+    });
+};
+
+const reportStartupFailure = (
+  error: unknown,
+  reason: StartupRecoveryReason = 'storageFailure',
+  options: { requiredVersion?: string | null; detail?: string | null; preWriteFailure?: boolean } = {},
+) => {
   console.error('Desktop startup failed', error);
-  const message = document.getElementById('desktop-startup');
-  if (message) message.textContent = text;
+  renderStartupRecovery(reason, options);
   revealMainWindow(true);
 };
 
+/** Read-only look at the ledger floor written by a newer installation. */
+function requiredVersionFromLedger(storage: StorageLike): string | null {
+  const raw = storage.getItem(STORAGE_LEDGER_KEY);
+  if (raw === null) return null;
+  try {
+    const ledger = JSON.parse(raw) as { lastAppVersion?: unknown; pendingAppVersion?: unknown };
+    const candidates = [ledger?.lastAppVersion, ledger?.pendingAppVersion]
+      .filter((value): value is string => typeof value === 'string')
+      .filter((value) => compareSimpleSemver(value, appVersion) > 0);
+    return candidates.length > 0
+      ? candidates.reduce((newest, value) => compareSimpleSemver(value, newest) > 0 ? value : newest)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 function prepareStorage(): boolean {
-  let reason: 'storageFailure' | 'newerProfile' = 'storageFailure';
+  let reason: StartupRecoveryReason = 'storageFailure';
+  let recoveryOptions: {
+    requiredVersion?: string | null;
+    detail?: string | null;
+    preWriteFailure?: boolean;
+  } = { preWriteFailure: false };
   try {
     const storage = window.localStorage;
     const report = runFrontendStorageMigrations(storage, appVersion);
     if (!storage || report.downgradeDetected) {
-      if (report.downgradeDetected) reason = 'newerProfile';
+      if (report.downgradeDetected) {
+        reason = 'newerProfile';
+        recoveryOptions = {
+          preWriteFailure: true,
+          requiredVersion: requiredVersionFromLedger(storage)
+            ?? nativeRecoveryHints(report.warnings.join(' ')).requiredVersion,
+        };
+      }
       throw new Error(report.warnings.join(' '));
     }
+    recoveryOptions = { preWriteFailure: false };
     return true;
   } catch (error) {
     if (new URLSearchParams(window.location.search).get('window') === 'pet') {
       console.error('Pet storage initialization failed', error);
     } else {
       // Localization reads the saved language but does not hydrate workspace stores.
-      void import('./i18n')
-        .then(({ default: i18n }) => reportStartupFailure(error, i18n.t(`lifecycle.${reason}`)))
-        .catch(() => reportStartupFailure(error, reason === 'newerProfile'
-          ? 'Open this profile with a newer version of DCC Buddy.'
-          : 'Keep this profile. Check storage access and free space, then retry.'));
+      reportStartupFailure(error, reason, recoveryOptions);
     }
     return false;
   }
 }
 
 const container = document.getElementById('root');
-if (container && resolveWorkbenchEntrySurface() === 'monitor') {
+const storageRecoveryOptions = { preWriteFailure: false };
+const monitorEntry = container && resolveWorkbenchEntrySurface() === 'monitor';
+const storageReady = container && !monitorEntry ? prepareStorage() : false;
+if (container && monitorEntry) {
   void Promise.all([
     import('./styles/tokens.css'),
     import('./i18n'),
@@ -125,7 +200,7 @@ if (container && resolveWorkbenchEntrySurface() === 'monitor') {
       ),
     );
   });
-} else if (container && prepareStorage()) {
+} else if (container && storageReady) {
   installTelemetryBridge();
   installUiAuditBridge();
   installAppContractBridge();
@@ -165,13 +240,13 @@ if (container && resolveWorkbenchEntrySurface() === 'monitor') {
           ),
         );
       })
-      .catch(reportStartupFailure);
+      .catch((error) => reportStartupFailure(error, 'storageFailure', storageRecoveryOptions));
   } else {
     void loadWorkspace(() => import('./windows/main/DesktopApp'))
       .then(({ mountDesktop }) => {
         renderMs = navigationMs();
         mountDesktop(container, revealMainWindow);
       })
-      .catch(reportStartupFailure);
+      .catch((error) => reportStartupFailure(error, 'storageFailure', storageRecoveryOptions));
   }
 }

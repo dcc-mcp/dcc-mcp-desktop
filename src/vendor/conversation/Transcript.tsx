@@ -45,6 +45,11 @@ const Paragraph = memo(function Paragraph({text, live, Markdown}: {text: string;
   </div>;
 });
 
+export function mediaEqual(a: {images: readonly PublishedImage[]; viewed: boolean}, b: {images: readonly PublishedImage[]; viewed: boolean}) {
+  return a.viewed === b.viewed && a.images.length === b.images.length && a.images.every((item,i) =>
+    item.id === b.images[i].id && item.data === b.images[i].data && item.mimeType === b.images[i].mimeType && item.name === b.images[i].name);
+}
+
 const Media = memo(function Media({images, viewed}: {images: readonly PublishedImage[]; viewed: boolean}) {
   const pictures = useMemo(() => publishedPictures(images), [images]);
   const [open, setOpen] = useState(true);
@@ -60,8 +65,7 @@ const Media = memo(function Media({images, viewed}: {images: readonly PublishedI
       <Gallery pictures={pictures} viewed />
     </div>
   </section>;
-}, (a,b) => a.viewed === b.viewed && a.images.length === b.images.length && a.images.every((item,i) =>
-  item.data === b.images[i].data && item.mimeType === b.images[i].mimeType && item.name === b.images[i].name));
+}, mediaEqual);
 
 const labels = {
   tool: {pending:'工具待执行', running:'正在使用工具', completed:'已使用工具', failed:'工具执行失败', cancelled:'已取消工具调用'},

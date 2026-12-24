@@ -13,9 +13,9 @@ pub(super) struct Request {
     body: Body,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
-struct Body {
+pub(super) struct Body {
     content: String,
     idempotency_key: String,
 }

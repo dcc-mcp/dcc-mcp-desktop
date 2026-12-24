@@ -1,6 +1,6 @@
 // Sync one explicit, local dcc-assistant checkout. No registry, network or git operations.
 import { createHash } from 'node:crypto';
-import { readFile, writeFile, mkdir, readdir } from 'node:fs/promises';
+import { readFile, writeFile, mkdir, readdir, lstat } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -10,6 +10,11 @@ if (!source || (option && option !== '--check')) {
   throw new Error('Usage: node scripts/vendor-conversation.mjs <local-dcc-assistant> [--check]');
 }
 const root = resolve(source);
+for (const name of ['package.json', 'LICENSE', 'src', 'src/conversation']) {
+  const entry = await lstat(resolve(root, name));
+  const directory = name === 'src' || name === 'src/conversation';
+  if (!(directory ? entry.isDirectory() : entry.isFile())) throw new Error('Unexpected source type: ' + name);
+}
 const manifest = JSON.parse(await readFile(resolve(root, 'package.json'), 'utf8'));
 if (manifest.name !== '@dcc-mcp/dcc-assistant') throw new Error('Expected a local dcc-assistant checkout');
 const files = new Map();
