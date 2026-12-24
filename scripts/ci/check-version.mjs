@@ -22,11 +22,13 @@ const versions = {
   'package.json': packageJson.version,
   'tauri.conf.json': tauriConfig.version,
 };
-const cargo = await readFile(path.join(root, 'src-tauri', 'Cargo.toml'), 'utf8');
-const { name, version } = packageFields(cargo.split(/^\[package\]\s*$/m)[1]?.split(/^\[/m)[0] ?? '');
-const matches = localPackages.filter((entry) => entry.name === name);
-versions['Cargo.toml'] = version;
-versions[`src-tauri/Cargo.lock (${name})`] = name && matches.length === 1 ? matches[0].version : null;
+for (const file of ['src-tauri/Cargo.toml', 'src-tauri/crates/dcc-voice-bridge/Cargo.toml']) {
+  const cargo = await readFile(path.join(root, file), 'utf8');
+  const { name, version } = packageFields(cargo.split(/^\[package\]\s*$/m)[1]?.split(/^\[/m)[0] ?? '');
+  const matches = localPackages.filter((entry) => entry.name === name);
+  versions[file] = version;
+  versions[`src-tauri/Cargo.lock (${name})`] = name && matches.length === 1 ? matches[0].version : null;
+}
 const unique = new Set(Object.values(versions));
 if (unique.size !== 1 || (expectedVersion && !unique.has(expectedVersion))) {
   console.error(JSON.stringify({ versions, expected }, null, 2));
