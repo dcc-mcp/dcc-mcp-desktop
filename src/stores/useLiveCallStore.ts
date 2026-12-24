@@ -43,7 +43,8 @@ import {
   type RingbackStyle,
 } from '@dcc-mcp/live-call/ringback';
 import { describeLiveCallError } from '@dcc-mcp/live-call';
-import { isLiveCallActive, type LiveCallPhase } from '@dcc-mcp/live-call/types';
+import { isLiveCallActive, type LiveCallPhase, type LiveDccTarget } from '@dcc-mcp/live-call/types';
+import type { CallBinding } from '../lib/liveCallBinding';
 import i18n from '../i18n';
 import { playUiSound } from '../lib/uiSounds';
 import { classifyTurnFailure, isDraftThreadId } from '../lib/threadLifecycle';
@@ -203,6 +204,8 @@ function startElapsedTimer() {
 }
 
 export interface StartCallOptions {
+  /** Explicit dials can never toggle a call already started by another entry. */
+  binding?: CallBinding;
   sessionId?: string | null;
   agentId?: string | null;
   context?: string | null;
@@ -216,6 +219,7 @@ export interface StartCallOptions {
 }
 
 export interface LiveCallRunOptionsSync {
+  sessionId?: string | null;
   model?: string | null;
   modelLabel?: string | null;
   effort?: string | null;
@@ -279,6 +283,7 @@ interface LiveCallStoreState {
   playback: ReturnType<typeof updatePlayback>;
   skipPlayback: (responseId: string) => void;
   activeSessionId: string | null;
+  activeDccTarget: LiveDccTarget | null;
   activeEnvironmentLabel: string | null;
   activeProjectDir: string | null;
   activeDccApp: string | null;
@@ -655,6 +660,7 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
   phase: 'idle',
   interruptStatus: 'ready',
   activeSessionId: null,
+  activeDccTarget: null,
   activeEnvironmentLabel: null,
   activeProjectDir: null,
   activeDccApp: null,
@@ -681,6 +687,8 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
   elapsedSec: 0,
 
   syncRunOptions: async (options) => {
+    const current = get();
+    if (current.activeDccTarget && (!current.activeSessionId || current.activeSessionId !== options.sessionId)) return;
     const nextModel =
       options.model && options.model.trim() && options.model.trim().toLowerCase() !== 'default'
         ? options.model.trim()
@@ -777,6 +785,8 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
 
   syncEnvironmentContext: async (env) => {
     const prev = get();
+    // A bound call stays on its admitted conversation across view and DCC changes.
+    if (prev.activeDccTarget) return;
     const callId = activeCallId;
     const turns = activeTurns;
     // A sidebar selection while dialing, or a draft without an admitted
@@ -916,6 +926,7 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
       phase: 'idle',
       interruptStatus: 'ready',
       activeSessionId: null,
+      activeDccTarget: null,
       activeEnvironmentLabel: null,
       activeProjectDir: null,
       activeDccApp: null,
@@ -942,6 +953,12 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
   dismissHangupSummary: () => set({ lastHangupSummary: null }),
 
   toggleCall: async (options = {}) => {
+    const binding = options.binding;
+    if (binding && (callToggleInFlight || activeDial || isLiveCallActive(get().phase))) return;
+    if (binding && !binding.stillCurrent(options.sessionId)) {
+      throw new Error(i18n.t('chat.dccTargetUnavailable'));
+    }
+    const dccTarget = binding?.dccTarget && { ...binding.dccTarget };
     // Hang-up must never be blocked by an in-flight start: the user must be
     // able to stop a call that is still dialing. Check `activeDial` first, then
     // serialize only duplicate starts while the dial is still pending.
@@ -972,6 +989,7 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
       playback: initialPlayback,
       playbackReady: false,
       activeSessionId: null,
+      activeDccTarget: dccTarget ?? null,
       activeEnvironmentLabel: null,
       activeProjectDir: null,
       activeDccApp: null,
@@ -1085,7 +1103,7 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
         options.model && options.model.trim() && options.model.trim().toLowerCase() !== 'default'
           ? options.model.trim()
           : null;
-      const effectiveModel = liveCfg?.execution_model?.trim() || requestedModel;
+      const effectiveModel = (dccTarget && requestedModel) || liveCfg?.execution_model?.trim() || requestedModel;
       const requestedLabel =
         effectiveModel && effectiveModel === requestedModel
           ? options.modelLabel?.trim() || effectiveModel
@@ -1096,8 +1114,12 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
       const effectiveVoiceModel = options.voiceModel?.trim() || liveCfg?.voice_model?.trim() || null;
 
       const safeSessionId = isDraftThreadId(options.sessionId) ? null : (options.sessionId ?? null);
+      if (binding && !binding.stillCurrent(safeSessionId)) {
+        throw new Error(i18n.t('chat.dccTargetUnavailable'));
+      }
       const started = await resolveLiveClient().startSession({
         sdp: dialed.offerSdp,
+        ...(dccTarget && { dccTarget }),
         sessionId: safeSessionId,
         agentId: options.agentId ?? null,
         voice: effectiveVoice,
@@ -1105,7 +1127,7 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
         provider: 'auto',
         source: 'desktop',
         context: options.context ?? null,
-        replaceExisting: true,
+        replaceExisting: !binding,
         model: effectiveModel,
         effort: effectiveEffort,
         permissionMode: requestedPerm,
@@ -1119,6 +1141,12 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
         return;
       }
 
+      if (binding && !binding.stillCurrent(safeSessionId)) {
+        if (started.callId && started.sessionId === safeSessionId) {
+          void resolveLiveClient().deleteSession(started.callId, started.connection ?? started.origin);
+        }
+        throw new Error(i18n.t('chat.dccTargetUnavailable'));
+      }
       activeCallId = started.callId;
       activeConnection = started.connection ?? started.origin;
       const turns = createLiveTurns(started.callId, activeConnection);
@@ -1190,7 +1218,7 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
         activeCallId = null;
         set({
           phase: 'ended', interruptStatus: 'ready', audioStream: null, muted: false, speakerMuted: false,
-          activeSessionId: null, activeModel: null, activeModelLabel: null, progressLabel: '',
+          activeSessionId: null, activeDccTarget: null, activeModel: null, activeModelLabel: null, progressLabel: '',
         });
       };
 
@@ -1355,6 +1383,7 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
       set({
         audioStream: null,
         provider: null,
+        activeDccTarget: null,
         phase: 'error',
         caption: describeLiveCallError(error),
       });

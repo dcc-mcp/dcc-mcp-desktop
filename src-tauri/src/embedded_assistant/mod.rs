@@ -11,11 +11,13 @@ mod host_profile;
 mod inspection;
 mod lifetime;
 mod local_peer;
+mod model_options;
 pub mod preferences;
 mod presentation;
 pub mod preview;
 mod preview_activity;
 mod preview_assets;
+mod preview_input;
 mod run_input;
 mod runtime;
 mod skill_reads;
@@ -96,6 +98,7 @@ enum Operation {
     SearchContexts,
     ReadContext,
     Events,
+    SelectModel,
     ChooseWorkspace,
     ClearWorkspace,
     Dictation,
@@ -482,6 +485,7 @@ impl Assistant {
             && matches!(
                 request.operation,
                 Operation::ChooseWorkspace
+                    | Operation::SelectModel
                     | Operation::ClearWorkspace
                     | Operation::Create
                     | Operation::Open
@@ -492,6 +496,11 @@ impl Assistant {
             return Err(Failure::Conflict);
         }
         let result = match request.operation {
+            Operation::SelectModel => {
+                let selection: model_options::Selection = payload(request.payload)?;
+                runtime.select_model(&grant.scope, selection).await?;
+                Ok(json!({}))
+            }
             Operation::ChooseWorkspace => {
                 let query: workspace::Choose = payload(request.payload)?;
                 runtime.require_idle(&query.session_id).await?;

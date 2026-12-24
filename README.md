@@ -9,6 +9,14 @@
 
 Cross-platform desktop client for the `dcc-mcp` ecosystem (repository: `dcc-mcp-desktop`). Built with Tauri v2, React, TypeScript, and a Rust shell for tray behavior, local gateway lifecycle, and companion status integration with [`agent-buddy`](https://github.com/dcc-mcp/agent-buddy).
 
+## Download
+
+Download the latest multi-platform build from [GitHub Releases (Latest)](https://github.com/dcc-mcp/dcc-mcp-desktop/releases/latest) (`DCC Buddy vX.Y.Z`).
+
+- **Windows (x64)**: NSIS installer (`*-setup.exe`, per-user) or MSI (`*_x64_en-US.msi`, managed deployment)
+- **macOS**: Apple Silicon (`*_aarch64.dmg`) or Intel (`*_x64.dmg`)
+- **Linux (x64)**: `*.AppImage` or `*.deb`
+
 ## Brand assets
 
 The [DCC-MCP artwork studio](https://github.com/dcc-mcp/artwork) supplies the DCC Buddy desktop and companion marks, three personal assistants and seven specialist skins. Builds use the local Studio 0.2.0-rc.1 files. Choose Xiao L, Xiao X, Xiao C or a specialist in Settings. The selection changes appearance only. A custom agent image takes priority.

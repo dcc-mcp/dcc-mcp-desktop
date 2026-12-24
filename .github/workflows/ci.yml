@@ -2,6 +2,7 @@ name: CI
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, labeled]
     branches: [main]
   push:
     branches: [main]
@@ -11,12 +12,27 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
+  group: >-
+    ci-${{ github.event_name == 'workflow_dispatch' && github.run_id
+      || (github.event_name == 'pull_request' && github.event.action == 'labeled'
+        && (github.event.label.name == 'ci:macos'
+          && format('pr-macos-{0}', github.event.pull_request.number)
+          || format('pr-label-noop-{0}', github.run_id)))
+      || github.ref }}
   cancel-in-progress: true
 
 jobs:
+  macos-label-gate:
+    name: Gate ci:macos label events
+    if: github.event_name != 'pull_request' || github.event.action != 'labeled' || github.event.label.name == 'ci:macos'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Accept ci:macos label or non-label event
+        run: echo "Proceeding with CI"
+
   scope:
     name: Select desktop validation scope
+    needs: macos-label-gate
     runs-on: ubuntu-latest
     outputs:
       mode: ${{ steps.scope.outputs.mode }}
@@ -132,7 +148,7 @@ jobs:
   desktop-smoke-macos:
     name: Desktop smoke (aarch64-apple-darwin)
     needs: [scope, contract]
-    if: needs.scope.outputs.mode == 'full'
+    if: needs.scope.outputs.mode == 'full' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:macos'))
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -151,8 +167,8 @@ jobs:
 
   result:
     name: Desktop CI result
-    needs: [scope, contract, ai-ui-audit, desktop-smoke, desktop-smoke-macos]
-    if: always()
+    needs: [macos-label-gate, scope, contract, ai-ui-audit, desktop-smoke, desktop-smoke-macos]
+    if: always() && needs.macos-label-gate.result != 'skipped'
     runs-on: ubuntu-latest
     env:
       MODE: ${{ needs.scope.outputs.mode }}
@@ -161,6 +177,8 @@ jobs:
       UI: ${{ needs.ai-ui-audit.result }}
       SMOKE: ${{ needs.desktop-smoke.result }}
       MAC: ${{ needs.desktop-smoke-macos.result }}
+      EVENT: ${{ github.event_name }}
+      HAS_MAC_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'ci:macos') }}
     steps:
       - name: Require all checks selected for this change
         run: |
@@ -168,6 +186,12 @@ jobs:
           case "$MODE" in
             docs) test "$UI/$SMOKE/$MAC" = skipped/skipped/skipped ;;
             web)  test "$UI/$SMOKE/$MAC" = success/success/skipped ;;
-            full) test "$UI/$SMOKE/$MAC" = success/success/success ;;
+            full)
+              if [ "$EVENT" = "pull_request" ] && [ "$HAS_MAC_LABEL" != "true" ]; then
+                test "$UI/$SMOKE/$MAC" = success/success/skipped
+              else
+                test "$UI/$SMOKE/$MAC" = success/success/success
+              fi
+              ;;
             *)    exit 1 ;;
           esac

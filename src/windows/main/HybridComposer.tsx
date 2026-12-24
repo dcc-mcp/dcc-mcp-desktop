@@ -92,6 +92,7 @@ import { useGuidanceStore } from '../../stores/useGuidanceStore';
 import { useOverlayOcclusion } from '../../lib/useOverlayOcclusion';
 import { submitAction, submitShortcut, type SubmitMode } from '../../platform/dockTheme';
 import { useLiveCallStore } from '../../stores/useLiveCallStore';
+import { captureCallBinding } from '../../lib/liveCallBinding';
 import { resolveCallShortcut } from '@dcc-mcp/live-call/shortcuts';
 import { isLiveCallActive } from '@dcc-mcp/live-call/types';
 import { userFacingGoals } from '../../lib/autonomy';
@@ -1221,12 +1222,15 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
     if (liveCallBusyRef.current) return;
     liveCallBusyRef.current = true;
     try {
-      const liveDccSummary =
-        instances.length > 0
-          ? `Online DCC instances: ${instances
-              .map((inst) => `${inst.dccApp}${inst.scene ? ` (${inst.scene})` : ''}`)
-              .join(', ')}`
-          : 'No DCC instances currently connected';
+      if (isLiveCallActive(livePhase)) {
+        await useLiveCallStore.getState().hangUp();
+        return;
+      }
+      const binding = captureCallBinding(useWorkbenchStore.getState);
+      if (!binding) {
+        showToast(t('chat.dccTargetUnavailable'));
+        return;
+      }
       let sessionId = activeThread?.cuemeshSessionId ?? null;
       if (
         !isLiveCallActive(livePhase) &&
@@ -1239,22 +1243,25 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
         sessionId = materialized ?? null;
       }
       await toggleStoreLiveCall({
+        binding,
         sessionId,
         agentId: activeThread?.agentId ?? leadAgentId ?? null,
-        context: `Workspace mode: ${workspaceMode}; ${liveDccSummary}`,
+        context: `Workspace mode: ${workspaceMode}`,
         model: modelCatalog.currentModel,
         modelLabel: currentModelObj?.label ?? modelCatalog.currentModel,
         effort: modelCatalog.currentEffort,
         permissionMode,
         channelNotOpenMessage: t('liveCall.channelNotOpen'),
       });
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : String(error));
     } finally {
       liveCallBusyRef.current = false;
     }
   }, [
     activeThread,
     currentModelObj?.label,
-    instances,
+    showToast,
     leadAgentId,
     livePhase,
     modelCatalog.currentEffort,
@@ -1286,12 +1293,14 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
     };
     if (!changed || !isLiveCallActive(livePhase)) return;
     void syncLiveRunOptions({
+      sessionId: activeThread?.cuemeshSessionId,
       model: modelCatalog.currentModel,
       modelLabel: currentModelObj?.label ?? modelCatalog.currentModel,
       effort: modelCatalog.currentEffort,
       permissionMode,
     });
   }, [
+    activeThread?.cuemeshSessionId,
     currentModelObj?.label,
     livePhase,
     modelCatalog.currentEffort,

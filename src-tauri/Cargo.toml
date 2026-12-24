@@ -1,6 +1,6 @@
 [package]
 name = "dcc-mcp-desktop"
-version = "0.1.16"
+version = "0.1.17"
 description = "DCC Buddy desktop client for the DCC-MCP gateway"
 authors = ["DCC-MCP Team"]
 edition = "2021"
@@ -28,8 +28,8 @@ cuemesh-persist = { git = "https://github.com/dcc-mcp/cuemesh.git", rev = "f711c
 cuemesh-server = { git = "https://github.com/dcc-mcp/cuemesh.git", rev = "f711cd6887953a7e2ecff37b88d341a35a789952" }
 agent-buddy-client = { git = "https://github.com/dcc-mcp/agent-buddy.git", tag = "v0.3.7" }
 agent-buddy-protocol = { git = "https://github.com/dcc-mcp/agent-buddy.git", tag = "v0.3.7" }
-dcc-mcp-gateway = { git = "https://github.com/dcc-mcp/dcc-mcp-core.git", tag = "v0.22.5", default-features = false, features = ["admin-persist-sqlite"] }
-dcc-mcp-sdk = { git = "https://github.com/dcc-mcp/dcc-mcp-core.git", tag = "v0.22.5", default-features = false, features = ["control-plane", "marketplace", "gateway-admin"] }
+dcc-mcp-gateway = { git = "https://github.com/dcc-mcp/dcc-mcp-core.git", tag = "v0.22.6", default-features = false, features = ["admin-persist-sqlite"] }
+dcc-mcp-sdk = { git = "https://github.com/dcc-mcp/dcc-mcp-core.git", tag = "v0.22.6", default-features = false, features = ["control-plane", "marketplace", "gateway-admin"] }
 dcc-voice-bridge = { path = "crates/dcc-voice-bridge" }
 flate2 = "1.1"
 hmac = "0.12"

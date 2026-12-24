@@ -2,7 +2,7 @@
 
 #[cfg(test)]
 #[path = "runtime_input_tests.rs"]
-mod input_tests;
+pub(super) mod input_tests;
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -67,6 +67,7 @@ impl ProjectBinding {
 #[derive(Default)]
 struct Conversation {
     model: Option<String>,
+    models: tokio::sync::Mutex<Option<(std::time::Instant, super::model_options::Options)>>,
     workspace: Option<ProjectBinding>,
     presentation: EventProjection,
     runs: BTreeMap<String, String>,
@@ -220,6 +221,54 @@ impl Runtime {
         super::preferences::for_profile(self.preference_database.as_deref()).await
     }
 
+    async fn run_options(&self) -> Result<Value, Failure> {
+        self.request(
+            Method::GET,
+            &format!("/agents/{AGENT_ID}/run-options"),
+            None,
+            None,
+        )
+        .await
+    }
+
+    async fn model_menu(&self, session: &Conversation) -> Option<Value> {
+        let mut cached = session.models.lock().await;
+        if cached
+            .as_ref()
+            .is_none_or(|(at, _)| at.elapsed() >= Duration::from_secs(60))
+        {
+            // Limit optional discovery on the snapshot path, even if a provider is unavailable.
+            let models = tokio::time::timeout(Duration::from_millis(900), self.run_options())
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .map(|options| super::model_options::Options::parse(&options))
+                .unwrap_or_default();
+            *cached = Some((std::time::Instant::now(), models));
+        }
+        cached.as_ref()?.1.menu(session.model.as_deref())
+    }
+
+    pub(super) async fn select_model(
+        &mut self,
+        scope: &Scope,
+        selection: super::model_options::Selection,
+    ) -> Result<(), Failure> {
+        let id = &selection.session_id;
+        self.require_idle(id).await?;
+        let models = super::model_options::Options::parse(&self.run_options().await?);
+        scope.resolve().await?;
+        let session = self
+            .sessions
+            .get_mut(id)
+            .ok_or(Failure::ConversationUnavailable)?;
+        if !models.apply(&mut session.model, &selection) {
+            return Err(Failure::Conflict);
+        }
+        *session.models.get_mut() = Some((std::time::Instant::now(), models));
+        Ok(())
+    }
+
     async fn selected_model(&self) -> Result<Option<String>, Failure> {
         let Some(path) = self.preference_database.clone() else {
             return Ok(None);
@@ -231,14 +280,7 @@ impl Runtime {
         .map_err(|_| Failure::Unavailable)?
         .map_err(|_| Failure::RuntimeIncompatible)?;
         let Some(model) = saved else { return Ok(None) };
-        let options = self
-            .request(
-                Method::GET,
-                &format!("/agents/{AGENT_ID}/run-options"),
-                None,
-                None,
-            )
-            .await?;
+        let options = self.run_options().await?;
         if !options["models"].as_array().is_some_and(|models| {
             models
                 .iter()
@@ -410,6 +452,9 @@ impl Runtime {
         });
         if let Some(id) = id {
             let session = self.session(id)?;
+            if let Some(menu) = self.model_menu(session).await {
+                snapshot["modelSelection"] = menu;
+            }
             let mut workspace = json!({"supported":true});
             if let Some(selected) = &session.workspace {
                 workspace["selected"] = selected.root.public();
