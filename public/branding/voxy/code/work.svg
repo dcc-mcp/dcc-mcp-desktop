@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" role="img">
+<title>折页团 / work</title>
+<g data-part="tab.L"><path fill="#CF689F" d="M14 36Q14 24 26 27L34 29L79 18Q84 17 89 19L104 24Q114 27 114 38V95Q114 105 104 102L91 98L46 111Q39 113 33 111L23 108Q14 105 14 96Z"/></g>
+<g data-part="body"><path fill="#EFA8C9" d="M34 29L79 18Q84 17 89 19L91 20V98L46 111Q39 113 34 111Z"/></g>
+<g data-part="face"><g transform="translate(65 66) scale(1)"><ellipse cx="-12" cy="0" rx="4.25" ry="6.5" fill="#102544"/><ellipse cx="12" cy="0" rx="4.25" ry="6.5" fill="#102544"/></g></g>
+<g transform="translate(94 86) scale(0.8)"><g data-part="tool"><path fill="none" stroke="#102544" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" d="M-6 -8L-14 0L-6 8M6 -8L14 0L6 8"/></g>
+</g>
+</svg>
