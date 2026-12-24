@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" role="img">
+<title>笔尖团 / warn</title>
+<g transform="translate(-3.2 25) scale(1.05 .78)"><g data-part="tab.L"><path fill="#58B599" d="M59 13Q63 6 68 13C80 31 110 49 110 72C110 98 91 113 64 113C37 113 18 98 18 72C18 49 47 31 59 13Z"/></g>
+<g data-part="body"><path fill="#AFDFBF" d="M59 13Q63 6 68 13C76 25 85 39 90 54C102 91 69 117 32 103Q18 92 18 72C18 49 47 31 59 13Z"/></g>
+<g data-part="face"><g transform="translate(58 67) scale(1)"><g transform="rotate(30 -15 0)"><ellipse cx="-15" cy="0" rx="3.7" ry="7.6" fill="#102544"/></g><g transform="rotate(-30 15 0)"><ellipse cx="15" cy="0" rx="3.7" ry="7.6" fill="#102544"/></g></g></g>
+</g>
+</svg>

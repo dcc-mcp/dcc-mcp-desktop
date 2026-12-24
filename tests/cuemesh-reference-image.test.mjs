@@ -13,9 +13,12 @@ const fixture = {
     builder.onResolve({ filter: /^react(?:\/jsx-runtime)?$/ }, (args) => ({ path: pathToFileURL(require.resolve(args.path)).href, external: true }));
     builder.onResolve({ filter: /^lucide-react$/ }, () => ({ path: 'icons', namespace: 'fixture' }));
     builder.onResolve({ filter: /^\.\/client$/ }, () => ({ path: 'client', namespace: 'fixture' }));
+    builder.onResolve({ filter: /ConversationGallery$/ }, () => ({ path: 'gallery', namespace: 'fixture' }));
     builder.onLoad({ filter: /.*/, namespace: 'fixture' }, ({ path }) => ({ loader: 'js', contents: path === 'icons'
-      ? 'export const ImagePlus = () => null; export const X = () => null;'
-      : 'export const errorMessage = String; export const read = () => Promise.reject(new Error("unexpected"));' }));
+      ? 'export const ImagePlus = () => null; export const Image = () => null; export const X = () => null;'
+      : path === 'gallery'
+        ? 'export const ConversationGallery = () => null;'
+        : 'export const errorMessage = String; export const read = () => Promise.reject(new Error("unexpected"));' }));
   },
 };
 
