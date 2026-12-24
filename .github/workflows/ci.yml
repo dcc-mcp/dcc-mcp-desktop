@@ -14,8 +14,10 @@ permissions:
 concurrency:
   group: >-
     ci-${{ github.event_name == 'workflow_dispatch' && github.run_id
-      || (github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name == 'ci:macos'
-        && format('pr-macos-{0}', github.event.pull_request.number))
+      || (github.event_name == 'pull_request' && github.event.action == 'labeled'
+        && (github.event.label.name == 'ci:macos'
+          && format('pr-macos-{0}', github.event.pull_request.number)
+          || format('pr-label-noop-{0}', github.run_id)))
       || github.ref }}
   cancel-in-progress: true
 
@@ -165,8 +167,8 @@ jobs:
 
   result:
     name: Desktop CI result
-    needs: [scope, contract, ai-ui-audit, desktop-smoke, desktop-smoke-macos]
-    if: always()
+    needs: [macos-label-gate, scope, contract, ai-ui-audit, desktop-smoke, desktop-smoke-macos]
+    if: always() && needs.macos-label-gate.result != 'skipped'
     runs-on: ubuntu-latest
     env:
       MODE: ${{ needs.scope.outputs.mode }}
