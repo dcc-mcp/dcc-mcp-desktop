@@ -7,7 +7,6 @@ import {
   STORAGE_LEDGER_KEY,
   type StorageLike,
 } from './lib/storageMigration';
-import { StartupRecoveryScreen } from './lib/StartupRecoveryScreen';
 import { nativeRecoveryHints, type StartupRecoveryReason } from './lib/startupRecovery';
 import { resolveWorkbenchEntrySurface, setDesktopCueMeshOrigin } from './platform/platformAdapter';
 import { installTelemetryBridge } from './lib/telemetryLogger';
@@ -78,12 +77,18 @@ const revealMainWindow = (failed = false) => {
 
 const renderStartupRecovery = (
   reason: StartupRecoveryReason,
-  options: { requiredVersion?: string | null; detail?: string | null } = {},
+  options: { requiredVersion?: string | null; detail?: string | null; preWriteFailure?: boolean } = {},
 ) => {
   const container = document.getElementById('root');
   if (!container) return;
-  void Promise.all([import('react'), import('react-dom/client'), import('./i18n'), import('./styles/tokens.css')])
-    .then(([React, ReactDOM]) => {
+  void Promise.all([
+    import('react'),
+    import('react-dom/client'),
+    import('./i18n'),
+    import('./styles/tokens.css'),
+    import('./lib/StartupRecoveryScreen'),
+  ])
+    .then(([React, ReactDOM, , , { StartupRecoveryScreen }]) => {
       if (typeof ReactDOM.createRoot !== 'function') {
         throw new Error('Recovery renderer unavailable');
       }
@@ -92,6 +97,8 @@ const renderStartupRecovery = (
           reason,
           requiredVersion: options.requiredVersion ?? null,
           detail: options.detail ?? null,
+          preWriteFailure: options.preWriteFailure ?? true,
+          onRetry: () => window.location.reload(),
         }),
       );
     })
@@ -108,7 +115,7 @@ const renderStartupRecovery = (
 const reportStartupFailure = (
   error: unknown,
   reason: StartupRecoveryReason = 'storageFailure',
-  options: { requiredVersion?: string | null; detail?: string | null } = {},
+  options: { requiredVersion?: string | null; detail?: string | null; preWriteFailure?: boolean } = {},
 ) => {
   console.error('Desktop startup failed', error);
   renderStartupRecovery(reason, options);
@@ -134,10 +141,17 @@ function requiredVersionFromLedger(storage: StorageLike): string | null {
 
 function prepareStorage(): boolean {
   let reason: StartupRecoveryReason = 'storageFailure';
-  let recoveryOptions: { requiredVersion?: string | null; detail?: string | null } = {};
+  let recoveryOptions: {
+    requiredVersion?: string | null;
+    detail?: string | null;
+    preWriteFailure?: boolean;
+  } = { preWriteFailure: true };
   try {
     const storage = window.localStorage;
     const report = runFrontendStorageMigrations(storage, appVersion);
+    if (report.stepsApplied.length > 0 || report.backupKey !== null) {
+      recoveryOptions = { preWriteFailure: false };
+    }
     if (!storage || report.downgradeDetected) {
       if (report.downgradeDetected) {
         reason = 'newerProfile';

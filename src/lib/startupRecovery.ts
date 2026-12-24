@@ -6,6 +6,8 @@
  * All action URLs stay on official HTTPS GitHub routes for this repository.
  */
 
+import { invoke } from '@tauri-apps/api/core';
+
 export const OFFICIAL_RELEASES_URL = 'https://github.com/dcc-mcp/dcc-mcp-desktop/releases';
 export const STABLE_UPDATER_MANIFEST_URL =
   'https://github.com/dcc-mcp/dcc-mcp-desktop/releases/latest/download/latest.json';
@@ -23,6 +25,7 @@ const RELEASE_TAG_PREFIX = 'https://github.com/dcc-mcp/dcc-mcp-desktop/releases/
 
 interface TauriUpdaterPlatform {
   signature?: string;
+  url?: string;
 }
 
 interface StableManifest {
@@ -66,12 +69,28 @@ export function selectCompatibleRelease(
   if (!platform || typeof platform.signature !== 'string' || !platform.signature.trim()) {
     return null;
   }
-  const tag = `v${candidate}`;
+  const tag = releaseTagFromAssetUrl(platform.url ?? '') ?? `v${candidate}`;
   return {
     version: candidate,
     downloadUrl: `${RELEASE_TAG_PREFIX}${tag}`,
     notesUrl: `${RELEASE_TAG_PREFIX}${tag}`,
   };
+}
+
+/** Derive the exact release tag from a verified signed platform asset URL. */
+export function releaseTagFromAssetUrl(url: string): string | null {
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== 'https:' || parsed.hostname !== 'github.com') return null;
+    const segments = parsed.pathname.split('/').filter(Boolean);
+    if (segments[0] !== 'dcc-mcp' || segments[1] !== 'dcc-mcp-desktop' || segments[2] !== 'releases') {
+      return null;
+    }
+    const tag = segments[3] === 'tag' ? segments[4] : segments[3] === 'download' ? segments[4] : null;
+    return tag && SEMVER.test(tag.replace(/^v/, '')) ? tag : null;
+  } catch {
+    return null;
+  }
 }
 
 export function nativeRecoveryHints(error: unknown): {
@@ -94,34 +113,38 @@ export interface RecoveryProbe {
   offline: boolean;
 }
 
+interface NativeRecoveryProbe {
+  compatibleRelease?: CompatibleRelease | null;
+  available?: boolean;
+  offline?: boolean;
+}
+
 /**
- * Probe the current Stable manifest without installing anything. A 404, a
- * missing signature, or a network failure never produces a download target.
+ * Probe the current Stable manifest through the native HTTP client to avoid
+ * WebView CORS restrictions on the GitHub release redirect. A 404, a missing
+ * signature, or a network failure never produces a download target.
  */
 export async function probeCompatibleRelease(
   options: {
     currentVersion: string;
-    platformKey: string;
+    platformKey?: string | null;
     requiredVersion?: string | null;
-    fetchImpl?: RecoveryFetch;
+    invokeImpl?: (command: string, args?: Record<string, unknown>) => Promise<unknown>;
   },
 ): Promise<RecoveryProbe> {
-  const fetchImpl = options.fetchImpl ?? ((url) => fetch(url));
+  const invokeImpl = options.invokeImpl ?? ((
+    command: string,
+    args?: Record<string, unknown>,
+  ) => invoke(command, args));
   try {
-    const response = await fetchImpl(STABLE_UPDATER_MANIFEST_URL);
-    if (!response.ok) {
-      return { compatibleRelease: null, manifestReady: false, offline: false };
-    }
-    const manifest: unknown = await response.json();
+    const result = await invokeImpl('probe_compatible_release', {
+      requiredVersion: options.requiredVersion ?? null,
+    });
+    const probe = result as NativeRecoveryProbe | null | undefined;
     return {
-      compatibleRelease: selectCompatibleRelease(
-        manifest,
-        options.currentVersion,
-        options.platformKey,
-        options.requiredVersion,
-      ),
-      manifestReady: true,
-      offline: false,
+      compatibleRelease: probe?.compatibleRelease ?? null,
+      manifestReady: probe?.available === true,
+      offline: probe?.offline === true,
     };
   } catch {
     return { compatibleRelease: null, manifestReady: false, offline: true };

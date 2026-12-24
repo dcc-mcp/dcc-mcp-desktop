@@ -27,18 +27,22 @@ export interface StartupRecoveryScreenProps {
   reason: StartupRecoveryReason;
   requiredVersion?: string | null;
   detail?: string | null;
+  platformKey?: string | null;
   probe?: Awaited<ReturnType<typeof probeCompatibleRelease>> | null;
   onRetry?: () => void;
   onExit?: () => void;
+  preWriteFailure?: boolean;
 }
 
 export function StartupRecoveryScreen({
   reason,
   requiredVersion,
   detail,
+  platformKey,
   probe,
   onRetry,
   onExit,
+  preWriteFailure = true,
 }: StartupRecoveryScreenProps) {
   const { t } = useTranslation();
   const [state, setState] = useState<{
@@ -63,15 +67,15 @@ export function StartupRecoveryScreen({
   useEffect(() => {
     if (probe) return;
     let cancelled = false;
-    const platformKey = probePlatformKey();
-    if (!platformKey) {
+    const targetPlatform = platformKey ?? probePlatformKey();
+    if (!targetPlatform) {
       setState({ checked: true, loading: false, release: null, manifestReady: false, offline: false });
       return;
     }
     setState((prev) => ({ ...prev, checked: false, loading: true }));
     void probeCompatibleRelease({
       currentVersion: CURRENT_APP_VERSION,
-      platformKey,
+      platformKey: targetPlatform,
       requiredVersion,
     })
       .then((result) => {
@@ -90,7 +94,7 @@ export function StartupRecoveryScreen({
         }
       });
     return () => { cancelled = true; };
-  }, [probe, requiredVersion]);
+  }, [probe, requiredVersion, platformKey]);
 
   const handleAction = async (action: RecoveryAction) => {
     if (action === 'retry') {
@@ -191,7 +195,9 @@ export function StartupRecoveryScreen({
           </button>
         )}
       </div>
-      <p className="dcc-startup-recovery-preserve">{t('lifecycle.preserveData')}</p>
+      <p className="dcc-startup-recovery-preserve">
+        {t(preWriteFailure ? 'lifecycle.preserveData' : 'lifecycle.preserveDataMigration')}
+      </p>
     </div>
   );
 }

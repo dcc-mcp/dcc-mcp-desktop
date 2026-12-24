@@ -923,11 +923,19 @@ pub fn inspect_profile_compatibility(
 
     if let Ok(raw) = fs::read_to_string(ledger_path(&paths.dcc_buddy_home)) {
         if let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) {
-            for key in ["last_app_version", "lastAppVersion", "pending_app_version", "pendingAppVersion"] {
-                if let (Some(text), Some(running)) = (value.get(key).and_then(|v| v.as_str()), &running) {
+            for key in [
+                "last_app_version",
+                "lastAppVersion",
+                "pending_app_version",
+                "pendingAppVersion",
+            ] {
+                if let (Some(text), Some(running)) =
+                    (value.get(key).and_then(|v| v.as_str()), &running)
+                {
                     if SimpleSemver::parse(text).is_some_and(|v| v > *running)
                         && required.as_ref().is_none_or(|current: &String| {
-                            SimpleSemver::parse(current).is_none_or(|c| SimpleSemver::parse(text).is_some_and(|v| v > c))
+                            SimpleSemver::parse(current)
+                                .is_none_or(|c| SimpleSemver::parse(text).is_some_and(|v| v > c))
                         })
                     {
                         required = Some(text.trim_start_matches(['v', 'V']).to_string());
@@ -950,12 +958,16 @@ pub fn inspect_profile_compatibility(
     if let Ok(raw) = fs::read_to_string(&guard_path) {
         if let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) {
             if let (Some(text), Some(running)) = (
-                value.get("app_version").or_else(|| value.get("appVersion")).and_then(|v| v.as_str()),
+                value
+                    .get("app_version")
+                    .or_else(|| value.get("appVersion"))
+                    .and_then(|v| v.as_str()),
                 &running,
             ) {
                 if SimpleSemver::parse(text).is_some_and(|v| v > *running)
                     && required.as_ref().is_none_or(|current: &String| {
-                        SimpleSemver::parse(current).is_none_or(|c| SimpleSemver::parse(text).is_some_and(|v| v > c))
+                        SimpleSemver::parse(current)
+                            .is_none_or(|c| SimpleSemver::parse(text).is_some_and(|v| v > c))
                     })
                 {
                     required = Some(text.trim_start_matches(['v', 'V']).to_string());
@@ -975,7 +987,10 @@ pub fn inspect_profile_compatibility(
 
     if let Some(message) = native_error {
         let lower = message.to_ascii_lowercase();
-        if lower.contains("newer") || lower.contains("downgrade") || lower.contains("cannot open this profile") {
+        if lower.contains("newer")
+            || lower.contains("downgrade")
+            || lower.contains("cannot open this profile")
+        {
             downgrade_detected = true;
         }
         for token in message.split_whitespace() {

@@ -4,21 +4,22 @@ import {
   probeCompatibleRelease,
   recoveryActionUrl,
   RECOVERY_ACTIONS,
+  releaseTagFromAssetUrl,
   selectCompatibleRelease,
-  STABLE_UPDATER_MANIFEST_URL,
 } from './startupRecovery';
 
-const signedManifest = (version: string, signature = 'dW50cnVzdGVkIGNvbW1lbnQ=') => ({
+const signedManifest = (
+  version: string,
+  signature = 'dW50cnVzdGVkIGNvbW1lbnQ=',
+  url?: string,
+) => ({
   version,
   platforms: {
-    'windows-x86_64': { signature },
+    'windows-x86_64': { signature, ...(url ? { url } : {}) },
     'darwin-aarch64': { signature },
     'linux-x86_64': { signature },
   },
 });
-
-const jsonResponse = (body: unknown, ok = true, status = 200) =>
-  ({ ok, status, json: async () => body }) as Response;
 
 describe('startup recovery release selection', () => {
   it('picks a newer signed Stable release for the current platform', () => {
@@ -50,6 +51,27 @@ describe('startup recovery release selection', () => {
       .toBeNull();
   });
 
+  it('preserves the real release tag from a signed platform asset URL', () => {
+    expect(releaseTagFromAssetUrl(
+      'https://github.com/dcc-mcp/dcc-mcp-desktop/releases/download/0.1.18/DCC.Buddy_0.1.18_x64.msi.zip',
+    )).toBe('0.1.18');
+    expect(releaseTagFromAssetUrl(
+      'https://github.com/dcc-mcp/dcc-mcp-desktop/releases/download/v0.1.18/DCC.Buddy_0.1.18_x64.msi.zip',
+    )).toBe('v0.1.18');
+    expect(releaseTagFromAssetUrl('https://evil.example/releases/download/0.1.18/app.zip')).toBeNull();
+    expect(releaseTagFromAssetUrl('https://github.com/dcc-mcp/dcc-mcp-desktop/releases/download/0.1.18-nightly.1/app.zip')).toBeNull();
+    const release = selectCompatibleRelease(
+      signedManifest(
+        '0.1.18',
+        'dW50cnVzdGVkIGNvbW1lbnQ=',
+        'https://github.com/dcc-mcp/dcc-mcp-desktop/releases/download/0.1.18/app.zip',
+      ),
+      '0.1.17',
+      'windows-x86_64',
+    );
+    expect(release?.downloadUrl).toBe('https://github.com/dcc-mcp/dcc-mcp-desktop/releases/tag/0.1.18');
+  });
+
   it('never offers Nightly or non-GitHub download URLs', () => {
     const nightly = selectCompatibleRelease(
       { ...signedManifest('0.1.16'), version: '0.1.16-nightly.1' },
@@ -64,43 +86,35 @@ describe('startup recovery release selection', () => {
     expect(recoveryActionUrl(RECOVERY_ACTIONS.releaseNotes, null)).toBe(OFFICIAL_RELEASES_URL);
   });
 
-  it('reports missing manifest separately from offline failures', async () => {
-    const missing = vi.fn(async () => jsonResponse({}, false, 404));
-    expect(await probeCompatibleRelease({
-      currentVersion: '0.1.5', platformKey: 'windows-x86_64', fetchImpl: missing,
-    })).toEqual({ compatibleRelease: null, manifestReady: false, offline: false });
-    expect(missing).toHaveBeenCalledWith(STABLE_UPDATER_MANIFEST_URL);
-
-    const offline = vi.fn(async () => { throw new Error('ENOTFOUND'); });
-    expect(await probeCompatibleRelease({
-      currentVersion: '0.1.5', platformKey: 'windows-x86_64', fetchImpl: offline,
-    })).toEqual({ compatibleRelease: null, manifestReady: false, offline: true });
-
-    const available = vi.fn(async () => jsonResponse(signedManifest('0.1.16')));
+  it('probes the native command and maps verified, unavailable, and offline outcomes', async () => {
+    const invoke = vi.fn(async () => ({
+      compatibleRelease: {
+        version: '0.1.18',
+        downloadUrl: 'https://github.com/dcc-mcp/dcc-mcp-desktop/releases/tag/0.1.18',
+        notesUrl: 'https://github.com/dcc-mcp/dcc-mcp-desktop/releases/tag/0.1.18',
+      },
+      available: true,
+      offline: false,
+    }));
     const result = await probeCompatibleRelease({
-      currentVersion: '0.1.5', platformKey: 'windows-x86_64', fetchImpl: available,
-    });
-    expect(result.compatibleRelease?.version).toBe('0.1.16');
-    expect(result.offline).toBe(false);
-    expect(result.manifestReady).toBe(true);
-
-    const belowFloor = vi.fn(async () => jsonResponse(signedManifest('0.1.16')));
-    const floorResult = await probeCompatibleRelease({
-      currentVersion: '0.1.5',
+      currentVersion: '0.1.17',
       platformKey: 'windows-x86_64',
       requiredVersion: '0.1.18',
-      fetchImpl: belowFloor,
+      invokeImpl: invoke,
     });
-    expect(floorResult).toEqual({ compatibleRelease: null, manifestReady: true, offline: false });
-  });
+    expect(invoke).toHaveBeenCalledWith('probe_compatible_release', { requiredVersion: '0.1.18' });
+    expect(result.compatibleRelease?.version).toBe('0.1.18');
+    expect(result.manifestReady).toBe(true);
+    expect(result.offline).toBe(false);
 
-  it('never produces a download target when the latest manifest is broken', async () => {
-    const broken = vi.fn(async () => jsonResponse({ version: '0.1.17', platforms: {} }));
-    const result = await probeCompatibleRelease({
-      currentVersion: '0.1.5', platformKey: 'windows-x86_64', fetchImpl: broken,
-    });
-    expect(result.compatibleRelease).toBeNull();
-    expect(recoveryActionUrl(RECOVERY_ACTIONS.download, result.compatibleRelease))
-      .toBe(OFFICIAL_RELEASES_URL);
+    const unavailable = vi.fn(async () => ({ compatibleRelease: null, available: false, offline: false }));
+    expect(await probeCompatibleRelease({
+      currentVersion: '0.1.17', platformKey: 'windows-x86_64', invokeImpl: unavailable,
+    })).toEqual({ compatibleRelease: null, manifestReady: false, offline: false });
+
+    const offline = vi.fn(async () => { throw new Error('IPC unavailable'); });
+    expect(await probeCompatibleRelease({
+      currentVersion: '0.1.17', platformKey: 'windows-x86_64', invokeImpl: offline,
+    })).toEqual({ compatibleRelease: null, manifestReady: false, offline: true });
   });
 });

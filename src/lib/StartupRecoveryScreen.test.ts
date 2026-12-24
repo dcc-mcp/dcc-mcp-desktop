@@ -104,4 +104,24 @@ describe('StartupRecoveryScreen', () => {
     expect(html).toContain('最低兼容版本：v0.1.18 或更高');
     expect(html).toContain('检查兼容版本');
   });
+
+  it('renders a retry button when onRetry is provided', async () => {
+    const html = await renderRecovery({
+      reason: 'storageFailure',
+      probe: { compatibleRelease: null, manifestReady: false, offline: true },
+      onRetry: () => {},
+    });
+    expect(html).toContain('data-testid="startup-recovery-retry"');
+    expect(html).toContain('重试');
+  });
+
+  it('avoids claiming data is untouched when a migration may have partially written', async () => {
+    const html = await renderRecovery({
+      reason: 'storageFailure',
+      probe: { compatibleRelease: null, manifestReady: false, offline: false },
+      preWriteFailure: false,
+    });
+    expect(html).not.toContain('现有用户数据未被修改');
+    expect(html).toContain('存储迁移可能在失败前已部分写入');
+  });
 });

@@ -64,6 +64,63 @@ fn get_migration_status(
     (**report).clone()
 }
 
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct NativeRecoveryProbe {
+    compatible_release: Option<NativeCompatibleRelease>,
+    available: bool,
+    offline: bool,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct NativeCompatibleRelease {
+    version: String,
+    download_url: String,
+    notes_url: String,
+}
+
+/// Fetch the signed Stable manifest in the native HTTP client so the recovery
+/// WebView never depends on CORS or the update feed's redirect headers.
+#[tauri::command]
+fn probe_compatible_release(required_version: Option<String>) -> NativeRecoveryProbe {
+    let running = env!("CARGO_PKG_VERSION");
+    let compatibility = dcc_mcp_desktop::app_migration::inspect_profile_compatibility(
+        &migration_paths(),
+        running,
+        None,
+    );
+    let floor = required_version
+        .or(compatibility.required_version)
+        .filter(|version| !version.trim().is_empty());
+    match probe_native_compatible_release(running, floor.as_deref()) {
+        NativeProbeOutcome::Verified(_, url) => {
+            let version = stable_version_from_release_url(&url)
+                .unwrap_or_else(|| url.rsplit('/').next().unwrap_or_default().to_string());
+            let release = NativeCompatibleRelease {
+                version: version.clone(),
+                download_url: url.clone(),
+                notes_url: url,
+            };
+            NativeRecoveryProbe {
+                compatible_release: Some(release),
+                available: true,
+                offline: false,
+            }
+        }
+        NativeProbeOutcome::NoCompatiblePackage => NativeRecoveryProbe {
+            compatible_release: None,
+            available: true,
+            offline: false,
+        },
+        NativeProbeOutcome::Unavailable => NativeRecoveryProbe {
+            compatible_release: None,
+            available: false,
+            offline: true,
+        },
+    }
+}
+
 fn startup_milestone(message: &str) {
     static ENTRY: OnceLock<Instant> = OnceLock::new();
     let elapsed = ENTRY.get_or_init(Instant::now).elapsed().as_millis();
@@ -446,6 +503,11 @@ fn startup_blocked(error: &str) {
         NativeProbeOutcome::NoCompatiblePackage => (true, None, None),
         NativeProbeOutcome::Unavailable => (false, None, None),
     };
+    let preserved_notice = if compatibility.downgrade_detected {
+        "Your existing data is untouched."
+    } else {
+        "No profile files or settings were modified by this blocked startup."
+    };
     let message = format_native_recovery_message(
         running,
         error,
@@ -453,6 +515,7 @@ fn startup_blocked(error: &str) {
         verified_version.as_deref(),
         download_url.as_deref(),
         missing_manifest,
+        preserved_notice,
     );
     let _ = std::fs::write(recovery_message_path(), &message);
     report_startup_error(&message);
@@ -525,7 +588,8 @@ fn select_native_compatible_release(
     if !signed {
         return NativeProbeOutcome::NoCompatiblePackage;
     }
-    let url = format!("https://github.com/dcc-mcp/dcc-mcp-desktop/releases/tag/v{clean}");
+    let tag = stable_tag_from_version(clean);
+    let url = format!("https://github.com/dcc-mcp/dcc-mcp-desktop/releases/tag/{tag}");
     let parsed_url = tauri::Url::parse(&url);
     match parsed_url {
         Ok(parsed_url)
@@ -535,6 +599,45 @@ fn select_native_compatible_release(
         }
         _ => NativeProbeOutcome::NoCompatiblePackage,
     }
+}
+
+/// GitHub release tags may omit the `v` prefix; keep the tag found in the
+/// signed asset URL instead of rebuilding it from the version alone.
+fn stable_tag_from_version(version: &str) -> String {
+    if manifest_has_unprefixed_tag(version) {
+        version.to_string()
+    } else {
+        format!("v{version}")
+    }
+}
+
+fn manifest_has_unprefixed_tag(version: &str) -> bool {
+    let Ok(client) = reqwest::blocking::Client::builder()
+        .https_only(true)
+        .user_agent("dcc-buddy-startup-recovery")
+        .timeout(Duration::from_secs(8))
+        .build()
+    else {
+        return false;
+    };
+    let Ok(response) = client
+        .get(format!(
+            "https://github.com/dcc-mcp/dcc-mcp-desktop/releases/tag/{version}"
+        ))
+        .send()
+    else {
+        return false;
+    };
+    response.status().is_success()
+}
+
+fn stable_version_from_release_url(url: &str) -> Option<String> {
+    const PREFIX: &str = "https://github.com/dcc-mcp/dcc-mcp-desktop/releases/tag/";
+    let tag = url.strip_prefix(PREFIX)?;
+    let clean = tag.trim_start_matches(['v', 'V']);
+    dcc_mcp_desktop::app_migration::SimpleSemver::parse(clean)
+        .filter(|parsed| parsed.pre.is_none())
+        .map(|_| clean.to_string())
 }
 
 fn probe_native_compatible_release(
@@ -571,9 +674,10 @@ fn format_native_recovery_message(
     verified_version: Option<&str>,
     download_url: Option<&str>,
     missing_manifest: bool,
+    preserved_notice: &str,
 ) -> String {
     let mut message = format!(
-        "DCC Buddy (v{running}) could not open this profile.\n\n{error}\n\nYour existing data is untouched."
+        "DCC Buddy (v{running}) could not open this profile.\n\n{error}\n\n{preserved_notice}"
     );
     if let Some(version) = required_version {
         message.push_str(&format!(
@@ -640,6 +744,26 @@ fn is_virtual_monitor_launch(args: impl IntoIterator<Item = std::ffi::OsString>)
     args.into_iter().nth(1).as_deref() == Some(std::ffi::OsStr::new("--virtual-monitor"))
 }
 
+/// Write recovery guidance for a failed portable profile gate without a Tauri
+/// runtime or dialogs; the launcher surfaces the diagnostic on failure.
+#[cfg(windows)]
+fn portable_gate_blocked(error: &str) {
+    startup_diagnostic(error);
+    eprintln!("{error}");
+    let _ = std::fs::write(
+        recovery_message_path(),
+        format_native_recovery_message(
+            env!("CARGO_PKG_VERSION"),
+            error,
+            None,
+            None,
+            None,
+            false,
+            "No profile files or settings were modified by this blocked startup.",
+        ),
+    );
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 fn run() {
     #[cfg(windows)]
@@ -648,8 +772,7 @@ fn run() {
     {
         // No Tauri runtime or dialogs here. The launcher reports a failed gate.
         if let Err(error) = prepare_portable_profile() {
-            startup_diagnostic(&error);
-            eprintln!("{error}");
+            portable_gate_blocked(&error);
             std::process::exit(1);
         }
         return;
@@ -985,6 +1108,7 @@ fn run() {
             app_updater::prepare_for_desktop_update,
             app_updater::consume_post_update_handoff,
             get_migration_status,
+            probe_compatible_release,
             browser_webview::sync_embedded_browser,
             browser_webview::prefetch_embedded_browser,
             browser_webview::embedded_browser_action,
@@ -2142,11 +2266,12 @@ mod startup_lifecycle_tests {
             None,
             None,
             true,
+            "No profile files or settings were modified by this blocked startup.",
         );
         assert!(missing.contains("v0.1.17"));
         assert!(missing.contains("Minimum compatible version: unknown"));
         assert!(missing.contains(OFFICIAL_RELEASES_URL));
-        assert!(missing.contains("Your existing data is untouched"));
+        assert!(missing.contains("No profile files or settings were modified"));
 
         let verified = format_native_recovery_message(
             "0.1.17",
@@ -2155,10 +2280,12 @@ mod startup_lifecycle_tests {
             Some("0.1.16"),
             Some("https://github.com/dcc-mcp/dcc-mcp-desktop/releases/tag/v0.1.16"),
             false,
+            "Your existing data is untouched.",
         );
         assert!(verified.contains("Verified compatible release: v0.1.16"));
         assert!(verified.contains("Minimum compatible version: v0.1.18 or newer."));
         assert!(verified.contains("releases/tag/v0.1.16"));
+        assert!(verified.contains("Your existing data is untouched."));
         assert!(!verified.contains("is not published yet"));
     }
 
@@ -2197,6 +2324,32 @@ mod startup_lifecycle_tests {
         assert_eq!(
             select_native_compatible_release(&prerelease, "windows-x86_64", "0.1.17", None),
             NativeProbeOutcome::NoCompatiblePackage,
+        );
+    }
+
+    #[test]
+    fn stable_version_is_extracted_from_release_tag_url() {
+        assert_eq!(
+            stable_version_from_release_url(
+                "https://github.com/dcc-mcp/dcc-mcp-desktop/releases/tag/v0.1.18"
+            ),
+            Some("0.1.18".into()),
+        );
+        assert_eq!(
+            stable_version_from_release_url(
+                "https://github.com/dcc-mcp/dcc-mcp-desktop/releases/tag/0.1.18"
+            ),
+            Some("0.1.18".into()),
+        );
+        assert_eq!(
+            stable_version_from_release_url(
+                "https://github.com/dcc-mcp/dcc-mcp-desktop/releases/tag/v0.1.18-nightly.1"
+            ),
+            None,
+        );
+        assert_eq!(
+            stable_version_from_release_url("https://evil.example/releases/tag/v0.1.18"),
+            None,
         );
     }
 

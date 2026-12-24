@@ -91,6 +91,8 @@ it.each([
     const element = recoveryRender.mock.calls[0][0];
     expect(element.props.reason).toBe(expected === 'newer version' ? 'newerProfile' : 'storageFailure');
     expect(element.props.requiredVersion).toBe(expected === 'newer version' ? '1.0.0' : null);
+    expect(element.props.preWriteFailure).toBe(true);
+    expect(typeof element.props.onRetry).toBe('function');
     expect(invoke).toHaveBeenCalledExactlyOnceWith('complete_startup', { failed: true });
     expect([...saved.entries()]).toEqual([[STORAGE_LEDGER_KEY, value]]);
   },
