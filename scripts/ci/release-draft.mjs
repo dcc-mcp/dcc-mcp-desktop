@@ -62,6 +62,7 @@ export function releasePlan(env, version, api) {
       } else {
         checkout = existing.target_commitish;
         draftId = String(existing.id);
+        build = true;
       }
     } else {
       build = true;
@@ -92,14 +93,15 @@ export function releasePlan(env, version, api) {
 }
 
 const verifiedAssets = (release, hashes) => {
-  if (!hashes.size || release.assets.length !== hashes.size ||
-      new Set(release.assets.map(a => a.name)).size !== hashes.size) return false;
+  const verified = new Map([...hashes].map(([name, digest]) => [name, digest.replace(/^sha256:/, '')]));
+  if (!verified.size || release.assets.length !== verified.size ||
+      new Set(release.assets.map(a => a.name)).size !== verified.size) return false;
   return release.assets.every(asset =>
-    hashes.has(asset.name) && asset.state === 'uploaded' && asset.size > 0 &&
-    asset.digest === `sha256:${hashes.get(asset.name)}`);
+    verified.has(asset.name) && asset.state === 'uploaded' && asset.size > 0 &&
+    asset.digest === `sha256:${verified.get(asset.name)}`);
 };
 
-export function reconcileRelease(api, identity, hashes) {
+export function reconcileRelease(api, identity, hashes, expectedFiles) {
   const release = api.find(identity.tag);
   const pointed = api.tagCommit(identity.tag);
   if (!release || release.draft !== false || release.prerelease !== false ||
@@ -107,27 +109,38 @@ export function reconcileRelease(api, identity, hashes) {
     throw new Error('Expected the public release at the pending PR commit');
   }
   if (!verifiedAssets(release, hashes)) throw new Error('Public release assets do not match the verified manifest');
+  if (expectedFiles) {
+    const actual = release.assets.map(asset => asset.name).sort();
+    if (actual.length !== expectedFiles.length || actual.some((name, index) => name !== expectedFiles[index])) {
+      throw new Error('Public release asset set differs from the verified checksum manifest');
+    }
+  }
   return String(release.id);
 }
 
-export function verifyReconciledAssets(assetsFile, directory) {
+export function verifyReconciledAssets(assetsFile, directory, hashes = new Map()) {
   const rows = readFileSync(assetsFile, 'utf8').trimEnd().split(/\r?\n/).filter(Boolean);
-  const files = readdirSync(directory);
+  const files = readdirSync(directory).sort();
   if (!rows.length || rows.length !== files.length) throw new Error('Incomplete reconciled asset set');
   const expected = new Set();
+  const verified = new Map([...hashes].map(([name, digest]) => [name, digest.replace(/^sha256:/, '')]));
   for (const row of rows) {
     const parts = row.split(' ');
     if (parts.length !== 3 || !positiveId.test(parts[0]) || !/^[\w.-]+$/.test(parts[1])) {
       throw new Error('Invalid reconciled asset row');
     }
-    if (parts[2] && !/^sha256:[a-f0-9]{64}$/.test(parts[2])) throw new Error('Invalid reconciled asset digest');
+    if (!/^sha256:[a-f0-9]{64}$/.test(parts[2])) throw new Error('Invalid reconciled asset digest');
     if (expected.has(parts[1])) throw new Error('Duplicate reconciled asset');
     expected.add(parts[1]);
     if (!files.includes(parts[1])) throw new Error(`Missing reconciled asset: ${parts[1]}`);
-    if (parts[2]) {
-      const actual = 'sha256:' + createHash('sha256').update(readFileSync(join(directory, parts[1]))).digest('hex');
-      if (actual !== parts[2]) throw new Error(`Digest mismatch for reconciled asset: ${parts[1]}`);
+    const actual = 'sha256:' + createHash('sha256').update(readFileSync(join(directory, parts[1]))).digest('hex');
+    if (actual !== parts[2]) throw new Error(`Digest mismatch for reconciled asset: ${parts[1]}`);
+    if (verified.has(parts[1]) && verified.get(parts[1]) !== parts[2].slice('sha256:'.length)) {
+      throw new Error(`Reconciled asset differs from verified manifest: ${parts[1]}`);
     }
+  }
+  if (verified.size && (verified.size !== expected.size || [...verified.keys()].some(name => !expected.has(name)))) {
+    throw new Error('Incomplete reconciled asset set');
   }
   return [...expected];
 }
@@ -224,7 +237,8 @@ function github(repo) {
     latest: () => gh(['api', `${releases}/latest`, '--jq', '.tag_name']).trim(),
     tagCommit(tag) {
       const ref = `refs/tags/${tag}`;
-      const lines = execFileSync('git', ['ls-remote', 'origin', ref, ref + '^{}'], { encoding: 'utf8' });
+      const remote = process.env.RELEASE_GIT_REMOTE || 'origin';
+      const lines = execFileSync('git', ['ls-remote', remote, ref, ref + '^{}'], { encoding: 'utf8' });
       const refs = new Map(lines.trim().split('\n').map(row => row.split('\t').reverse()));
       return refs.get(ref + '^{}') || refs.get(ref);
     },
@@ -255,33 +269,50 @@ function github(repo) {
   };
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+async function main() {
   const env = process.env;
-  const api = github(env.GITHUB_REPOSITORY);
   const json = file => JSON.parse(readFileSync(file, 'utf8'));
   const output = (key, value) => appendFileSync(env.GITHUB_OUTPUT, `${key}=${value}\n`);
-  if (process.argv[2] === 'plan') {
-    const plan = releasePlan(env, json('package.json').version, api);
+  const command = process.argv[2];
+  if (command === 'plan') {
+    const plan = releasePlan(env, json('package.json').version, github(env.GITHUB_REPOSITORY));
     for (const [key, value] of Object.entries(plan)) output(key, value);
-  } else {
-    if (env.GITHUB_ACTIONS !== 'true' || !env.GH_TOKEN || !['stable', 'nightly'].includes(env.CHANNEL)) {
-      throw new Error('Publishing requires a release job');
-    }
-    const hashes = new Map(Object.entries(json('release-hashes.json')));
-    const commit = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
-    if (env.CHANNEL === 'stable') releaseVersion(env.TAG);
-    const identity = { tag: env.TAG, commit, nightly: env.CHANNEL === 'nightly' };
-    if (process.argv[2] === 'stage') {
-      output('id', await stageRelease(api, { ...identity, draftId: env.DRAFT_ID, releasePr: env.RELEASE_PR }, hashes));
-    } else if (process.argv[2] === 'publish') {
-      promoteRelease(api, { ...identity, id: env.DRAFT_ID }, hashes, json('release-inputs/prepared-notes.json'));
-    } else if (process.argv[2] === 'reconcile') {
-      const data = JSON.parse(readFileSync(process.argv[3], 'utf8'));
-      const release = selectRelease(Array.isArray(data) ? data.flat() : [data], env.TAG);
-      const assets = new Map(release.assets.map(a => [a.name, a.digest]));
-      reconcileRelease({ find: () => release, tagCommit: () => api.tagCommit(env.TAG) }, identity, assets);
-    } else if (process.argv[2] === 'reconcile-assets') {
-      verifyReconciledAssets(process.argv[3], process.argv[4]);
-    } else throw new Error('Expected plan, stage, publish, reconcile or reconcile-assets');
+    return;
   }
+  const publishing = ['stage', 'publish'].includes(command);
+  const reconciling = ['reconcile', 'reconcile-assets'].includes(command);
+  if (!publishing && !reconciling) throw new Error('Expected plan, stage, publish, reconcile or reconcile-assets');
+  if (env.GITHUB_ACTIONS !== 'true' || !env.GH_TOKEN || (publishing && !['stable', 'nightly'].includes(env.CHANNEL))) {
+    throw new Error('Publishing requires a release job');
+  }
+  if (command === 'reconcile-assets') {
+    verifyReconciledAssets(process.argv[3], process.argv[4], new Map(Object.entries(json('release-hashes.json'))));
+    return;
+  }
+  const api = github(env.GITHUB_REPOSITORY);
+  if (command === 'reconcile') {
+    if (env.CHANNEL !== 'stable') throw new Error('Reconciliation requires the stable channel');
+    const expectedFiles = Object.keys(json('release-hashes.json')).sort();
+    const release = selectRelease(json(process.argv[4]).flat(), env.TAG);
+    const commit = env.CHECKOUT_REF;
+    if (!sha.test(commit)) throw new Error('Expected a resolved commit for CHECKOUT_REF');
+    releaseVersion(env.TAG);
+    const assets = new Map(release.assets.map(a => [a.name, a.digest]));
+    reconcileRelease({ find: () => release, tagCommit: () => api.tagCommit(env.TAG) },
+      { tag: env.TAG, commit }, assets, expectedFiles);
+    return;
+  }
+  const hashes = new Map(Object.entries(json('release-hashes.json')));
+  const commit = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+  if (env.CHANNEL === 'stable') releaseVersion(env.TAG);
+  const identity = { tag: env.TAG, commit, nightly: env.CHANNEL === 'nightly' };
+  if (command === 'stage') {
+    output('id', await stageRelease(api, { ...identity, draftId: env.DRAFT_ID, releasePr: env.RELEASE_PR }, hashes));
+  } else if (command === 'publish') {
+    promoteRelease(api, { ...identity, id: env.DRAFT_ID }, hashes, json('release-inputs/prepared-notes.json'));
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  await main();
 }

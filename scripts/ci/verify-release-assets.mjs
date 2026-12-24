@@ -76,10 +76,11 @@ export function verifyAssets(directory, manifestName, pubkey) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  const directory = process.argv[3] || 'publish-flat';
   const pubkey = JSON.parse(readFileSync('src-tauri/tauri.conf.json')).plugins.updater.pubkey;
-  const hashes = verifyAssets('publish-flat', process.argv[2], pubkey);
+  const hashes = verifyAssets(directory, process.argv[2], pubkey);
   if (process.env.CHANNEL !== 'dry-run') {
-    verifyPublicFeed(readFileSync(join('publish-flat', process.argv[2])), {
+    verifyPublicFeed(readFileSync(join(directory, process.argv[2])), {
       channel: process.env.CHANNEL, version: JSON.parse(readFileSync('package.json')).version,
       sha256: hashes[process.argv[2]],
     });

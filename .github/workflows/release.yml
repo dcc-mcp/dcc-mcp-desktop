@@ -345,21 +345,24 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
-      pull-requests: read
+      pull-requests: write
     concurrency:
       group: desktop-publish-stable
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ needs.plan.outputs.checkout_ref }}
+      # Use the exact workflow tooling even when reconciling an older tag.
+      - uses: actions/checkout@v4
+        with:
           ref: ${{ github.workflow_sha }}
+          path: release-tools
           persist-credentials: false
-          sparse-checkout: |
-            package.json
-            src-tauri/tauri.conf.json
-            scripts/ci
+          sparse-checkout: scripts/ci
       - name: Verify the public release assets and identity
         env:
+          CHANNEL: stable
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.plan.outputs.tag }}
           CHECKOUT_REF: ${{ needs.plan.outputs.checkout_ref }}
@@ -369,16 +372,16 @@ jobs:
           mkdir -p reconcile-flat
           gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" > reconcile-release.json
           jq -s '.' reconcile-release.json > reconcile-releases.json
-          node scripts/ci/release-draft.mjs reconcile "$CHECKOUT_REF" reconcile-releases.json
           jq -r '.assets[] | "\(.id) \(.name) \(.digest // "")"' reconcile-release.json > reconcile-assets.txt
           while read -r asset_id name digest; do
             [ -n "$name" ] || continue
             gh api -H 'Accept: application/octet-stream' "repos/$GITHUB_REPOSITORY/releases/assets/$asset_id" > "reconcile-flat/$name"
             [ -z "$digest" ] || printf '%s  %s\n' "${digest#sha256:}" "$name"
-          done < reconcile-assets.txt > reconcile-flat/SHA256SUMS.txt
-          node scripts/ci/verify-release-assets.mjs latest.json
-          (cd reconcile-flat && sha256sum --check --strict SHA256SUMS.txt)
-          node scripts/ci/release-draft.mjs reconcile-assets reconcile-assets.txt reconcile-flat > /dev/null
+          done < reconcile-assets.txt > reconcile-digests.txt
+          node release-tools/scripts/ci/verify-release-assets.mjs latest.json reconcile-flat
+          node release-tools/scripts/ci/release-draft.mjs reconcile "$CHECKOUT_REF" reconcile-releases.json
+          node release-tools/scripts/ci/release-draft.mjs reconcile-assets reconcile-assets.txt reconcile-flat > /dev/null
+          (cd reconcile-flat && sha256sum --check --strict ../reconcile-digests.txt)
       - name: Complete the label transition without republishing
         env:
           GH_TOKEN: ${{ github.token }}

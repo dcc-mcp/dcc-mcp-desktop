@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import {
   pendingRelease, promoteRelease, reconcileRelease, releasePlan, selectRelease,
   stageRelease, verifyReconciledAssets,
@@ -40,6 +42,7 @@ test('only a merged pending version PR can start a tagless main build', () => {
   assert.equal(plan.release_pr, '42');
   assert.equal(plan.should_publish, true);
   assert.equal(releasePlan(event, version, source(draft, merged)).draft_id, '42');
+  assert.equal(releasePlan(event, version, source(draft, merged)).should_build, true);
   assert.throws(() => releasePlan(event, version, source({ ...draft, target_commitish: event.GITHUB_SHA }, merged)), /mismatch/);
 });
 
@@ -164,7 +167,8 @@ test('an accepted promotion with a lost response reconciles labels without repub
     assert.equal(plan.release_pr, '42');
   }
   const api = { ...sourceWith(published), latest: () => 'v0.1.19' };
-  assert.equal(reconcileRelease(api, identity, hashes), '42');
+  assert.equal(reconcileRelease(api, identity, hashes, ['bundle', 'latest.json']), '42');
+  assert.throws(() => reconcileRelease(api, identity, hashes, ['bundle']), /verified checksum manifest/);
   assert.throws(() => releasePlan(main, version, sourceWith({ ...published, prerelease: true })), /public/);
   assert.throws(() => releasePlan(main, version, sourceWith({ ...published, target_commitish: 'b'.repeat(40) })), /public/);
   assert.throws(() => releasePlan(main, version, sourceWith(published, 'b'.repeat(40))), /public/);
@@ -185,12 +189,18 @@ test('reconciled assets must match their downloaded bytes and GitHub digests', (
     const digest = createHash('sha256').update('verified').digest('hex');
     const manifestDigest = createHash('sha256').update('{}').digest('hex');
     writeFileSync(rows, `11 bundle sha256:${digest}\n12 latest.json sha256:${manifestDigest}\n`);
-    assert.equal(verifyReconciledAssets(rows, flat).length, 2);
+    const hashes = new Map([['bundle', digest], ['latest.json', 'sha256:' + manifestDigest]]);
+    assert.equal(verifyReconciledAssets(rows, flat, hashes).length, 2);
+    assert.throws(() => verifyReconciledAssets(rows, flat, new Map([['bundle', digest]])), /Incomplete/);
+    assert.throws(() => verifyReconciledAssets(rows, flat, new Map([...hashes, ['bundle', '0'.repeat(64)]])), /verified manifest/);
+    writeFileSync(rows, `11 bundle sha256:short\n12 latest.json sha256:${manifestDigest}\n`);
+    assert.throws(() => verifyReconciledAssets(rows, flat, hashes), /Invalid reconciled asset digest/);
+    writeFileSync(rows, `11 bundle sha256:${digest}\n12 latest.json sha256:${manifestDigest}\n`);
     writeFileSync(join(flat, 'bundle'), 'tampered');
-    assert.throws(() => verifyReconciledAssets(rows, flat), /Digest mismatch/);
+    assert.throws(() => verifyReconciledAssets(rows, flat, hashes), /Digest mismatch/);
     writeFileSync(join(flat, 'bundle'), 'verified');
     writeFileSync(join(flat, 'extra'), 'unexpected');
-    assert.throws(() => verifyReconciledAssets(rows, flat), /Incomplete/);
+    assert.throws(() => verifyReconciledAssets(rows, flat, hashes), /Incomplete/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -200,8 +210,18 @@ test('release workflow requires every build, private readback and a single promo
   const workflow = readFileSync(new URL('../.github/workflows/release.yml', import.meta.url), 'utf8');
   assert.match(workflow, /skip-github-release: true/);
   assert.match(workflow, /mark-released:[\s\S]*needs.publish.result == 'success'[\s\S]*autorelease: tagged/);
-  assert.match(workflow, /reconcile-promotion:[\s\S]*should_reconcile == 'true'[\s\S]*release-draft\.mjs reconcile[\s\S]*verify-release-assets\.mjs[\s\S]*reconcile-assets[\s\S]*autorelease: tagged/);
-  const publish = workflow.slice(workflow.indexOf('\n  publish:'), workflow.indexOf('\n  public-feed:'));
+  const reconcile = workflow.slice(workflow.indexOf('\n  reconcile-promotion:'), workflow.indexOf('\n  mark-released:'));
+  assert.match(reconcile, /should_reconcile == 'true'/);
+  assert.match(reconcile, /permissions:\s+contents: write\s+pull-requests: write/);
+  assert.match(reconcile, /ref: \$\{\{ needs\.plan\.outputs\.checkout_ref \}\}/);
+  assert.match(reconcile, /CHANNEL: stable/);
+  assert.match(reconcile, /release-tools\/scripts\/ci\/verify-release-assets\.mjs latest\.json reconcile-flat/);
+  assert.match(reconcile, /release-tools\/scripts\/ci\/release-draft\.mjs reconcile "\$CHECKOUT_REF" reconcile-releases\.json/);
+  assert.match(reconcile, /> reconcile-digests\.txt/);
+  assert.match(reconcile, /release-tools\/scripts\/ci\/release-draft\.mjs reconcile-assets reconcile-assets\.txt reconcile-flat/);
+  assert.match(reconcile, /sha256sum --check --strict \.\.\/reconcile-digests\.txt/);
+  assert.match(reconcile, /autorelease: tagged/);
+  const publish = workflow.slice(workflow.indexOf('\n  publish:'), workflow.indexOf('\n  reconcile-promotion:'));
   assert.match(publish, /!cancelled\(\).*needs\.build\.result == 'success'/);
   assert.match(publish, /verify-release-assets\.mjs[\s\S]+release-draft\.mjs stage[\s\S]+cmp --[\s\S]+verify-updater-manifest\.mjs[\s\S]+steps.readback.outcome == 'success'[\s\S]+release-draft\.mjs publish/);
   assert.equal(workflow.match(/release-draft\.mjs publish/g).length, 1);
@@ -256,4 +276,108 @@ test('all five signatures, two DMGs, DEB and complete checksums are required', t
   assert.throws(verify, /checksums/);
   rmSync(join(dir, 'app_x64.dmg'));
   assert.throws(verify, /_x64.dmg/);
+});
+
+function reconciliationFixture(t) {
+  const tagVersion = version;
+  const dir = mkdtempSync(join(tmpdir(), 'release-cli-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const remote = join(dir, 'origin.git');
+  execFileSync('git', ['init', '--bare', remote]);
+  writeFileSync(join(remote, `refs/tags/${tag}`), commit + '\n');
+  const root = fileURLToPath(new URL('..', import.meta.url));
+  const script = join(root, 'scripts', 'ci', 'release-draft.mjs');
+  const verify = join(root, 'scripts', 'ci', 'verify-release-assets.mjs');
+  const flat = join(dir, 'reconcile-flat');
+  mkdirSync(flat);
+
+  const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+  const b64 = bytes => Buffer.from(bytes).toString('base64');
+  const rawKey = Buffer.from(publicKey.export({ format: 'jwk' }).x, 'base64url');
+  const key = b64('untrusted comment: fixture\n' + b64(Buffer.concat([Buffer.from('Ed12345678'), rawKey])));
+  const targets = {
+    'windows-x86_64': 'app_x64-setup.exe', 'windows-x86_64-msi': 'app_x64_en-US.msi',
+    'linux-x86_64': 'app_amd64.AppImage', 'darwin-aarch64': 'app_aarch64.app.tar.gz',
+    'darwin-x86_64': 'app_x64.app.tar.gz',
+  };
+  const platforms = {};
+  const checksums = [];
+  const write = (name, data) => writeFileSync(join(flat, name), data);
+  function bundle(name, data) {
+    write(name, data);
+    checksums.push(createHash('sha256').update(data).digest('hex') + '  ' + name);
+  }
+  for (const [target, name] of Object.entries(targets)) {
+    const sig = sign(null, createHash('blake2b512').update(name).digest(), privateKey);
+    const packet = b64(Buffer.concat([Buffer.from('ED12345678'), sig]));
+    const global = sign(null, Buffer.concat([sig, Buffer.from('fixture')]), privateKey);
+    const signature = b64(`untrusted comment: fixture\n${packet}\ntrusted comment: fixture\n${b64(global)}\n`);
+    bundle(name, name);
+    bundle(name + '.sig', signature);
+    platforms[target] = { signature, url: 'https://example.invalid/' + name };
+  }
+  for (const suffix of ['_aarch64.dmg', '_x64.dmg', '_amd64.deb']) bundle('app' + suffix, suffix);
+  for (let i = 0; i < 4; i++) write(`SHA256SUMS-${i}.txt`, checksums.filter((_, j) => j % 4 === i).join('\n'));
+  write('SHA256SUMS.txt', checksums.join('\n'));
+  const manifest = JSON.stringify({ version: tagVersion, notes: 'Notes', notes_i18n: { 'en-US': 'Notes' }, platforms });
+  write('latest.json', manifest);
+  mkdirSync(join(dir, 'src-tauri'));
+  writeFileSync(join(dir, 'src-tauri', 'tauri.conf.json'), JSON.stringify({ plugins: { updater: { pubkey: key } } }));
+  writeFileSync(join(dir, 'package.json'), JSON.stringify({ version: tagVersion }));
+
+  const files = readdirSync(flat).sort();
+  const assets = files.map((name, index) => {
+    const data = readFileSync(join(flat, name));
+    return {
+      id: index + 1, name, state: 'uploaded', size: data.length,
+      digest: 'sha256:' + createHash('sha256').update(data).digest('hex'),
+    };
+  });
+  const release = {
+    id: 42, tag_name: `v${tagVersion}`, draft: false, prerelease: false,
+    target_commitish: commit, assets,
+  };
+  writeFileSync(join(dir, 'reconcile-releases.json'), JSON.stringify([release]));
+  writeFileSync(join(dir, 'reconcile-assets.txt'),
+    assets.map(asset => `${asset.id} ${asset.name} ${asset.digest}`).join('\n') + '\n');
+
+  const run = (file, args, extra = {}) => spawnSync(process.execPath, [file, ...args], {
+    cwd: dir, encoding: 'utf8',
+    env: {
+      ...process.env, GITHUB_ACTIONS: 'true', GH_TOKEN: 'fixture',
+      CHANNEL: 'stable', TAG: `v${tagVersion}`, CHECKOUT_REF: commit, RELEASE_GIT_REMOTE: remote,
+      ...extra,
+    },
+  });
+  return { dir, flat, script, verify, release, assets, run };
+}
+
+test('reconcile CLI entry points verify downloaded assets against the verified manifest', t => {
+  const f = reconciliationFixture(t);
+  const runVerify = () => f.run(f.verify, ['latest.json', 'reconcile-flat'], { CHANNEL: 'dry-run' });
+  const verified = runVerify();
+  assert.equal(verified.status, 0, verified.stderr);
+  assert.equal(Object.keys(JSON.parse(readFileSync(join(f.dir, 'release-hashes.json'), 'utf8'))).length, f.assets.length);
+
+  const reconciled = f.run(f.script, ['reconcile', commit, 'reconcile-releases.json']);
+  assert.equal(reconciled.status, 0, reconciled.stderr);
+  const checked = f.run(f.script, ['reconcile-assets', 'reconcile-assets.txt', 'reconcile-flat']);
+  assert.equal(checked.status, 0, checked.stderr);
+
+  const mismatchedCommit = f.run(f.script, ['reconcile', '', 'reconcile-releases.json'], { CHECKOUT_REF: 'b'.repeat(40) });
+  assert.notEqual(mismatchedCommit.status, 0);
+  assert.match(mismatchedCommit.stderr, /public release/);
+
+  const wrongChannel = f.run(f.script, ['reconcile', commit, 'reconcile-releases.json'], { CHANNEL: 'nightly' });
+  assert.notEqual(wrongChannel.status, 0);
+  assert.match(wrongChannel.stderr, /stable channel/);
+
+  const tampered = f.run(f.script, ['reconcile-assets', 'reconcile-assets.txt', 'reconcile-flat'], {
+    CHECKOUT_REF: commit,
+  });
+  assert.equal(tampered.status, 0, tampered.stderr);
+  writeFileSync(join(f.flat, 'latest.json'), '{}');
+  const corrupted = f.run(f.script, ['reconcile-assets', 'reconcile-assets.txt', 'reconcile-flat']);
+  assert.notEqual(corrupted.status, 0);
+  assert.match(corrupted.stderr, /Digest mismatch/);
 });
