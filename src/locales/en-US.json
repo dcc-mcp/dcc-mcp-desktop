@@ -389,6 +389,12 @@
       "timeoutHint": "Retry the message or Start Fresh to restart the underlying session.",
       "dccCuaTitle": "DCC control could not reach the bound window",
       "dccCuaHint": "Verify the target PID/HWND, release any stale DCC-CUA task lease, and retry. The failed receipt stays available for review.",
+      "idleTimeoutTitle": "Turn timed out after a period of inactivity",
+      "idleTimeoutHint": "The agent stopped reporting progress. Inspect the last tool result before retrying; no tool was replayed automatically.",
+      "approvalTimeoutTitle": "Turn timed out while waiting for approval",
+      "approvalTimeoutHint": "The approval card expired before a decision arrived. Inspect the last action before retrying; no tool was replayed automatically.",
+      "cancelledTitle": "Agent run was cancelled",
+      "cancelledHint": "The turn was stopped before a tool could be replayed. Nothing was retried automatically.",
       "genericTitle": "Turn could not be completed",
       "genericHint": "Retry this message or Start Fresh if the session became stale."
     }

@@ -1,0 +1,168 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cuemeshClient, type CueMeshPromptEvent } from '../api/cuemeshClient';
+import { classifyTurnFailure } from '../lib/threadLifecycle';
+import { publishedCatalog as catalog } from './modelCatalog.fixture';
+import { useWorkbenchStore } from './useWorkbenchStore';
+
+const initialState = useWorkbenchStore.getState();
+const startedAtMs = Date.parse('2026-12-24T10:00:00.000Z');
+const approvalRequestedAtMs = startedAtMs + 215_000;
+const failedAtMs = startedAtMs + 300_000;
+
+function event(
+  seq: number,
+  event_type: string,
+  created_at: string | undefined,
+  data: CueMeshPromptEvent['data'] = {},
+): CueMeshPromptEvent {
+  return { seq, event_type, created_at, data };
+}
+
+function classifyAsWorkbenchDoes() {
+  const state = useWorkbenchStore.getState();
+  const turn = state.threads[0].turns[0];
+  return classifyTurnFailure(turn.errorText || '', {
+    startedAtMs: turn.startedAtMs,
+    lastProgressAtMs: turn.lastProgressAtMs,
+    approvalRequestedAtMs: turn.approvalRequestedAtMs,
+    approvalExpiresAtMs: turn.approvalExpiresAtMs,
+    nowMs: turn.failedAtMs ?? turn.lastProgressAtMs,
+    cancelled: (turn.errorText || '').toLowerCase().includes('cancelled')
+      || (turn.errorText || '').toLowerCase().includes('canceled'),
+  });
+}
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.setSystemTime(failedAtMs);
+  vi.stubGlobal('localStorage', { getItem: () => null, setItem: vi.fn() });
+  vi.spyOn(cuemeshClient, 'postTraceLog').mockResolvedValue(undefined);
+  vi.spyOn(cuemeshClient, 'startSessionRun').mockResolvedValue({
+    id: 'run_timing_1',
+    session_id: 'ses_timing_1',
+    status: 'running',
+  });
+});
+
+afterEach(() => {
+  useWorkbenchStore.setState(initialState, true);
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
+
+function prepareStore() {
+  useWorkbenchStore.setState({
+    activeThreadId: 'ses_timing_1',
+    activeAgentId: 'lead',
+    leadAgentId: 'lead',
+    threads: [{
+      id: 'ses_timing_1',
+      cuemeshSessionId: 'ses_timing_1',
+      title: 'timing',
+      agentId: 'lead',
+      updatedAt: '',
+      running: false,
+      eventCursor: 0,
+      turns: [],
+    }],
+    modelCatalog: catalog('default-model'),
+    composerText: 'check approval timing',
+    runtimeConfig: {
+      backend: 'claude-code',
+      agentName: 'Lead',
+      cuemeshUrl: '',
+      dccMcpGatewayUrl: '',
+      customDccEndpoints: [],
+      independentMcpServers: [],
+      autoScanLocalPorts: false,
+    },
+    refreshActiveLanes: vi.fn(),
+    showToast: vi.fn(),
+  });
+}
+
+describe('useWorkbenchStore ACP turn timing', () => {
+  it('records epoch timestamps and classifies an approval wait interrupted at the ACP boundary', async () => {
+    prepareStore();
+    const approvalIso = new Date(approvalRequestedAtMs).toISOString();
+    const events = [
+      event(0, 'prompt.started', new Date(startedAtMs).toISOString()),
+      event(1, 'prompt.approval.requested', approvalIso, { expires_at: new Date(approvalRequestedAtMs + 300_000).toISOString() }),
+    ];
+    vi.spyOn(cuemeshClient, 'watchSessionRun').mockImplementation(async ({ onEvents }) => {
+      onEvents(events, 2);
+      return {
+        id: 'run_timing_1',
+        session_id: 'ses_timing_1',
+        status: 'failed',
+        error: 'needs_reconciliation: external prompt outcome unconfirmed; inspect before continuing',
+      };
+    });
+
+    await useWorkbenchStore.getState().sendPrompt('check approval timing');
+
+    const turn = useWorkbenchStore.getState().threads[0].turns[0];
+    expect(turn.startedAtMs).toBe(startedAtMs);
+    expect(turn.lastProgressAtMs).toBe(approvalRequestedAtMs);
+    expect(turn.approvalRequestedAtMs).toBe(approvalRequestedAtMs);
+    expect(turn.approvalExpiresAtMs).toBe(approvalRequestedAtMs + 300_000);
+    expect(turn.failedAtMs).toBe(failedAtMs);
+    expect(classifyAsWorkbenchDoes().titleKey).toBe('chat.failure.approvalTimeoutTitle');
+  });
+
+  it('classifies idle silence with real epoch timestamps from server events', async () => {
+    prepareStore();
+    const lastProgressAtMs = startedAtMs + 10_000;
+    const idleFailedAtMs = lastProgressAtMs + 300_000;
+    vi.setSystemTime(idleFailedAtMs);
+    const events = [
+      event(0, 'prompt.started', new Date(startedAtMs).toISOString()),
+      event(1, 'prompt.delta', new Date(lastProgressAtMs).toISOString(), { delta: 'starting' }),
+    ];
+    vi.spyOn(cuemeshClient, 'watchSessionRun').mockImplementation(async ({ onEvents }) => {
+      onEvents(events, 2);
+      return {
+        id: 'run_timing_1',
+        session_id: 'ses_timing_1',
+        status: 'failed',
+        error: 'CueMesh prompt timed out',
+      };
+    });
+
+    await useWorkbenchStore.getState().sendPrompt('check idle timing');
+
+    const turn = useWorkbenchStore.getState().threads[0].turns[0];
+    expect(turn.startedAtMs).toBe(startedAtMs);
+    expect(turn.lastProgressAtMs).toBe(lastProgressAtMs);
+    expect(turn.failedAtMs).toBe(idleFailedAtMs);
+    expect(classifyAsWorkbenchDoes().titleKey).toBe('chat.failure.idleTimeoutTitle');
+  });
+
+  it('resets stale approval state on a new prompt.started and falls back to client receipt time', async () => {
+    prepareStore();
+    const events = [
+      event(0, 'prompt.approval.requested', undefined, {}),
+      event(1, 'prompt.started', undefined),
+      event(2, 'prompt.delta', undefined, { delta: 'hello' }),
+    ];
+    vi.spyOn(cuemeshClient, 'watchSessionRun').mockImplementation(async ({ onEvents }) => {
+      onEvents(events, 3);
+      return {
+        id: 'run_timing_1',
+        session_id: 'ses_timing_1',
+        status: 'failed',
+        error: 'needs_reconciliation: external prompt outcome unconfirmed; inspect before continuing',
+      };
+    });
+
+    await useWorkbenchStore.getState().sendPrompt('check fallback timing');
+
+    const turn = useWorkbenchStore.getState().threads[0].turns[0];
+    expect(turn.startedAtMs).toBe(failedAtMs);
+    expect(turn.lastProgressAtMs).toBe(failedAtMs);
+    expect(turn.approvalRequestedAtMs).toBeUndefined();
+    expect(turn.approvalExpiresAtMs).toBeUndefined();
+    expect(classifyAsWorkbenchDoes().kind).toBe('reconciliation');
+  });
+});

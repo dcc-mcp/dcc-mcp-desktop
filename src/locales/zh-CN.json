@@ -389,6 +389,12 @@
       "timeoutHint": "请点击重试，或开启全新上下文重启底层会话进程。",
       "dccCuaTitle": "DCC 控制通道未能连接到绑定窗口",
       "dccCuaHint": "请核对目标 DCC 的 PID/HWND，释放残留的 DCC-CUA 任务租约后再重试。客户端会保留失败回执供复查。",
+      "idleTimeoutTitle": "Agent 无响应超时",
+      "idleTimeoutHint": "Agent 已停止输出进度。重试前请检查上一次工具结果；系统不会自动重放任何工具动作。",
+      "approvalTimeoutTitle": "等待审批超时",
+      "approvalTimeoutHint": "审批卡片在收到决定前已过期。重试前请检查待执行动作；系统不会自动重放任何工具动作。",
+      "cancelledTitle": "已取消本轮 Agent 执行",
+      "cancelledHint": "本轮已在工具重放前停止，未自动重试任何动作。",
       "genericTitle": "本轮对话未能完成",
       "genericHint": "可点击重试，或若会话状态异常请使用全新上下文重置。"
     }
