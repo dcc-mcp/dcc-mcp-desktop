@@ -21,6 +21,7 @@ mod external_sessions;
 #[cfg(windows)]
 use dcc_mcp_desktop::embedded_assistant;
 use dcc_mcp_desktop::startup_diagnostic;
+use desktop_lifecycle::{DesktopLifecycleState, StartupPhase};
 mod feed_engine;
 mod lan_diagnostics;
 mod live_call;
@@ -61,6 +62,63 @@ fn get_migration_status(
     report: tauri::State<'_, Arc<dcc_mcp_desktop::app_migration::MigrationRunReport>>,
 ) -> dcc_mcp_desktop::app_migration::MigrationRunReport {
     (**report).clone()
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct NativeRecoveryProbe {
+    compatible_release: Option<NativeCompatibleRelease>,
+    available: bool,
+    offline: bool,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct NativeCompatibleRelease {
+    version: String,
+    download_url: String,
+    notes_url: String,
+}
+
+/// Fetch the signed Stable manifest in the native HTTP client so the recovery
+/// WebView never depends on CORS or the update feed's redirect headers.
+#[tauri::command(async)]
+async fn probe_compatible_release(required_version: Option<String>) -> NativeRecoveryProbe {
+    let running = env!("CARGO_PKG_VERSION");
+    let compatibility = dcc_mcp_desktop::app_migration::inspect_profile_compatibility(
+        &migration_paths(),
+        running,
+        None,
+    );
+    let floor = max_compatible_version(
+        required_version.as_deref(),
+        compatibility.required_version.as_deref(),
+    );
+    match probe_native_compatible_release(running, floor.clone()).await {
+        NativeProbeOutcome::Verified(_, url) => {
+            let version = stable_version_from_release_url(&url).unwrap_or_default();
+            let release = NativeCompatibleRelease {
+                version: version.clone(),
+                download_url: url.clone(),
+                notes_url: url,
+            };
+            NativeRecoveryProbe {
+                compatible_release: Some(release),
+                available: true,
+                offline: false,
+            }
+        }
+        NativeProbeOutcome::NoCompatiblePackage => NativeRecoveryProbe {
+            compatible_release: None,
+            available: true,
+            offline: false,
+        },
+        NativeProbeOutcome::Unavailable => NativeRecoveryProbe {
+            compatible_release: None,
+            available: false,
+            offline: true,
+        },
+    }
 }
 
 fn startup_milestone(message: &str) {
@@ -189,8 +247,61 @@ fn show_startup_progress<R: tauri::Runtime>(app: &AppHandle<R>) {
     };
     if matches!(window.is_visible(), Ok(false)) && window.show().is_ok() {
         state.update_fallback(|fallback| fallback.progress_shown = true);
+        if let Some(lifecycle) = app.try_state::<Arc<DesktopLifecycleState>>() {
+            lifecycle.mark_window_visible(app, true);
+        }
         startup_milestone("main startup progress visible");
     }
+}
+
+/// Decide the close-request visibility transition. A visible window is handed to the
+/// frontend (`ask` / `minimize_to_tray` / `quit_app`), so visibility stays true until it
+/// actually hides; only a hide or a failed frontend notification clears the flag.
+fn handle_close_requested<R: tauri::Runtime>(window: &tauri::Window<R>) {
+    let hidden = if window.is_visible().unwrap_or(false) {
+        if window.emit("desktop://close-requested", ()).is_err() {
+            window.hide().is_ok()
+        } else {
+            false
+        }
+    } else {
+        window.hide().is_ok()
+    };
+    if hidden {
+        if let Some(lifecycle) = window
+            .app_handle()
+            .try_state::<Arc<DesktopLifecycleState>>()
+        {
+            lifecycle.mark_window_visible(window.app_handle(), false);
+        }
+    }
+}
+
+/// Publish `Ready` only after window reveal and background starts have completed.
+/// A hidden tray-resident window stays healthy at `WindowRevealed`, and a disabled
+/// Buddy is ready as soon as the window reveal succeeds. Called both from reveal and
+/// from `buddy://status` so a slow daemon spawn still advances the phase.
+fn complete_startup_ready<R: tauri::Runtime>(app: &AppHandle<R>, buddy_disabled: bool) {
+    if let Some(lifecycle) = app.try_state::<Arc<DesktopLifecycleState>>() {
+        lifecycle.complete_startup_ready(app, buddy_disabled);
+    }
+}
+
+/// Route a completed frontend hide through the native window so lifecycle visibility
+/// stays in sync with the actual window state.
+#[tauri::command]
+fn hide_main_window<R: tauri::Runtime>(window: tauri::Window<R>) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err("only the main window can be hidden to the tray".to_string());
+    }
+    window.hide().map_err(|error| error.to_string())?;
+    if let Some(lifecycle) = window
+        .app_handle()
+        .try_state::<Arc<DesktopLifecycleState>>()
+    {
+        lifecycle.mark_window_visible(window.app_handle(), false);
+    }
+    Ok(())
 }
 
 fn reveal_main_window<R: tauri::Runtime>(app: &AppHandle<R>, signal: StartupSignal) {
@@ -205,6 +316,7 @@ fn reveal_main_window<R: tauri::Runtime>(app: &AppHandle<R>, signal: StartupSign
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .progress_shown;
+    let mut reveal_failed = false;
     if let Some(window) = app
         .get_window("main")
         .filter(|w| !shown && matches!(w.is_visible(), Ok(false)))
@@ -217,9 +329,32 @@ fn reveal_main_window<R: tauri::Runtime>(app: &AppHandle<R>, signal: StartupSign
             });
             let _ = window.set_focus();
         } else {
+            reveal_failed = true;
             startup_milestone("main window show failed");
         }
     }
+    let window = app
+        .get_window("main")
+        .is_some_and(|w| w.is_visible().unwrap_or(false));
+    if let Some(lifecycle) = app.try_state::<Arc<DesktopLifecycleState>>() {
+        // `shown` means the user hid the startup progress window to the tray; that
+        // hidden state is healthy and must not overwrite visibility with false.
+        if !shown {
+            lifecycle.mark_window_visible(app, window);
+        }
+        // A hidden tray-resident window (`shown`) is healthy once reveal has not failed.
+        // Only an actual show failure or a missing/invisible main window is unready.
+        if reveal_failed || (!shown && !window) {
+            desktop_lifecycle::report_unready_startup(
+                app,
+                "main window is not visible after reveal",
+            );
+            lifecycle.report_startup_failure(app);
+        } else {
+            lifecycle.reveal_startup_phase(app);
+        }
+    }
+    complete_startup_ready(app, sidecar::buddy::is_buddy_disabled_by_env());
     // The single startup receiver reaches this point once, including on error
     // or watchdog timeout. No auxiliary WebView is created just by releasing it.
     app.state::<DeferredWebviews>().0.add_permits(1);
@@ -251,6 +386,13 @@ fn await_startup_reveal<R: tauri::Runtime>(
             Ok(signal) => signal,
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 startup_milestone("main window watchdog expired");
+                if let Some(lifecycle) = app.try_state::<Arc<DesktopLifecycleState>>() {
+                    lifecycle.set_startup_phase(&app, StartupPhase::WindowWatchdog);
+                    desktop_lifecycle::report_unready_startup(
+                        &app,
+                        "main window reveal did not complete within the startup budget",
+                    );
+                }
                 app.state::<StartupRevealState>()
                     .update_fallback(|fallback| fallback.expired = true);
                 // A late frontend signal can still win before document load.
@@ -275,15 +417,32 @@ fn start_gateway_in_background<R: tauri::Runtime>(
     tauri::async_runtime::spawn_blocking(move || manager.start())
 }
 
+fn buddy_status_needs_readiness_report(status: &sidecar::BuddySidecarStatus) -> bool {
+    status.mode != "disabled" && status.state != sidecar::SidecarState::Running
+}
+
 fn start_buddy_in_background<R: tauri::Runtime>(
+    app: AppHandle<R>,
     manager: Arc<sidecar::BuddySidecarManager<R>>,
     lifecycle: Arc<desktop_lifecycle::DesktopLifecycleState>,
 ) -> tauri::async_runtime::JoinHandle<Result<sidecar::BuddySidecarStatus, String>> {
     tauri::async_runtime::spawn_blocking(move || {
         let res = manager.start_or_adopt();
-        if let Ok(ref st) = res {
-            let owned = !st.adopted && st.mode == "bundled";
-            lifecycle.register_sidecar(sidecar::BUDDY_SIDECAR, "", st.pid, owned);
+        match &res {
+            Ok(st) => {
+                let owned = !st.adopted && st.mode == "bundled";
+                lifecycle.register_sidecar(sidecar::BUDDY_SIDECAR, "", st.pid, owned);
+                if buddy_status_needs_readiness_report(st) {
+                    desktop_lifecycle::report_unready_startup(
+                        &app,
+                        &format!("agent-buddy daemon not running: {:?}", st.state),
+                    );
+                }
+            }
+            Err(error) => desktop_lifecycle::report_unready_startup(
+                &app,
+                &format!("agent-buddy handshake failed: {error}"),
+            ),
         }
         res
     })
@@ -325,9 +484,306 @@ fn start_portable_launcher() -> Result<bool, String> {
     Ok(true)
 }
 
+const OFFICIAL_RELEASES_URL: &str = "https://github.com/dcc-mcp/dcc-mcp-desktop/releases";
+const STABLE_MANIFEST_URL: &str =
+    "https://github.com/dcc-mcp/dcc-mcp-desktop/releases/latest/download/latest.json";
+
+/// Guide a profile-open failure to a verified compatible Stable release,
+/// without downloading, installing, or touching the existing profile.
 fn startup_blocked(error: &str) {
-    let message = format!("DCC Buddy could not open this profile.\n\n{error}\n\nKeep your data. Check free space and access permissions before retrying.");
+    let running = env!("CARGO_PKG_VERSION");
+    let compatibility = dcc_mcp_desktop::app_migration::inspect_profile_compatibility(
+        &migration_paths(),
+        running,
+        Some(error),
+    );
+    let required_version = compatibility.required_version.clone();
+    let probe = block_on_startup_probe(move || async move {
+        probe_native_compatible_release(running, required_version.clone()).await
+    });
+    let (missing_manifest, verified_version, download_url) = match probe {
+        NativeProbeOutcome::Verified(version, url) => (false, Some(version), Some(url)),
+        NativeProbeOutcome::NoCompatiblePackage => (true, None, None),
+        // Offline guidance and the official Releases link still apply when the
+        // native probe cannot run before the Tauri runtime is available.
+        NativeProbeOutcome::Unavailable => (true, None, None),
+    };
+    let preserved_notice = preserved_profile_notice(compatibility.downgrade_detected);
+    let message = format_native_recovery_message(
+        running,
+        error,
+        compatibility.required_version.as_deref(),
+        verified_version.as_deref(),
+        download_url.as_deref(),
+        missing_manifest,
+        preserved_notice,
+    );
+    let _ = std::fs::write(recovery_message_path(), &message);
     report_startup_error(&message);
+}
+
+fn preserved_profile_notice(downgrade_detected: bool) -> &'static str {
+    if downgrade_detected {
+        "Your existing data is untouched."
+    } else {
+        "Keep this profile and avoid launching an older build. A storage migration may have partially written data before failing."
+    }
+}
+
+fn recovery_message_path() -> std::path::PathBuf {
+    dcc_mcp_desktop::resolve_dcc_buddy_home().join("startup-recovery.txt")
+}
+
+/// Drive the single-shot async manifest probe during launcher startup, where no
+/// Tokio runtime exists yet (the Tauri command itself awaits it on the async runtime).
+/// Async `reqwest` needs a reactor and timer, so a plain future poll would panic.
+fn block_on_startup_probe<F, Fut>(probe: F) -> NativeProbeOutcome
+where
+    F: FnOnce() -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = NativeProbeOutcome> + Send + 'static,
+{
+    match std::thread::Builder::new()
+        .name("startup-recovery-probe".into())
+        .spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|error| error.to_string())?;
+            Ok::<NativeProbeOutcome, String>(runtime.block_on(probe()))
+        }) {
+        Ok(handle) => match handle.join() {
+            Ok(Ok(output)) => output,
+            Ok(Err(error)) => {
+                startup_diagnostic(&format!("startup recovery probe unavailable: {error}"));
+                NativeProbeOutcome::Unavailable
+            }
+            Err(_) => NativeProbeOutcome::Unavailable,
+        },
+        Err(_) => NativeProbeOutcome::Unavailable,
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct NativeStableManifest {
+    version: Option<String>,
+    platforms: Option<std::collections::BTreeMap<String, NativeUpdaterPlatform>>,
+}
+
+#[derive(serde::Deserialize)]
+struct NativeUpdaterPlatform {
+    signature: Option<String>,
+    url: Option<String>,
+}
+
+/// Never let a lower floor from the WebView override the native ledger floor.
+fn max_compatible_version(left: Option<&str>, right: Option<&str>) -> Option<String> {
+    use dcc_mcp_desktop::app_migration::SimpleSemver;
+    match (left.map(str::trim), right.map(str::trim)) {
+        (Some(a), Some(b)) if !a.is_empty() && !b.is_empty() => {
+            match (SimpleSemver::parse(a), SimpleSemver::parse(b)) {
+                (Some(a_ver), Some(b_ver)) => Some(if a_ver >= b_ver { a } else { b }.to_string()),
+                (Some(_), None) => Some(a.to_string()),
+                (None, Some(_)) => Some(b.to_string()),
+                _ => None,
+            }
+        }
+        (Some(a), _) if !a.is_empty() => Some(a.to_string()),
+        (_, Some(b)) if !b.is_empty() => Some(b.to_string()),
+        _ => None,
+    }
+}
+
+fn stable_platform_key() -> Option<&'static str> {
+    if cfg!(windows) {
+        Some("windows-x86_64")
+    } else if cfg!(target_os = "macos") {
+        if cfg!(target_arch = "aarch64") {
+            Some("darwin-aarch64")
+        } else {
+            Some("darwin-x86_64")
+        }
+    } else if cfg!(target_os = "linux") {
+        Some("linux-x86_64")
+    } else {
+        None
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum NativeProbeOutcome {
+    Verified(String, String),
+    NoCompatiblePackage,
+    Unavailable,
+}
+
+/// Classify a manifest version using the same Stable rules as the frontend:
+/// exact `major.minor.patch`, newer than `running`, at least `required_version`,
+/// signed for this platform, and hosted on the official GitHub release tag.
+fn select_native_compatible_release(
+    manifest: &NativeStableManifest,
+    platform: &str,
+    running: &str,
+    required_version: Option<&str>,
+) -> NativeProbeOutcome {
+    use dcc_mcp_desktop::app_migration::SimpleSemver;
+    let Some(version) = manifest.version.as_deref().map(str::trim) else {
+        return NativeProbeOutcome::NoCompatiblePackage;
+    };
+    if version.contains(['-', '+']) {
+        return NativeProbeOutcome::NoCompatiblePackage;
+    }
+    let clean = version.trim_start_matches(['v', 'V']);
+    let Some(parsed) = SimpleSemver::parse(clean).filter(|v| v.pre.is_none()) else {
+        return NativeProbeOutcome::NoCompatiblePackage;
+    };
+    if SimpleSemver::parse(running).is_some_and(|r| parsed <= r) {
+        return NativeProbeOutcome::NoCompatiblePackage;
+    }
+    // Fail closed when a non-empty minimum floor cannot be parsed: a prerelease
+    // or build-metadata floor still describes a real compatibility boundary.
+    if let Some(floor) = required_version
+        .map(str::trim)
+        .filter(|floor| !floor.is_empty())
+    {
+        match SimpleSemver::parse(floor) {
+            Some(floor) if parsed >= floor => {}
+            _ => return NativeProbeOutcome::NoCompatiblePackage,
+        }
+    }
+    let platform_entry = manifest
+        .platforms
+        .as_ref()
+        .and_then(|platforms| platforms.get(platform));
+    let signed = platform_entry
+        .and_then(|entry| entry.signature.as_deref())
+        .is_some_and(|signature| !signature.trim().is_empty());
+    if !signed {
+        return NativeProbeOutcome::NoCompatiblePackage;
+    }
+    // GitHub release tags may omit the `v` prefix; use the tag from the signed asset URL.
+    let asset_url = platform_entry
+        .and_then(|entry| entry.url.as_deref())
+        .unwrap_or_default();
+    let Some(tag) = release_tag_from_asset_url(asset_url) else {
+        return NativeProbeOutcome::NoCompatiblePackage;
+    };
+    let version = tag.trim_start_matches(['v', 'V']);
+    if version != clean {
+        return NativeProbeOutcome::NoCompatiblePackage;
+    }
+    let url = format!("https://github.com/dcc-mcp/dcc-mcp-desktop/releases/tag/{tag}");
+    match tauri::Url::parse(&url) {
+        Ok(parsed_url)
+            if parsed_url.scheme() == "https" && parsed_url.host_str() == Some("github.com") =>
+        {
+            NativeProbeOutcome::Verified(clean.to_string(), url)
+        }
+        _ => NativeProbeOutcome::NoCompatiblePackage,
+    }
+}
+
+/// Derive the exact release tag from a signed Stable platform asset URL.
+fn release_tag_from_asset_url(url: &str) -> Option<&str> {
+    let rest = url.strip_prefix("https://github.com/dcc-mcp/dcc-mcp-desktop/releases/")?;
+    let (kind, tag) = rest.split_once('/')?;
+    if kind != "tag" && kind != "download" {
+        return None;
+    }
+    let tag = tag.split('/').next()?;
+    if tag.is_empty()
+        || tag.len() > 64
+        || !tag.bytes().all(|c| {
+            c.is_ascii_alphanumeric()
+                || c == b'.'
+                || c == b'-'
+                || c == b'_'
+                || c == b'v'
+                || c == b'V'
+        })
+    {
+        return None;
+    }
+    if tag.contains('+') {
+        return None;
+    }
+    let clean = tag.trim_start_matches(['v', 'V']);
+    if clean.contains('-') {
+        return None;
+    }
+    dcc_mcp_desktop::app_migration::SimpleSemver::parse(clean)
+        .filter(|parsed| parsed.pre.is_none())
+        .map(|_| tag)
+}
+
+fn stable_version_from_release_url(url: &str) -> Option<String> {
+    let tag = release_tag_from_asset_url(url)?;
+    Some(tag.trim_start_matches(['v', 'V']).to_string())
+}
+
+async fn probe_native_compatible_release(
+    running: &'static str,
+    required_version: Option<String>,
+) -> NativeProbeOutcome {
+    let Some(platform) = stable_platform_key() else {
+        return NativeProbeOutcome::Unavailable;
+    };
+    let required_version = required_version.as_deref();
+    let Ok(client) = reqwest::Client::builder()
+        .https_only(true)
+        .user_agent("dcc-buddy-startup-recovery")
+        .timeout(Duration::from_secs(8))
+        .build()
+    else {
+        return NativeProbeOutcome::Unavailable;
+    };
+    let Ok(response) = client.get(STABLE_MANIFEST_URL).send().await else {
+        return NativeProbeOutcome::Unavailable;
+    };
+    if response.status() == reqwest::StatusCode::NOT_FOUND {
+        return NativeProbeOutcome::NoCompatiblePackage;
+    }
+    let Ok(response) = response.error_for_status() else {
+        return NativeProbeOutcome::Unavailable;
+    };
+    let Ok(manifest) = response.json::<NativeStableManifest>().await else {
+        return NativeProbeOutcome::Unavailable;
+    };
+    select_native_compatible_release(&manifest, platform, running, required_version)
+}
+
+fn format_native_recovery_message(
+    running: &str,
+    error: &str,
+    required_version: Option<&str>,
+    verified_version: Option<&str>,
+    download_url: Option<&str>,
+    missing_manifest: bool,
+    preserved_notice: &str,
+) -> String {
+    let mut message = format!(
+        "DCC Buddy (v{running}) could not open this profile.\n\n{error}\n\n{preserved_notice}"
+    );
+    if let Some(version) = required_version {
+        message.push_str(&format!(
+            "\nMinimum compatible version: v{version} or newer."
+        ));
+    }
+    if let Some(version) = verified_version {
+        message.push_str(&format!("\n\nVerified compatible release: v{version}"));
+        if let Some(url) = download_url {
+            message.push_str(&format!("\nDownload: {url}"));
+        }
+    }
+    if missing_manifest {
+        message.push_str(
+            &format!("\n\nA verified compatible package is not available yet.\nOfficial releases: {OFFICIAL_RELEASES_URL}"),
+        );
+    }
+    if required_version.is_none() && verified_version.is_none() {
+        message
+            .push_str("\n\nMinimum compatible version: unknown; do not install an older release.");
+    }
+    message
 }
 
 fn report_startup_error(message: &str) {
@@ -374,6 +830,32 @@ fn is_virtual_monitor_launch(args: impl IntoIterator<Item = std::ffi::OsString>)
     args.into_iter().nth(1).as_deref() == Some(std::ffi::OsStr::new("--virtual-monitor"))
 }
 
+/// Write recovery guidance for a failed portable profile gate without a Tauri
+/// runtime or dialogs; the launcher surfaces the diagnostic on failure.
+#[cfg(windows)]
+fn portable_gate_blocked(error: &str) {
+    startup_diagnostic(error);
+    eprintln!("{error}");
+    let running = env!("CARGO_PKG_VERSION");
+    let compatibility = dcc_mcp_desktop::app_migration::inspect_profile_compatibility(
+        &migration_paths(),
+        running,
+        Some(error),
+    );
+    let preserved_notice = preserved_profile_notice(compatibility.downgrade_detected);
+    let message = format_native_recovery_message(
+        running,
+        error,
+        compatibility.required_version.as_deref(),
+        None,
+        None,
+        true,
+        preserved_notice,
+    );
+    startup_diagnostic(&message);
+    let _ = std::fs::write(recovery_message_path(), &message);
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 fn run() {
     #[cfg(windows)]
@@ -382,8 +864,7 @@ fn run() {
     {
         // No Tauri runtime or dialogs here. The launcher reports a failed gate.
         if let Err(error) = prepare_portable_profile() {
-            startup_diagnostic(&error);
-            eprintln!("{error}");
+            portable_gate_blocked(&error);
             std::process::exit(1);
         }
         return;
@@ -445,6 +926,7 @@ fn run() {
             std::process::exit(1);
         }
     };
+    startup_milestone("single-instance election acquired");
 
     // Tauri can create configured WebViews before setup. Gate both windows and
     // background writers after single-instance election and before building the app.
@@ -453,8 +935,15 @@ fn run() {
         &context.package_info().version.to_string(),
     ) {
         Ok(profile) => profile,
-        Err(error) => return startup_blocked(&error),
+        Err(error) => {
+            desktop_lifecycle::report_unready_startup_on_bootstrap(
+                StartupPhase::ProfileOpen.as_str(),
+                &error.to_string(),
+            );
+            return startup_blocked(&error);
+        }
     };
+    startup_milestone("profile_open complete");
     startup_milestone(&format!(
         "disk migration complete schema={} steps={}",
         migration_report.current_schema_version,
@@ -544,16 +1033,7 @@ fn run() {
                         }
                         api.prevent_close();
                         window.state::<Arc<voice::VoiceManager>>().stop_all();
-                        // If the main window is visible, notify the frontend so the user's
-                        // close preference ('ask' | 'minimize_to_tray' | 'quit_app') is honored;
-                        // if already hidden or frontend is unreachable, hide to tray safely.
-                        if window.is_visible().unwrap_or(false) {
-                            if window.emit("desktop://close-requested", ()).is_err() {
-                                let _ = window.hide();
-                            }
-                        } else {
-                            let _ = window.hide();
-                        }
+                        handle_close_requested(window);
                     }
                     _ => {}
                 }
@@ -561,6 +1041,7 @@ fn run() {
         })
         .setup(move |app| {
             startup_milestone("tauri setup entered");
+            lifecycle_state.set_startup_phase(app.handle(), StartupPhase::SetupEntered);
             desktop_lifecycle::attach_app_handle(app.handle(), &lifecycle_state);
 
             let script_runtime =
@@ -571,23 +1052,40 @@ fn run() {
             let manager = Arc::new(sidecar::SidecarManager::new(app.handle().clone()));
             app.manage(Arc::clone(&manager));
             manager.ensure_guardian();
+            lifecycle_state.set_startup_phase(app.handle(), StartupPhase::GatewayStarting);
             let lifecycle_for_gw = Arc::clone(&lifecycle_state);
+            let app_for_gw = app.handle().clone();
             let gw_task = start_gateway_in_background(manager);
             let _initial_start = tauri::async_runtime::spawn(async move {
-                if let Ok(Ok(ref st)) = gw_task.await {
-                    let owned = st.mode != "external" && st.mode != "stopped";
-                    lifecycle_for_gw.register_sidecar("dcc-mcp-gateway", "", st.pid, owned);
+                match gw_task.await {
+                    Ok(Ok(ref st)) => {
+                        let owned = st.mode != "external" && st.mode != "stopped";
+                        lifecycle_for_gw.register_sidecar("dcc-mcp-gateway", "", st.pid, owned);
+                    }
+                    Ok(Err(error)) => desktop_lifecycle::report_unready_startup(
+                        &app_for_gw,
+                        &format!("gateway startup failed: {error}"),
+                    ),
+                    Err(error) => desktop_lifecycle::report_unready_startup(
+                        &app_for_gw,
+                        &format!("gateway startup task failed: {error}"),
+                    ),
                 }
             });
 
+            lifecycle_state.set_startup_phase(app.handle(), StartupPhase::BuddyStarting);
             let buddy_manager = Arc::new(sidecar::BuddySidecarManager::new(app.handle().clone()));
             app.manage(Arc::clone(&buddy_manager));
-            let _initial_buddy =
-                start_buddy_in_background(buddy_manager, Arc::clone(&lifecycle_state));
+            let _initial_buddy = start_buddy_in_background(
+                app.handle().clone(),
+                Arc::clone(&buddy_manager),
+                Arc::clone(&lifecycle_state),
+            );
 
             let cuemesh_manager =
                 Arc::new(cuemesh_host::CueMeshHostManager::new(app.handle().clone()));
             app.manage(Arc::clone(&cuemesh_manager));
+            lifecycle_state.set_startup_phase(app.handle(), StartupPhase::CueMeshStarting);
             let _initial_cuemesh = start_cuemesh_in_background(cuemesh_manager);
             app.manage(Arc::new(magpie::MagpieManager::new(app.handle().clone())));
             #[cfg(windows)]
@@ -608,7 +1106,13 @@ fn run() {
                 window_frame::install_webview2_recovery(&window);
                 window_frame::fit_window_to_monitor(&window);
             }
+            lifecycle_state.set_startup_phase(app.handle(), StartupPhase::WindowConfigured);
             await_startup_reveal(app.handle(), startup_receiver);
+            // `Ready` is published by `complete_startup_ready` only when reveal and
+            // background starts have both finished; its invariants are enforced in
+            // `DesktopLifecycleState` so it can never precede an active window or daemon.
+            complete_startup_ready(app.handle(), buddy_manager.is_disabled());
+
             Ok(())
         })
         .invoke_handler(restrict_invoke(tauri::generate_handler![
@@ -652,6 +1156,7 @@ fn run() {
             commands::list_installed_marketplace_skills,
             commands::install_marketplace_skill,
             commands::open_main_window,
+            hide_main_window,
             commands::open_main_cuemesh_location,
             commands::quit_app,
             commands::list_agent_profiles,
@@ -695,6 +1200,7 @@ fn run() {
             app_updater::prepare_for_desktop_update,
             app_updater::consume_post_update_handoff,
             get_migration_status,
+            probe_compatible_release,
             browser_webview::sync_embedded_browser,
             browser_webview::prefetch_embedded_browser,
             browser_webview::embedded_browser_action,
@@ -769,7 +1275,10 @@ fn run() {
         ]))
         .build(context)
         .unwrap_or_else(|error| {
-            startup_diagnostic(&format!("tauri setup failed: {error}"));
+            desktop_lifecycle::report_unready_startup_on_bootstrap(
+                StartupPhase::Failed.as_str(),
+                &format!("tauri setup failed: {error}"),
+            );
             panic!("error while building dcc-mcp-desktop: {error}");
         });
 
@@ -1436,6 +1945,635 @@ mod startup_lifecycle_tests {
         assert_eq!(status.state, sidecar::SidecarState::Failed);
         assert_eq!(status.last_error.as_deref(), Some(error.as_str()));
         assert_eq!(manager.stop().state, sidecar::SidecarState::Stopped);
+    }
+
+    #[test]
+    fn close_requested_keeps_window_visible_until_the_frontend_hides_it() {
+        use tauri::Listener;
+        let (builder, _receiver) = register_startup_reveal(tauri::test::mock_builder());
+        let app = builder
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let lifecycle = Arc::new(DesktopLifecycleState::new(None));
+        app.manage(Arc::clone(&lifecycle));
+        lifecycle.set_startup_phase(app.handle(), StartupPhase::WindowRevealed);
+        lifecycle.mark_window_visible(app.handle(), true);
+        let close_notified = Arc::new(AtomicBool::new(false));
+        let captured = Arc::clone(&close_notified);
+        app.listen("desktop://close-requested", move |_| {
+            captured.store(true, Ordering::SeqCst);
+        });
+        let window = tauri::WindowBuilder::new(&app, "main").build().unwrap();
+        assert!(window.is_visible().unwrap_or(false));
+        lifecycle.mark_daemon_ready(app.handle(), true, false);
+        handle_close_requested(&window);
+        assert!(close_notified.load(Ordering::SeqCst));
+        assert!(lifecycle.startup_snapshot().window_visible);
+        hide_main_window(window).unwrap();
+        assert!(!lifecycle.startup_snapshot().window_visible);
+        assert_eq!(
+            lifecycle.startup_snapshot().phase,
+            StartupPhase::WindowRevealed.as_str()
+        );
+        crate::tray::show_main_window(app.handle());
+        assert!(lifecycle.startup_snapshot().window_visible);
+        assert_eq!(
+            lifecycle.startup_snapshot().phase,
+            StartupPhase::Ready.as_str()
+        );
+    }
+
+    #[test]
+    fn reveal_accepts_a_hidden_tray_resident_window_and_reports_real_failures() {
+        use tauri::Listener;
+        let (builder, _receiver) = register_startup_reveal(tauri::test::mock_builder());
+        let app = builder
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let lifecycle = Arc::new(DesktopLifecycleState::new(None));
+        app.manage(Arc::clone(&lifecycle));
+        app.manage(DeferredWebviews(tokio::sync::Semaphore::new(1)));
+        let unready = Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));
+        let captured = Arc::clone(&unready);
+        app.listen("desktop://startup-unready", move |event| {
+            if let Ok(payload) = serde_json::from_str::<serde_json::Value>(event.payload()) {
+                captured.lock().unwrap().push(payload);
+            }
+        });
+
+        // User hid the startup progress window: no main window exists in the mock
+        // runtime, but this is a healthy hidden instance, not a startup failure.
+        app.state::<StartupRevealState>()
+            .update_fallback(|fallback| fallback.progress_shown = true);
+        reveal_main_window(app.handle(), StartupSignal::Committed);
+        assert_eq!(
+            lifecycle.startup_snapshot().phase,
+            StartupPhase::WindowRevealed.as_str()
+        );
+        assert!(unready.lock().unwrap().is_empty());
+
+        // A missing main window without a user hide is still reported as unready.
+        app.state::<StartupRevealState>()
+            .update_fallback(|fallback| fallback.progress_shown = false);
+        reveal_main_window(app.handle(), StartupSignal::Committed);
+        assert_eq!(
+            lifecycle.startup_snapshot().phase,
+            StartupPhase::Failed.as_str()
+        );
+        assert_eq!(unready.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn disabled_buddy_status_does_not_report_startup_unready() {
+        let mut status = sidecar::BuddySidecarStatus {
+            state: sidecar::SidecarState::Stopped,
+            mode: "disabled".to_string(),
+            ..sidecar::BuddySidecarStatus::disabled("test-endpoint".to_string())
+        };
+        assert!(!buddy_status_needs_readiness_report(&status));
+        status.state = sidecar::SidecarState::Running;
+        assert!(!buddy_status_needs_readiness_report(&status));
+        status.mode = "bundled".to_string();
+        status.state = sidecar::SidecarState::Stopped;
+        assert!(buddy_status_needs_readiness_report(&status));
+    }
+
+    #[test]
+    fn startup_ready_requires_reveal_and_daemon_and_updates_on_regressions() {
+        let (builder, _receiver) = register_startup_reveal(tauri::test::mock_builder());
+        let app = builder
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let lifecycle = Arc::new(DesktopLifecycleState::new(None));
+        app.manage(Arc::clone(&lifecycle));
+        app.manage(DeferredWebviews(tokio::sync::Semaphore::new(1)));
+
+        // Simulate the user having hidden the startup progress window to the tray:
+        // a hidden window is healthy, and reveal must not claim Ready before Buddy.
+        app.state::<StartupRevealState>()
+            .update_fallback(|fallback| fallback.progress_shown = true);
+        lifecycle.set_startup_phase(app.handle(), StartupPhase::WindowConfigured);
+        let window = tauri::WindowBuilder::new(app.handle(), "main")
+            .build()
+            .unwrap();
+        lifecycle.mark_window_visible(app.handle(), true);
+        reveal_main_window(app.handle(), StartupSignal::Committed);
+        assert_eq!(
+            lifecycle.startup_snapshot().phase,
+            StartupPhase::WindowRevealed.as_str()
+        );
+        assert!(!lifecycle.startup_snapshot().daemon_ready);
+        assert!(lifecycle.startup_snapshot().window_visible);
+        window.hide().unwrap();
+
+        // Once the daemon reports Running, the reveal path can complete startup.
+        lifecycle.mark_daemon_ready(app.handle(), true, false);
+        complete_startup_ready(app.handle(), false);
+        let ready = lifecycle.startup_snapshot();
+        assert_eq!(ready.phase, StartupPhase::Ready.as_str());
+        assert!(ready.window_visible);
+        assert!(ready.daemon_ready);
+
+        // A normal tray hide returns to the healthy hidden-resident phase without
+        // reporting failure, and a later daemon stop keeps that healthy phase.
+        lifecycle.mark_window_visible(app.handle(), false);
+        let after_hide = lifecycle.startup_snapshot();
+        assert_eq!(after_hide.phase, StartupPhase::WindowRevealed.as_str());
+        assert!(after_hide.daemon_ready);
+        assert!(!after_hide.window_visible);
+        lifecycle.mark_daemon_ready(app.handle(), false, false);
+        assert_eq!(
+            lifecycle.startup_snapshot().phase,
+            StartupPhase::WindowRevealed.as_str()
+        );
+
+        // Tray restoration through the real tray path re-enters Ready.
+        lifecycle.mark_window_visible(app.handle(), true);
+        lifecycle.mark_daemon_ready(app.handle(), true, false);
+        crate::tray::show_main_window(app.handle());
+        assert_eq!(
+            lifecycle.startup_snapshot().phase,
+            StartupPhase::Ready.as_str()
+        );
+    }
+
+    #[test]
+    fn late_reveal_after_watchdog_and_failed_startup_recovers_to_ready() {
+        let (builder, _receiver) = register_startup_reveal(tauri::test::mock_builder());
+        let app = builder
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let lifecycle = Arc::new(DesktopLifecycleState::new(None));
+        app.manage(Arc::clone(&lifecycle));
+        app.manage(DeferredWebviews(tokio::sync::Semaphore::new(1)));
+        let _window = tauri::WindowBuilder::new(app.handle(), "main")
+            .build()
+            .unwrap();
+        lifecycle.set_startup_phase(app.handle(), StartupPhase::WindowConfigured);
+        lifecycle.mark_window_visible(app.handle(), true);
+
+        // Watchdog fires while the daemon is already running and no further
+        // `buddy://status` emission will arrive.
+        lifecycle.set_startup_phase(app.handle(), StartupPhase::WindowWatchdog);
+        lifecycle.mark_daemon_ready(app.handle(), true, false);
+        reveal_main_window(app.handle(), StartupSignal::Committed);
+        assert_eq!(
+            lifecycle.startup_snapshot().phase,
+            StartupPhase::Ready.as_str()
+        );
+
+        // A startup failure followed by a successful tray reveal also recovers.
+        lifecycle.report_startup_failure(app.handle());
+        lifecycle.mark_window_visible(app.handle(), true);
+        crate::tray::show_main_window(app.handle());
+        assert_eq!(
+            lifecycle.startup_snapshot().phase,
+            StartupPhase::Ready.as_str()
+        );
+    }
+
+    #[test]
+    fn hidden_progress_reveal_does_not_commit_ready() {
+        let (builder, _receiver) = register_startup_reveal(tauri::test::mock_builder());
+        let app = builder
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let lifecycle = Arc::new(DesktopLifecycleState::new(None));
+        app.manage(Arc::clone(&lifecycle));
+        app.manage(DeferredWebviews(tokio::sync::Semaphore::new(1)));
+        lifecycle.set_startup_phase(app.handle(), StartupPhase::WindowConfigured);
+        app.state::<StartupRevealState>()
+            .update_fallback(|fallback| fallback.progress_shown = true);
+        reveal_main_window(app.handle(), StartupSignal::Committed);
+
+        // `window_visible` stayed false because the user hid the progress window.
+        lifecycle.mark_daemon_ready(app.handle(), true, false);
+        complete_startup_ready(app.handle(), false);
+        let snapshot = lifecycle.startup_snapshot();
+        assert_eq!(snapshot.phase, StartupPhase::WindowRevealed.as_str());
+        assert!(!snapshot.window_visible);
+        assert!(snapshot.daemon_ready);
+    }
+
+    #[test]
+    fn daemon_supervisor_loss_regresses_ready_to_revealed() {
+        let app = tauri::test::mock_app();
+        let lifecycle = Arc::new(DesktopLifecycleState::new(None));
+        app.manage(Arc::clone(&lifecycle));
+        lifecycle.set_startup_phase(app.handle(), StartupPhase::WindowConfigured);
+        lifecycle.mark_window_visible(app.handle(), true);
+        lifecycle.set_startup_phase(app.handle(), StartupPhase::Failed);
+
+        let running = sidecar::BuddySidecarStatus {
+            state: sidecar::SidecarState::Running,
+            mode: "bundled".to_string(),
+            ..sidecar::BuddySidecarStatus::disabled("test-endpoint".to_string())
+        };
+        sidecar::buddy::emit_buddy_status_for_test(app.handle(), &running);
+        assert_eq!(
+            lifecycle.startup_snapshot().phase,
+            StartupPhase::Ready.as_str()
+        );
+
+        // A stopped status from a supervised daemon must regress the phase so the
+        // snapshot never shows `ready` with `daemon_ready=false`.
+        let stopped = sidecar::BuddySidecarStatus::stopped_after_live_probe_failed(
+            "test-endpoint".to_string(),
+            Some("127.0.0.1:49888".to_string()),
+        );
+        sidecar::buddy::emit_buddy_status_for_test(app.handle(), &stopped);
+        let snapshot = lifecycle.startup_snapshot();
+        assert_eq!(snapshot.phase, StartupPhase::WindowRevealed.as_str());
+        assert!(!snapshot.daemon_ready);
+    }
+
+    #[test]
+    fn hiding_the_window_never_clears_a_failed_startup_phase() {
+        let (builder, _receiver) = register_startup_reveal(tauri::test::mock_builder());
+        let app = builder
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let lifecycle = Arc::new(DesktopLifecycleState::new(None));
+        app.manage(Arc::clone(&lifecycle));
+        lifecycle.set_startup_phase(app.handle(), StartupPhase::WindowRevealed);
+        let window = tauri::WindowBuilder::new(&app, "main").build().unwrap();
+        lifecycle.mark_window_visible(app.handle(), true);
+        lifecycle.report_startup_failure(app.handle());
+
+        hide_main_window(window).unwrap();
+        assert!(!lifecycle.startup_snapshot().window_visible);
+        assert_eq!(
+            lifecycle.startup_snapshot().phase,
+            StartupPhase::Failed.as_str()
+        );
+    }
+
+    #[test]
+    fn failed_daemon_probe_recovers_when_a_live_handshake_succeeds() {
+        let app = tauri::test::mock_app();
+        let lifecycle = Arc::new(DesktopLifecycleState::new(None));
+        app.manage(Arc::clone(&lifecycle));
+        lifecycle.set_startup_phase(app.handle(), StartupPhase::WindowConfigured);
+        lifecycle.mark_window_visible(app.handle(), true);
+        lifecycle.set_startup_phase(app.handle(), StartupPhase::Failed);
+
+        // A disabled Buddy status is not a live handshake and cannot clear the failure.
+        let disabled = sidecar::BuddySidecarStatus::disabled("test-endpoint".to_string());
+        sidecar::buddy::emit_buddy_status_for_test(app.handle(), &disabled);
+        assert_eq!(
+            lifecycle.startup_snapshot().phase,
+            StartupPhase::Failed.as_str()
+        );
+
+        // A verified Running handshake restores the reveal phase, then Ready.
+        let running = sidecar::BuddySidecarStatus {
+            state: sidecar::SidecarState::Running,
+            mode: "bundled".to_string(),
+            ..sidecar::BuddySidecarStatus::disabled("test-endpoint".to_string())
+        };
+        sidecar::buddy::emit_buddy_status_for_test(app.handle(), &running);
+        assert_eq!(
+            lifecycle.startup_snapshot().phase,
+            StartupPhase::Ready.as_str()
+        );
+        assert!(lifecycle.startup_snapshot().daemon_ready);
+    }
+
+    #[test]
+    fn async_daemon_ready_and_disabled_buddy_advance_startup_to_ready() {
+        let (builder, _receiver) = register_startup_reveal(tauri::test::mock_builder());
+        let app = builder
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let lifecycle = Arc::new(DesktopLifecycleState::new(None));
+        app.manage(Arc::clone(&lifecycle));
+        app.manage(DeferredWebviews(tokio::sync::Semaphore::new(1)));
+        lifecycle.set_startup_phase(app.handle(), StartupPhase::WindowConfigured);
+        app.state::<StartupRevealState>()
+            .update_fallback(|fallback| fallback.progress_shown = true);
+        // `show_startup_progress` already made the progress window visible.
+        lifecycle.mark_window_visible(app.handle(), true);
+
+        // Window reveals before the background Buddy start completes.
+        reveal_main_window(app.handle(), StartupSignal::Committed);
+        assert_eq!(
+            lifecycle.startup_snapshot().phase,
+            StartupPhase::WindowRevealed.as_str()
+        );
+
+        // A late Running status must advance the phase without another reveal.
+        let running = sidecar::BuddySidecarStatus {
+            state: sidecar::SidecarState::Running,
+            mode: "bundled".to_string(),
+            ..sidecar::BuddySidecarStatus::disabled("test-endpoint".to_string())
+        };
+        sidecar::buddy::emit_buddy_status_for_test(app.handle(), &running);
+        let ready = lifecycle.startup_snapshot();
+        assert_eq!(ready.phase, StartupPhase::Ready.as_str());
+        assert!(ready.daemon_ready);
+    }
+
+    #[test]
+    fn disabled_buddy_is_ready_without_fabricating_daemon_ready() {
+        let (builder, _receiver) = register_startup_reveal(tauri::test::mock_builder());
+        let app = builder
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let lifecycle = Arc::new(DesktopLifecycleState::new(None));
+        app.manage(Arc::clone(&lifecycle));
+        app.manage(DeferredWebviews(tokio::sync::Semaphore::new(1)));
+        lifecycle.set_startup_phase(app.handle(), StartupPhase::WindowConfigured);
+        app.state::<StartupRevealState>()
+            .update_fallback(|fallback| fallback.progress_shown = true);
+        lifecycle.mark_window_visible(app.handle(), true);
+        reveal_main_window(app.handle(), StartupSignal::Committed);
+
+        let disabled = sidecar::BuddySidecarStatus::disabled("test-endpoint".to_string());
+        sidecar::buddy::emit_buddy_status_for_test(app.handle(), &disabled);
+        let snapshot = lifecycle.startup_snapshot();
+        assert_eq!(snapshot.phase, StartupPhase::Ready.as_str());
+        assert!(!snapshot.daemon_ready);
+    }
+
+    #[test]
+    fn set_startup_phase_ready_never_fabricates_readiness_flags() {
+        let (builder, _receiver) = register_startup_reveal(tauri::test::mock_builder());
+        let app = builder
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let lifecycle = Arc::new(DesktopLifecycleState::new(None));
+        app.manage(Arc::clone(&lifecycle));
+        lifecycle.set_startup_phase(app.handle(), StartupPhase::Ready);
+        let snapshot = lifecycle.startup_snapshot();
+        assert_ne!(snapshot.phase, StartupPhase::Ready.as_str());
+        assert!(!snapshot.window_visible);
+        assert!(!snapshot.daemon_ready);
+
+        // Even with a real daemon handshake, `Ready` cannot skip `WindowRevealed`.
+        lifecycle.mark_daemon_ready(app.handle(), true, false);
+        lifecycle.complete_startup_ready(app.handle(), false);
+        assert_eq!(
+            lifecycle.startup_snapshot().phase,
+            StartupPhase::Electing.as_str()
+        );
+    }
+
+    #[test]
+    fn transitional_daemon_and_window_updates_do_not_fail_startup() {
+        use tauri::Listener;
+        let app = tauri::test::mock_app();
+        let lifecycle = Arc::new(DesktopLifecycleState::new(None));
+        app.manage(Arc::clone(&lifecycle));
+        let unready = Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));
+        let captured = Arc::clone(&unready);
+        app.listen("desktop://startup-unready", move |event| {
+            if let Ok(payload) = serde_json::from_str::<serde_json::Value>(event.payload()) {
+                captured.lock().unwrap().push(payload);
+            }
+        });
+
+        for phase in [
+            StartupPhase::SetupEntered,
+            StartupPhase::GatewayStarting,
+            StartupPhase::BuddyStarting,
+            StartupPhase::WindowConfigured,
+        ] {
+            lifecycle.set_startup_phase(app.handle(), phase);
+            lifecycle.mark_daemon_ready(app.handle(), false, false);
+            lifecycle.mark_window_visible(app.handle(), false);
+            let snapshot = lifecycle.startup_snapshot();
+            assert_eq!(snapshot.phase, phase.as_str());
+            assert!(!snapshot.daemon_ready);
+            assert!(!snapshot.window_visible);
+        }
+        assert!(unready.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn native_recovery_message_guides_without_guessing_a_release() {
+        let missing = format_native_recovery_message(
+            "0.1.17",
+            "Newer DCC Buddy data detected. Startup stopped.",
+            None,
+            None,
+            None,
+            true,
+            "No profile files or settings were modified by this blocked startup.",
+        );
+        assert!(missing.contains("v0.1.17"));
+        assert!(missing.contains("A verified compatible package is not available yet."));
+        assert!(missing.contains(OFFICIAL_RELEASES_URL));
+        assert!(missing.contains("No profile files or settings were modified"));
+
+        let verified = format_native_recovery_message(
+            "0.1.17",
+            "Newer DCC Buddy data detected. Startup stopped.",
+            Some("0.1.18"),
+            Some("0.1.16"),
+            Some("https://github.com/dcc-mcp/dcc-mcp-desktop/releases/tag/v0.1.16"),
+            false,
+            "Your existing data is untouched.",
+        );
+        assert!(verified.contains("Verified compatible release: v0.1.16"));
+        assert!(verified.contains("Minimum compatible version: v0.1.18 or newer."));
+        assert!(verified.contains("releases/tag/v0.1.16"));
+        assert!(verified.contains("Your existing data is untouched."));
+        assert!(!verified.contains("is not available yet"));
+        assert!(!verified.contains("Official releases:"));
+
+        let unavailable_with_floor = format_native_recovery_message(
+            "0.1.17",
+            "Newer DCC Buddy data detected. Startup stopped.",
+            Some("0.1.18"),
+            None,
+            None,
+            true,
+            "Your existing data is untouched.",
+        );
+        assert!(unavailable_with_floor.contains("Minimum compatible version: v0.1.18 or newer."));
+        assert!(unavailable_with_floor.contains(OFFICIAL_RELEASES_URL));
+
+        let unknown_floor = format_native_recovery_message(
+            "0.1.17",
+            "Newer DCC Buddy data detected. Startup stopped.",
+            None,
+            None,
+            None,
+            true,
+            preserved_profile_notice(false),
+        );
+        assert!(unknown_floor
+            .contains("Minimum compatible version: unknown; do not install an older release."));
+        assert!(unknown_floor.contains(preserved_profile_notice(false)));
+        assert!(!unknown_floor.contains("No profile files or settings were modified"));
+    }
+
+    #[test]
+    fn startup_probe_runs_async_reqwest_without_a_tokio_runtime() {
+        // The launcher calls startup_blocked before Tauri initializes its runtime.
+        // A raw-waker poll of an async reqwest future panics there; the startup
+        // probe must provide a reactor and timer on a runtime-free thread.
+        let outcome = block_on_startup_probe(|| {
+            probe_native_compatible_release("0.1.17", Some("0.1.18".into()))
+        });
+        assert!(matches!(
+            outcome,
+            NativeProbeOutcome::Unavailable | NativeProbeOutcome::NoCompatiblePackage
+        ));
+    }
+
+    #[test]
+    fn native_release_selection_enforces_stable_floor_signature_and_asset_tag() {
+        let asset = "https://github.com/dcc-mcp/dcc-mcp-desktop/releases/download/v0.1.18/dcc-buddy_0.1.18_x64.msi.zip";
+        let signed = serde_json::json!({
+            "version": "0.1.18",
+            "platforms": { "windows-x86_64": { "signature": "c2ln", "url": asset } }
+        });
+        let manifest: NativeStableManifest = serde_json::from_value(signed).unwrap();
+        assert_eq!(
+            select_native_compatible_release(&manifest, "windows-x86_64", "0.1.17", Some("0.1.18")),
+            NativeProbeOutcome::Verified(
+                "0.1.18".into(),
+                "https://github.com/dcc-mcp/dcc-mcp-desktop/releases/tag/v0.1.18".into(),
+            ),
+        );
+        assert_eq!(
+            select_native_compatible_release(&manifest, "windows-x86_64", "0.1.17", Some("0.1.19")),
+            NativeProbeOutcome::NoCompatiblePackage,
+        );
+        assert_eq!(
+            select_native_compatible_release(&manifest, "windows-x86_64", "0.1.18", None),
+            NativeProbeOutcome::NoCompatiblePackage,
+        );
+        assert_eq!(
+            select_native_compatible_release(&manifest, "darwin-aarch64", "0.1.17", None),
+            NativeProbeOutcome::NoCompatiblePackage,
+        );
+
+        // A release tag without the `v` prefix is preserved from the asset URL.
+        let unprefixed: NativeStableManifest = serde_json::from_value(serde_json::json!({
+            "version": "0.1.18",
+            "platforms": {
+                "windows-x86_64": {
+                    "signature": "c2ln",
+                    "url": "https://github.com/dcc-mcp/dcc-mcp-desktop/releases/download/0.1.18/app.zip"
+                }
+            }
+        }))
+        .unwrap();
+        assert_eq!(
+            select_native_compatible_release(&unprefixed, "windows-x86_64", "0.1.17", None),
+            NativeProbeOutcome::Verified(
+                "0.1.18".into(),
+                "https://github.com/dcc-mcp/dcc-mcp-desktop/releases/tag/0.1.18".into(),
+            ),
+        );
+
+        // A mismatched or unsigned asset cannot produce a download target.
+        let mismatched: NativeStableManifest = serde_json::from_value(serde_json::json!({
+            "version": "0.1.18",
+            "platforms": { "windows-x86_64": { "signature": "c2ln", "url": asset.replace("v0.1.18", "v0.1.16") } }
+        }))
+        .unwrap();
+        assert_eq!(
+            select_native_compatible_release(&mismatched, "windows-x86_64", "0.1.17", None),
+            NativeProbeOutcome::NoCompatiblePackage,
+        );
+        let unsigned: NativeStableManifest = serde_json::from_value(serde_json::json!({
+            "version": "0.1.18",
+            "platforms": { "windows-x86_64": { "url": asset } }
+        }))
+        .unwrap();
+        assert_eq!(
+            select_native_compatible_release(&unsigned, "windows-x86_64", "0.1.17", None),
+            NativeProbeOutcome::NoCompatiblePackage,
+        );
+
+        let prerelease: NativeStableManifest = serde_json::from_value(serde_json::json!({
+            "version": "0.1.18-nightly.1",
+            "platforms": { "windows-x86_64": { "signature": "c2ln", "url": asset } }
+        }))
+        .unwrap();
+        assert_eq!(
+            select_native_compatible_release(&prerelease, "windows-x86_64", "0.1.17", None),
+            NativeProbeOutcome::NoCompatiblePackage,
+        );
+
+        // Only exact major.minor.patch strings pass; SimpleSemver alone strips
+        // `+build` and tolerates a trailing `-`.
+        for version in ["0.1.18+meta", "0.1.18-", "v0.1.18+build"] {
+            let loose: NativeStableManifest = serde_json::from_value(serde_json::json!({
+                "version": version,
+                "platforms": { "windows-x86_64": { "signature": "c2ln", "url": asset } }
+            }))
+            .unwrap();
+            assert_eq!(
+                select_native_compatible_release(&loose, "windows-x86_64", "0.1.17", None),
+                NativeProbeOutcome::NoCompatiblePackage,
+                "rejected version: {version}",
+            );
+        }
+        // Floor strings may carry prerelease or build metadata; they must still
+        // gate candidate releases instead of silently disabling the floor check.
+        for floor in ["0.2.0+meta", "0.1.19-rc.1", "not-a-version"] {
+            assert_eq!(
+                select_native_compatible_release(
+                    &manifest,
+                    "windows-x86_64",
+                    "0.1.17",
+                    Some(floor),
+                ),
+                NativeProbeOutcome::NoCompatiblePackage,
+                "floor must reject 0.1.18: {floor}",
+            );
+        }
+        assert_eq!(
+            select_native_compatible_release(
+                &manifest,
+                "windows-x86_64",
+                "0.1.17",
+                Some("0.1.18+meta"),
+            ),
+            NativeProbeOutcome::Verified(
+                "0.1.18".into(),
+                "https://github.com/dcc-mcp/dcc-mcp-desktop/releases/tag/v0.1.18".into(),
+            ),
+        );
+        assert_eq!(
+            max_compatible_version(Some("0.1.17"), Some("0.1.19")),
+            Some("0.1.19".into()),
+        );
+        assert_eq!(
+            max_compatible_version(Some("0.1.19"), None),
+            Some("0.1.19".into()),
+        );
+        assert_eq!(max_compatible_version(None, None), None);
+    }
+
+    #[test]
+    fn stable_version_is_extracted_from_release_tag_url() {
+        assert_eq!(
+            stable_version_from_release_url(
+                "https://github.com/dcc-mcp/dcc-mcp-desktop/releases/tag/v0.1.18"
+            ),
+            Some("0.1.18".into()),
+        );
+        assert_eq!(
+            stable_version_from_release_url(
+                "https://github.com/dcc-mcp/dcc-mcp-desktop/releases/tag/0.1.18"
+            ),
+            Some("0.1.18".into()),
+        );
+        assert_eq!(
+            stable_version_from_release_url(
+                "https://github.com/dcc-mcp/dcc-mcp-desktop/releases/tag/v0.1.18-nightly.1"
+            ),
+            None,
+        );
+        assert_eq!(
+            stable_version_from_release_url("https://evil.example/releases/tag/v0.1.18"),
+            None,
+        );
     }
 
     #[test]

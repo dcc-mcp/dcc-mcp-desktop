@@ -288,6 +288,21 @@ pub fn show_main_window<R: Runtime>(app: &AppHandle<R>) {
             let _ = window.maximize();
         }
         let _ = window.set_focus();
+        if let Some(lifecycle) =
+            app.try_state::<std::sync::Arc<crate::desktop_lifecycle::DesktopLifecycleState>>()
+        {
+            let visible = window.is_visible().unwrap_or(false);
+            lifecycle.mark_window_visible(app, visible);
+            if visible {
+                // A tray restore can be the recovery reveal after a watchdog timeout,
+                // a failed startup, or a hidden resident whose daemon handshake already
+                // completed. `complete_startup_ready` commits `Ready` only when a live
+                // handshake or an explicitly disabled Buddy is recorded.
+                lifecycle.reveal_startup_phase(app);
+                lifecycle
+                    .complete_startup_ready(app, crate::sidecar::buddy::is_buddy_disabled_by_env());
+            }
+        }
     }
 }
 

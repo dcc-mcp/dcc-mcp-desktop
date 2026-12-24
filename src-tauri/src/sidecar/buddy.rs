@@ -61,7 +61,35 @@ impl BuddySidecarStatus {
         }
     }
 
-    fn disabled(endpoint: String) -> Self {
+    /// Mark a previously running daemon as stopped without discarding its HTTP endpoint.
+    /// `query_snapshot` still needs `snapshot_url` for the HTTP fallback when IPC fails.
+    fn stopped_keeping_http(endpoint: String, http_addr: Option<String>) -> Self {
+        let (ws_url, sse_url, snapshot_url) = match http_addr.as_deref() {
+            Some(addr) => {
+                let (ws, sse, snap) = build_stream_urls(addr);
+                (Some(ws), Some(sse), Some(snap))
+            }
+            None => (None, None, None),
+        };
+        Self {
+            http_addr,
+            ws_url,
+            sse_url,
+            snapshot_url,
+            ..Self::stopped(endpoint)
+        }
+    }
+
+    pub(crate) fn stopped_after_live_probe_failed(
+        endpoint: String,
+        http_addr: Option<String>,
+    ) -> Self {
+        let mut status = Self::stopped_keeping_http(endpoint, http_addr);
+        status.mode = "stopped".to_string();
+        status
+    }
+
+    pub(crate) fn disabled(endpoint: String) -> Self {
         Self {
             mode: "disabled".to_string(),
             ..Self::stopped(endpoint)
@@ -114,8 +142,19 @@ pub fn default_discovery_path() -> Option<PathBuf> {
     Some(resolve_discovery_path())
 }
 
+#[cfg(test)]
+fn test_discovery_path(dir: &std::ffi::OsStr) -> PathBuf {
+    PathBuf::from(dir).join("buddy-daemon.json")
+}
+
+/// Bound startup metadata reads so an oversized or stalled discovery file cannot block setup.
 pub fn read_discovery_file(path: &Path) -> Option<BuddyDiscoveryFile> {
-    let contents = std::fs::read_to_string(path).ok()?;
+    const MAX_DISCOVERY_BYTES: u64 = 64 * 1024;
+    let file = std::fs::File::open(path).ok()?;
+    use std::io::Read as _;
+    let mut reader = std::io::BufReader::new(file).take(MAX_DISCOVERY_BYTES);
+    let mut contents = String::new();
+    reader.read_to_string(&mut contents).ok()?;
     serde_json::from_str::<BuddyDiscoveryFile>(&contents).ok()
 }
 
@@ -428,6 +467,9 @@ pub struct BuddySidecarManager<R: Runtime> {
 impl<R: Runtime> BuddySidecarManager<R> {
     pub fn new(app: AppHandle<R>) -> Self {
         let endpoint = resolve_endpoint();
+        if !is_buddy_disabled_by_env() {
+            Self::inspect_discovery(&endpoint, None);
+        }
         let initial = if is_buddy_disabled_by_env() {
             BuddySidecarStatus::disabled(endpoint)
         } else {
@@ -445,6 +487,55 @@ impl<R: Runtime> BuddySidecarManager<R> {
                 generation: 0,
                 logs: VecDeque::new(),
             })),
+        }
+    }
+
+    /// Log discovery metadata liveness and version as a bounded startup diagnostic only.
+    /// A stale PID is never treated as a healthy daemon; `start_or_adopt()` still requires
+    /// a real handshake before reporting readiness or adoption.
+    fn inspect_discovery(endpoint: &str, path: Option<&Path>) {
+        let owned;
+        let path = match path {
+            Some(path) => path,
+            None => {
+                let Some(default_path) = default_discovery_path() else {
+                    return;
+                };
+                owned = default_path;
+                owned.as_path()
+            }
+        };
+        let Some(discovery) = read_discovery_file(path) else {
+            crate::startup_diagnostic("buddy_discovery file_unreadable");
+            return;
+        };
+        let pid_alive = discovery
+            .pid
+            .map(|pid| pid != 0 && sidecarkit::is_pid_alive(pid))
+            .unwrap_or(false);
+        let version = discovery
+            .version
+            .as_deref()
+            .map(crate::desktop_lifecycle::sanitize_startup_detail)
+            .unwrap_or_else(|| "unknown".to_string());
+        let endpoint_match = discovery
+            .endpoint
+            .as_deref()
+            .is_some_and(|found| found == endpoint);
+        let stale = discovery
+            .pid
+            .is_some_and(|pid| pid != 0 && pid != std::process::id() && !pid_alive);
+        crate::startup_diagnostic(&format!(
+            "buddy_discovery pid_present={} pid_alive={} version={} endpoint_match={}",
+            discovery.pid.is_some(),
+            pid_alive,
+            version,
+            endpoint_match,
+        ));
+        if stale {
+            crate::startup_diagnostic(
+                "buddy_discovery_stale_pid: daemon handshake required before adoption",
+            );
         }
     }
 
@@ -467,12 +558,17 @@ impl<R: Runtime> BuddySidecarManager<R> {
         let _ = self.app.emit("buddy://log", &log);
     }
 
+    pub fn is_disabled(&self) -> bool {
+        is_buddy_disabled_by_env()
+    }
+
     pub fn inspect(&self) -> BuddySidecarStatus {
         let _guard = lock(&self.lifecycle_lock);
         let endpoint = resolve_endpoint();
         if is_buddy_disabled_by_env() {
             let mut state = lock(&self.state);
             state.status = BuddySidecarStatus::disabled(endpoint);
+            emit_buddy_status(&self.app, &state.status);
             return state.status.clone();
         }
 
@@ -486,12 +582,20 @@ impl<R: Runtime> BuddySidecarManager<R> {
                 let pid = state.status.pid.or(info.pid).unwrap_or(0);
                 let started_at = state.status.started_at.clone().unwrap_or_else(timestamp);
                 state.status = bundled_status(&endpoint, pid, info, started_at);
+            } else {
+                // The supervised child failed its live daemon probe: clear daemon_ready
+                // until a real handshake succeeds again, while keeping HTTP fallback URLs.
+                state.status = BuddySidecarStatus::stopped_after_live_probe_failed(
+                    endpoint,
+                    state.status.http_addr.clone(),
+                );
             }
         } else if let Some(info) = probe {
             let started_at = state.status.started_at.clone();
             state.status = adopted_status(&endpoint, info, started_at);
         } else if state.status.state != SidecarState::Failed {
-            state.status = BuddySidecarStatus::stopped(endpoint);
+            state.status =
+                BuddySidecarStatus::stopped_keeping_http(endpoint, state.status.http_addr.clone());
         }
         if state.status != previous {
             emit_buddy_status(&self.app, &state.status);
@@ -699,8 +803,13 @@ impl<R: Runtime> BuddySidecarManager<R> {
                             if let Some(info) = replacement {
                                 state.status =
                                     adopted_status(&endpoint_for_events, info, Some(timestamp()));
-                                emit_buddy_status(&app_for_logs, &state.status);
+                            } else {
+                                state.status = BuddySidecarStatus::stopped_after_live_probe_failed(
+                                    endpoint_for_events.clone(),
+                                    state.status.http_addr.clone(),
+                                );
                             }
+                            emit_buddy_status(&app_for_logs, &state.status);
                         }
                     }
                 }
@@ -921,7 +1030,26 @@ fn fetch_http_snapshot(
 }
 
 fn emit_buddy_status<R: Runtime>(app: &AppHandle<R>, status: &BuddySidecarStatus) {
+    if let Some(lifecycle) = app.try_state::<Arc<crate::desktop_lifecycle::DesktopLifecycleState>>()
+    {
+        // `daemon_ready` reflects a real Running handshake only; a disabled Buddy
+        // is exempted from the readiness prerequisite in `complete_startup_ready`.
+        lifecycle.mark_daemon_ready(
+            app,
+            status.state == SidecarState::Running,
+            status.mode == "disabled",
+        );
+        crate::complete_startup_ready(app, status.mode == "disabled");
+    }
     let _ = app.emit("buddy://status", status);
+}
+
+#[cfg(test)]
+pub(crate) fn emit_buddy_status_for_test<R: Runtime>(
+    app: &AppHandle<R>,
+    status: &BuddySidecarStatus,
+) {
+    emit_buddy_status(app, status);
 }
 
 fn lock<T>(state: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -931,6 +1059,7 @@ fn lock<T>(state: &Mutex<T>) -> MutexGuard<'_, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::desktop_lifecycle::StartupPhase;
     use std::io::{Read, Write};
     use std::net::{Ipv4Addr, TcpListener};
 
@@ -1090,6 +1219,105 @@ mod tests {
         );
         assert_eq!(parse_reported_version("v0.3.1").as_deref(), Some("0.3.1"));
         assert_eq!(parse_reported_version("invalid"), None);
+    }
+
+    #[test]
+    fn stopped_keeping_http_preserves_fallback_without_reporting_running() {
+        let status = BuddySidecarStatus::stopped_keeping_http(
+            resolve_endpoint(),
+            Some("127.0.0.1:49888".to_string()),
+        );
+        assert_eq!(status.state, SidecarState::Stopped);
+        assert_eq!(status.mode, "stopped");
+        assert!(status.http_addr.is_some());
+        assert!(status.snapshot_url.is_some());
+
+        let app = tauri::test::mock_app();
+        let lifecycle = Arc::new(crate::desktop_lifecycle::DesktopLifecycleState::new(None));
+        app.manage(Arc::clone(&lifecycle));
+        lifecycle.set_startup_phase(app.handle(), StartupPhase::WindowRevealed);
+        emit_buddy_status_for_test(app.handle(), &status);
+        let snapshot = lifecycle.startup_snapshot();
+        assert_eq!(snapshot.phase, StartupPhase::WindowRevealed.as_str());
+        assert!(!snapshot.daemon_ready);
+    }
+
+    #[test]
+    fn stopped_after_live_probe_failed_keeps_http_fallback() {
+        let status = BuddySidecarStatus::stopped_after_live_probe_failed(
+            resolve_endpoint(),
+            Some("127.0.0.1:49888".to_string()),
+        );
+        assert_eq!(status.state, SidecarState::Stopped);
+        assert_eq!(status.mode, "stopped");
+        assert_eq!(
+            status.snapshot_url.as_deref(),
+            Some("http://127.0.0.1:49888/v1/snapshot")
+        );
+    }
+
+    #[test]
+    fn discovery_read_is_bounded_and_diagnostics_sanitize_version() {
+        let temp = std::env::temp_dir().join(format!(
+            "dcc-buddy-discovery-diag-{}-{}",
+            std::process::id(),
+            timestamp()
+        ));
+        let _ = std::fs::create_dir_all(&temp);
+        let log = temp.join("startup-diag.log");
+        let discovery = test_discovery_path(temp.as_os_str());
+        std::fs::write(
+            &discovery,
+            serde_json::json!({
+                "pid": null,
+                "version": "0.3.9\r\n\u{0007}injected",
+                "endpoint": "\\\\.\\pipe\\agent-buddy-v1"
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        // Process-wide startup log env is set only while this test holds the lock,
+        // and restored on drop so other tests in the same binary are unaffected.
+        struct LogEnvGuard(Option<std::ffi::OsString>);
+        impl Drop for LogEnvGuard {
+            fn drop(&mut self) {
+                unsafe {
+                    match self.0.take() {
+                        Some(value) => std::env::set_var("DCC_MCP_DESKTOP_STARTUP_LOG", value),
+                        None => std::env::remove_var("DCC_MCP_DESKTOP_STARTUP_LOG"),
+                    }
+                }
+            }
+        }
+        static DIAG_ENV_LOCK: Mutex<()> = Mutex::new(());
+        let _env_guard = DIAG_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _log_env = LogEnvGuard(std::env::var_os("DCC_MCP_DESKTOP_STARTUP_LOG"));
+        unsafe { std::env::set_var("DCC_MCP_DESKTOP_STARTUP_LOG", &log) };
+
+        BuddySidecarManager::<tauri::Wry>::inspect_discovery(&resolve_endpoint(), Some(&discovery));
+        let contents = std::fs::read_to_string(&log).unwrap_or_default();
+        assert!(contents.contains("pid_present=false pid_alive=false"));
+        assert!(!contents.contains("pid_present=false pid_alive=true"));
+        assert!(contents.contains("version=0.3.9injected"));
+        assert!(!contents.contains('\u{0007}'));
+        drop(_log_env);
+        drop(_env_guard);
+
+        std::fs::write(
+            &discovery,
+            serde_json::json!({
+                "pid": std::process::id(),
+                "version": "x".repeat(100 * 1024),
+                "endpoint": "\\\\.\\pipe\\agent-buddy-v1"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert!(read_discovery_file(&discovery).is_none());
+        std::fs::write(&discovery, "{}").unwrap();
+        assert!(read_discovery_file(&discovery).is_some());
+        let _ = std::fs::remove_dir_all(&temp);
     }
 
     #[test]

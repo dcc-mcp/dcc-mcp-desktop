@@ -9,6 +9,7 @@ const LIMIT: usize = 32;
 pub(super) struct PendingTurn {
     pub(super) key: String,
     pub(super) after: i64,
+    pub(super) input_ready: bool,
     input: String,
     text: String,
     attempt: Option<u64>,
@@ -24,6 +25,7 @@ impl PendingTurn {
             key: key.into(),
             input,
             after: -1,
+            input_ready: false,
             text: String::new(),
             attempt: None,
             cancelled: false,
@@ -39,6 +41,7 @@ impl PendingTurn {
     }
 
     fn stop(&mut self) {
+        self.input_ready = false;
         self.stopped = true;
         self.calls.clear();
         self.approvals.clear();
@@ -262,6 +265,12 @@ impl PendingTurn {
             self.cancel();
         }
         let caught_up = stable && self.after >= watermark;
+        self.input_ready = caught_up
+            && !self.stopped
+            && !self.cancelled
+            && self.approvals.is_empty()
+            && current.is_some()
+            && self.attempt == current;
         if !caught_up || run["status"] != "running" || self.stopped || self.cancelled {
             return Ok(view);
         }

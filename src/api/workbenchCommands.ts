@@ -1760,7 +1760,7 @@ export function windowClose(): void {
 
 export function windowHide(): void {
   if (isTauriRuntime()) {
-    void getCurrentWindow().hide();
+    void invoke('hide_main_window');
   }
 }
 

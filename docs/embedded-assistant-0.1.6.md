@@ -1,6 +1,25 @@
 # DCC Buddy web 0.1.6
 
-The [shared web source](https://github.com/dcc-mcp/dcc-assistant/commit/a1bf4826215e74453cb910d7b28e107fa526dbbd) produces `dcc-assistant-web-0.1.6.zip` with SHA-256 `95dbde75099682510d2cd11c6620d0e7527b91401cb42843efcd708fbd710f6a`. Desktop accepts this exact archive and [pins each public asset](../src-tauri/src/embedded_assistant/preview-preferences.json). Previous pins remain distinct. The main Desktop workbench imports the shared conversation sources. Its native preview and the DCC adapters consume the ZIP. Desktop's own executable version is independent.
+The [reviewed main build](https://github.com/dcc-mcp/dcc-assistant/actions/runs/51216754418)
+contains 112 files. Its [source record](assistant-build-pin.json) and
+[105 public asset hashes](../src-tauri/src/embedded_assistant/preview-current.json)
+pin the same ZIP. The [earlier build](../src-tauri/src/embedded_assistant/preview-preferences.json)
+also used version 0.1.6. Compare SHA-256 before staging either build.
+The main workbench shares the conversation sources. Only the opt-in preview and
+embedded adapters consume this ZIP.
+
+The preview exposes follow-ups after a full read confirms the selected session,
+run key, attempt and input capability. A progress read, session switch or write
+invalidates that view. The broker rechecks the live attempt before sending and
+returns a scoped receipt. A missing receipt never triggers an automatic retry.
+
+The pin workflow proposes the source record, native inventory and shared
+conversation files together after validating the protected upstream push.
+For manual review, run `vx node scripts/vendor-conversation.mjs <checkout>`
+on the exact source revision and repeat with `--check`. Pass the verified archive and
+digest to `scripts/packaging/stage_assistant_web.py` with a fresh staging directory
+and `--preview-pin <new-file>`. Confirm the source record and run the Windows
+preview tests with `DCC_BUDDY_ASSISTANT_PREVIEW_ZIP` pointing to the same archive.
 
 ## Discovery and continuity
 
