@@ -18,40 +18,24 @@ const npmCli = [
 if (isNpm && !npmCli) {
   throw new Error('The configured Node.js installation does not include npm');
 }
-// Use the same runtime as the wrapper even when the Windows shell has no Node on PATH.
-const useNode = isNpm || command === 'node';
-const spawnCommand = useNode ? nodeExecutable : command;
+const spawnCommand = isNpm ? nodeExecutable : command;
 const spawnArgs = isNpm ? [npmCli, ...args] : args;
 const pathSeparator = process.platform === 'win32' ? ';' : ':';
-const inheritedEnv = { ...process.env };
-const pathEntries = [
-  nodeDir,
-  path.join(process.cwd(), 'node_modules', '.bin'),
-  ...(process.env.Path ?? process.env.PATH ?? '').split(pathSeparator),
-].filter(Boolean);
-const uniquePathEntries = [...new Set(pathEntries)];
-const maxWindowsPathChars = 7900;
-const boundedPathEntries = [];
-for (const entry of uniquePathEntries) {
-  const candidateLength = boundedPathEntries.length === 0
-    ? entry.length
-    : boundedPathEntries.join(pathSeparator).length + pathSeparator.length + entry.length;
-  if (process.platform === 'win32' && candidateLength > maxWindowsPathChars) break;
-  boundedPathEntries.push(entry);
-}
-const nextPath = boundedPathEntries.join(pathSeparator);
-if (process.platform === 'win32') {
-  // Windows environment names are case-insensitive. Preserve the original
-  // casing so PATHEXT, ComSpec and the rest of the inherited shell contract
-  // remain available to npm's nested command resolution.
-  inheritedEnv.Path = nextPath;
-} else {
-  inheritedEnv.PATH = nextPath;
-}
 const result = spawnSync(spawnCommand, spawnArgs, {
   stdio: 'inherit',
-  shell: !useNode && process.platform === 'win32',
-  env: inheritedEnv,
+  shell: !isNpm && process.platform === 'win32',
+  env: {
+    Path: [
+      nodeDir,
+      path.join(process.cwd(), 'node_modules', '.bin'),
+      process.env.Path ?? process.env.PATH ?? '',
+    ].join(pathSeparator),
+    PATH: [
+      nodeDir,
+      path.join(process.cwd(), 'node_modules', '.bin'),
+      process.env.PATH ?? '',
+    ].join(pathSeparator),
+  },
 });
 if (result.error) {
   throw result.error;

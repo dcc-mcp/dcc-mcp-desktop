@@ -5,7 +5,7 @@ use std::sync::OnceLock;
 use std::time::Duration;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
+    net::SocketAddr,
     path::PathBuf,
 };
 
@@ -979,21 +979,11 @@ pub struct Reply {
     revision: Option<i64>,
 }
 
-impl Reply {
-    /// Consume the reply and expose its payload to callers that dispatch CueMesh
-    /// operations on behalf of background subsystems (e.g. script automations).
-    pub fn into_data(self) -> Value {
-        self.data
-    }
-}
-
 #[derive(Deserialize)]
-pub(crate) struct EndpointRecord {
+struct EndpointRecord {
     product: String,
-    pub(crate) pid: u32,
-    #[serde(default)]
-    instance_id: Option<String>,
-    pub(crate) bind: SocketAddr,
+    pid: u32,
+    bind: SocketAddr,
     token_required: bool,
 }
 
@@ -1004,57 +994,17 @@ pub struct DiscoveredEndpoint {
     pub(crate) managed_preview: bool,
 }
 
-/// Shared with the CLI. DCC Buddy keeps its manifests and SQLite data in its
-/// own application directory unless the caller specifies CUEMESH_HOME.
-pub(crate) fn service_run_dir() -> Option<PathBuf> {
-    std::env::var_os("CUEMESH_HOME")
+fn read_endpoint() -> Option<EndpointRecord> {
+    let home = std::env::var_os("CUEMESH_HOME")
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
         .or_else(|| {
-            let user = if cfg!(windows) {
-                std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))
-            } else {
-                std::env::var_os("HOME")
-            };
-            user.map(|path| PathBuf::from(path).join(".cuemesh"))
-        })
-        .map(|home| home.join("run"))
-}
-
-pub(crate) fn read_endpoint() -> Option<EndpointRecord> {
-    let file = service_run_dir()?.join("cuemesh.endpoint.json");
+            std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+                .map(|value| PathBuf::from(value).join(".cuemesh"))
+        })?;
+    let file = home.join("run").join("cuemesh.endpoint.json");
     let entry: EndpointRecord = serde_json::from_slice(&std::fs::read(file).ok()?).ok()?;
-    (entry.product == "CueMesh" && entry.pid > 0 && is_adoptable_bind(entry.bind)).then_some(entry)
-}
-
-/// A published bind is adoptable when it has a concrete port and is either a
-/// loopback address or a wildcard. The CLI publishes wildcard binds for its
-/// LAN mode; the local address is always reachable over loopback, so both
-/// forms are valid discovery hints.
-pub(crate) fn is_adoptable_bind(bind: SocketAddr) -> bool {
-    let ip = bind.ip();
-    bind.port() != 0
-        && (ip.is_loopback()
-            || ip == IpAddr::V4(Ipv4Addr::UNSPECIFIED)
-            || ip == IpAddr::V6(Ipv6Addr::UNSPECIFIED))
-}
-
-/// Map a published bind (loopback or wildcard) to the loopback address used
-/// to probe and talk to the local service. Adoption never caches a wildcard
-/// address in the discovery record.
-pub(crate) fn loopback_probe_addr(bind: SocketAddr) -> SocketAddr {
-    if bind.ip().is_loopback() {
-        bind
-    } else {
-        SocketAddr::new(
-            if bind.is_ipv4() {
-                IpAddr::V4(Ipv4Addr::LOCALHOST)
-            } else {
-                IpAddr::V6(Ipv6Addr::LOCALHOST)
-            },
-            bind.port(),
-        )
-    }
+    (entry.product == "CueMesh" && entry.pid > 0 && entry.bind.ip().is_loopback()).then_some(entry)
 }
 
 fn preview_token(base_url: &str, endpoint: Option<&EndpointRecord>) -> Option<String> {
@@ -1070,9 +1020,8 @@ fn preview_token(base_url: &str, endpoint: Option<&EndpointRecord>) -> Option<St
 
 fn preview_endpoint_matches(base_url: &str, endpoint: &EndpointRecord) -> bool {
     endpoint.token_required
-        && is_adoptable_bind(endpoint.bind)
-        && base_url.trim().trim_end_matches('/')
-            == format!("http://{}", loopback_probe_addr(endpoint.bind))
+        && endpoint.bind.ip().is_loopback()
+        && base_url.trim().trim_end_matches('/') == format!("http://{}", endpoint.bind)
 }
 
 pub(crate) fn preview_bearer_for_base_url(base_url: &str) -> Option<String> {
@@ -1085,15 +1034,14 @@ pub(crate) fn preview_bearer_for_base_url(base_url: &str) -> Option<String> {
 #[cfg(test)]
 mod preview_tests {
     use super::{
-        cuemesh_request, fetch_workbuddy_http_action, is_adoptable_bind, literal_loopback_url,
-        loopback_probe_addr, map_workbuddy_http_runtime_error, preview_endpoint_matches,
-        probe_service, request_timeout, sanitize_plugin_response,
-        sanitize_workbuddy_cloud_connection_response, sanitize_workbuddy_http_auth_response,
-        sanitize_workbuddy_http_runtime_response, service_url, subagent_assignment_body,
-        workbuddy_consent_url, workbuddy_http_action_url, CancelWorkbuddyHttpAuthRequest,
-        EndpointRecord, Request, StartWorkbuddyHttpAuthRequest, SubagentAssignmentOptions,
-        SubagentRecipient, WorkbuddyHttpAuthMethod, WorkbuddyHttpAuthRequest,
-        WorkbuddyHttpRuntimeFailureCode, WorkbuddyHttpRuntimeRequest,
+        cuemesh_request, fetch_workbuddy_http_action, literal_loopback_url,
+        map_workbuddy_http_runtime_error, preview_endpoint_matches, request_timeout,
+        sanitize_plugin_response, sanitize_workbuddy_cloud_connection_response,
+        sanitize_workbuddy_http_auth_response, sanitize_workbuddy_http_runtime_response,
+        service_url, subagent_assignment_body, workbuddy_consent_url, workbuddy_http_action_url,
+        CancelWorkbuddyHttpAuthRequest, EndpointRecord, Request, StartWorkbuddyHttpAuthRequest,
+        SubagentAssignmentOptions, SubagentRecipient, WorkbuddyHttpAuthMethod,
+        WorkbuddyHttpAuthRequest, WorkbuddyHttpRuntimeFailureCode, WorkbuddyHttpRuntimeRequest,
     };
     use serde_json::{json, Value};
     use std::io::{BufRead, BufReader, Read, Write};
@@ -1137,7 +1085,6 @@ mod preview_tests {
     #[test]
     fn a_preview_token_matches_only_the_private_loopback_endpoint() {
         let mut endpoint = EndpointRecord {
-            instance_id: None,
             product: "CueMesh".into(),
             pid: 1,
             bind: "127.0.0.1:17342".parse().unwrap(),
@@ -1161,135 +1108,6 @@ mod preview_tests {
             "http://127.0.0.1:17342",
             &endpoint
         ));
-    }
-
-    #[test]
-    fn wildcard_published_binds_are_adopted_only_over_loopback() {
-        for raw in ["0.0.0.0:7474", "[::]:7474", "127.0.0.1:7474", "[::1]:7474"] {
-            let bind: std::net::SocketAddr = raw.parse().unwrap();
-            assert!(is_adoptable_bind(bind), "{raw}");
-            let probed = loopback_probe_addr(bind);
-            assert!(probed.ip().is_loopback(), "{raw} -> {probed}");
-            assert_eq!(probed.port(), bind.port());
-        }
-        for raw in ["192.168.1.10:7474", "0.0.0.0:0", "8.8.8.8:7474"] {
-            let bind: std::net::SocketAddr = raw.parse().unwrap();
-            assert!(!is_adoptable_bind(bind), "{raw}");
-        }
-        // A wildcard record matches the loopback preview URL, never the raw bind.
-        let wildcard = EndpointRecord {
-            instance_id: None,
-            product: "CueMesh".into(),
-            pid: 1,
-            bind: "0.0.0.0:17342".parse().unwrap(),
-            token_required: true,
-        };
-        assert!(preview_endpoint_matches(
-            "http://127.0.0.1:17342",
-            &wildcard
-        ));
-        assert!(!preview_endpoint_matches("http://0.0.0.0:17342", &wildcard));
-    }
-
-    /// A minimal loopback HTTP fixture that answers each request from a queue.
-    fn serve_once(
-        responses: Vec<(&'static str, &'static str)>,
-    ) -> (String, std::thread::JoinHandle<()>) {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
-        let handle = std::thread::spawn(move || {
-            for (status, body) in responses {
-                let (mut stream, _) = listener.accept().unwrap();
-                let mut buf = [0u8; 2048];
-                let _ = stream.read(&mut buf).unwrap();
-                let response = format!(
-                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                stream.write_all(response.as_bytes()).unwrap();
-            }
-        });
-        (format!("http://{addr}"), handle)
-    }
-
-    #[test]
-    fn probe_never_adopts_a_foreign_listener_on_401() {
-        // A foreign listener answers every status probe with 401. Even though
-        // the discovery record says token_required=false, Desktop must not
-        // treat it as an adoptable locked CueMesh service.
-        let (base, server) = serve_once(vec![("401 Unauthorized", r#"{"error":"unauthorized"}"#)]);
-        let bind: std::net::SocketAddr = base.trim_start_matches("http://").parse().unwrap();
-        let entry = EndpointRecord {
-            instance_id: None,
-            product: "CueMesh".into(),
-            pid: 424242,
-            bind,
-            token_required: false,
-        };
-        let probe = tauri::async_runtime::block_on(probe_service(bind, Some(&entry)));
-        assert!(
-            probe.is_none(),
-            "a 401 foreign listener must never be adopted"
-        );
-        server.join().unwrap();
-    }
-
-    #[test]
-    fn probe_checks_identity_before_token_required_401() {
-        // daemon/status returns 401 (no credential for a token-protected
-        // service) -> no adoption without proof of ownership. A foreign
-        // listener that always 401s must not be taken over.
-        let (base, server) = serve_once(vec![("401 Unauthorized", r#"{"error":"unauthorized"}"#)]);
-        let bind: std::net::SocketAddr = base.trim_start_matches("http://").parse().unwrap();
-        let entry = EndpointRecord {
-            instance_id: Some("owned-instance".into()),
-            product: "CueMesh".into(),
-            pid: std::process::id(),
-            bind,
-            token_required: true,
-        };
-        let probe = tauri::async_runtime::block_on(probe_service(bind, Some(&entry)));
-        assert!(probe.is_none());
-        server.join().unwrap();
-    }
-
-    #[test]
-    fn probe_adopts_wildcard_record_over_loopback_with_verified_identity() {
-        // A CueMesh listener whose daemon/status proves PID + instance on a
-        // wildcard bind is adopted over loopback, never at the wildcard addr.
-        let (base, server) = serve_once(vec![
-            (
-                "200 OK",
-                r#"{"product":"CueMesh","pid":424242,"instance_id":"wildcard-instance","bind":"0.0.0.0:7474"}"#,
-            ),
-            (
-                "200 OK",
-                r#"{"product":"CueMesh","api_version":"v1","instance_id":"wildcard-instance","version":"0.8.1","bind":"0.0.0.0:7474"}"#,
-            ),
-        ]);
-        let probe_port: u16 = base
-            .trim_start_matches("http://")
-            .rsplit(':')
-            .next()
-            .unwrap()
-            .parse()
-            .unwrap();
-        let wildcard: std::net::SocketAddr = format!("0.0.0.0:{probe_port}").parse().unwrap();
-        let entry = EndpointRecord {
-            instance_id: Some("wildcard-instance".into()),
-            product: "CueMesh".into(),
-            pid: 424242,
-            bind: wildcard,
-            token_required: false,
-        };
-        let probe = tauri::async_runtime::block_on(probe_service(wildcard, Some(&entry)))
-            .expect("verified wildcard service must be adopted");
-        assert_eq!(
-            probe.endpoint.base_url,
-            format!("http://127.0.0.1:{probe_port}")
-        );
-        assert!(!probe.endpoint.base_url.contains("0.0.0.0"));
-        server.join().unwrap();
     }
 
     #[test]
@@ -3264,134 +3082,74 @@ mod run_option_tests {
     }
 }
 
-pub(crate) struct ServiceProbe {
-    pub(crate) endpoint: DiscoveredEndpoint,
-    pub(crate) runtime: Option<Value>,
-    // Kept out of DiscoveredEndpoint and the discovery file.
-    pub(crate) sse_token: Option<String>,
-}
-
-/// The record is a hint. Confirm both the listener protocol and the service
-/// lifetime before adopting a dynamic port. A wildcard bind is probed over
-/// loopback, so Desktop never caches a non-loopback address. A locked listener
-/// stays locked unless the discovery record proves it is our own service: an
-/// unauthenticated foreign listener on the port must never be adopted.
-pub(crate) async fn probe_service(
-    bind: SocketAddr,
-    entry: Option<&EndpointRecord>,
-) -> Option<ServiceProbe> {
-    if !is_adoptable_bind(bind) || entry.is_some_and(|e| e.bind != bind) {
-        return None;
-    }
-    // Adoption is local-only. Never address a wildcard bind directly.
-    let probe_addr = loopback_probe_addr(bind);
+#[tauri::command]
+pub async fn cuemesh_discover() -> Option<DiscoveredEndpoint> {
     let client = Client::builder()
         .no_proxy()
         .redirect(Policy::none())
         .timeout(Duration::from_secs(2))
         .build()
         .ok()?;
-    let base_url = format!("http://{probe_addr}");
-    let credential = crate::cuemesh_host::hosted_bearer_for_loopback_url(&base_url)
-        .or_else(|| preview_token(&base_url, entry));
-    let request = |path: &str| {
-        let request = client.get(format!("{base_url}/api/v1/{path}"));
-        match credential.as_deref() {
-            Some(token) => request.bearer_auth(token),
-            None => request,
-        }
-    };
-
-    // When we have a discovery record, verify the listener identity BEFORE
-    // treating a 401 as "token required". `daemon/status` is anonymous on a
-    // token-protected CueMesh (only browser cookies / account tokens are
-    // challenged), so a 401 here means a foreign listener owns the port —
-    // not a CueMesh service we are allowed to take over.
-    if let Some(entry) = entry {
-        let status_resp = request("daemon/status").send().await.ok()?;
-        if status_resp.status() == reqwest::StatusCode::UNAUTHORIZED {
-            return None;
-        }
-        let status = status_resp
-            .error_for_status()
-            .ok()?
-            .json::<Value>()
-            .await
-            .ok()?;
-        if status["product"] != "CueMesh"
-            || status["pid"].as_u64() != Some(u64::from(entry.pid))
-            || entry
-                .instance_id
-                .as_ref()
-                .is_some_and(|id| id.is_empty() || status["instance_id"].as_str() != Some(id))
+    let entry = read_endpoint();
+    let hosted = crate::cuemesh_host::hosted_loopback_endpoint()
+        .and_then(|(url, _, _)| Url::parse(&url).ok())
+        .and_then(|u| Some(SocketAddr::new(u.host_str()?.parse().ok()?, u.port()?)));
+    let default = "127.0.0.1:7474".parse::<SocketAddr>().ok()?;
+    let candidates = [
+        hosted.map(|addr| (addr, None)),
+        entry.as_ref().map(|value| (value.bind, Some(value))),
+        Some((default, None)),
+    ];
+    for (bind, entry) in candidates.into_iter().flatten() {
+        let base_url = format!("http://{bind}");
+        let credential = crate::cuemesh_host::hosted_bearer_for_loopback_url(&base_url)
+            .or_else(|| preview_token(&base_url, entry));
+        let request = |path: &str| {
+            let request = client.get(format!("{base_url}/api/v1/{path}"));
+            match credential.as_deref() {
+                Some(token) => request.bearer_auth(token),
+                None => request,
+            }
+        };
+        let Ok(response) = request("runtime").send().await else {
+            continue;
+        };
+        if response.status() == reqwest::StatusCode::UNAUTHORIZED
+            && entry.is_some_and(|value| value.token_required)
         {
-            return None;
-        }
-    }
-
-    let response = request("runtime").send().await.ok()?;
-    if response.status() == reqwest::StatusCode::UNAUTHORIZED
-        && entry.is_none_or(|e| e.token_required)
-    {
-        return Some(ServiceProbe {
-            endpoint: DiscoveredEndpoint {
+            return Some(DiscoveredEndpoint {
                 base_url,
                 token_required: true,
                 managed_preview: false,
-            },
-            runtime: None,
-            sse_token: None,
-        });
-    }
-    let runtime = response
-        .error_for_status()
-        .ok()?
-        .json::<Value>()
-        .await
-        .ok()?;
-    if runtime["product"] != "CueMesh" || runtime["api_version"] != "v1" {
-        return None;
-    }
-    if entry.is_some() {
-        // Identity was already confirmed via `daemon/status`; if that endpoint
-        // published an instance_id, make sure the runtime agrees with it.
-        if let Some(id) = entry.and_then(|e| e.instance_id.as_deref()) {
-            if runtime
-                .get("instance_id")
-                .is_some_and(|actual| actual.as_str() != Some(id))
-            {
-                return None;
+            });
+        }
+        let Ok(runtime) = response.error_for_status() else {
+            continue;
+        };
+        let Ok(runtime) = runtime.json::<Value>().await else {
+            continue;
+        };
+        if runtime["product"] != "CueMesh" || runtime["api_version"] != "v1" {
+            continue;
+        }
+        if let Some(entry) = entry {
+            let Ok(status) = request("daemon/status").send().await else {
+                continue;
+            };
+            let Ok(status) = status.json::<Value>().await else {
+                continue;
+            };
+            if status["pid"].as_u64() != Some(u64::from(entry.pid)) {
+                continue;
             }
         }
-    }
-    Some(ServiceProbe {
-        endpoint: DiscoveredEndpoint {
+        return Some(DiscoveredEndpoint {
             base_url,
             token_required: false,
             managed_preview: credential.is_some(),
-        },
-        runtime: Some(runtime),
-        sse_token: credential,
-    })
-}
-
-#[tauri::command]
-pub async fn cuemesh_discover() -> Option<DiscoveredEndpoint> {
-    if let Some((origin, _, _)) = crate::cuemesh_host::hosted_loopback_endpoint() {
-        let bind = origin.strip_prefix("http://")?.parse().ok()?;
-        return probe_service(bind, None).await.map(|probe| probe.endpoint);
+        });
     }
-    if let Some(entry) = read_endpoint() {
-        return probe_service(entry.bind, Some(&entry))
-            .await
-            .map(|probe| probe.endpoint);
-    }
-    if std::env::var_os("CUEMESH_HOME").is_some_and(|v| !v.is_empty()) {
-        return None;
-    }
-    probe_service("127.0.0.1:7474".parse().ok()?, None)
-        .await
-        .map(|probe| probe.endpoint)
+    None
 }
 
 #[tauri::command]

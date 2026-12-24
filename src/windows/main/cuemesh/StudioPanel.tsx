@@ -3,7 +3,6 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { errorMessage, read, type Connection, type DccInstance, type DccSkill, type Message } from './client';
 import WebPreviewPanel from './WebPreviewPanel';
-import StudioFilePreview from './StudioFilePreview';
 import type { WebPreviewAskAgent } from './webPreviewContext';
 import './StudioPanel.css';
 
@@ -97,6 +96,35 @@ function SceneMap({ objects }: { objects: SceneObject[] }) {
     }
   }, [objects]);
   return <canvas ref={canvas} width={480} height={260} aria-label="DCC 场景对象位置图" className="cm-scene-canvas" />;
+}
+
+function FilePreview() {
+  const [file, setFile] = useState<File>();
+  const [preview, setPreview] = useState<{ url?: string; text?: string }>();
+  useEffect(() => {
+    setPreview(undefined);
+    if (!file) return;
+    if (file.type.startsWith('image/') || file.type.startsWith('video/')) {
+      const url = URL.createObjectURL(file);
+      setPreview({ url });
+      return () => URL.revokeObjectURL(url);
+    }
+    let active = true;
+    void file.slice(0, 256 * 1024).text().then((text) => { if (active) setPreview({ text }); })
+      .catch(() => { if (active) setPreview({ text: '无法读取文件。' }); });
+    return () => { active = false; };
+  }, [file]);
+  return <div className="cm-preview-body">
+    <label className="cm-file-pick"><Files size={15} />选择本地文件
+      <input type="file" accept="image/*,video/*,.txt,.md,.json,.log" onChange={(event) => setFile(event.target.files?.[0])} />
+    </label>
+    {file && <div className="cm-object-label" title={file.name}>{file.name}</div>}
+    {file && preview?.url && (file.type.startsWith('image/')
+      ? <img className="cm-render" src={preview.url} alt={file.name} />
+      : <video className="cm-render" src={preview.url} controls />)}
+    {preview?.text !== undefined && <pre className="cm-file-text">{preview.text}</pre>}
+    {!file && <div className="cm-inspector-empty"><Files size={26} /><p>预览图片、视频或文本。</p></div>}
+  </div>;
 }
 
 function StudioState({ icon, title, detail, tone = 'neutral', busy = false, action }: {
@@ -301,7 +329,7 @@ export default function StudioPanel({ connection, agentId, sessionId, messageId,
         onClick={() => setTab(id)}><Icon size={14} aria-hidden />{label}</button>)}
     </nav>
     <div hidden={tab !== 'web'} className="cm-preview-slot cmp-studio__secondary"><WebPreviewPanel onAskAgent={onAskAgent} /></div>
-    <div hidden={tab !== 'files'} className="cm-preview-slot cmp-studio__secondary"><StudioFilePreview active={tab === 'files'} /></div>
+    <div hidden={tab !== 'files'} className="cm-preview-slot cmp-studio__secondary"><FilePreview /></div>
     {tab === 'skills' && connection && <SkillPanel key={targetId ?? selected} connection={connection}
       target={inventory.find(({ id }) => id === (targetId ?? selected))} />}
     {tab === 'scene' && <div className="cm-preview-body cmp-studio__body" aria-busy={catalogLoading || sceneState === 'loading'}>

@@ -48,18 +48,12 @@ export function MobileBottomNav({
       {items.map((item) => {
         const Icon = item.icon;
         const active = activeTab === item.id;
-        const count = item.badge && Number.isSafeInteger(item.badge) && item.badge > 0 ? item.badge : 0;
-        const label = count
-          ? item.id === 'workstation' ? item.label + '，' + count + ' 台设备在线' : item.label + '，' + count + ' 个产物'
-          : item.label;
         return (
           <button
             key={item.id}
             type="button"
-            aria-current={active ? 'page' : undefined}
-            aria-label={label}
             onClick={() => onSelect(item.id, item.railView)}
-            className={`relative flex h-[46px] min-w-[58px] shrink-0 flex-col whitespace-nowrap items-center justify-center gap-0.5 rounded-xl px-2 transition-colors ${
+            className={`relative flex h-[46px] min-w-[58px] flex-col items-center justify-center gap-0.5 rounded-xl px-2 transition-colors ${
               active
                 ? 'bg-[var(--dcc-active)] font-semibold text-[var(--dcc-text)]'
                 : 'text-[var(--dcc-muted)] hover:text-[var(--dcc-text)]'
@@ -67,9 +61,9 @@ export function MobileBottomNav({
           >
             <div className="relative">
               <Icon size={17} />
-              {count > 0 && (
-                <span data-dcc-slot="badge" aria-hidden="true" className="absolute -right-2.5 -top-1 inline-flex h-[14px] min-w-[14px] items-center justify-center rounded-full bg-[var(--dcc-ink-btn)] px-1 font-mono-tabular text-[9px] font-bold text-[var(--dcc-ink-btn-fg)]">
-                  {count > 99 ? '99+' : count}
+              {typeof item.badge === 'number' && item.badge > 0 && (
+                <span className="absolute -right-2.5 -top-1 inline-flex h-[14px] min-w-[14px] items-center justify-center rounded-full bg-[var(--dcc-ink-btn)] px-1 font-mono-tabular text-[9px] font-bold text-[var(--dcc-ink-btn-fg)]">
+                  {item.badge > 99 ? '99+' : item.badge}
                 </span>
               )}
             </div>

@@ -12,8 +12,6 @@ import type {
 
 const MAX_RECENT_EVENTS = 128;
 
-let nextStatusSeq = 0;
-
 const emptyBuddySidecar: BuddySidecarStatus = {
   state: 'stopped',
   mode: 'stopped',
@@ -45,7 +43,6 @@ export interface BuddyStoreState {
   yielded: boolean;
   transport: BuddyTransportKind;
   connectionError: string | null;
-  statusSeq: number;
   setSidecarStatus: (status: BuddySidecarStatus) => void;
   applySnapshot: (snapshot: DaemonSnapshot) => void;
   applyStreamEvent: (event: TimestampedBuddyEvent, snapshot?: DaemonSnapshot) => void;
@@ -62,9 +59,8 @@ export const useBuddyStore = create<BuddyStoreState>((set, get) => ({
   yielded: false,
   transport: 'disconnected',
   connectionError: null,
-  statusSeq: 0,
 
-  setSidecarStatus: (sidecar) => set((state) => ({ sidecar, statusSeq: state.statusSeq + 1 })),
+  setSidecarStatus: (sidecar) => set({ sidecar }),
 
   applySnapshot: (snapshot) =>
     set((state) => {
@@ -106,26 +102,19 @@ export const useBuddyStore = create<BuddyStoreState>((set, get) => ({
     }),
 
   refreshBuddy: async () => {
-    const statusSeq = get().statusSeq;
     try {
       let sidecar = get().sidecar;
       if (isTauriRuntime()) {
         sidecar = await getBuddyStatus();
-        // A fresher `buddy://status` event arrived while the query was in flight;
-        // discard this stale response so it cannot revive a stopped daemon.
-        if (get().statusSeq !== statusSeq) return;
         set({ sidecar });
       }
       if (sidecar.mode === 'disabled') {
-        if (get().statusSeq === statusSeq) {
-          set({ transport: 'disconnected', connectionError: null });
-        }
+        set({ transport: 'disconnected', connectionError: null });
         return;
       }
       if (isTauriRuntime()) {
         try {
           const snapshot = await queryBuddySnapshot();
-          if (get().statusSeq !== statusSeq) return;
           get().applySnapshot(snapshot);
           if (get().transport === 'disconnected') {
             set({ transport: 'ipc' });
@@ -135,16 +124,12 @@ export const useBuddyStore = create<BuddyStoreState>((set, get) => ({
           // Fall through to HTTP snapshot if IPC query failed while http_addr is available.
         }
       }
-      if (sidecar.http_addr && get().statusSeq === statusSeq) {
+      if (sidecar.http_addr) {
         const snapshot = await new BuddyClient(sidecar.http_addr).getSnapshot();
-        if (get().statusSeq === statusSeq) {
-          get().applySnapshot(snapshot);
-        }
+        get().applySnapshot(snapshot);
       }
     } catch (error) {
-      if (get().statusSeq === statusSeq) {
-        set({ connectionError: messageOf(error) });
-      }
+      set({ connectionError: messageOf(error) });
     }
   },
 
@@ -191,32 +176,17 @@ export const useBuddyStore = create<BuddyStoreState>((set, get) => ({
 
     const syncFromStatus = (status: BuddySidecarStatus) => {
       if (disposed) return;
-      const statusSeq = ++nextStatusSeq;
-      set({ sidecar: status, statusSeq });
-      // Never open a live stream unless the daemon is confirmed running. A failed
-      // control probe keeps the last HTTP address for native snapshot fallback and
-      // recovery polling, but must not reopen the stream on stopped/starting/failed.
-      if (status.mode === 'disabled' || status.state !== 'running' || !status.http_addr) {
+      set({ sidecar: status });
+      if (status.mode === 'disabled' || status.state === 'stopped') {
         ensureStream(null);
-      } else {
+      } else if (status.http_addr) {
         ensureStream(status.http_addr);
       }
     };
 
-    const refreshAndMaybeStream = async () => {
-      const statusSeq = get().statusSeq;
-      await get().refreshBuddy();
-      if (
-        !disposed &&
-        get().statusSeq === statusSeq &&
-        get().sidecar.state === 'running' &&
-        get().sidecar.mode !== 'disabled'
-      ) {
-        ensureStream(get().sidecar.http_addr);
-      }
-    };
-
-    void refreshAndMaybeStream();
+    void get().refreshBuddy().then(() => {
+      if (!disposed) ensureStream(get().sidecar.http_addr);
+    });
 
     if (isTauriRuntime()) {
       void listen<BuddySidecarStatus>('buddy://status', ({ payload }) => {
@@ -226,12 +196,10 @@ export const useBuddyStore = create<BuddyStoreState>((set, get) => ({
         else unlistenStatus = stop;
       });
       pollTimer = setInterval(() => {
-        const current = get().sidecar;
-        if (current.mode === 'disabled') return;
-        // Poll while the daemon is not confirmed Running, even if a retained HTTP
-        // fallback address exists, so a transient control-probe failure can recover.
-        if (current.state !== 'running' || !current.http_addr) {
-          void refreshAndMaybeStream();
+        if (!get().sidecar.http_addr) {
+          void get().refreshBuddy().then(() => {
+            if (!disposed) ensureStream(get().sidecar.http_addr);
+          });
         }
       }, 4000);
     }

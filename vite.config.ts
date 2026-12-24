@@ -3,12 +3,11 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import react from '@vitejs/plugin-react';
 import { defineConfig } from 'vite';
-import { assayDevBridgePlugin } from './scripts/assayDevBridge.mjs';
 
 const projectDir = dirname(fileURLToPath(import.meta.url));
 
 export default defineConfig({
-  plugins: [react(), assayDevBridgePlugin(projectDir)],
+  plugins: [react()],
   clearScreen: false,
   resolve: {
     alias: [

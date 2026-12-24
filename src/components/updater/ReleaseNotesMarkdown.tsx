@@ -31,7 +31,7 @@ function readableText(text: string) {
 
 // Limit parser work as well as *output*: even 16 KiB could consist solely of syntax.
 // For exceptional delimiter density, preserve the original as escaped, plain text.
-export function requiresPlainText(text: string) {
+function requiresPlainText(text: string) {
   if ((text.match(/[<>*_~`\[\]|()!#\\]/g)?.length ?? 0) > 2000) return true;
   return text.split('\n').some((line) => {
     let quotes = 0, indent = 0;
@@ -67,10 +67,9 @@ function prose(node: Nodes): string {
 
 /** Enforce a budget before remark-rehype recursively builds/pads the DOM, and optionally
  * replace this same parsed tree with its first useful prose line for the collapsed banner. */
-function releaseDocument(options: { summary: boolean; text: string; labels: ReleaseMarkdownLabels; headingLevel?: number }) {
+function releaseDocument(options: { summary: boolean; text: string; labels: ReleaseMarkdownLabels }) {
   return (root: Root) => {
-    let count = 0, paddedCells = 0, firstHeading = '', firstCode = '', summary = '';
-    let firstLevel = options.headingLevel || 0;
+    let count = 0, paddedCells = 0, firstHeading = '', firstCode = '', summary = '', firstLevel = 0;
     const pending: [Nodes, number][] = [[root, 0]];
     let complex = false;
     while (pending.length) {
@@ -82,7 +81,7 @@ function releaseDocument(options: { summary: boolean; text: string; labels: Rele
         break;
       }
       if (node.type === 'heading') {
-        if (!firstLevel) firstLevel = node.depth;
+        firstLevel ||= node.depth;
         // The disclosure is h3. Normalize an author's first heading (often ###) to h4.
         node.depth = Math.max(4, Math.min(6, 4 + node.depth - firstLevel)) as 4 | 5 | 6;
       }
@@ -130,17 +129,15 @@ function components(labels: ReleaseMarkdownLabels): Components {
   };
 }
 
-interface MarkdownProps { text: string; labels?: ReleaseMarkdownLabels; headingLevel?: number }
+interface MarkdownProps { text: string; labels?: ReleaseMarkdownLabels }
 
-const inlineElements = ['em', 'strong', 'del', 'code', 'br', 'a', 'img'];
-
-function renderNotes({ text, labels = englishLabels, headingLevel }: MarkdownProps, summary: boolean, inline = false) {
+function renderNotes({ text, labels = englishLabels }: MarkdownProps, summary: boolean) {
   const bounded = boundedNote(text)?.text || '';
   if (requiresPlainText(bounded)) {
-    return summary || inline ? safeExcerpt(bounded) : <><p>{labels.simplified}</p><pre><code>{bounded}</code></pre></>;
+    return summary ? safeExcerpt(bounded) : <><p>{labels.simplified}</p><pre><code>{bounded}</code></pre></>;
   }
-  return <ReactMarkdown remarkPlugins={[remarkGfm, [releaseDocument, { summary, text: bounded, labels, headingLevel }]]}
-    allowedElements={inline ? inlineElements : allowedElements} unwrapDisallowed components={components(labels)} urlTransform={() => ''}>
+  return <ReactMarkdown remarkPlugins={[remarkGfm, [releaseDocument, { summary, text: bounded, labels }]]}
+    allowedElements={allowedElements} unwrapDisallowed components={components(labels)} urlTransform={() => ''}>
     {bounded}
   </ReactMarkdown>;
 }
@@ -152,9 +149,4 @@ export function ReleaseNotesMarkdown(props: MarkdownProps) {
 
 export function ReleaseNotesSummary({ text }: { text: string }) {
   return <>{renderNotes({ text }, true)}</>;
-}
-
-/** Inline-only markup for labels nested in buttons and headings. */
-export function CardLabel({ text }: { text: string }) {
-  return <span className="release-notes-markdown">{renderNotes({ text }, false, true)}</span>;
 }

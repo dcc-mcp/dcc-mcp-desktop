@@ -43,10 +43,7 @@ does not prove cross-machine TLS or a real Agent login.
 `test-cuemesh-subagents` also checks that a Skill ID advertised by the Agent
 is sent in a run and that the selected guidance, without an unselected one,
 reaches an isolated Agent fixture. It does not prove that every external
-provider advertises per-run Skills. The fixture also queues a follow-up after a
-child starts and stops the original run by ID. The test checks that an
-unconfirmed CLI outcome blocks the dependent prompt before dispatch, leaves
-the sibling result intact and creates no false completion event.
+provider advertises per-run Skills.
 `test-cuemesh-main-plugin` checks registration, binding, restart recovery and
 unbinding for the default main Agent against an isolated daemon; its reserved
 `.invalid` endpoint is never contacted and does not prove a real MCP call.

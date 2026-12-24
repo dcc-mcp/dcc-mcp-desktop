@@ -1,4 +1,3 @@
-import { useTranslation } from 'react-i18next';
 import { Check, LayoutTemplate, RotateCcw, SlidersHorizontal } from 'lucide-react';
 import {
   resolveEffectiveLayoutConfig,
@@ -20,7 +19,7 @@ const LAYOUT_TOGGLE_ITEMS: ReadonlyArray<{
   {
     key: 'showIconRail',
     label: '左侧极细图标轨 (Icon Rail)',
-    desc: '在最左侧固定 48px 单色快捷导航轨（研发工作台 默认开启）',
+    desc: '在最左侧固定 48px 单色快捷导航轨（Codex + Dots 默认开启）',
   },
   {
     key: 'defaultSidebarOpen',
@@ -34,23 +33,13 @@ const LAYOUT_TOGGLE_ITEMS: ReadonlyArray<{
   },
   {
     key: 'minimalPersonalHeader',
-    label: '极简个人助理顶栏',
+    label: 'Muse 极简个人助理顶栏',
     desc: '居中沉静头像与微状态，隐藏冗余统计胶囊，专注主线对话',
   },
   {
     key: 'showSpacesShelf',
-    label: 'Spaces 空间货架',
+    label: 'Muse Spaces 空间货架',
     desc: '在侧栏展示 CueMesh Magpie Artifacts 与在线 DCC 空间入口',
-  },
-  {
-    key: 'showExternalSessions',
-    label: '在主侧栏固定跨端对话流',
-    desc: '跨端会话默认收纳在「设置 → 跨端会话」并支持在主对话打 @ 引用；开启后也会在主侧栏展示',
-  },
-  {
-    key: 'showCodeReview',
-    label: '侧栏「代码审查」入口',
-    desc: '在左侧栏展示三栏 Pull Request 审查与 stagecut 演示录制快捷入口',
   },
   {
     key: 'showSideChats',
@@ -59,7 +48,7 @@ const LAYOUT_TOGGLE_ITEMS: ReadonlyArray<{
   },
   {
     key: 'showOngoingGoalBar',
-    label: '研发工作台输入框上方「进行中的目标」条',
+    label: 'Codex 输入框上方「进行中的目标」条',
     desc: '将 CueMesh 自主推进目标无缝吸附在输入框正上方，随时推进或停止',
   },
   {
@@ -74,7 +63,7 @@ const LAYOUT_TOGGLE_ITEMS: ReadonlyArray<{
   },
   {
     key: 'showBotGeometricAvatars',
-    label: '几何 Bot 身份徽标',
+    label: 'Grok 几何 Bot 身份徽标',
     desc: '使用哑光几何图形徽标与运行动态点区分多智能体名册成员',
   },
 ];
@@ -171,7 +160,7 @@ function ModeLayoutPreview({ mode, active }: { mode: WorkspaceModeId; active: bo
     );
   }
 
-  // `studio`: Slim Icon Rail + Personal Sidebar + Stream w/ Ongoing Goal Bar + Open Right Split
+  // `codex-dots`: Slim Icon Rail + Threads/Dots Sidebar + Stream w/ Ongoing Goal Bar + Open Right Split
   return (
     <div
       aria-hidden="true"
@@ -186,7 +175,7 @@ function ModeLayoutPreview({ mode, active }: { mode: WorkspaceModeId; active: bo
         </div>
         <span className={`block h-1.5 w-1.5 rounded-full ${softLine}`} />
       </div>
-      {/* Engineering thread tree */}
+      {/* Codex + Dots Thread Tree */}
       <div className="flex w-[28%] flex-col gap-1 border-r border-[var(--dcc-divider)] bg-[var(--dcc-sidebar)] p-1.5">
         <div className={`h-1.5 w-3/4 rounded ${accentLine}`} />
         <div className="flex items-center gap-1 rounded bg-[var(--dcc-active)] px-1 py-0.5">
@@ -221,7 +210,6 @@ function ModeLayoutPreview({ mode, active }: { mode: WorkspaceModeId; active: bo
 }
 
 export function WorkspaceModeSettingsCard() {
-  const { t } = useTranslation();
   const {
     workspaceMode,
     layoutOverrides,
@@ -245,7 +233,7 @@ export function WorkspaceModeSettingsCard() {
             <span>工作台交互模式与侧边栏布局 (Workspace Modes)</span>
           </h2>
           <p className="mt-1 text-[12px] leading-[1.55] text-[var(--dcc-muted)]">
-            在 Muse（默认极简个人助理）、Grok Bots（多智能体名册）与 研发工作台（三栏布局）之间一键切换。桌面客户端与本地/远程 Web 端共享同一套 CueMesh 底层能力与布局偏好。
+            在 Muse（默认极简个人助理）、Grok Bots（多智能体名册）与 Codex + Dots（三栏研发工作台）之间一键切换。桌面客户端与本地/远程 Web 端共享同一套 CueMesh 底层能力与布局偏好。
           </p>
         </div>
 
@@ -289,7 +277,7 @@ export function WorkspaceModeSettingsCard() {
                       </span>
                     </div>
                     <div className="mt-0.5 font-mono-tabular text-[10.5px] text-[var(--dcc-muted)]">
-                      {preset.id === 'muse' ? t('cards.personalAgent') : preset.badge}
+                      {preset.badge}
                     </div>
                   </div>
 

@@ -5,9 +5,9 @@ This comparison harness uses packages already present in the Desktop workspace a
 ## AuroraView Agent UI
 
 - Source: <https://github.com/try-auroraview/auroraview-agent-ui>
-- Installed package: `node_modules/@auroraview/agent-ui`
+- Local source: `try-auroraview/auroraview-agent-ui`
 - License: MIT
-- License copy: `node_modules/@auroraview/agent-ui/LICENSE`
+- License copy: `try-auroraview/auroraview-agent-ui/LICENSE`
 
 ## assistant-ui
 

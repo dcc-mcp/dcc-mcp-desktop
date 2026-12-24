@@ -3,355 +3,19 @@
 //! Zero iframe `X-Frame-Options` restrictions, shared persistent profile cookies, full WebGL/media.
 
 use serde::{Deserialize, Serialize};
-#[cfg(target_os = "windows")]
-use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
-use std::time::Duration;
-use tauri::webview::{Color, DownloadEvent, WebviewBuilder};
+use tauri::webview::{Color, WebviewBuilder};
+#[cfg(target_os = "windows")]
 use tauri::Emitter;
 use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, Url, WebviewUrl, Wry};
 
-static AGENT_OP_SEQ: AtomicU64 = AtomicU64::new(1);
-
 const EMBEDDED_BROWSER_LABEL: &str = "embedded_standard_browser";
-/// Fixed UUID (`dcc-embed-browser-store`) identifying the embedded browser's own
-/// `WKWebsiteDataStore`, so clearing it can never touch the main window's data.
-#[cfg(target_os = "macos")]
-const EMBEDDED_BROWSER_DATA_STORE_ID: [u8; 16] = [
-    0xdc, 0xc0, 0x00, 0x00, 0x65, 0x6d, 0x62, 0x65, 0x64, 0x64, 0x65, 0x64, 0x73, 0x74, 0x6f, 0x72,
-];
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 const BROWSER_ELEMENT_COMMENT_EVENT: &str = "embedded-browser://element-comment";
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 const BROWSER_NAV_STATE_EVENT: &str = "embedded-browser://nav-state";
-const BROWSER_DOWNLOAD_EVENT: &str = "embedded-browser://download";
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BrowserDownloadEventPayload {
-    pub phase: String,
-    pub file_name: String,
-    pub path: Option<String>,
-    pub url: String,
-    pub bytes: Option<u64>,
-    pub error: Option<String>,
-}
-
-fn resolve_user_downloads_dir(app: &AppHandle<Wry>) -> PathBuf {
-    if let Ok(dir) = app.path().download_dir() {
-        let _ = std::fs::create_dir_all(&dir);
-        return dir;
-    }
-    let home = if cfg!(windows) {
-        std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))
-    } else {
-        std::env::var_os("HOME")
-    };
-    let fallback = home
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir)
-        .join("Downloads");
-    let _ = std::fs::create_dir_all(&fallback);
-    fallback
-}
-
-fn sanitize_download_filename(raw: &str) -> String {
-    let normalized = raw.replace('\\', "/");
-    let base = normalized.rsplit('/').next().unwrap_or("").trim();
-    let cleaned: String = base
-        .chars()
-        .filter(|c| {
-            !c.is_control() && !matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')
-        })
-        .collect();
-    let trimmed = cleaned.trim().trim_matches('.').trim();
-    if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
-        return "download".to_string();
-    }
-    let mut out = String::new();
-    for ch in trimmed.chars() {
-        if out.len() + ch.len_utf8() > 180 {
-            break;
-        }
-        out.push(ch);
-    }
-    if out.is_empty() {
-        "download".to_string()
-    } else {
-        out
-    }
-}
-
-fn percent_decode_utf8(input: &str) -> String {
-    let bytes = input.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0usize;
-    while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let (Some(hi), Some(lo)) = (
-                (bytes[i + 1] as char).to_digit(16),
-                (bytes[i + 2] as char).to_digit(16),
-            ) {
-                out.push(((hi << 4) | lo) as u8);
-                i += 3;
-                continue;
-            }
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
-fn extract_filename_from_content_disposition(header: &str) -> Option<String> {
-    for part in header.split(';').map(str::trim) {
-        let lower = part.to_ascii_lowercase();
-        if lower.starts_with("filename*=") {
-            let val = part[10..].trim().trim_matches('"');
-            let encoded = val.split("''").nth(1).unwrap_or(val);
-            let decoded = percent_decode_utf8(encoded);
-            let safe = sanitize_download_filename(&decoded);
-            if safe != "download" {
-                return Some(safe);
-            }
-        }
-    }
-    for part in header.split(';').map(str::trim) {
-        let lower = part.to_ascii_lowercase();
-        if lower.starts_with("filename=") {
-            let val = part[9..].trim().trim_matches('"');
-            let safe = sanitize_download_filename(val);
-            if safe != "download" {
-                return Some(safe);
-            }
-        }
-    }
-    None
-}
-
-fn filename_from_url(url: &Url) -> String {
-    let seg = url
-        .path_segments()
-        .and_then(|mut s| s.rfind(|part| !part.is_empty()))
-        .unwrap_or("");
-    let decoded = percent_decode_utf8(seg);
-    sanitize_download_filename(&decoded)
-}
-
-fn allocate_unique_download_path(dir: &Path, filename: &str) -> PathBuf {
-    let safe_name = sanitize_download_filename(filename);
-    let candidate = dir.join(&safe_name);
-    if !candidate.exists() {
-        return candidate;
-    }
-    let path_obj = Path::new(&safe_name);
-    let stem = path_obj
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .filter(|s| !s.is_empty())
-        .unwrap_or("download");
-    let ext = path_obj
-        .extension()
-        .and_then(|e| e.to_str())
-        .filter(|e| !e.is_empty());
-    for idx in 1..=999u32 {
-        let numbered = match ext {
-            Some(e) => format!("{stem} ({idx}).{e}"),
-            None => format!("{stem} ({idx})"),
-        };
-        let next = dir.join(numbered);
-        if !next.exists() {
-            return next;
-        }
-    }
-    dir.join(format!(
-        "{stem}-{}",
-        AGENT_OP_SEQ.fetch_add(1, Ordering::Relaxed)
-    ))
-}
-
-fn attach_download_handler(
-    builder: WebviewBuilder<Wry>,
-    app: AppHandle<Wry>,
-) -> WebviewBuilder<Wry> {
-    builder.on_download(move |_webview, event| {
-        match event {
-            DownloadEvent::Requested { url, destination } => {
-                let downloads_dir = resolve_user_downloads_dir(&app);
-                let suggested = destination
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .map(sanitize_download_filename)
-                    .filter(|s| s != "download")
-                    .unwrap_or_else(|| filename_from_url(&url));
-                let target = allocate_unique_download_path(&downloads_dir, &suggested);
-                let file_name = target
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("download")
-                    .to_string();
-                let path_str = target.to_string_lossy().into_owned();
-                *destination = target;
-                let _ = app.emit_to(
-                    "main",
-                    BROWSER_DOWNLOAD_EVENT,
-                    BrowserDownloadEventPayload {
-                        phase: "started".to_string(),
-                        file_name,
-                        path: Some(path_str),
-                        url: url.to_string(),
-                        bytes: None,
-                        error: None,
-                    },
-                );
-            }
-            DownloadEvent::Finished { url, path, success } => {
-                let file_name = path
-                    .as_ref()
-                    .and_then(|p| p.file_name())
-                    .and_then(|n| n.to_str())
-                    .map(ToString::to_string)
-                    .unwrap_or_else(|| filename_from_url(&url));
-                let bytes = path
-                    .as_ref()
-                    .and_then(|p| std::fs::metadata(p).ok())
-                    .map(|m| m.len());
-                let path_str = path.map(|p| p.to_string_lossy().into_owned());
-                let _ = app.emit_to(
-                    "main",
-                    BROWSER_DOWNLOAD_EVENT,
-                    BrowserDownloadEventPayload {
-                        phase: if success { "completed" } else { "failed" }.to_string(),
-                        file_name,
-                        path: path_str,
-                        url: url.to_string(),
-                        bytes,
-                        error: (!success).then(|| "Browser download did not complete".to_string()),
-                    },
-                );
-            }
-            _ => {}
-        }
-        true
-    })
-}
-
-/// Download a URL directly from the right-pane browser toolbar into the user's Downloads
-/// directory, honoring `Content-Disposition` headers and emitting live download events.
-#[tauri::command]
-pub async fn download_browser_url(
-    app: AppHandle<Wry>,
-    url: String,
-    suggested_name: Option<String>,
-) -> Result<BrowserDownloadEventPayload, String> {
-    let parsed = Url::parse(url.trim()).map_err(|e| format!("Invalid download URL: {e}"))?;
-    if !matches!(parsed.scheme(), "http" | "https") {
-        return Err("Only http:// and https:// URLs can be downloaded".to_string());
-    }
-
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(120))
-        .build()
-        .map_err(|e| format!("Failed to initialize download client: {e}"))?;
-
-    let resp = client
-        .get(parsed.clone())
-        .send()
-        .await
-        .map_err(|e| format!("Download request failed: {e}"))?;
-
-    if !resp.status().is_success() {
-        return Err(format!("Download failed with HTTP {}", resp.status()));
-    }
-
-    let cd_name = resp
-        .headers()
-        .get(reqwest::header::CONTENT_DISPOSITION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(extract_filename_from_content_disposition);
-    let url_name = filename_from_url(&parsed);
-    let initial_name = cd_name
-        .or_else(|| {
-            suggested_name
-                .as_deref()
-                .map(sanitize_download_filename)
-                .filter(|s| s != "download")
-        })
-        .unwrap_or(url_name);
-
-    let downloads_dir = resolve_user_downloads_dir(&app);
-    let target = allocate_unique_download_path(&downloads_dir, &initial_name);
-    let file_name = target
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("download")
-        .to_string();
-    let path_str = target.to_string_lossy().into_owned();
-
-    let _ = app.emit_to(
-        "main",
-        BROWSER_DOWNLOAD_EVENT,
-        BrowserDownloadEventPayload {
-            phase: "started".to_string(),
-            file_name: file_name.clone(),
-            path: Some(path_str.clone()),
-            url: parsed.to_string(),
-            bytes: None,
-            error: None,
-        },
-    );
-
-    let bytes_buf = match resp.bytes().await {
-        Ok(b) => b,
-        Err(err) => {
-            let msg = format!("Failed reading download stream: {err}");
-            let _ = app.emit_to(
-                "main",
-                BROWSER_DOWNLOAD_EVENT,
-                BrowserDownloadEventPayload {
-                    phase: "failed".to_string(),
-                    file_name,
-                    path: None,
-                    url: parsed.to_string(),
-                    bytes: None,
-                    error: Some(msg.clone()),
-                },
-            );
-            return Err(msg);
-        }
-    };
-
-    if let Err(err) = std::fs::write(&target, &bytes_buf) {
-        let msg = format!("Failed saving {}: {err}", target.display());
-        let _ = app.emit_to(
-            "main",
-            BROWSER_DOWNLOAD_EVENT,
-            BrowserDownloadEventPayload {
-                phase: "failed".to_string(),
-                file_name,
-                path: None,
-                url: parsed.to_string(),
-                bytes: None,
-                error: Some(msg.clone()),
-            },
-        );
-        return Err(msg);
-    }
-
-    let payload = BrowserDownloadEventPayload {
-        phase: "completed".to_string(),
-        file_name,
-        path: Some(path_str),
-        url: parsed.to_string(),
-        bytes: Some(bytes_buf.len() as u64),
-        error: None,
-    };
-    let _ = app.emit_to("main", BROWSER_DOWNLOAD_EVENT, payload.clone());
-    Ok(payload)
-}
 
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -390,31 +54,10 @@ pub struct BrowserElementCommentPayload {
 
 #[derive(Default)]
 pub struct EmbeddedBrowserState {
-    isolated_root: Option<PathBuf>,
     sync_gate: tokio::sync::Mutex<()>,
     last_url: Mutex<String>,
     last_theme: Mutex<String>,
     last_bounds: Mutex<Option<(i32, i32, i32, i32)>>,
-    #[cfg(target_os = "windows")]
-    pending_agent_ops: Mutex<HashMap<String, tokio::sync::oneshot::Sender<serde_json::Value>>>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct EmbeddedBrowserAgentOp {
-    pub action: String,
-    #[serde(default)]
-    pub url: Option<String>,
-    #[serde(default)]
-    pub selector: Option<String>,
-    #[serde(default)]
-    pub text: Option<String>,
-    #[serde(default)]
-    pub key: Option<String>,
-    #[serde(default)]
-    pub delta_y: Option<f64>,
-    #[serde(default)]
-    pub label: Option<String>,
 }
 
 #[cfg(target_os = "windows")]
@@ -449,10 +92,10 @@ fn apply_webview2_color_scheme(_webview: &tauri::Webview<Wry>, _dark: bool) {}
 #[cfg(target_os = "windows")]
 fn attach_comment_bridge(webview: &tauri::Webview<Wry>, app: AppHandle<Wry>) {
     use webview2_com::{
-        take_pwstr, HistoryChangedEventHandler, NavigationCompletedEventHandler,
-        NavigationStartingEventHandler, WebMessageReceivedEventHandler,
+        NavigationCompletedEventHandler, NavigationStartingEventHandler,
+        WebMessageReceivedEventHandler,
     };
-    use windows_core::{BOOL, PWSTR};
+    use windows_core::PWSTR;
 
     let _ = webview.with_webview(move |platform| unsafe {
         let Ok(core) = platform.controller().CoreWebView2() else {
@@ -466,21 +109,13 @@ fn attach_comment_bridge(webview: &tauri::Webview<Wry>, app: AppHandle<Wry>) {
             };
             let mut raw = PWSTR::null();
             if args.TryGetWebMessageAsString(&mut raw).is_ok() && !raw.is_null() {
-                let text = take_pwstr(raw);
-                if let Ok(val) = serde_json::from_str::<serde_json::Value>(&text) {
-                    let msg_type = val.get("type").and_then(|v| v.as_str());
-                    if msg_type == Some("dcc-browser-comment") {
-                        if let Ok(payload) = serde_json::from_value::<BrowserElementCommentPayload>(val) {
-                            let _ = app_msg.emit(BROWSER_ELEMENT_COMMENT_EVENT, payload);
-                        }
-                    } else if msg_type == Some("dcc-browser-agent-result") {
-                        if let Some(op_id) = val.get("opId").and_then(|v| v.as_str()) {
-                            if let Some(st) = app_msg.try_state::<EmbeddedBrowserState>() {
-                                if let Ok(mut pending) = st.pending_agent_ops.lock() {
-                                    if let Some(tx) = pending.remove(op_id) {
-                                        let _ = tx.send(val);
-                                    }
-                                }
+                if let Ok(text) = raw.to_string() {
+                    if let Ok(val) = serde_json::from_str::<serde_json::Value>(&text) {
+                        if val.get("type").and_then(|v| v.as_str()) == Some("dcc-browser-comment") {
+                            if let Ok(payload) =
+                                serde_json::from_value::<BrowserElementCommentPayload>(val)
+                            {
+                                let _ = app_msg.emit(BROWSER_ELEMENT_COMMENT_EVENT, payload);
                             }
                         }
                     }
@@ -489,36 +124,6 @@ fn attach_comment_bridge(webview: &tauri::Webview<Wry>, app: AppHandle<Wry>) {
             Ok(())
         }));
         let _ = core.add_WebMessageReceived(&handler, &mut msg_token);
-
-        // Observe the actual native history. Changing the requested tab URL
-        // here would ask the bounds synchronizer to navigate a second time.
-        let mut history_token = 0i64;
-        let app_history = app.clone();
-        let history = HistoryChangedEventHandler::create(Box::new(move |sender, _| {
-            let Some(browser) = sender else { return Ok(()) };
-            let mut source = PWSTR::null();
-            browser.Source(&mut source)?;
-            let address = take_pwstr(source);
-            let Ok(url) = Url::parse(&address) else { return Ok(()) };
-            if !matches!(url.scheme(), "http" | "https")
-                || !url.username().is_empty() || url.password().is_some()
-            {
-                return Ok(());
-            }
-            let mut back = BOOL::default();
-            let mut forward = BOOL::default();
-            browser.CanGoBack(&mut back)?;
-            browser.CanGoForward(&mut forward)?;
-            let _ = app_history.emit_to(
-                "main",
-                BROWSER_NAV_STATE_EVENT,
-                serde_json::json!({
-                    "location": url.as_str(), "canGoBack": back.as_bool(), "canGoForward": forward.as_bool()
-                }),
-            );
-            Ok(())
-        }));
-        let _ = core.add_HistoryChanged(&history, &mut history_token);
 
         let mut start_token = 0i64;
         let app_start = app.clone();
@@ -831,34 +436,26 @@ pub struct BrowserAuthStatus {
     pub system_browsers: Vec<DetectedSystemBrowser>,
 }
 
-impl EmbeddedBrowserState {
-    pub fn new(isolated_root: Option<&Path>) -> Self {
-        Self {
-            isolated_root: isolated_root.map(Path::to_path_buf),
-            ..Self::default()
-        }
-    }
+fn home_dcc_buddy_dir() -> PathBuf {
+    let dir = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join(".dcc-buddy");
+    let _ = std::fs::create_dir_all(&dir);
+    dir
+}
 
-    fn profile_dir(&self, name: &str) -> PathBuf {
-        let root = self.isolated_root.clone().unwrap_or_else(|| {
-            std::env::var_os("USERPROFILE")
-                .or_else(|| std::env::var_os("HOME"))
-                .map(PathBuf::from)
-                .unwrap_or_else(std::env::temp_dir)
-                .join(".dcc-buddy")
-        });
-        let dir = root.join(name);
-        let _ = std::fs::create_dir_all(&dir);
-        dir
-    }
+fn persistent_browser_profile_dir() -> PathBuf {
+    let dir = home_dcc_buddy_dir().join("browser-profile");
+    let _ = std::fs::create_dir_all(&dir);
+    dir
+}
 
-    fn browser_profile_dir(&self) -> PathBuf {
-        self.profile_dir("browser-profile")
-    }
-
-    fn cdp_profile_dir(&self, browser_id: &str) -> PathBuf {
-        self.profile_dir(&format!("cdp-{browser_id}-profile"))
-    }
+fn persistent_cdp_profile_dir(browser_id: &str) -> PathBuf {
+    let dir = home_dcc_buddy_dir().join(format!("cdp-{browser_id}-profile"));
+    let _ = std::fs::create_dir_all(&dir);
+    dir
 }
 
 fn detect_system_browsers() -> Vec<DetectedSystemBrowser> {
@@ -951,8 +548,8 @@ fn detect_system_browsers() -> Vec<DetectedSystemBrowser> {
 }
 
 #[tauri::command]
-pub fn get_browser_auth_status(state: tauri::State<'_, EmbeddedBrowserState>) -> BrowserAuthStatus {
-    let profile_dir = state.browser_profile_dir();
+pub fn get_browser_auth_status() -> BrowserAuthStatus {
+    let profile_dir = persistent_browser_profile_dir();
     let cookie_candidates = [
         profile_dir
             .join("EBWebView")
@@ -987,8 +584,7 @@ pub fn get_browser_auth_status(state: tauri::State<'_, EmbeddedBrowserState>) ->
         persistent_profile_dir: profile_dir.to_string_lossy().replace('\\', "/"),
         webview_cookies_present: cookies_present,
         webview_cookies_bytes: cookies_bytes,
-        cdp_shared_profile_dir: state
-            .cdp_profile_dir("chrome")
+        cdp_shared_profile_dir: persistent_cdp_profile_dir("chrome")
             .to_string_lossy()
             .replace('\\', "/"),
         system_browsers: detect_system_browsers(),
@@ -997,7 +593,6 @@ pub fn get_browser_auth_status(state: tauri::State<'_, EmbeddedBrowserState>) ->
 
 #[tauri::command]
 pub fn launch_shared_cdp_browser(
-    state: tauri::State<'_, EmbeddedBrowserState>,
     browser_kind: Option<String>,
     port: Option<u16>,
     initial_url: Option<String>,
@@ -1015,7 +610,7 @@ pub fn launch_shared_cdp_browser(
         .or_else(|| detected.first())
         .ok_or_else(|| "No local Chrome or Edge installation found".to_string())?;
 
-    let cdp_profile = state.cdp_profile_dir(&target.id);
+    let cdp_profile = persistent_cdp_profile_dir(&target.id);
     let mut cmd = Command::new(&target.executable);
     cmd.arg(format!("--remote-debugging-port={cdp_port}"))
         .arg(format!("--user-data-dir={}", cdp_profile.to_string_lossy()))
@@ -1062,9 +657,6 @@ pub async fn sync_embedded_browser(
     let state = app.state::<EmbeddedBrowserState>();
     // Serialize concurrent ResizeObserver / mount calls so we never race child creation.
     let _serial = state.sync_gate.lock().await;
-    if crate::desktop_lifecycle::is_exiting(&app) {
-        return Ok(());
-    }
     let is_dark = theme
         .as_deref()
         .map(|t| !t.eq_ignore_ascii_case("light"))
@@ -1158,10 +750,10 @@ pub async fn sync_embedded_browser(
         return Ok(());
     }
 
-    let Some(_permit) = crate::DeferredWebviews::acquire(&app).await else {
-        return Ok(());
-    };
-    let Some(main_win) = app.get_window("main") else {
+    let Some(main_win) = app.get_window("main").or_else(|| {
+        app.get_webview_window("main")
+            .map(|ww| ww.as_ref().window().clone())
+    }) else {
         return Ok(());
     };
 
@@ -1169,22 +761,16 @@ pub async fn sync_embedded_browser(
     // `Window::add_child` dispatches `run_on_main_thread` and pumps COM callbacks for
     // `CreateCoreWebView2EnvironmentWithOptions`. Running it from an `async` command inside
     // `spawn_blocking` ensures `WebMessageReceived` returns cleanly first and never deadlocks.
-    let profile_dir = state.browser_profile_dir();
+    let profile_dir = persistent_browser_profile_dir();
     let bg_color = if is_dark {
         Color(15, 16, 18, 255)
     } else {
         Color(255, 255, 255, 255)
     };
-    let app_for_dl = app.clone();
     let child = tauri::async_runtime::spawn_blocking(move || {
         let builder = WebviewBuilder::new(EMBEDDED_BROWSER_LABEL, WebviewUrl::External(parsed_url))
             .data_directory(profile_dir)
             .background_color(bg_color);
-        let builder = attach_download_handler(builder, app_for_dl);
-        // macOS: WKWebView ignores `data_directory`; a dedicated data store keeps
-        // "clear browsing data" from wiping the main window's WKWebsiteDataStore.
-        #[cfg(target_os = "macos")]
-        let builder = builder.data_store_identifier(EMBEDDED_BROWSER_DATA_STORE_ID);
         #[cfg(target_os = "windows")]
         let builder = builder.additional_browser_args(
             "--disable-background-timer-throttling --disable-renderer-backgrounding --disable-features=TranslateUI",
@@ -1199,10 +785,6 @@ pub async fn sync_embedded_browser(
     .map_err(|error| format!("embedded browser task failed to join: {error}"))?
     .map_err(|error| format!("failed to mount standard native browser webview: {error}"))?;
 
-    if crate::desktop_lifecycle::is_exiting(&app) {
-        let _ = child.close();
-        return Ok(());
-    }
     apply_webview2_color_scheme(&child, is_dark);
     attach_comment_bridge(&child, app.clone());
     let _ = child.show();
@@ -1226,31 +808,30 @@ pub async fn sync_embedded_browser(
     Ok(())
 }
 
-/// The first explicit prefetch may need a hidden child. The caller holds
-/// sync_gate, shared with normal mounts, for the entire creation and navigation.
-async fn warm_up_embedded_browser(app: &AppHandle<Wry>, state: &EmbeddedBrowserState) {
-    let Some(_permit) = crate::DeferredWebviews::acquire(app).await else {
+/// Pre-warms the hidden embedded child WebView2/WKWebView right after startup so
+/// the first user link click skips process spawn and persistent profile cold-start.
+pub async fn warm_up_embedded_browser(app: AppHandle<Wry>) {
+    let state = app.state::<EmbeddedBrowserState>();
+    let _serial = state.sync_gate.lock().await;
+    if app.get_webview(EMBEDDED_BROWSER_LABEL).is_some() {
         return;
-    };
-    let Some(main_win) = app.get_window("main") else {
+    }
+
+    let Some(main_win) = app.get_window("main").or_else(|| {
+        app.get_webview_window("main")
+            .map(|ww| ww.as_ref().window().clone())
+    }) else {
         return;
     };
 
     let Ok(blank_url) = Url::parse("about:blank") else {
         return;
     };
-    let profile_dir = state.browser_profile_dir();
-    let app_for_dl = app.clone();
+    let profile_dir = persistent_browser_profile_dir();
     let child_res = tauri::async_runtime::spawn_blocking(move || {
         let builder = WebviewBuilder::new(EMBEDDED_BROWSER_LABEL, WebviewUrl::External(blank_url))
-            .focused(false)
             .data_directory(profile_dir)
             .background_color(Color(15, 16, 18, 255));
-        let builder = attach_download_handler(builder, app_for_dl);
-        // Same dedicated store as the visible path so pre-warmed and shown
-        // webviews share one isolated, clearable data store on macOS.
-        #[cfg(target_os = "macos")]
-        let builder = builder.data_store_identifier(EMBEDDED_BROWSER_DATA_STORE_ID);
         #[cfg(target_os = "windows")]
         let builder = builder.additional_browser_args(
             "--disable-background-timer-throttling --disable-renderer-backgrounding --disable-features=TranslateUI",
@@ -1264,10 +845,6 @@ async fn warm_up_embedded_browser(app: &AppHandle<Wry>, state: &EmbeddedBrowserS
     .await;
 
     if let Ok(Ok(child)) = child_res {
-        if crate::desktop_lifecycle::is_exiting(app) {
-            let _ = child.close();
-            return;
-        }
         let _ = child.hide();
         apply_webview2_color_scheme(&child, true);
         attach_comment_bridge(&child, app.clone());
@@ -1300,12 +877,6 @@ pub async fn prefetch_embedded_browser(app: AppHandle<Wry>, url: String) -> Resu
     };
     let state = app.state::<EmbeddedBrowserState>();
     let _serial = state.sync_gate.lock().await;
-    if crate::desktop_lifecycle::is_exiting(&app) {
-        return Ok(());
-    }
-    if app.get_webview(EMBEDDED_BROWSER_LABEL).is_none() {
-        warm_up_embedded_browser(&app, &state).await;
-    }
     let Some(existing) = app.get_webview(EMBEDDED_BROWSER_LABEL) else {
         return Ok(());
     };
@@ -1392,186 +963,6 @@ pub async fn embedded_browser_action(app: AppHandle<Wry>, action: String) -> Res
         .map_err(|error| format!("browser action '{action}' failed: {error}"))
 }
 
-/// Executes a structured Agent automation operation inside the native embedded browser
-/// (`navigate`, `click`, `fill`, `press`, `scroll`, `highlight`, `extract`, `status`) with
-/// visible in-page Agent Buddy visual target feedback and verified DOM readback.
-#[tauri::command]
-pub async fn embedded_browser_agent_op(
-    app: AppHandle<Wry>,
-    op: EmbeddedBrowserAgentOp,
-) -> Result<serde_json::Value, String> {
-    let Some(webview) = app.get_webview(EMBEDDED_BROWSER_LABEL) else {
-        return Ok(serde_json::json!({
-            "ok": false,
-            "action": op.action,
-            "error": "embedded_standard_browser is not mounted"
-        }));
-    };
-
-    if op.action == "navigate" {
-        let target = op.url.as_deref().unwrap_or("").trim();
-        if target.is_empty() {
-            return Ok(serde_json::json!({
-                "ok": false,
-                "action": "navigate",
-                "error": "url is required"
-            }));
-        }
-        let normalized = if target.starts_with("http://")
-            || target.starts_with("https://")
-            || target.starts_with("about:")
-        {
-            target.to_string()
-        } else {
-            format!("https://{target}")
-        };
-        let parsed = Url::parse(&normalized)
-            .map_err(|error| format!("invalid embedded browser url: {error}"))?;
-        webview
-            .navigate(parsed)
-            .map_err(|error| format!("embedded browser navigate failed: {error}"))?;
-        if let Some(st) = app.try_state::<EmbeddedBrowserState>() {
-            if let Ok(mut guard) = st.last_url.lock() {
-                *guard = normalized.clone();
-            }
-        }
-        return Ok(serde_json::json!({
-            "ok": true,
-            "action": "navigate",
-            "url": normalized
-        }));
-    }
-
-    let op_id = format!("bop_{}", AGENT_OP_SEQ.fetch_add(1, Ordering::Relaxed));
-    let op_json = serde_json::to_string(&op).unwrap_or_else(|_| "{}".to_string());
-    let op_id_json = serde_json::to_string(&op_id).unwrap_or_else(|_| "\"\"".to_string());
-
-    let script = format!(
-        r#"(function(){{
-  const op = {op_json};
-  const opId = {op_id_json};
-  const post = (payload) => {{
-    try {{
-      if (window.chrome && window.chrome.webview && window.chrome.webview.postMessage) {{
-        window.chrome.webview.postMessage(JSON.stringify(Object.assign({{ type: 'dcc-browser-agent-result', opId }}, payload)));
-      }}
-    }} catch (_e) {{}}
-  }};
-  const showBuddyCue = (el, label) => {{
-    try {{
-      if (!el || !el.getBoundingClientRect) return;
-      el.scrollIntoView({{ behavior: 'instant', block: 'center' }});
-      const r = el.getBoundingClientRect();
-      const ring = document.createElement('div');
-      ring.setAttribute('data-dcc-agent-cue', 'true');
-      ring.style.cssText = 'position:fixed;pointer-events:none;z-index:2147483646;border:2px solid #16B9E6;background:rgba(22,185,230,0.14);border-radius:6px;transition:opacity 320ms ease;';
-      ring.style.left = Math.max(0, r.left - 3) + 'px';
-      ring.style.top = Math.max(0, r.top - 3) + 'px';
-      ring.style.width = Math.max(12, r.width + 6) + 'px';
-      ring.style.height = Math.max(12, r.height + 6) + 'px';
-      const tag = document.createElement('div');
-      tag.textContent = label || 'DCC Buddy';
-      tag.style.cssText = 'position:absolute;top:-24px;left:0;background:#111318;color:#f4f4f5;border:1px solid #16B9E6;border-radius:999px;padding:1px 8px;font:600 11px/1.5 -apple-system,Segoe UI,sans-serif;white-space:nowrap;';
-      ring.appendChild(tag);
-      document.documentElement.appendChild(ring);
-      setTimeout(() => {{ ring.style.opacity = '0'; }}, 950);
-      setTimeout(() => {{ ring.remove(); }}, 1350);
-    }} catch (_e) {{}}
-  }};
-  try {{
-    const action = op.action || 'status';
-    const sel = op.selector || '';
-    const el = sel ? document.querySelector(sel) : null;
-    if ((action === 'click' || action === 'fill' || action === 'highlight') && !el) {{
-      post({{ ok: false, action, selector: sel, error: 'Element not found: ' + sel, url: location.href, title: document.title }});
-      return;
-    }}
-    if (action === 'click' && el) {{
-      showBuddyCue(el, op.label || 'Agent Click');
-      el.focus && el.focus();
-      el.click();
-      post({{ ok: true, action, selector: sel, tag: el.tagName, text: (el.innerText || el.textContent || '').trim().slice(0, 240), url: location.href, title: document.title }});
-      return;
-    }}
-    if (action === 'fill' && el) {{
-      showBuddyCue(el, op.label || 'Agent Type');
-      const val = op.text || '';
-      el.focus && el.focus();
-      const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-      const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
-      if (setter) setter.call(el, val); else el.value = val;
-      el.dispatchEvent(new Event('input', {{ bubbles: true }}));
-      el.dispatchEvent(new Event('change', {{ bubbles: true }}));
-      post({{ ok: true, action, selector: sel, value: el.value, url: location.href, title: document.title }});
-      return;
-    }}
-    if (action === 'press') {{
-      const target = el || document.activeElement || document.body;
-      const key = op.key || 'Enter';
-      target.dispatchEvent(new KeyboardEvent('keydown', {{ key, bubbles: true }}));
-      target.dispatchEvent(new KeyboardEvent('keyup', {{ key, bubbles: true }}));
-      post({{ ok: true, action, key, url: location.href, title: document.title }});
-      return;
-    }}
-    if (action === 'scroll') {{
-      const dy = typeof op.deltaY === 'number' ? op.deltaY : 320;
-      window.scrollBy({{ top: dy, behavior: 'instant' }});
-      post({{ ok: true, action, scrollY: Math.round(window.scrollY), scrollHeight: document.documentElement.scrollHeight, url: location.href, title: document.title }});
-      return;
-    }}
-    if (action === 'highlight' && el) {{
-      showBuddyCue(el, op.label || 'Agent Focus');
-      post({{ ok: true, action, selector: sel, url: location.href, title: document.title }});
-      return;
-    }}
-    const node = el || document.body;
-    const text = ((node && (node.innerText || node.textContent)) || '').replace(/\s+/g, ' ').trim().slice(0, 1200);
-    const headings = Array.from(document.querySelectorAll('h1,h2,h3')).slice(0, 8).map((h) => (h.textContent || '').trim()).filter(Boolean);
-    const interactiveCount = document.querySelectorAll('a,button,input,textarea,select,[role="button"]').length;
-    post({{ ok: true, action, selector: sel || null, url: location.href, title: document.title, text, headings, interactiveCount, scrollY: Math.round(window.scrollY) }});
-  }} catch (err) {{
-    post({{ ok: false, action: op.action, error: String(err && err.message ? err.message : err), url: location.href }});
-  }}
-}})();"#
-    );
-
-    #[cfg(target_os = "windows")]
-    {
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        let state = app.state::<EmbeddedBrowserState>();
-        {
-            let mut pending = state
-                .pending_agent_ops
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
-            pending.insert(op_id.clone(), tx);
-        }
-        if let Err(error) = webview.eval(&script) {
-            if let Ok(mut pending) = state.pending_agent_ops.lock() {
-                pending.remove(&op_id);
-            }
-            return Err(format!("embedded browser agent eval failed: {error}"));
-        }
-        match tokio::time::timeout(Duration::from_secs(4), rx).await {
-            Ok(Ok(val)) => Ok(val),
-            _ => {
-                if let Ok(mut pending) = state.pending_agent_ops.lock() {
-                    pending.remove(&op_id);
-                }
-                Ok(agent_op_timeout_result(&op.action))
-            }
-        }
-    }
-
-    #[cfg(not(target_os = "windows"))]
-    {
-        webview
-            .eval(&script)
-            .map_err(|error| format!("embedded browser agent eval failed: {error}"))?;
-        Ok(agent_op_unsupported_result(&op.action))
-    }
-}
-
 /// Tear down the embedded child WebView2 / WKWebView cleanly before application exit
 /// so sub-processes release `~/.dcc-buddy/browser-profile` locks cleanly.
 pub fn destroy_embedded_browser<R: tauri::Runtime>(app: &AppHandle<R>) {
@@ -1583,410 +974,5 @@ pub fn destroy_embedded_browser<R: tauri::Runtime>(app: &AppHandle<R>) {
     if let Some(webview) = app.get_webview(EMBEDDED_BROWSER_LABEL) {
         let _ = webview.hide();
         let _ = webview.close();
-    }
-}
-
-/// Returns whether a macOS marketing version string supports custom
-/// `WKWebsiteDataStore` identifiers (introduced in macOS 14).
-#[cfg(any(target_os = "macos", test))]
-fn macos_version_supports_isolated_store(version: &str) -> bool {
-    version
-        .trim()
-        .split('.')
-        .next()
-        .and_then(|major| major.parse::<u32>().ok())
-        .is_some_and(|major| major >= 14)
-}
-
-#[cfg(target_os = "macos")]
-fn macos_supports_isolated_data_store() -> bool {
-    let Ok(output) = Command::new("sw_vers").arg("-productVersion").output() else {
-        return false;
-    };
-    let Ok(version) = String::from_utf8(output.stdout) else {
-        return false;
-    };
-    macos_version_supports_isolated_store(&version)
-}
-
-/// How long to wait for a native clear-browsing-data completion callback before
-/// treating the outcome as unknown. Keeping this shared across platforms makes
-/// the "success is reported only after native completion" contract identical on
-/// Windows, macOS and Linux.
-const CLEAR_DATA_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
-
-/// Turns a timed-out native clear into an explicit "result unknown" error so the
-/// UI never shows a success confirmation while data may still be present. Shared
-/// by all platforms; platform-specific tests below verify the timeout path.
-fn clear_data_recv_result(
-    received: Result<Result<(), String>, std::sync::mpsc::RecvTimeoutError>,
-) -> Result<(), String> {
-    match received {
-        Ok(result) => result,
-        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-            Err("browsing data clear timed out; result is unknown".to_string())
-        }
-        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-            Err("browsing data clear callback was lost; result is unknown".to_string())
-        }
-    }
-}
-
-/// Turns a timed-out embedded-browser operation readback into an explicit
-/// "result unknown" outcome. A timeout must never be reported as success:
-/// callers record success telemetry and Buddy completion from `ok`, so a false
-/// success would mark an unread operation as done.
-/// Only the Windows readback path can time out waiting on the WebView2 bridge.
-#[cfg(target_os = "windows")]
-fn agent_op_timeout_result(action: &str) -> serde_json::Value {
-    serde_json::json!({
-        "ok": false,
-        "action": action,
-        "error": "embedded browser readback timed out; result is unknown",
-        "timedOutReadback": true
-    })
-}
-
-/// Result for an operation whose readback bridge is unavailable on the current
-/// platform. The WebView2 postMessage bridge only exists on Windows, so on
-/// macOS/Linux the operation's actual outcome cannot be inspected; report that
-/// honestly instead of claiming success.
-#[cfg(not(target_os = "windows"))]
-fn agent_op_unsupported_result(action: &str) -> serde_json::Value {
-    serde_json::json!({
-        "ok": false,
-        "action": action,
-        "error": "embedded browser agent result readback is only supported on Windows"
-    })
-}
-
-/// Clears cookies, cache and site storage of the embedded browser webview.
-/// Returns `false` when the browser surface is not open (nothing was cleared).
-#[tauri::command]
-pub async fn clear_embedded_browser_data(app: AppHandle<Wry>) -> Result<bool, String> {
-    #[cfg(target_os = "macos")]
-    if !macos_supports_isolated_data_store() {
-        return Err(
-            "clearing browsing data requires macOS 14 or newer to keep app data isolated"
-                .to_string(),
-        );
-    }
-
-    let Some(webview) = app.get_webview(EMBEDDED_BROWSER_LABEL) else {
-        return Ok(false);
-    };
-
-    #[cfg(target_os = "windows")]
-    {
-        use webview2_com::{
-            ClearBrowsingDataCompletedHandler,
-            Microsoft::Web::WebView2::Win32::{ICoreWebView2Profile2, ICoreWebView2_13},
-        };
-        use windows_core::Interface;
-
-        // `Webview::clear_all_browsing_data` only reports that the native call was
-        // dispatched; its completion handler discards errors. Drive the COM operation
-        // directly so success is reported only after the native clear actually finishes,
-        // and dispatch failures or HRESULT errors reach the user.
-        let (tx, rx) = std::sync::mpsc::channel::<Result<(), String>>();
-        let dispatch = webview.with_webview(move |platform| unsafe {
-            let outcome = (|| -> Result<(), String> {
-                let core = platform
-                    .controller()
-                    .CoreWebView2()
-                    .map_err(|error| format!("failed to access WebView2 core: {error}"))?;
-                let profile = core
-                    .cast::<ICoreWebView2_13>()
-                    .and_then(|core13| core13.Profile())
-                    .and_then(|profile| profile.cast::<ICoreWebView2Profile2>())
-                    .map_err(|error| format!("failed to access WebView2 profile: {error}"))?;
-                let completed_tx = tx.clone();
-                let handler = ClearBrowsingDataCompletedHandler::create(Box::new(
-                    move |result: windows_core::Result<()>| {
-                        let _ = completed_tx
-                            .send(result.map_err(|error| {
-                                format!("failed to clear browsing data: {error}")
-                            }));
-                        Ok(())
-                    },
-                ));
-                profile
-                    .ClearBrowsingDataAll(&handler)
-                    .map_err(|error| format!("failed to clear browsing data: {error}"))
-            })();
-            if let Err(error) = outcome {
-                let _ = tx.send(Err(error));
-            }
-        });
-        dispatch.map_err(|error| format!("failed to dispatch browsing data clear: {error}"))?;
-        // The main thread keeps pumping the event loop, so the WebView2 completion
-        // callback can fire while this blocking receive waits for its result.
-        let result = tauri::async_runtime::spawn_blocking(move || {
-            clear_data_recv_result(rx.recv_timeout(CLEAR_DATA_TIMEOUT))
-        })
-        .await
-        .map_err(|error| format!("browsing data clear task failed: {error}"))?;
-        result?;
-        Ok(true)
-    }
-
-    #[cfg(target_os = "macos")]
-    {
-        use block2::RcBlock;
-        use objc2::MainThreadMarker;
-        use objc2_foundation::NSDate;
-        use objc2_web_kit::{WKWebView, WKWebsiteDataStore};
-
-        // Wry's `clear_all_browsing_data` passes an empty completion block and
-        // discards the outcome, so success would be reported before data is gone.
-        // Drive WKWebsiteDataStore directly and wait for its completion block.
-        let (tx, rx) = std::sync::mpsc::channel::<Result<(), String>>();
-        let dispatch = webview.with_webview(move |platform| {
-            let outcome = (|| -> Result<(), String> {
-                let mtm = MainThreadMarker::new()
-                    .ok_or_else(|| "browsing data clear requires the main thread".to_string())?;
-                let webview = unsafe { &*platform.inner().cast::<WKWebView>() };
-                let store = unsafe { webview.configuration().websiteDataStore() };
-
-                // Only clear a store we can confirm is the embedded browser's own
-                // isolated store. A missing/mismatched identifier means we cannot
-                // prove main-window data is safe, so refuse and report the unknown
-                // instead of silently clearing (or claiming success).
-                let actual = unsafe { store.identifier() }.map(|id| id.as_bytes());
-                if actual.as_ref() != Some(&EMBEDDED_BROWSER_DATA_STORE_ID) {
-                    return Err(
-                        "embedded browser data store is not isolated; result is unknown"
-                            .to_string(),
-                    );
-                }
-
-                let types = unsafe { WKWebsiteDataStore::allWebsiteDataTypes(mtm) };
-                let date = NSDate::dateWithTimeIntervalSince1970(0.0);
-                let completed_tx = tx.clone();
-                let handler = RcBlock::new(move || {
-                    let _ = completed_tx.send(Ok(()));
-                });
-                unsafe {
-                    store
-                        .removeDataOfTypes_modifiedSince_completionHandler(&types, &date, &handler);
-                }
-                Ok(())
-            })();
-            if let Err(error) = outcome {
-                let _ = tx.send(Err(error));
-            }
-        });
-        dispatch.map_err(|error| format!("failed to dispatch browsing data clear: {error}"))?;
-        let result = tauri::async_runtime::spawn_blocking(move || {
-            clear_data_recv_result(rx.recv_timeout(CLEAR_DATA_TIMEOUT))
-        })
-        .await
-        .map_err(|error| format!("browsing data clear task failed: {error}"))?;
-        result?;
-        Ok(true)
-    }
-
-    #[cfg(target_os = "linux")]
-    {
-        use webkit2gtk::{WebContextExt, WebViewExt, WebsiteDataManagerExtManual};
-
-        // Wry's `clear_all_browsing_data` passes an empty callback and ignores
-        // both errors and a missing data manager. Drive WebKitGTK directly and
-        // wait for the async completion so success means the data is gone.
-        let (tx, rx) = std::sync::mpsc::channel::<Result<(), String>>();
-        let dispatch = webview.with_webview(move |platform| {
-            let outcome = (|| -> Result<(), String> {
-                let webview = platform.inner();
-                let context = webview.context().ok_or_else(|| {
-                    "failed to access WebKit context; result is unknown".to_string()
-                })?;
-                let manager = context.website_data_manager().ok_or_else(|| {
-                    "failed to access WebKit website data manager; result is unknown".to_string()
-                })?;
-                let completed_tx = tx.clone();
-                manager.clear(
-                    webkit2gtk::WebsiteDataTypes::ALL,
-                    webkit2gtk::glib::TimeSpan::from_seconds(0),
-                    None::<&webkit2gtk::gio::Cancellable>,
-                    move |result| {
-                        let _ = completed_tx
-                            .send(result.map_err(|error| {
-                                format!("failed to clear browsing data: {error}")
-                            }));
-                    },
-                );
-                Ok(())
-            })();
-            if let Err(error) = outcome {
-                let _ = tx.send(Err(error));
-            }
-        });
-        dispatch.map_err(|error| format!("failed to dispatch browsing data clear: {error}"))?;
-        let result = tauri::async_runtime::spawn_blocking(move || {
-            clear_data_recv_result(rx.recv_timeout(CLEAR_DATA_TIMEOUT))
-        })
-        .await
-        .map_err(|error| format!("browsing data clear task failed: {error}"))?;
-        result?;
-        Ok(true)
-    }
-
-    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
-    {
-        // The clear command is only wired for desktop platforms with a verified
-        // native completion signal. On any other platform we cannot confirm the
-        // outcome, so report it explicitly instead of claiming success.
-        let _ = &webview;
-        Err(
-            "clearing browsing data is not supported on this platform; result is unknown"
-                .to_string(),
-        )
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    #[cfg(target_os = "windows")]
-    use super::agent_op_timeout_result;
-    #[cfg(not(target_os = "windows"))]
-    use super::agent_op_unsupported_result;
-    use super::{
-        clear_data_recv_result, macos_version_supports_isolated_store, CLEAR_DATA_TIMEOUT,
-    };
-    use std::sync::mpsc;
-    use std::time::{Duration, Instant};
-
-    #[test]
-    fn isolated_store_requires_macos_14_or_newer() {
-        assert!(macos_version_supports_isolated_store("14.0"));
-        assert!(macos_version_supports_isolated_store("15.2.1"));
-        assert!(macos_version_supports_isolated_store("26.1"));
-    }
-
-    #[test]
-    fn isolated_store_rejects_older_or_unparseable_versions() {
-        assert!(!macos_version_supports_isolated_store("13.6.1"));
-        assert!(!macos_version_supports_isolated_store("10.15.7"));
-        assert!(!macos_version_supports_isolated_store(""));
-        assert!(!macos_version_supports_isolated_store("unknown"));
-    }
-
-    // The native branches all send their completion through an mpsc channel and
-    // resolve it through `clear_data_recv_result`. These tests exercise that
-    // contract on every platform (no macOS/Linux toolchain required to run them).
-
-    #[test]
-    fn delayed_native_completion_is_reported_after_it_arrives() {
-        let (tx, rx) = mpsc::channel::<Result<(), String>>();
-        let start = Instant::now();
-        let producer = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(30));
-            let _ = tx.send(Ok(()));
-        });
-        let result = clear_data_recv_result(rx.recv_timeout(CLEAR_DATA_TIMEOUT));
-        producer.join().unwrap();
-        assert!(result.is_ok(), "delayed success must be reported");
-        assert!(
-            start.elapsed() >= Duration::from_millis(20),
-            "caller must wait for the native completion"
-        );
-    }
-
-    #[test]
-    fn native_failure_is_propagated_for_retry() {
-        let (tx, rx) = mpsc::channel::<Result<(), String>>();
-        tx.send(Err(
-            "failed to clear browsing data: native error".to_string()
-        ))
-        .unwrap();
-        let error = clear_data_recv_result(rx.recv_timeout(CLEAR_DATA_TIMEOUT)).unwrap_err();
-        assert!(error.contains("native error"));
-    }
-
-    #[test]
-    fn missing_data_manager_error_is_propagated() {
-        // Mirrors the error a missing WebKit data manager / non-isolated store sends.
-        let (tx, rx) = mpsc::channel::<Result<(), String>>();
-        tx.send(Err(
-            "failed to access WebKit website data manager; result is unknown".to_string(),
-        ))
-        .unwrap();
-        let error = clear_data_recv_result(rx.recv_timeout(CLEAR_DATA_TIMEOUT)).unwrap_err();
-        assert!(error.contains("result is unknown"));
-    }
-
-    #[test]
-    fn timeout_is_reported_as_unknown_not_success() {
-        let (tx, rx) = mpsc::channel::<Result<(), String>>();
-        let held = tx; // keep sender alive so the channel is not disconnected
-        let received = rx.recv_timeout(Duration::from_millis(10));
-        let error = clear_data_recv_result(received).unwrap_err();
-        assert!(error.contains("unknown"), "timeout must not claim success");
-        drop(held);
-    }
-
-    #[test]
-    fn disconnected_callback_is_reported_as_unknown() {
-        let (tx, rx) = mpsc::channel::<Result<(), String>>();
-        drop(tx);
-        let error = clear_data_recv_result(rx.recv_timeout(CLEAR_DATA_TIMEOUT)).unwrap_err();
-        assert!(error.contains("unknown"));
-    }
-
-    #[test]
-    #[cfg(target_os = "windows")]
-    fn agent_op_timeout_is_not_reported_as_success() {
-        let result = agent_op_timeout_result("extract");
-        assert_eq!(result["ok"], false);
-        assert_eq!(result["action"], "extract");
-        assert_eq!(result["timedOutReadback"], true);
-        assert!(result["error"]
-            .as_str()
-            .map(|e| e.contains("unknown"))
-            .unwrap_or(false));
-    }
-
-    #[test]
-    #[cfg(not(target_os = "windows"))]
-    fn agent_op_unsupported_platform_is_not_reported_as_success() {
-        let result = agent_op_unsupported_result("status");
-        assert_eq!(result["ok"], false);
-        assert_eq!(result["action"], "status");
-        assert!(result["error"]
-            .as_str()
-            .map(|e| !e.is_empty())
-            .unwrap_or(false));
-    }
-
-    #[test]
-    fn download_filename_sanitization_and_collision_dedup_work_cleanly() {
-        assert_eq!(
-            super::sanitize_download_filename("../../evil/GuideKit.zip"),
-            "GuideKit.zip"
-        );
-        assert_eq!(
-            super::sanitize_download_filename("report:final*?.pdf"),
-            "reportfinal.pdf"
-        );
-        assert_eq!(super::sanitize_download_filename("   "), "download");
-        assert_eq!(
-            super::extract_filename_from_content_disposition(
-                "attachment; filename=\"GuideKit.zip\""
-            ),
-            Some("GuideKit.zip".to_string())
-        );
-        assert_eq!(
-            super::extract_filename_from_content_disposition(
-                "attachment; filename*=UTF-8''GuideKit%20v1.zip"
-            ),
-            Some("GuideKit v1.zip".to_string())
-        );
-
-        let dir = tempfile::tempdir().expect("tempdir");
-        let first = super::allocate_unique_download_path(dir.path(), "GuideKit.zip");
-        assert_eq!(first, dir.path().join("GuideKit.zip"));
-        std::fs::write(&first, b"zip1").unwrap();
-        let second = super::allocate_unique_download_path(dir.path(), "GuideKit.zip");
-        assert_eq!(second, dir.path().join("GuideKit (1).zip"));
     }
 }

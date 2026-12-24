@@ -19,7 +19,6 @@ async function bundleTsModule(entryRel) {
   const result = await esbuild.build({
     entryPoints: [path.join(repoRoot, entryRel)],
     bundle: true,
-    loader: { '.css': 'empty' },
     jsx: 'automatic',
     format: 'esm',
     platform: 'node',
@@ -58,17 +57,14 @@ async function bundleTsModule(entryRel) {
   return import(`data:text/javascript;base64,${Buffer.from(code).toString('base64')}`);
 }
 
-test('workspaceModes defaults to muse and defines clean presets for muse and unified studio (migrating legacy grok-bots)', async () => {
+test('workspaceModes defaults to muse and defines distinct faithful presets for muse, grok-bots, and codex-dots', async () => {
   const mod = await bundleTsModule('src/config/workspaceModes.ts');
 
   assert.equal(mod.DEFAULT_WORKSPACE_MODE, 'muse');
   assert.deepEqual(
     mod.WORKSPACE_MODE_LIST.map((m) => m.id),
-    ['muse', 'studio'],
+    ['muse', 'grok-bots', 'codex-dots'],
   );
-  assert.equal(mod.normalizeWorkspaceModeId('codex-dots'), 'studio');
-  assert.equal(mod.normalizeWorkspaceModeId('grok-bots'), 'studio');
-  assert.equal(mod.normalizeWorkspaceModeId('studio'), 'studio');
 
   // Muse default: calm single personal agent, Spaces + Side Chats, no icon rail
   const muse = mod.resolveEffectiveLayoutConfig('muse');
@@ -79,19 +75,19 @@ test('workspaceModes defaults to muse and defines clean presets for muse and uni
   assert.equal(muse.defaultRightPaneOpen, false);
   assert.equal(muse.recommendedChatSkin, 'muse-calm');
 
-  // Legacy Grok Bots migrates cleanly into the unified Orca Studio workbench
+  // Grok Bots: geometric avatars, persistent bot roster, no icon rail
   const grok = mod.resolveEffectiveLayoutConfig('grok-bots');
+  assert.equal(grok.showBotGeometricAvatars, true);
   assert.equal(grok.showIconRail, false);
   assert.equal(grok.minimalPersonalHeader, false);
-  assert.equal(grok.showComposerContextGauge, true);
 
-  // Studio Workbench: single unified sidebar (no redundant left icon rail), ongoing goal bar, context gauge, open right split
-  const studio = mod.resolveEffectiveLayoutConfig('studio');
-  assert.equal(studio.showIconRail, false);
-  assert.equal(studio.defaultRightPaneOpen, true);
-  assert.equal(studio.showOngoingGoalBar, true);
-  assert.equal(studio.showComposerContextGauge, true);
-  assert.equal(studio.recommendedChatSkin, 'codex-minimal');
+  // Codex + Dots: slim icon rail, docked ongoing goal bar, context gauge, open right split
+  const codex = mod.resolveEffectiveLayoutConfig('codex-dots');
+  assert.equal(codex.showIconRail, true);
+  assert.equal(codex.defaultRightPaneOpen, true);
+  assert.equal(codex.showOngoingGoalBar, true);
+  assert.equal(codex.showComposerContextGauge, true);
+  assert.equal(codex.recommendedChatSkin, 'codex-minimal');
 
   // User overrides layer cleanly over mode defaults and ignore undefined fields
   const custom = mod.resolveEffectiveLayoutConfig('muse', {
@@ -160,25 +156,26 @@ test('BotGeometricAvatar renders deterministic matte SVG emblems and running ind
   }
 
   const dotsHtml = renderToStaticMarkup(React.createElement(BotActivityDots));
-  assert.match(dotsHtml, /role="img" aria-label="运行中"/);
-  assert.match(dotsHtml, /class="dc-activity-dots" data-size="regular" aria-hidden="true">(<span><\/span>){3}/);
+  assert.match(dotsHtml, /dcc-bot-dot-1/);
+  assert.match(dotsHtml, /dcc-bot-dot-3/);
 });
 
-test('WorkspaceModeSettingsCard renders unified 2 modes (muse + Orca Bots & Projects studio) and granular switches', async () => {
+test('WorkspaceModeSettingsCard renders all 3 modes and granular sidebar/layout switches', async () => {
   const { WorkspaceModeSettingsCard } = await bundleTsModule(
     'src/windows/main/settings/WorkspaceModeSettingsCard.tsx',
   );
   const html = renderToStaticMarkup(React.createElement(WorkspaceModeSettingsCard));
   assert.match(html, /data-mode-card="muse"/);
-  assert.doesNotMatch(html, /data-mode-card="grok-bots"/);
-  assert.match(html, /data-mode-card="studio"/);
-  assert.match(html, /极简个人助理/);
-  assert.match(html, /Bots 与项目工作台/);
+  assert.match(html, /data-mode-card="grok-bots"/);
+  assert.match(html, /data-mode-card="codex-dots"/);
+  assert.match(html, /Muse 极简个人助理/);
+  assert.match(html, /Grok Bots 多智能体名册/);
+  assert.match(html, /Codex \+ Dots 研发工作台/);
   assert.match(html, /role="switch"/);
-  assert.match(html, /研发工作台输入框上方「进行中的目标」条/);
+  assert.match(html, /Codex 输入框上方「进行中的目标」条/);
 });
 
-test('WorkspaceModeSidebar renders Companion and unified Orca Bots + Projects Studio layouts cleanly', async () => {
+test('WorkspaceModeSidebar renders Muse, Grok Bots, and Codex+Dots layouts cleanly', async () => {
   // Bundle store + sidebar together so both share the same Zustand store instance
   const entryCode = `
     export { useWorkbenchStore } from './src/stores/useWorkbenchStore.ts';
@@ -188,7 +185,6 @@ test('WorkspaceModeSidebar renders Companion and unified Orca Bots + Projects St
   const result = await esbuild.build({
     stdin: { contents: entryCode, resolveDir: repoRoot, loader: 'ts' },
     bundle: true,
-    loader: { '.css': 'empty' },
     jsx: 'automatic',
     format: 'esm',
     platform: 'node',
@@ -252,27 +248,24 @@ test('WorkspaceModeSidebar renders Companion and unified Orca Bots + Projects St
     });
   });
   const museTree = renderTreeJson(React.createElement(mod.WorkspaceModeSidebar));
-  assert.match(museTree, /muse-sidebar/);
+  assert.match(museTree, /Muse Personal Agent Sidebar/);
   assert.match(museTree, /主对话/);
-  assert.match(museTree, /sidebar-spaces-trigger/);
-  assert.match(museTree, /协作/);
-  assert.match(museTree, /灵感发现/);
+  assert.match(museTree, /Spaces 空间/);
   assert.match(museTree, /支线对话/);
 
-  // 2. Legacy `grok-bots` mode migrates seamlessly into unified Orca Studio sidebar (Bots above Projects)
+  // 2. Grok Bots sidebar
   act(() => {
     mod.useWorkbenchStore.getState().setWorkspaceMode('grok-bots');
     mod.useWorkbenchStore.setState({ sidebarCollapsed: false, railView: 'home' });
   });
-  assert.equal(mod.useWorkbenchStore.getState().workspaceMode, 'studio');
-  const unifiedTree = renderTreeJson(React.createElement(mod.WorkspaceModeSidebar));
-  assert.match(unifiedTree, /DCC Buddy Threads Sidebar/);
-  assert.match(unifiedTree, /studio-orca-bots-section/);
-  assert.match(unifiedTree, /项目/);
+  const grokTree = renderTreeJson(React.createElement(mod.WorkspaceModeSidebar));
+  assert.match(grokTree, /Grok Bots Roster Sidebar/);
+  assert.match(grokTree, /全部 Bots/);
+  assert.match(grokTree, /Connect Apps/);
 
-  // 3. Studio Workbench sidebar with priority thread
+  // 3. Codex + Dots sidebar with priority thread
   act(() => {
-    mod.useWorkbenchStore.getState().setWorkspaceMode('studio');
+    mod.useWorkbenchStore.getState().setWorkspaceMode('codex-dots');
     mod.useWorkbenchStore.setState({
       sidebarCollapsed: false,
       railView: 'home',
@@ -297,49 +290,11 @@ test('WorkspaceModeSidebar renders Companion and unified Orca Bots + Projects St
     });
   });
   const codexTree = renderTreeJson(React.createElement(mod.WorkspaceModeSidebar));
-  assert.match(codexTree, /DCC Buddy Threads Sidebar/);
+  assert.match(codexTree, /Codex \+ Dots Threads Sidebar/);
   assert.match(codexTree, /新聊天/);
-  assert.doesNotMatch(codexTree, /Dots/);
-  assert.match(codexTree, /data-dcc-status/);
+  assert.match(codexTree, /Dots/);
   assert.match(codexTree, /优先事项/);
   assert.match(codexTree, /修复 Windows 最大化边界溢出/);
-
-  // Keep the personal control mounted through foreground and side-thread transitions.
-  const personal = 'personal_voxy-lead';
-  const selected = [];
-  const threads = mod.useWorkbenchStore.getState().threads.map(thread => ({
-    ...thread, cuemeshSessionId: thread.id, running: true,
-    turns: [{ runId: thread.id, streaming: true, agentId: 'voxy-lead' }],
-  }));
-  let mounted;
-  act(() => {
-    mod.useWorkbenchStore.setState({
-      threads, activeThreadId: 'th-1', activeAgentId: 'voxy-lead', leadAgentId: 'voxy-lead',
-      selectThread: id => selected.push(id),
-      runActivity: new Map([
-        ['th-1', { sessionId: 'th-1', state: 'cua' }],
-        [personal, { sessionId: personal, state: 'thinking' }],
-      ]),
-    });
-    mounted = renderer.create(React.createElement(mod.WorkspaceModeSidebar));
-  });
-  const status = () => mounted.root.find(node => !!node.props['data-dcc-status']);
-  assert.equal(status().props['data-dcc-status'], 'thinking');
-  assert.doesNotMatch(JSON.stringify(mounted.toJSON()), /work\.svg/);
-  act(() => status().parent.parent.props.onClick());
-  assert.deepEqual(selected, [personal]);
-  act(() => mod.useWorkbenchStore.setState({
-    activeThreadId: personal,
-    runActivity: new Map([[personal, { sessionId: personal, state: 'mcp' }]]),
-  }));
-  assert.equal(status().props['data-dcc-status'], 'mcp');
-  assert.match(JSON.stringify(mounted.toJSON()), /work\.svg/);
-  act(() => mod.useWorkbenchStore.setState({ activeThreadId: 'th-1' }));
-  assert.equal(status().props['data-dcc-status'], 'executing');
-  assert.doesNotMatch(JSON.stringify(mounted.toJSON()), /work\.svg/);
-  act(() => mounted.root.findByProps({ title: '查看进行中的目标' }).props.onClick());
-  assert.equal(mod.useWorkbenchStore.getState().goalsPanelOpen, true);
-  act(() => mounted.unmount());
 
   // 4. MuseGoalsDrawer opens with active goal
   act(() => {
@@ -377,9 +332,7 @@ test('Windows frameless maximize fix and Tauri window capabilities contract are 
   const mainRs = fs.readFileSync(path.join(repoRoot, 'src-tauri/src/main.rs'), 'utf8');
   assert.match(mainRs, /mod window_frame;/);
   assert.match(mainRs, /window_frame::install_windows_maximize_fix\(&window\)/);
-  assert.match(mainRs, /window_frame::fit_window_to_monitor\(&window\)/);
-  assert.match(mainRs, /embedded_assistant::start\(app\.handle\(\), window_frame::fit_window_to_monitor\)/);
-  assert.match(mainRs, /ScaleFactorChanged[\s\S]*?window_frame::fit_window_to_monitor\(&ww\)/);
+  assert.match(mainRs, /window_frame::fit_main_window_to_monitor\(&window\)/);
 
   const caps = JSON.parse(
     fs.readFileSync(path.join(repoRoot, 'src-tauri/capabilities/default.json'), 'utf8'),

@@ -231,8 +231,7 @@ mod tests {
         let deadline = Instant::now() + timeout;
         loop {
             match std::fs::read_to_string(path) {
-                Ok(contents) if !contents.trim().is_empty() => return contents.trim().to_string(),
-                Ok(_) => {}
+                Ok(contents) => return contents.trim().to_string(),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                 Err(error) if error.raw_os_error() == Some(32) => {}
                 Err(error) => panic!("reading {} failed: {error}", path.display()),
@@ -280,26 +279,18 @@ mod tests {
 
     #[test]
     fn refuses_a_process_not_parented_by_desktop_without_terminating_it() {
-        let markers = tempfile::tempdir().expect("create private identity test directory");
-        let pid_path = markers.path().join("ready");
-        let checked_path = markers.path().join("checked");
-        let done_path = markers.path().join("done");
+        let marker_base = std::env::temp_dir().join(format!(
+            "dcc-sidecar-identity-{}-{}",
+            std::process::id(),
+            Instant::now().elapsed().as_nanos()
+        ));
+        let pid_path = marker_base.with_extension("pid");
+        let done_path = marker_base.with_extension("done");
+        let _ = std::fs::remove_file(&pid_path);
+        let _ = std::fs::remove_file(&done_path);
 
-        // The grandchild must be alive during the ownership check and make
-        // progress after it. Never infer either from a fixed sleep interval.
         let launcher_script = r#"
-$childScript = @'
-$ErrorActionPreference = 'Stop'
-$root = $env:DCC_SIDECAR_TEST_DIR
-[IO.File]::WriteAllText((Join-Path $root 'ready'), [string]$PID)
-$checked = Join-Path $root 'checked'
-$timer = [Diagnostics.Stopwatch]::StartNew()
-while (-not [IO.File]::Exists($checked)) {
-    if ($timer.Elapsed.TotalSeconds -ge 15 -or -not [IO.Directory]::Exists($root)) { exit 1 }
-    Start-Sleep -Milliseconds 20
-}
-[IO.File]::WriteAllText((Join-Path $root 'done'), 'done')
-'@
+$childScript = 'Set-Content -LiteralPath $env:DCC_SIDECAR_TEST_CHILD_PID -Value $PID; Start-Sleep -Milliseconds 750; Set-Content -LiteralPath $env:DCC_SIDECAR_TEST_CHILD_DONE -Value done'
 $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($childScript))
 $child = Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', $encoded) -WindowStyle Hidden -PassThru
 $child.WaitForExit()
@@ -316,7 +307,8 @@ $child.WaitForExit()
                     launcher_script,
                 ])
                 .creation_flags(0x0800_0000)
-                .env("DCC_SIDECAR_TEST_DIR", markers.path())
+                .env("DCC_SIDECAR_TEST_CHILD_PID", &pid_path)
+                .env("DCC_SIDECAR_TEST_CHILD_DONE", &done_path)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
@@ -324,8 +316,7 @@ $child.WaitForExit()
                 .expect("spawn identity-mismatch launcher"),
         );
 
-        // This bound covers two cold PowerShell launches on a busy Windows runner.
-        let child_pid: u32 = wait_for_contents(&pid_path, Duration::from_secs(20))
+        let child_pid: u32 = wait_for_contents(&pid_path, Duration::from_secs(5))
             .parse()
             .expect("parse grandchild PID");
         let error = GatewayLifecycleGuard::attach(
@@ -336,12 +327,14 @@ $child.WaitForExit()
         )
         .expect_err("must reject a process not parented by Desktop");
         assert!(error.contains("not a direct child"), "{error}");
-        std::fs::write(checked_path, b"checked").expect("release the grandchild");
         assert_eq!(
             wait_for_contents(&done_path, Duration::from_secs(5)),
             "done",
             "identity rejection must not terminate the unowned process"
         );
+
+        let _ = std::fs::remove_file(pid_path);
+        let _ = std::fs::remove_file(done_path);
     }
 
     #[test]

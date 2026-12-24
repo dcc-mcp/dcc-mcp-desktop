@@ -7,10 +7,6 @@ import {
   type CueDomainSeedBundle,
 } from '../adapters/presets';
 import { defaultCueMeshClient } from '../sdk/client';
-import {
-  evaluatePanelToolCall,
-  type PanelCapabilityDescriptor,
-} from '../sdk/panelCapabilities';
 import type {
   ArtifactReviewStatus,
   AutonomyMode,
@@ -341,7 +337,6 @@ export interface CueKitStoreState {
     appId: string,
     toolName: string,
     args: Record<string, unknown>,
-    descriptor?: PanelCapabilityDescriptor,
   ) => Promise<unknown>;
   exportSessionTranscript: (sessionId: string) => string;
   importSessionTranscript: (agentId: string, title: string, rawText: string) => void;
@@ -919,7 +914,6 @@ export const useCueKitStore = create<CueKitStoreState>((set, get) => {
             app_id: nextId('app'),
             server_id: agent?.mcp_servers[0] ?? 'cuemesh-mcp',
             tool_name: 'inspect_live_telemetry',
-            allowed_tools: ['inspect_live_telemetry'] as readonly string[],
             title: 'MCP Apps 实时参数探针 (Opaque Origin)',
             resource_uri: 'ui://mcp-inspector/telemetry-card.html',
             html_source:
@@ -1009,18 +1003,7 @@ export const useCueKitStore = create<CueKitStoreState>((set, get) => {
       }));
     },
 
-    callMcpAppTool: async (sessionId, appId, toolName, args, descriptor) => {
-      const resolvedDescriptor =
-        descriptor ??
-        get()
-          .messagesBySession[sessionId]?.find((m) => m.mcp_app?.app_id === appId)
-          ?.mcp_app;
-      const auth = evaluatePanelToolCall(resolvedDescriptor, toolName);
-      if (!auth.allowed) {
-        const reasonMsg = auth.message ?? `Tool "${toolName}" is not permitted.`;
-        set({ operationError: reasonMsg });
-        throw new Error(reasonMsg);
-      }
+    callMcpAppTool: async (sessionId, appId, toolName, args) => {
       if (get().endpointStatus.status !== 'ok') {
         throw new Error('CueMesh runtime is offline');
       }

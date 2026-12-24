@@ -125,7 +125,6 @@ test('submits an explicit handoff once and renders the assigned child session', 
 
   const child = {
     proposal_id: 'assignment-1',
-    mode: 'cuemesh-managed',
     agent_id: 'maya-specialist',
     session_id: 'child-session-1',
     run_id: 'child-run-1',
@@ -142,8 +141,6 @@ test('submits an explicit handoff once and renders the assigned child session', 
   let inventoryGatewayId = dccSource.gateway_id;
   const assignments = [];
   let backendChildren = [];
-  let indexedRuns = [];
-  const cancelled = [];
   let assignmentPending;
   let failNextAssignment = '';
   const agents = [
@@ -182,11 +179,7 @@ test('submits an explicit handoff once and renders the assigned child session', 
           { agent_id: 'maya-specialist', subagents: { parent: false, target: true, dcc_read_target: true, assignment_options: true }, entrypoints: { acp: { available: true } } },
         ],
       }; break;
-      case 'runs': data = { runs: indexedRuns }; break;
-      case 'cancel_run':
-        cancelled.push(operation.id);
-        data = { ...indexedRuns.find(run => run.id === operation.id), status: 'cancel_requested' };
-        break;
+      case 'runs': data = { runs: [] }; break;
       case 'options': data = operation.id === 'maya-specialist'
         ? { models: ['sonnet'], efforts: ['low', 'high'], tiers: [] }
         : { models: [], efforts: [], tiers: [] }; break;
@@ -270,27 +263,8 @@ test('submits an explicit handoff once and renders the assigned child session', 
       await flushTasks();
     });
     let activity = renderer.root.findByType('test-subagents');
-    assert.deepEqual(activity.props.state.children, [{ ...child, status: null, stopDisabled: true }],
-      'the assignment alone identifies the session but cannot prove an active stop target');
+    assert.deepEqual(activity.props.state.children, [child]);
     assert.equal(activity.props.state.children[0].session_id, 'child-session-1');
-
-    const running = {
-      id: child.run_id, kind: 'prompt', agent_id: child.agent_id,
-      session_id: child.session_id, source: 'subagent', status: 'running',
-    };
-    indexedRuns = [{ ...running, id: 'next', source: 'subagent_followup', status: 'queued' }, running];
-    const poll = [...timers.values()].find(timer => timer.callback.name === 'refreshRuns');
-    assert.ok(poll, 'run index should refresh while the workbench is visible');
-    await act(async () => { await poll.callback(); });
-    activity = renderer.root.findByType('test-subagents');
-    assert.deepEqual(activity.props.state.children, [{ ...child, stopDisabled: false }]);
-    await act(async () => {
-      activity.props.onCancelRun(child.run_id);
-      activity.props.onCancelRun(child.run_id);
-      await flushTasks();
-    });
-    assert.deepEqual(cancelled, ['child-run-1'], 'stop only the executing child once');
-    assert.equal(renderer.root.findByType('test-subagents').props.state.children[0].status, 'cancel_requested');
 
     failNextAssignment = 'CueMesh returned HTTP 500 Internal Server Error';
     handoffButton = buttonWithText(renderer, '只读交接给 Maya Specialist');

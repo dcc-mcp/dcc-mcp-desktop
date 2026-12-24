@@ -22,15 +22,13 @@ async function collectSourceFiles(dir) {
 
 test('1-to-1 Tauri IPC contract: every frontend invoke() command is registered in src-tauri/src/main.rs', async () => {
   const rustMain = await readFile(path.join(root, 'src-tauri/src/main.rs'), 'utf8');
-  // A cfg attribute has its own closing bracket. Only terminate at
-  // the handler list's closing line, and never count an attribute as a command.
-  const handlerMatch = rustMain.match(/tauri::generate_handler!\[([\s\S]*?)^\s*\]/m);
+  const handlerMatch = rustMain.match(/tauri::generate_handler!\[([\s\S]*?)\]/);
   assert.ok(handlerMatch, 'tauri::generate_handler![...] block must exist in src-tauri/src/main.rs');
 
   const registeredCommands = new Set();
   for (const rawLine of handlerMatch[1].split('\n')) {
     const cleaned = rawLine.replace(/\/\/.*$/, '').trim().replace(/,$/, '');
-    if (!cleaned || cleaned.startsWith('#[')) continue;
+    if (!cleaned) continue;
     const fnName = cleaned.split('::').at(-1)?.trim();
     if (fnName) {
       registeredCommands.add(fnName);
@@ -90,7 +88,6 @@ test('1-to-1 Tauri window, capability, and 4-sidecar packaging contract', async 
   }
 
   const externalBins = new Set(tauriConf.bundle.externalBin ?? []);
-  const firstPartyBuiltSidecars = ['binaries/dcc-voice-bridge'];
   for (const bin of sidecars.binaries) {
     const expectedEntry = `binaries/${bin.name}`;
     assert.ok(
@@ -98,15 +95,9 @@ test('1-to-1 Tauri window, capability, and 4-sidecar packaging contract', async 
       `sidecar "${bin.name}" in config/sidecars.json must be bundled via "${expectedEntry}" in tauri.conf.json`,
     );
   }
-  for (const entry of firstPartyBuiltSidecars) {
-    assert.ok(
-      externalBins.has(entry),
-      `first-party local voice bridge sidecar "${entry}" must be bundled in tauri.conf.json`,
-    );
-  }
   assert.equal(
     externalBins.size,
-    sidecars.binaries.length + firstPartyBuiltSidecars.length,
-    'tauri.conf.json externalBin count must match config/sidecars.json + first-party built sidecars 1-to-1',
+    sidecars.binaries.length,
+    'tauri.conf.json externalBin count must match config/sidecars.json 1-to-1',
   );
 });

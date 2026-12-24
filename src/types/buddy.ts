@@ -159,7 +159,7 @@ export interface BuddySidecarStatus {
 }
 
 export const BUDDY_ROLE_LABELS: Record<BuddyRole, string> = {
-  lead: 'DCC Buddy',
+  lead: 'Voxy Lead',
   model: 'Model',
   rig: 'Rig',
   skin: 'Skin',

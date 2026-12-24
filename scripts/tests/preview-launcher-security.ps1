@@ -180,21 +180,12 @@ function Start-Process {
         [object]$ArgumentList,
         [string]$WorkingDirectory,
         [string]$WindowStyle,
-        [switch]$Wait,
         [switch]$PassThru,
         [string]$RedirectStandardOutput,
         [string]$RedirectStandardError
     )
 
     $leaf = [IO.Path]::GetFileName($FilePath)
-    if ($leaf -eq 'dcc-mcp-desktop.exe' -and $ArgumentList -eq '--prepare-portable-profile') {
-        if (!$Wait -or !$PassThru -or $env:DCC_BUDDY_PORTABLE_RESERVATION -ne $env:DCC_BUDDY_HOME) {
-            throw 'The gate must finish under the launcher reservation.'
-        }
-        if (Get-ChildItem Env:CUEMESH_WORKBUDDY_CLOUD_*) { throw 'Private configuration reached the gate.' }
-        [IO.File]::WriteAllText((Join-Path $env:DCC_MCP_TEST_MARKER_DIRECTORY 'gate.marker'), 'checked')
-        return [pscustomobject]@{ ExitCode = 0 }
-    }
     $mode = switch ($leaf) {
         'cuemesh.exe' { 'gateway' }
         'dcc-mcp-desktop.exe' { 'desktop' }
@@ -247,7 +238,7 @@ function Invoke-RestMethod {
 
     $dialogPattern = [regex]::new(
         '(?m)^[ \t]*Add-Type -AssemblyName System\.Windows\.Forms\r?\n' +
-        '[ \t]*\[System\.Windows\.Forms\.MessageBox\]::Show\(\$errorMessage, ''DCC Buddy'', ''OK'', ''Error''\) \| Out-Null[ \t]*\r?$'
+        '[ \t]*\[System\.Windows\.Forms\.MessageBox\]::Show\(\$errorMessage, ''DCC-MCP Desktop'', ''OK'', ''Error''\) \| Out-Null[ \t]*$'
     )
     $dialogMatches = $dialogPattern.Matches($launcherText)
     Assert-Condition ($dialogMatches.Count -eq 1) 'Expected exactly one error-dialog block in the copied launcher.'
@@ -318,7 +309,6 @@ function Invoke-RestMethod {
         throw "The isolated launcher presented an error: $([IO.File]::ReadAllText($errorMarker))"
     }
 
-    Assert-Condition (Test-Path -LiteralPath (Join-Path $markerDirectory 'gate.marker')) 'Missing profile gate.'
     $prepareCapture = Get-Content -Raw -LiteralPath (Join-Path $markerDirectory 'prepare.json') | ConvertFrom-Json
     $gatewayCapture = Get-Content -Raw -LiteralPath (Join-Path $markerDirectory 'gateway.json') | ConvertFrom-Json
     $desktopCapture = Get-Content -Raw -LiteralPath (Join-Path $markerDirectory 'desktop.json') | ConvertFrom-Json

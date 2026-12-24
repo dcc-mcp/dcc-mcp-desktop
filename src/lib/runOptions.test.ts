@@ -43,67 +43,8 @@ describe('buildRunOptions', () => {
     ).toEqual({ model: 'sonnet' });
   });
 
-  it('forwards persistent mode only when enabled', () => {
-    expect(
-      buildRunOptions({
-        modelCatalog: catalog,
-        persistentMode: true,
-      }),
-    ).toEqual({
-      model: 'sonnet',
-      effort: 'high',
-      tier: 'standard',
-      persistent: true,
-    });
-
-    expect(
-      buildRunOptions({
-        modelCatalog: catalog,
-        persistentMode: false,
-      }),
-    ).toEqual({
-      model: 'sonnet',
-      effort: 'high',
-      tier: 'standard',
-    });
-  });
-
-  it('forwards orchestration policy and mobile emulator preferences when provided', () => {
-    expect(
-      buildRunOptions({
-        modelCatalog: catalog,
-        orchestrationPolicy: {
-          maxNestingDepth: 2,
-          autoCloseCompletedWorkers: false,
-          allowCoordinatorApproval: true,
-        },
-        emulatorPrefs: {
-          enabled: true,
-          sdkPath: 'C:/Android/Sdk',
-          defaultDevice: 'pixel_9_api35',
-          cliSkillInstalled: true,
-        },
-      }),
-    ).toEqual({
-      model: 'sonnet',
-      effort: 'high',
-      tier: 'standard',
-      orchestration: {
-        max_nesting_depth: 2,
-        auto_close_completed_workers: false,
-        allow_coordinator_approval: true,
-      },
-      mobile_emulator: {
-        enabled: true,
-        sdk_path: 'C:/Android/Sdk',
-        default_device: 'pixel_9_api35',
-      },
-    });
-  });
-
   it('reports whether there is anything to send', () => {
     expect(hasRunOptions({})).toBe(false);
     expect(hasRunOptions({ model: 'sonnet' })).toBe(true);
-    expect(hasRunOptions({ persistent: true })).toBe(true);
   });
 });

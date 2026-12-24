@@ -21,10 +21,6 @@ struct VoiceEvent {
     text: String,
 }
 
-/// Sink for native dictation events. The two strings are `(kind, text)` using
-/// the existing event kinds: `ready`, `interim`, `final`, `error`, and `ended`.
-pub type DictationSink = Arc<dyn Fn(&str, &str) + Send + Sync + 'static>;
-
 #[derive(Default)]
 pub struct VoiceManager {
     #[cfg(windows)]
@@ -69,7 +65,6 @@ impl VoiceManager {
     }
 
     pub fn stop_all(&self) {
-        crate::voice_bridge::VoiceBridgeSupervisor::shared().stop();
         #[cfg(windows)]
         let process = {
             let mut active = self.lock_active();
@@ -106,7 +101,7 @@ fn valid_session_id(session_id: &str) -> bool {
 }
 
 #[cfg(windows)]
-pub fn cancel_session(manager: &VoiceManager, session_id: &str) -> Result<(), String> {
+fn cancel_session(manager: &VoiceManager, session_id: &str) -> Result<(), String> {
     if !valid_session_id(session_id) {
         return Err("Invalid native dictation session".into());
     }
@@ -116,16 +111,10 @@ pub fn cancel_session(manager: &VoiceManager, session_id: &str) -> Result<(), St
         .filter(|process| process.session_id == session_id)
     {
         process.control.cancelled.store(true, Ordering::SeqCst);
-        let result = terminate(process);
+        terminate(process)?;
         active.take();
-        return result;
     }
     Ok(())
-}
-
-#[cfg(not(windows))]
-pub fn cancel_session(_manager: &VoiceManager, _session_id: &str) -> Result<(), String> {
-    Err("Native dictation is only available on Windows".into())
 }
 
 #[cfg(windows)]
@@ -139,9 +128,8 @@ fn expire_finish(
         process.session_id == session_id && Arc::ptr_eq(&process.control, control)
     }) {
         process.control.timed_out.store(true, Ordering::SeqCst);
-        let result = terminate(process);
+        terminate(process)?;
         active.take();
-        return result;
     }
     Ok(())
 }
@@ -163,211 +151,6 @@ fn unexpected_exit_error(
     } else {
         Some("start_failed")
     }
-}
-
-#[cfg(windows)]
-fn valid_language(language: &str) -> bool {
-    !language.is_empty()
-        && language.len() <= 35
-        && language
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || c == b'-')
-}
-
-#[cfg(windows)]
-fn window_sink(window: WebviewWindow, session_id: String) -> DictationSink {
-    let window = Mutex::new(window);
-    Arc::new(move |kind, text| {
-        if let Ok(window) = window.lock() {
-            let _ = window.emit(
-                "native-voice",
-                VoiceEvent {
-                    session_id: session_id.clone(),
-                    kind: kind.into(),
-                    text: text.into(),
-                },
-            );
-        }
-    })
-}
-
-/// Start the shared native dictation process for a broker-owned session.
-#[cfg(windows)]
-pub fn start_session(
-    manager: Arc<VoiceManager>,
-    session_id: String,
-    language: String,
-    sink: DictationSink,
-) -> Result<(), String> {
-    use base64::{engine::general_purpose::STANDARD, Engine};
-    use std::io::{BufRead, BufReader};
-    use std::os::windows::process::CommandExt;
-    use std::process::{Command, Stdio};
-
-    if !valid_session_id(&session_id) {
-        return Err("Invalid native dictation session".into());
-    }
-    if !valid_language(&language) {
-        return Err("Invalid native dictation request".into());
-    }
-    let mut active = manager.lock_active();
-    if active.is_some() {
-        return Err("A voice session is already active".into());
-    }
-    let system_root =
-        std::env::var_os("SystemRoot").ok_or("Windows system directory unavailable")?;
-    let executable = std::path::PathBuf::from(system_root)
-        .join("System32/WindowsPowerShell/v1.0/powershell.exe");
-    let script: Vec<u8> = include_str!("windows_voice.ps1")
-        .encode_utf16()
-        .flat_map(u16::to_le_bytes)
-        .collect();
-    let encoded = STANDARD.encode(script);
-    let mut child = Command::new(executable)
-        .args([
-            "-NoLogo",
-            "-NoProfile",
-            "-NonInteractive",
-            "-EncodedCommand",
-            &encoded,
-        ])
-        .env("DCC_MCP_VOICE_LANGUAGE", language)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .creation_flags(0x08000000)
-        .spawn()
-        .map_err(|_| "Unable to start Windows dictation".to_string())?;
-    let Some(stdout) = child.stdout.take() else {
-        let _ = child.kill();
-        let _ = child.wait();
-        return Err("Unable to read Windows dictation".into());
-    };
-    let control = Arc::new(VoiceControl::default());
-    *active = Some(VoiceProcess {
-        session_id: session_id.clone(),
-        child,
-        control: control.clone(),
-    });
-    drop(active);
-
-    let reader_manager = Arc::clone(&manager);
-    let reader_session = session_id.clone();
-    let reader_control = control;
-    let reader_sink = sink;
-    let reader = std::thread::Builder::new()
-        .name(format!("native-voice-reader-{session_id}"))
-        .spawn(move || {
-            let mut reported_error = false;
-            let mut ready_seen = false;
-            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                if let Ok(value) = serde_json::from_str::<serde_json::Value>(&line) {
-                    if let (Some(kind), Some(text)) = (
-                        value.get("type").and_then(|value| value.as_str()),
-                        value.get("text").and_then(|value| value.as_str()),
-                    ) {
-                        if matches!(kind, "ready" | "interim" | "final" | "error") {
-                            reported_error |= kind == "error";
-                            ready_seen |= kind == "ready";
-                            reader_sink(kind, text);
-                        }
-                    }
-                }
-            }
-
-            let process = reader_manager.take_matching(&reader_session, Some(&reader_control));
-            if let Some(mut process) = process {
-                let _ = process.child.wait();
-            }
-            let timed_out = reader_control.timed_out.load(Ordering::SeqCst);
-            let cancelled = reader_control.cancelled.load(Ordering::SeqCst);
-            let finish_requested = reader_control.finish_requested.load(Ordering::SeqCst);
-            if let Some(error) = unexpected_exit_error(
-                ready_seen,
-                reported_error,
-                finish_requested,
-                timed_out,
-                cancelled,
-            ) {
-                reader_sink("error", error);
-            }
-            reader_sink("ended", "");
-        });
-    if reader.is_err() {
-        let _ = cancel_session(&manager, &session_id);
-        return Err("Unable to monitor Windows dictation".into());
-    }
-    Ok(())
-}
-
-/// Request a graceful finish and schedule the shared merge timeout.
-///
-/// The sink receives `("error", "finish_timeout")` only when the timeout
-/// worker cannot terminate the owned process. A successful timeout is reported
-/// by the reader thread together with the terminal `ended` event.
-#[cfg(windows)]
-pub fn finish_session(
-    manager: Arc<VoiceManager>,
-    session_id: String,
-    sink: DictationSink,
-) -> Result<(), String> {
-    use std::io::Write;
-
-    if !valid_session_id(&session_id) {
-        return Err("Invalid native dictation session".into());
-    }
-    let request = {
-        let mut active = manager.lock_active();
-        let Some(process) = active
-            .as_mut()
-            .filter(|process| process.session_id == session_id)
-        else {
-            return Ok(());
-        };
-        if process
-            .control
-            .finish_requested
-            .swap(true, Ordering::SeqCst)
-        {
-            return Ok(());
-        }
-        process
-            .child
-            .stdin
-            .as_mut()
-            .ok_or_else(|| "Native dictation input is unavailable".to_string())
-            .and_then(|stdin| {
-                stdin
-                    .write_all(b"finish\n")
-                    .and_then(|_| stdin.flush())
-                    .map_err(|_| "Unable to finish native dictation".to_string())
-            })
-            .map(|_| Arc::clone(&process.control))
-    };
-    let control = match request {
-        Ok(control) => control,
-        Err(error) => {
-            let _ = cancel_session(&manager, &session_id);
-            return Err(error);
-        }
-    };
-    let timeout_manager = Arc::clone(&manager);
-    let timeout_session = session_id.clone();
-    let timeout_control = control;
-    let timeout_sink = sink;
-    let spawned = std::thread::Builder::new()
-        .name(format!("native-voice-timeout-{session_id}"))
-        .spawn(move || {
-            std::thread::sleep(NATIVE_FINISH_TIMEOUT);
-            if expire_finish(&timeout_manager, &timeout_session, &timeout_control).is_err() {
-                timeout_sink("error", "finish_timeout");
-            }
-        });
-    if spawned.is_err() {
-        let _ = cancel_session(&manager, &session_id);
-        return Err("Unable to schedule the native dictation timeout".into());
-    }
-    Ok(())
 }
 
 #[tauri::command]
@@ -415,11 +198,70 @@ pub fn finish_native_voice(
     }
     #[cfg(windows)]
     {
-        if window.label() != "main" {
-            return Err("Invalid native dictation request".into());
+        use std::io::Write;
+
+        if !valid_session_id(&session_id) {
+            return Err("Invalid native dictation session".into());
         }
-        let sink = window_sink(window, session_id.clone());
-        finish_session(manager.inner().clone(), session_id, sink)
+        let request = {
+            let mut active = manager.lock_active();
+            let Some(process) = active
+                .as_mut()
+                .filter(|process| process.session_id == session_id)
+            else {
+                return Ok(());
+            };
+            if process
+                .control
+                .finish_requested
+                .swap(true, Ordering::SeqCst)
+            {
+                return Ok(());
+            }
+            process
+                .child
+                .stdin
+                .as_mut()
+                .ok_or_else(|| "Native dictation input is unavailable".to_string())
+                .and_then(|stdin| {
+                    stdin
+                        .write_all(b"finish\n")
+                        .and_then(|_| stdin.flush())
+                        .map_err(|_| "Unable to finish native dictation".to_string())
+                })
+                .map(|_| process.control.clone())
+        };
+        let control = match request {
+            Ok(control) => control,
+            Err(error) => {
+                let _ = cancel_session(&manager, &session_id);
+                return Err(error);
+            }
+        };
+        let timeout_manager = manager.inner().clone();
+        let timeout_session = session_id.clone();
+        let timeout_control = control.clone();
+        let timeout_window = window.clone();
+        let spawned = std::thread::Builder::new()
+            .name(format!("native-voice-timeout-{session_id}"))
+            .spawn(move || {
+                std::thread::sleep(NATIVE_FINISH_TIMEOUT);
+                if expire_finish(&timeout_manager, &timeout_session, &timeout_control).is_err() {
+                    let _ = timeout_window.emit(
+                        "native-voice",
+                        VoiceEvent {
+                            session_id: timeout_session,
+                            kind: "error".into(),
+                            text: "finish_timeout".into(),
+                        },
+                    );
+                }
+            });
+        if spawned.is_err() {
+            let _ = cancel_session(&manager, &session_id);
+            return Err("Unable to schedule the native dictation timeout".into());
+        }
+        Ok(())
     }
 }
 
@@ -518,11 +360,128 @@ pub fn start_native_voice(
     }
     #[cfg(windows)]
     {
-        if window.label() != "main" || !valid_session_id(&session_id) || !valid_language(&language)
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        use std::io::{BufRead, BufReader};
+        use std::os::windows::process::CommandExt;
+        use std::process::{Command, Stdio};
+
+        if window.label() != "main"
+            || !valid_session_id(&session_id)
+            || language.is_empty()
+            || language.len() > 35
+            || !language
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || c == b'-')
         {
             return Err("Invalid native dictation request".into());
         }
-        let sink = window_sink(window, session_id.clone());
-        start_session(manager.inner().clone(), session_id, language, sink)
+        let mut active = manager.lock_active();
+        if active.is_some() {
+            return Err("A voice session is already active".into());
+        }
+        let system_root =
+            std::env::var_os("SystemRoot").ok_or("Windows system directory unavailable")?;
+        let executable = std::path::PathBuf::from(system_root)
+            .join("System32/WindowsPowerShell/v1.0/powershell.exe");
+        let script: Vec<u8> = include_str!("windows_voice.ps1")
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        let encoded = STANDARD.encode(script);
+        let mut child = Command::new(executable)
+            .args([
+                "-NoLogo",
+                "-NoProfile",
+                "-NonInteractive",
+                "-EncodedCommand",
+                &encoded,
+            ])
+            .env("DCC_MCP_VOICE_LANGUAGE", language)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .creation_flags(0x08000000)
+            .spawn()
+            .map_err(|_| "Unable to start Windows dictation".to_string())?;
+        let Some(stdout) = child.stdout.take() else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("Unable to read Windows dictation".into());
+        };
+        let control = Arc::new(VoiceControl::default());
+        *active = Some(VoiceProcess {
+            session_id: session_id.clone(),
+            child,
+            control: control.clone(),
+        });
+        drop(active);
+
+        let reader_manager = manager.inner().clone();
+        let reader_session = session_id.clone();
+        let reader_control = control.clone();
+        let reader = std::thread::Builder::new()
+            .name(format!("native-voice-reader-{session_id}"))
+            .spawn(move || {
+                let mut reported_error = false;
+                let mut ready_seen = false;
+                for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                    if let Ok(value) = serde_json::from_str::<serde_json::Value>(&line) {
+                        if let (Some(kind), Some(text)) = (
+                            value.get("type").and_then(|value| value.as_str()),
+                            value.get("text").and_then(|value| value.as_str()),
+                        ) {
+                            if matches!(kind, "ready" | "interim" | "final" | "error") {
+                                reported_error |= kind == "error";
+                                ready_seen |= kind == "ready";
+                                let _ = window.emit(
+                                    "native-voice",
+                                    VoiceEvent {
+                                        session_id: reader_session.clone(),
+                                        kind: kind.into(),
+                                        text: text.into(),
+                                    },
+                                );
+                            }
+                        }
+                    }
+                }
+
+                let process = reader_manager.take_matching(&reader_session, Some(&reader_control));
+                if let Some(mut process) = process {
+                    let _ = process.child.wait();
+                }
+                let timed_out = reader_control.timed_out.load(Ordering::SeqCst);
+                let cancelled = reader_control.cancelled.load(Ordering::SeqCst);
+                let finish_requested = reader_control.finish_requested.load(Ordering::SeqCst);
+                if let Some(error) = unexpected_exit_error(
+                    ready_seen,
+                    reported_error,
+                    finish_requested,
+                    timed_out,
+                    cancelled,
+                ) {
+                    let _ = window.emit(
+                        "native-voice",
+                        VoiceEvent {
+                            session_id: reader_session.clone(),
+                            kind: "error".into(),
+                            text: error.into(),
+                        },
+                    );
+                }
+                let _ = window.emit(
+                    "native-voice",
+                    VoiceEvent {
+                        session_id: reader_session,
+                        kind: "ended".into(),
+                        text: String::new(),
+                    },
+                );
+            });
+        if reader.is_err() {
+            let _ = cancel_session(&manager, &session_id);
+            return Err("Unable to monitor Windows dictation".into());
+        }
+        Ok(())
     }
 }

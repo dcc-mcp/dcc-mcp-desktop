@@ -1,79 +1,46 @@
 [package]
 name = "dcc-mcp-desktop"
-version = "0.1.17"
-description = "DCC Buddy desktop client for the DCC-MCP gateway"
+version = "0.1.5"
+description = "Tauri shell for the dcc-mcp desktop gateway client"
 authors = ["DCC-MCP Team"]
 edition = "2021"
-default-run = "dcc-mcp-desktop"
-
-[[bin]]
-name = "dcc-buddy-service"
-path = "src/assistant_service.rs"
-required-features = ["assistant-service"]
-
-[workspace]
-members = [".", "crates/dcc-voice-bridge"]
 
 [build-dependencies]
 tauri-build = { version = "2.5.1", features = [] }
 
 [dependencies]
-axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
 base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
-cuemesh-core = { git = "https://github.com/dcc-mcp/cuemesh.git", rev = "267b99a59c211bdc9f9225aecfe96bf9d8295f56" }
-cuemesh-lifecycle = { git = "https://github.com/dcc-mcp/cuemesh.git", rev = "267b99a59c211bdc9f9225aecfe96bf9d8295f56" }
-cuemesh-manifest = { git = "https://github.com/dcc-mcp/cuemesh.git", rev = "267b99a59c211bdc9f9225aecfe96bf9d8295f56" }
-cuemesh-persist = { git = "https://github.com/dcc-mcp/cuemesh.git", rev = "267b99a59c211bdc9f9225aecfe96bf9d8295f56" }
-cuemesh-server = { git = "https://github.com/dcc-mcp/cuemesh.git", rev = "267b99a59c211bdc9f9225aecfe96bf9d8295f56" }
-agent-buddy-client = { git = "https://github.com/dcc-mcp/agent-buddy.git", tag = "v0.3.7" }
-agent-buddy-protocol = { git = "https://github.com/dcc-mcp/agent-buddy.git", tag = "v0.3.7" }
-dcc-mcp-gateway = { git = "https://github.com/dcc-mcp/dcc-mcp-core.git", tag = "v0.22.6", default-features = false, features = ["admin-persist-sqlite"] }
-dcc-mcp-sdk = { git = "https://github.com/dcc-mcp/dcc-mcp-core.git", tag = "v0.22.6", default-features = false, features = ["control-plane", "marketplace", "gateway-admin"] }
-dcc-voice-bridge = { path = "crates/dcc-voice-bridge" }
-flate2 = "1.1"
+cuemesh-core = { git = "https://github.com/dcc-mcp/cuemesh.git", rev = "2e9bbe29589e6f02203545a2a9e8e5a2f2e6b704" }
+cuemesh-manifest = { git = "https://github.com/dcc-mcp/cuemesh.git", rev = "2e9bbe29589e6f02203545a2a9e8e5a2f2e6b704" }
+cuemesh-persist = { git = "https://github.com/dcc-mcp/cuemesh.git", rev = "2e9bbe29589e6f02203545a2a9e8e5a2f2e6b704" }
+cuemesh-server = { git = "https://github.com/dcc-mcp/cuemesh.git", rev = "2e9bbe29589e6f02203545a2a9e8e5a2f2e6b704" }
+agent-buddy-client = "0.3.0"
+agent-buddy-protocol = "0.3.0"
+dcc-mcp-gateway = { git = "https://github.com/dcc-mcp/dcc-mcp-core.git", rev = "b4a43959623d0e74b9e644834e7be4de170edea8", default-features = false, features = ["admin-persist-sqlite"] }
+dcc-mcp-sdk = { git = "https://github.com/dcc-mcp/dcc-mcp-core.git", rev = "b4a43959623d0e74b9e644834e7be4de170edea8", default-features = false, features = ["control-plane", "marketplace", "gateway-admin"] }
 hmac = "0.12"
-image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "json", "native-tls"] }
-rusqlite = { version = "0.39", features = ["backup", "bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 sidecarkit = "0.3.0"
-tar = "0.4"
-zip = { version = "2.6", default-features = false, features = ["deflate"] }
 tauri = { version = "2.9.0", features = ["tray-icon", "unstable"] }
 tauri-plugin-process = "2.4.0"
 tauri-plugin-shell = "2"
 tauri-plugin-updater = "2.14.1"
-tempfile = "3"
 tokio = { version = "1", features = ["net", "rt", "sync", "time"] }
 uuid = { version = "1", features = ["v4"] }
 
 [target.'cfg(windows)'.dependencies]
 webview2-com = "0.39"
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Shell"] }
-windows-capture = "2.0.1"
 windows-core = "0.62"
-winreg = "0.56"
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock", "Win32_Security", "Win32_Storage_FileSystem", "Win32_Storage_Xps", "Win32_System_Console", "Win32_System_LibraryLoader", "Win32_System_Registry", "Win32_System_Threading", "Win32_System_WindowsProgramming", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
-zip = { version = "2.6.1", default-features = false, features = ["deflate"] }
-
-[target.'cfg(target_os = "macos")'.dependencies]
-block2 = "0.6"
-objc2 = "0.6"
-objc2-foundation = { version = "0.3.2", features = ["NSDate"] }
-objc2-web-kit = { version = "0.3.2", features = ["WKWebView", "WKWebViewConfiguration", "WKWebsiteDataStore", "block2"] }
-
-[target.'cfg(target_os = "linux")'.dependencies]
-webkit2gtk = { version = "2", features = ["v2_16"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Storage_Xps", "Win32_System_Console", "Win32_System_LibraryLoader", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [features]
-assistant-service = []
 custom-protocol = ["tauri/custom-protocol"]
 default = ["custom-protocol"]
 
 [dev-dependencies]
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
 tauri = { version = "2.9.0", features = ["test"] }
-tower = { version = "0.5", features = ["util"] }

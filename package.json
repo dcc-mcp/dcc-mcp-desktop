@@ -1,8 +1,8 @@
 {
   "name": "dcc-mcp-desktop",
-  "version": "0.1.17",
+  "version": "0.1.5",
   "private": true,
-  "description": "DCC Buddy connects personal assistants to DCC applications through the DCC-MCP gateway.",
+  "description": "Cross-platform desktop control plane for the dcc-mcp gateway.",
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1",
@@ -13,44 +13,35 @@
     "tauri": "tauri",
     "tauri:dev": "tauri dev",
     "tauri:build": "tauri build",
-    "i18n:check": "node scripts/check-locales.mjs",
-    "check:hooks": "node scripts/check-hooks.mjs",
-    "audit:ui": "node scripts/ai-ui-audit.mjs",
-    "test:chaos": "node scripts/bombadil-chaos-verify.mjs --serve-dist --steps 45 --resize",
-    "test:chaos:deep": "node scripts/bombadil-chaos-verify.mjs --serve-dist --steps 120 --resize --fault-rate 0.08"
+    "i18n:check": "node scripts/check-locales.mjs"
   },
   "dependencies": {
     "@assistant-ui/react": "0.15.38",
-    "@auroraview/agent-ui": "https://github.com/try-auroraview/auroraview-agent-ui/releases/download/v0.7.0/auroraview-agent-ui-0.7.0.tgz",
+    "@auroraview/agent-ui": "file:try-auroraview/auroraview-agent-ui",
     "@lobehub/fluent-emoji": "^5.0.1",
     "@lobehub/icons": "^6.20.0",
-    "@lobehub/streamdown": "1.4.7",
+    "@lobehub/streamdown": "1.4.6",
     "@lobehub/ui": "^6.22.0",
     "@tauri-apps/api": "^2.9.0",
     "@tauri-apps/plugin-process": "^2.4.0",
     "@tauri-apps/plugin-updater": "^2.14.1",
-    "fflate": "^0.8.3",
-    "fzstd": "0.1.1",
-    "i18next": "^25.0.0",
     "lucide-react": "^1.80.0",
     "motion": "^14.14.0",
     "open-bot-avatar": "0.5.2",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
+    "zustand": "^5.0.3",
+    "i18next": "^25.0.0",
     "react-i18next": "^15.4.0",
     "react-markdown": "^10.1.0",
     "remark-gfm": "^4.0.1",
-    "remark-parse": "^11.0.0",
-    "three": "^0.187.0",
-    "unified": "^11.0.5",
-    "zustand": "^5.0.3"
+    "three": "^0.187.0"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.9.0",
     "@types/node": "^22.10.5",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
-    "@types/three": "^0.187.0",
     "@vitejs/plugin-react": "^4.3.4",
     "autoprefixer": "^10.4.20",
     "postcss": "^8.4.49",
@@ -58,6 +49,7 @@
     "tailwindcss": "^3.4.17",
     "typescript": "^5.7.3",
     "vite": "^6.0.7",
-    "vitest": "^3.2.7"
+    "vitest": "^3.2.7",
+    "@types/three": "^0.187.0"
   }
 }

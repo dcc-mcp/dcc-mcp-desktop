@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  AlertTriangle,
   Check,
   KeyRound,
   Link2,
@@ -10,15 +9,12 @@ import {
   Send,
   ShieldCheck,
   Trash2,
-  Wifi,
-  WifiOff,
 } from 'lucide-react';
 import {
   beginWecomScanInstall,
+  confirmWecomScanSession,
   listWecomInstallations,
   pollWecomScanStatus,
-  probeWecomCredentials,
-  reconnectWecomInstallation,
   registerWecomByo,
   removeWecomInstallation,
 } from '../../../api/ecosystemClient';
@@ -27,7 +23,6 @@ import { useWorkbenchStore } from '../../../stores/useWorkbenchStore';
 import type {
   DiscoveredWecomCandidate,
   WecomInstallation,
-  WecomProbeResult,
 } from '../../../types/ecosystem';
 
 type WeComBindTab = 'scan' | 'existing';
@@ -35,68 +30,21 @@ type ExistingCredMode = 'aibot_longconn' | 'group_webhook';
 
 const SCAN_ERROR_LABELS: Record<string, string> = {
   expired: '二维码已过期，请点击下方重新获取',
-  generate_failed: '企业微信二维码拉取失败，请检查网络后重试，或切换「绑定已有企微」',
-  integration_unconfigured: '当前已关闭企业微信官方扫码源，可在下方高级设置恢复默认源（cuemesh）或使用「绑定已有企微」',
+  generate_failed: '企业微信二维码生成失败，请重试或改用「绑定已有」',
+  integration_unconfigured: '未配置企业微信扫码源 ID，可使用下方连接已有机器人',
   installation_conflict: '该企微机器人已绑定至其他工作区实例',
   bind_failed: '企微授权绑定失败，请重试',
   session_lost: '扫码会话已失效，请重新获取二维码',
 };
 
-function renderWsStatusBadge(inst: WecomInstallation) {
-  if (inst.mode === 'group_webhook' || inst.ws_state === 'webhook_only') {
-    return (
-      <span className="inline-flex items-center gap-1 rounded bg-[var(--dcc-hover)] px-1.5 py-0.5 font-mono-tabular text-[10px] text-[var(--dcc-secondary)]">
-        <span>群 Webhook（单向推送）</span>
-      </span>
-    );
-  }
-  if (inst.ws_connected || inst.ws_state === 'connected') {
-    return (
-      <span className="inline-flex items-center gap-1 rounded bg-[var(--dcc-pr-ready-bg)] px-1.5 py-0.5 font-mono-tabular text-[10px] text-[var(--dcc-pr-ready-fg)]">
-        <Wifi size={10} />
-        <span>WS 长连接在线</span>
-      </span>
-    );
-  }
-  if (inst.ws_state === 'auth_failed') {
-    return (
-      <span className="inline-flex items-center gap-1 rounded bg-[var(--dcc-pr-error-bg)] px-1.5 py-0.5 font-mono-tabular text-[10px] text-[var(--dcc-pr-error-fg)]">
-        <WifiOff size={10} />
-        <span>凭据鉴权失败</span>
-      </span>
-    );
-  }
-  if (inst.ws_state === 'needs_secret' || inst.secret_reversible === false) {
-    return (
-      <span className="inline-flex items-center gap-1 rounded bg-[var(--dcc-pr-warn-bg)] px-1.5 py-0.5 font-mono-tabular text-[10px] text-[var(--dcc-pr-warn-fg)]">
-        <AlertTriangle size={10} />
-        <span>需重填 Secret 激活长连接</span>
-      </span>
-    );
-  }
-  if (inst.ws_state === 'connecting' || inst.ws_state === 'reconnecting') {
-    return (
-      <span className="inline-flex items-center gap-1 rounded bg-[var(--dcc-pr-warn-bg)] px-1.5 py-0.5 font-mono-tabular text-[10px] text-[var(--dcc-pr-warn-fg)]">
-        <Loader2 size={10} className="animate-spin" />
-        <span>{inst.ws_state === 'connecting' ? '正在建立长连接…' : '断线重连中…'}</span>
-      </span>
-    );
-  }
-  return (
-    <span className="inline-flex items-center gap-1 rounded bg-[var(--dcc-hover)] px-1.5 py-0.5 font-mono-tabular text-[10px] text-[var(--dcc-muted)]">
-      <span>未连接</span>
-    </span>
-  );
-}
-
 /**
- * Enterprise WeChat (`WeCom`) Integration Panel backed by CueMesh:
- * 1. Official QR Scan (`scan`): Calls CueMesh `/wecom/install/begin` (default source `cuemesh` ->
- *    real `work.weixin.qq.com/ai/qc/generate` QR code) and hot-starts the live WebSocket connector.
- * 2. Connect Existing (`existing`):
- *    - Auto-discovers existing bots across CueMesh / `~/.workbuddy/channels.json`;
- *    - Supports BYO Smart Bot (`Bot ID` + `Secret`) with live WebSocket `aibot_subscribe` probe;
- *    - Supports Group Webhook for one-way notifications.
+ * Multica-inspired Enterprise WeChat (`WeCom`) Integration Panel:
+ * 1. QR Quick Bind (`scan`): Polled QR session (`/wecom/install/begin` -> `/wecom/install/:id`)
+ *    with crisp white-plate QR code, expiry countdown, and 1-click companion confirmation.
+ * 2. Bind Existing WeCom (`existing`):
+ *    - Auto-discovers existing WeCom bots across CueMesh / `~/.workbuddy/channels.json` for 1-click reuse;
+ *    - Supports Multica BYO Smart Bot (`Bot ID` + `Secret` WebSocket long-connection — zero public callback IP!)
+ *      as well as existing WeCom Group Webhook bots.
  */
 export function WeComBindingPanel({
   agentId,
@@ -110,18 +58,16 @@ export function WeComBindingPanel({
   const [tab, setTab] = useState<WeComBindTab>('scan');
   const [installations, setInstallations] = useState<WecomInstallation[]>([]);
   const [discovered, setDiscovered] = useState<DiscoveredWecomCandidate[]>([]);
-  const [activeSourceId, setActiveSourceId] = useState<string | null>(null);
   const [loadingList, setLoadingList] = useState(true);
 
   // QR Scan Session State
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [qrUrl, setQrUrl] = useState<string | null>(null);
-  const [providerMode, setProviderMode] = useState<string>('official_wecom_qc');
+  const [providerMode, setProviderMode] = useState<string>('local_companion_qr');
   const [scanStatus, setScanStatus] = useState<string>('creating');
   const [expiresIn, setExpiresIn] = useState<number | null>(null);
   const [pollSec, setPollSec] = useState<number>(2);
   const [scanError, setScanError] = useState<string | null>(null);
-  const [scanErrorDetail, setScanErrorDetail] = useState<string | null>(null);
   const [sourceIdInput, setSourceIdInput] = useState('');
   const [sourceFoldOpen, setSourceFoldOpen] = useState(false);
   const mountedRef = useRef(true);
@@ -132,10 +78,6 @@ export function WeComBindingPanel({
   const [secret, setSecret] = useState('');
   const [botName, setBotName] = useState('');
   const [webhookUrl, setWebhookUrl] = useState('');
-  const [verifyBeforeSave, setVerifyBeforeSave] = useState(true);
-  const [probing, setProbing] = useState(false);
-  const [probeResult, setProbeResult] = useState<WecomProbeResult | null>(null);
-  const [reconnectingId, setReconnectingId] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
@@ -146,9 +88,6 @@ export function WeComBindingPanel({
       if (!mountedRef.current) return;
       setInstallations(res.installations ?? []);
       setDiscovered(res.discovered_existing ?? []);
-      if (res.active_source_id !== undefined) {
-        setActiveSourceId(res.active_source_id ?? null);
-      }
     } catch {
       // Keep graceful empty state
     } finally {
@@ -159,7 +98,6 @@ export function WeComBindingPanel({
   const startQrSession = useCallback(async () => {
     setScanStatus('creating');
     setScanError(null);
-    setScanErrorDetail(null);
     setQrUrl(null);
     setSessionId(null);
     try {
@@ -170,20 +108,15 @@ export function WeComBindingPanel({
       if (!mountedRef.current) return;
       setSessionId(res.session_id);
       setScanStatus(res.status || 'pending');
-      setProviderMode(res.provider_mode || 'official_wecom_qc');
-      if (res.active_source_id !== undefined) {
-        setActiveSourceId(res.active_source_id ?? null);
-      }
+      setProviderMode(res.provider_mode || 'local_companion_qr');
       setQrUrl(res.qr_code_url || null);
       if (res.error_reason) setScanError(res.error_reason);
-      if (res.error_detail) setScanErrorDetail(res.error_detail);
       if (typeof res.expires_in_seconds === 'number') setExpiresIn(res.expires_in_seconds);
       setPollSec(res.poll_interval_seconds || 2);
     } catch (err) {
       if (!mountedRef.current) return;
       setScanStatus('error');
-      setScanError('generate_failed');
-      setScanErrorDetail(err instanceof Error ? err.message : null);
+      setScanError(err instanceof Error ? err.message : 'generate_failed');
     }
   }, [agentId, agentName, sourceIdInput]);
 
@@ -195,27 +128,13 @@ export function WeComBindingPanel({
     };
   }, [reloadInstallations]);
 
-  // Periodically refresh live WebSocket connection status while installations exist
-  useEffect(() => {
-    if (installations.length === 0) return;
-    const timer = window.setInterval(() => {
-      void listWecomInstallations(agentId)
-        .then((res) => {
-          if (mountedRef.current) {
-            setInstallations(res.installations ?? []);
-          }
-        })
-        .catch(() => undefined);
-    }, 5000);
-    return () => window.clearInterval(timer);
-  }, [agentId, installations.length]);
-
   useEffect(() => {
     if (tab === 'scan' && !sessionId && scanStatus === 'creating') {
       void startQrSession();
     }
   }, [tab, sessionId, scanStatus, startQrSession]);
 
+  // Bounded session polling loop (mirrors Multica's `WecomChannelAuthorization` effect)
   useEffect(() => {
     if (tab !== 'scan' || !sessionId) return;
     if (scanStatus !== 'creating' && scanStatus !== 'pending') return;
@@ -237,12 +156,11 @@ export function WeComBindingPanel({
             await syncToWorkbenchBindings(res.installation);
           }
           await reloadInstallations();
-          showToast('企业微信智能机器人扫码绑定成功，已自动拉起长连接');
+          showToast('企业微信智能机器人扫码绑定成功');
           return;
         }
         if (res.status === 'error') {
           setScanError(res.error_reason || 'bind_failed');
-          if (res.error_detail) setScanErrorDetail(res.error_detail);
           return;
         }
         timer = window.setTimeout(poll, intervalMs);
@@ -274,6 +192,24 @@ export function WeComBindingPanel({
     }).catch(() => undefined);
   };
 
+  const handleConfirmCompanionScan = async () => {
+    if (!sessionId) return;
+    setSubmitting(true);
+    try {
+      const res = await confirmWecomScanSession(agentId, sessionId, {
+        bot_name: `${agentName} · 企微智能机器人`,
+      });
+      setScanStatus('success');
+      await syncToWorkbenchBindings(res.installation);
+      await reloadInstallations();
+      showToast(`已完成扫码授权并绑定「${res.installation.bot_name}」`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '扫码确认失败');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   const handleBindDiscovered = async (cand: DiscoveredWecomCandidate) => {
     setSubmitting(true);
     setFormError(null);
@@ -295,34 +231,10 @@ export function WeComBindingPanel({
     }
   };
 
-  const handleProbeCredentials = async () => {
-    if (!botId.trim() || !secret.trim()) {
-      setFormError('请先填写 Bot ID 与 Secret 再进行连接探测');
-      return;
-    }
-    setProbing(true);
-    setFormError(null);
-    setProbeResult(null);
-    try {
-      const res = await probeWecomCredentials(agentId, botId.trim(), secret.trim());
-      setProbeResult(res);
-      if (res.ok) {
-        showToast(`企微长连接凭据验证通过 (${res.latency_ms ?? 0}ms)`);
-      } else {
-        setFormError(res.errmsg || '凭据握手失败，请检查 Bot ID 与 Secret');
-      }
-    } catch (err) {
-      setFormError(err instanceof Error ? err.message : '连接探测失败');
-    } finally {
-      setProbing(false);
-    }
-  };
-
   const handleByoSubmit = async (ev: React.FormEvent) => {
     ev.preventDefault();
     setSubmitting(true);
     setFormError(null);
-    setProbeResult(null);
     try {
       const res = await registerWecomByo(agentId, {
         mode: credMode,
@@ -330,7 +242,6 @@ export function WeComBindingPanel({
         secret: secret.trim(),
         bot_name: botName.trim() || `${agentName} · 企微助手`,
         webhook_url: webhookUrl.trim() || undefined,
-        verify: credMode === 'aibot_longconn' ? verifyBeforeSave : false,
       });
       await syncToWorkbenchBindings(res.installation);
       await reloadInstallations();
@@ -338,11 +249,7 @@ export function WeComBindingPanel({
       setSecret('');
       setBotName('');
       setWebhookUrl('');
-      showToast(
-        credMode === 'aibot_longconn'
-          ? `已绑定「${res.installation.bot_name}」并启动 CueMesh 实时长连接`
-          : `已绑定群 Webhook「${res.installation.bot_name}」`,
-      );
+      showToast(`已成功绑定已有企业微信机器人「${res.installation.bot_name}」`);
     } catch (err) {
       setFormError(err instanceof Error ? err.message : '凭证校验失败，请检查 Bot ID 与 Secret');
     } finally {
@@ -350,28 +257,15 @@ export function WeComBindingPanel({
     }
   };
 
-  const handleReconnect = async (id: string) => {
-    setReconnectingId(id);
-    try {
-      await reconnectWecomInstallation(agentId, id);
-      await reloadInstallations();
-      showToast('已触发企业微信长连接重连');
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : '触发重连失败');
-    } finally {
-      setReconnectingId(null);
-    }
-  };
-
   const handleRemove = async (id: string) => {
     await removeWecomInstallation(agentId, id).catch(() => undefined);
     await reloadInstallations();
-    showToast('已解绑该企业微信机器人并关闭长连接');
+    showToast('已解绑该企业微信机器人');
   };
 
   return (
-    <div className="space-y-3.5" data-testid="wecom-binding-panel">
-      {/* Bound WeCom Installations List with Live WebSocket Status */}
+    <div className="space-y-3.5">
+      {/* Bound WeCom Installations List */}
       {!loadingList && installations.length > 0 && (
         <div className="space-y-2">
           <div className="text-[11px] font-medium text-[var(--dcc-muted)]">
@@ -380,58 +274,34 @@ export function WeComBindingPanel({
           {installations.map((inst) => (
             <div
               key={inst.id}
-              className="space-y-1.5 rounded-[10px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-3 py-2.5 text-[12px]"
+              className="flex items-center justify-between gap-2 rounded-[10px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-3 py-2 text-[12px]"
             >
-              <div className="flex items-center justify-between gap-2">
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <strong className="truncate text-[var(--dcc-text)]">{inst.bot_name}</strong>
-                    {renderWsStatusBadge(inst)}
-                  </div>
-                  <div className="mt-0.5 truncate font-mono-tabular text-[10.5px] text-[var(--dcc-muted)]">
-                    Bot ID: {inst.bot_id}
-                    {inst.secret_masked ? ` · ${inst.secret_masked}` : inst.secret_configured ? ' · 密钥已加密保存' : ''}
-                    {typeof inst.messages_received === 'number' && inst.messages_received > 0
-                      ? ` · 收 ${inst.messages_received} / 回 ${inst.messages_replied ?? 0}`
-                      : ''}
-                  </div>
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5">
+                  <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#22c55e]" />
+                  <strong className="truncate text-[var(--dcc-text)]">{inst.bot_name}</strong>
+                  <span className="rounded bg-[var(--dcc-hover)] px-1.5 py-0.5 font-mono-tabular text-[10px] text-[var(--dcc-secondary)]">
+                    {inst.mode === 'group_webhook' ? '群 Webhook' : '长连接智能机器人'}
+                  </span>
                 </div>
-                <div className="flex shrink-0 items-center gap-1">
-                  {inst.mode !== 'group_webhook' && inst.secret_reversible !== false && (
-                    <button
-                      type="button"
-                      disabled={reconnectingId === inst.id}
-                      onClick={() => void handleReconnect(inst.id)}
-                      title="重新连接企微长连接"
-                      className="rounded p-1 text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)] disabled:opacity-50"
-                    >
-                      <RefreshCw
-                        size={12.5}
-                        className={reconnectingId === inst.id ? 'animate-spin' : ''}
-                      />
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => void handleRemove(inst.id)}
-                    title="解除绑定"
-                    className="rounded p-1 text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-pr-error-fg)]"
-                  >
-                    <Trash2 size={13} />
-                  </button>
+                <div className="mt-0.5 truncate font-mono-tabular text-[10.5px] text-[var(--dcc-muted)]">
+                  Bot ID: {inst.bot_id} {inst.secret_configured ? '· 密钥已加密封存' : ''}
                 </div>
               </div>
-              {inst.last_error && !inst.ws_connected && (
-                <div className="rounded-[7px] border border-[var(--dcc-pr-warn-border)] bg-[var(--dcc-pr-warn-bg)] px-2 py-1 text-[10.5px] text-[var(--dcc-secondary)]">
-                  {inst.last_error}
-                </div>
-              )}
+              <button
+                type="button"
+                onClick={() => void handleRemove(inst.id)}
+                title="解除绑定"
+                className="rounded p-1 text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[#ef4444]"
+              >
+                <Trash2 size={13} />
+              </button>
             </div>
           ))}
         </div>
       )}
 
-      {/* Dual-Method Switch: Official QR Scan vs Connect Existing */}
+      {/* Multica Dual-Method Switch: Scan QR vs Connect Existing */}
       <div className="grid grid-cols-2 gap-1.5 rounded-[10px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] p-1">
         <button
           type="button"
@@ -460,13 +330,13 @@ export function WeComBindingPanel({
         </button>
       </div>
 
-      {/* MODE A: Official WeCom QR Scan */}
+      {/* MODE A: Scan QR Code to Create & Bind WeCom Smart Bot */}
       {tab === 'scan' && (
         <div className="flex flex-col items-center gap-3 rounded-[12px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-4 py-4 text-center">
           {scanStatus === 'creating' && !qrUrl && (
             <div className="flex flex-col items-center gap-2 py-8 text-[12px] text-[var(--dcc-muted)]">
               <Loader2 size={20} className="animate-spin text-[var(--dcc-secondary)]" />
-              <span>正在向企业微信申请官方扫码二维码…</span>
+              <span>正在创建企业微信扫码授权会话…</span>
             </div>
           )}
 
@@ -478,7 +348,7 @@ export function WeComBindingPanel({
                   打开企业微信「扫一扫」一键创建并绑定智能机器人
                 </div>
                 <p className="text-[11px] text-[var(--dcc-muted)]">
-                  扫码授权后由 CueMesh 自动建立官方长连接（免公网 IP / 回调域名），直接与 {agentName} 双向对话
+                  采用长连接通道（免公网 IP 与复杂回调配置），扫码后自动与 {agentName} 关联
                   {typeof expiresIn === 'number' && expiresIn > 0 ? ` · 有效期 ${expiresIn}s` : ''}
                 </p>
               </div>
@@ -497,33 +367,67 @@ export function WeComBindingPanel({
           )}
 
           {scanStatus === 'pending' && providerMode !== 'official_wecom_qc' && (
-            <div className="w-full space-y-2.5 py-2 text-left">
-              <div className="rounded-[10px] border border-[var(--dcc-pr-warn-border)] bg-[var(--dcc-pr-warn-bg)] px-3 py-2.5 text-[11.5px] leading-relaxed text-[var(--dcc-secondary)]">
+            <div className="w-full space-y-3 py-2 text-left">
+              <div className="rounded-[10px] border border-amber-500/25 bg-amber-500/10 px-3 py-2.5 text-[11.5px] leading-relaxed text-[var(--dcc-secondary)]">
                 <div className="font-semibold text-[var(--dcc-text)]">
-                  当前 CueMesh 实例未启用企业微信官方扫码源
+                  企业微信官方「扫一扫一键建机器人」需配置合作方 Source ID
                 </div>
                 <p className="mt-1 text-[11px] text-[var(--dcc-muted)]">
-                  可直接切换到右侧「绑定已有企微」填入 <code>Bot ID</code> 与 <code>Secret</code>，或在下方高级选项中恢复默认扫码源（<code>cuemesh</code>）。
+                  若您是个人或自建企业，推荐直接使用右侧「绑定已有企微」填入机器人{' '}
+                  <code>Bot ID</code> 与 <code>Secret</code>（官方长连接通道，免公网 IP、无需回调域名，立即可用）。
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => setTab('existing')}
-                className="inline-flex h-[30px] items-center gap-1.5 rounded-[8px] bg-[var(--dcc-ink-btn)] px-3 text-[11.5px] font-medium text-[var(--dcc-ink-btn-fg)] hover:opacity-90"
-              >
-                <KeyRound size={12} />
-                <span>改用 Bot ID + Secret 长连接绑定</span>
-              </button>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setTab('existing')}
+                  className="inline-flex h-[30px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[8px] bg-[var(--dcc-ink-btn)] px-3 text-[11.5px] font-medium text-[var(--dcc-ink-btn-fg)] hover:opacity-90"
+                >
+                  <KeyRound size={12} />
+                  <span>使用 Bot ID + Secret 长连接绑定（推荐）</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={submitting}
+                  onClick={() => void handleConfirmCompanionScan()}
+                  className="inline-flex h-[30px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 text-[11.5px] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)] disabled:opacity-50"
+                >
+                  <ShieldCheck size={12} />
+                  <span>创建本地占位绑定</span>
+                </button>
+              </div>
+
+              <div className="space-y-1.5 border-t border-[var(--dcc-divider)] pt-2.5">
+                <div className="text-[11px] font-medium text-[var(--dcc-secondary)]">
+                  已有企业微信官方扫码 Source ID？填入后立即拉取真实企微扫码二维码：
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <input
+                    value={sourceIdInput}
+                    onChange={(e) => setSourceIdInput(e.target.value)}
+                    placeholder="输入企业微信 /ai/qc/generate Source ID…"
+                    className="h-[30px] min-w-0 flex-1 rounded-[7px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 font-mono-tabular text-[11.5px] text-[var(--dcc-text)]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void startQrSession()}
+                    className="inline-flex h-[30px] shrink-0 items-center whitespace-nowrap rounded-[7px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] px-2.5 text-[11px] font-medium text-[var(--dcc-text)] hover:bg-[var(--dcc-hover)]"
+                  >
+                    生成官方二维码
+                  </button>
+                </div>
+              </div>
             </div>
           )}
 
           {scanStatus === 'success' && (
             <div className="flex flex-col items-center gap-2 py-5 text-center">
-              <div className="grid h-9 w-9 place-items-center rounded-full bg-[var(--dcc-pr-ready-bg)] text-[var(--dcc-pr-ready-fg)]">
+              <div className="grid h-9 w-9 place-items-center rounded-full bg-[#22c55e]/15 text-[#22c55e]">
                 <Check size={18} />
               </div>
               <div className="text-[13px] font-semibold text-[var(--dcc-text)]">
-                企业微信机器人扫码绑定完成，长连接已启动
+                企业微信机器人扫码绑定完成
               </div>
               <button
                 type="button"
@@ -536,59 +440,42 @@ export function WeComBindingPanel({
           )}
 
           {scanStatus === 'error' && (
-            <div className="w-full space-y-2.5 py-3 text-center">
-              <div className="text-[12px] font-medium text-[var(--dcc-pr-error-fg)]">
+            <div className="space-y-2.5 py-4">
+              <div className="text-[12px] text-[#ef4444]">
                 {SCAN_ERROR_LABELS[scanError || ''] || scanError || '扫码会话异常'}
               </div>
-              {scanErrorDetail && (
-                <div className="rounded-[8px] border border-[var(--dcc-divider)] bg-[var(--dcc-card)] px-2.5 py-1.5 font-mono-tabular text-[10.5px] text-[var(--dcc-muted)]">
-                  {scanErrorDetail}
-                </div>
-              )}
-              <div className="flex flex-wrap items-center justify-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => void startQrSession()}
-                  className="inline-flex h-[30px] items-center gap-1.5 rounded-[8px] bg-[var(--dcc-ink-btn)] px-3.5 text-[12px] font-medium text-[var(--dcc-ink-btn-fg)]"
-                >
-                  <RefreshCw size={12} />
-                  <span>重新获取二维码</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setTab('existing')}
-                  className="inline-flex h-[30px] items-center gap-1.5 rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-3 text-[12px] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]"
-                >
-                  <KeyRound size={12} />
-                  <span>使用已有 Bot ID</span>
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={() => void startQrSession()}
+                className="inline-flex h-[30px] items-center gap-1.5 rounded-[8px] bg-[var(--dcc-ink-btn)] px-3.5 text-[12px] font-medium text-[var(--dcc-ink-btn-fg)]"
+              >
+                <RefreshCw size={12} />
+                <span>重新获取二维码</span>
+              </button>
             </div>
           )}
 
-          {/* Single Clean Advanced Source ID Foldout */}
+          {/* Optional Custom Enterprise Source ID Foldout */}
           <div className="w-full border-t border-[var(--dcc-divider)] pt-2 text-left">
             <button
               type="button"
               onClick={() => setSourceFoldOpen((v) => !v)}
               className="text-[11px] text-[var(--dcc-muted)] hover:text-[var(--dcc-secondary)]"
             >
-              {sourceFoldOpen
-                ? '▾ 收起扫码来源设置'
-                : `▸ 高级：自定义企微扫码 Source ID（当前：${activeSourceId || 'cuemesh'}）`}
+              {sourceFoldOpen ? '▾ 收起私有化企微扫码源配置' : '▸ 高级：配置企业微信官方扫码 Source ID（可选）'}
             </button>
             {sourceFoldOpen && (
               <div className="mt-2 flex items-center gap-1.5">
                 <input
                   value={sourceIdInput}
                   onChange={(e) => setSourceIdInput(e.target.value)}
-                  placeholder={`默认 ${activeSourceId || 'cuemesh'}，可填自定义合作方 Source ID…`}
+                  placeholder="输入企业微信 /ai/qc/generate Source ID…"
                   className="h-[30px] flex-1 rounded-[7px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 font-mono-tabular text-[11.5px] text-[var(--dcc-text)]"
                 />
                 <button
                   type="button"
                   onClick={() => void startQrSession()}
-                  className="h-[30px] rounded-[7px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] px-2.5 text-[11px] font-medium text-[var(--dcc-text)] hover:bg-[var(--dcc-hover)]"
+                  className="h-[30px] rounded-[7px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] px-2.5 text-[11px] font-medium text-[var(--dcc-text)]"
                 >
                   应用并刷新
                 </button>
@@ -598,7 +485,7 @@ export function WeComBindingPanel({
         </div>
       )}
 
-      {/* MODE B: Bind Existing WeCom Bot (BYO Long-Connection with Live Probe + Group Webhook) */}
+      {/* MODE B: Bind Existing WeCom Bot (Auto-Discovered Reuse + Multica BYO Bot ID & Secret / Group Webhook) */}
       {tab === 'existing' && (
         <div className="space-y-3">
           {discovered.length > 0 && (
@@ -635,125 +522,97 @@ export function WeComBindingPanel({
 
           <form
             onSubmit={(e) => void handleByoSubmit(e)}
-            className="space-y-3 rounded-[12px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] p-3.5"
+            className="space-y-2.5 rounded-[11px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] p-3 text-[11.5px]"
           >
-            <div className="flex items-center gap-1.5 text-[11.5px]">
-              <button
-                type="button"
-                onClick={() => setCredMode('aibot_longconn')}
-                className={`rounded-[7px] border px-2.5 py-1 transition-colors ${
-                  credMode === 'aibot_longconn'
-                    ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
-                    : 'border-[var(--dcc-card-border)] text-[var(--dcc-muted)]'
-                }`}
-              >
-                智能机器人长连接（双向对话）
-              </button>
-              <button
-                type="button"
-                onClick={() => setCredMode('group_webhook')}
-                className={`rounded-[7px] border px-2.5 py-1 transition-colors ${
-                  credMode === 'group_webhook'
-                    ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
-                    : 'border-[var(--dcc-card-border)] text-[var(--dcc-muted)]'
-                }`}
-              >
-                群机器人 Webhook（仅推送）
-              </button>
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-semibold text-[var(--dcc-text)]">连接已有企微机器人凭证</span>
+              <div className="flex gap-1">
+                <button
+                  type="button"
+                  onClick={() => setCredMode('aibot_longconn')}
+                  className={`rounded-[6px] px-2 py-0.5 text-[10.5px] ${
+                    credMode === 'aibot_longconn'
+                      ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
+                      : 'text-[var(--dcc-muted)]'
+                  }`}
+                >
+                  智能机器人 (Bot ID)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCredMode('group_webhook')}
+                  className={`rounded-[6px] px-2 py-0.5 text-[10.5px] ${
+                    credMode === 'group_webhook'
+                      ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
+                      : 'text-[var(--dcc-muted)]'
+                  }`}
+                >
+                  群 Webhook
+                </button>
+              </div>
             </div>
-
-            <label className="block space-y-1 text-[11.5px]">
-              <span className="text-[var(--dcc-muted)]">机器人显示名称</span>
-              <input
-                value={botName}
-                onChange={(e) => setBotName(e.target.value)}
-                placeholder={`例如：${agentName} · 企微研发群`}
-                className="h-[34px] w-full rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 text-[12px] text-[var(--dcc-text)]"
-              />
-            </label>
 
             {credMode === 'aibot_longconn' ? (
               <>
-                <label className="block space-y-1 text-[11.5px]">
-                  <span className="text-[var(--dcc-muted)]">Bot ID (aibotid)</span>
+                <p className="text-[11px] leading-[1.5] text-[var(--dcc-muted)]">
+                  在企业微信管理后台「智能机器人 → API 长连接模式」复制已创建机器人的 Bot ID 与 Secret（密钥在本地加密封存，不落明文）。
+                </p>
+                <label className="block space-y-1">
+                  <span className="text-[var(--dcc-muted)]">Bot ID (aibotid) *</span>
                   <input
+                    required
                     value={botId}
                     onChange={(e) => setBotId(e.target.value)}
-                    placeholder="在企业微信「智能机器人 → API 长连接」中复制 Bot ID"
-                    required
-                    className="h-[34px] w-full rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 font-mono-tabular text-[12px] text-[var(--dcc-text)]"
+                    placeholder="aib_..."
+                    className="h-[32px] w-full rounded-[7px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 font-mono-tabular text-[12px] text-[var(--dcc-text)]"
                   />
                 </label>
 
-                <label className="block space-y-1 text-[11.5px]">
-                  <span className="text-[var(--dcc-muted)]">Long-Connection Secret</span>
+                <label className="block space-y-1">
+                  <span className="text-[var(--dcc-muted)]">长连接 Secret *</span>
                   <input
+                    required
                     type="password"
                     value={secret}
                     onChange={(e) => setSecret(e.target.value)}
-                    placeholder="AES-256 加密存储于本机 CueMesh，绝不明文回传"
-                    required
-                    className="h-[34px] w-full rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 font-mono-tabular text-[12px] text-[var(--dcc-text)]"
+                    placeholder="输入智能机器人长连接密钥…"
+                    className="h-[32px] w-full rounded-[7px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 font-mono-tabular text-[12px] text-[var(--dcc-text)]"
                   />
-                </label>
-
-                <label className="inline-flex cursor-pointer items-center gap-2 text-[11px] text-[var(--dcc-muted)]">
-                  <input
-                    type="checkbox"
-                    checked={verifyBeforeSave}
-                    onChange={(e) => setVerifyBeforeSave(e.target.checked)}
-                    className="accent-[var(--dcc-text)]"
-                  />
-                  <span>保存前实测企微 WebSocket 握手验活（推荐）</span>
                 </label>
               </>
             ) : (
-              <label className="block space-y-1 text-[11.5px]">
-                <span className="text-[var(--dcc-muted)]">企微群机器人 Webhook URL</span>
+              <label className="block space-y-1">
+                <span className="text-[var(--dcc-muted)]">已有企微群机器人 Webhook URL *</span>
                 <input
+                  required
                   value={webhookUrl}
                   onChange={(e) => setWebhookUrl(e.target.value)}
                   placeholder="https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=..."
-                  required
-                  className="h-[34px] w-full rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 font-mono-tabular text-[11.5px] text-[var(--dcc-text)]"
+                  className="h-[32px] w-full rounded-[7px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 font-mono-tabular text-[11.5px] text-[var(--dcc-text)]"
                 />
               </label>
             )}
 
-            {probeResult && probeResult.ok && (
-              <div className="flex items-center gap-1.5 rounded-[8px] border border-[var(--dcc-pr-ready-border)] bg-[var(--dcc-pr-ready-bg)] px-2.5 py-1.5 text-[11.5px] text-[var(--dcc-pr-ready-fg)]">
-                <ShieldCheck size={13} />
-                <span>握手验证成功（{probeResult.latency_ms ?? 0}ms），可直接保存绑定</span>
-              </div>
-            )}
+            <label className="block space-y-1">
+              <span className="text-[var(--dcc-muted)]">群内显示名称（可选，用于精准识别 @提及）</span>
+              <input
+                value={botName}
+                onChange={(e) => setBotName(e.target.value)}
+                placeholder={`${agentName} 企微助手`}
+                className="h-[32px] w-full rounded-[7px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 text-[12px] text-[var(--dcc-text)]"
+              />
+            </label>
 
-            {formError && <div className="text-[11.5px] text-[var(--dcc-pr-error-fg)]">{formError}</div>}
+            {formError && <div className="text-[11px] text-[#ef4444]">{formError}</div>}
 
-            <div className="flex items-center gap-2">
-              {credMode === 'aibot_longconn' && (
-                <button
-                  type="button"
-                  disabled={probing || submitting}
-                  onClick={() => void handleProbeCredentials()}
-                  className="inline-flex h-[34px] shrink-0 items-center justify-center gap-1.5 rounded-[9px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] px-3 text-[12px] font-medium text-[var(--dcc-text)] hover:bg-[var(--dcc-hover)] disabled:opacity-50"
-                >
-                  {probing ? <Loader2 size={13} className="animate-spin" /> : <Wifi size={13} />}
-                  <span>测试连接</span>
-                </button>
-              )}
-              <button
-                type="submit"
-                disabled={submitting || probing}
-                className="inline-flex h-[34px] flex-1 items-center justify-center gap-1.5 rounded-[9px] bg-[var(--dcc-ink-btn)] text-[12.5px] font-medium text-[var(--dcc-ink-btn-fg)] transition-opacity hover:opacity-90 disabled:opacity-50"
-              >
-                {submitting ? <Loader2 size={13} className="animate-spin" /> : <Send size={13} />}
-                <span>
-                  {credMode === 'aibot_longconn'
-                    ? '验证并绑定长连接机器人'
-                    : '保存群 Webhook 推送通道'}
-                </span>
-              </button>
-            </div>
+            <button
+              type="submit"
+              disabled={submitting}
+              className="inline-flex h-[34px] w-full items-center justify-center gap-1.5 rounded-[8px] bg-[var(--dcc-ink-btn)] text-[12px] font-medium text-[var(--dcc-ink-btn-fg)] hover:opacity-90 disabled:opacity-50"
+            >
+              <Send size={12.5} />
+              <span>{submitting ? '正在校验并绑定…' : '连接并绑定已有企微机器人'}</span>
+            </button>
           </form>
         </div>
       )}

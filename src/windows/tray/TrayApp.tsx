@@ -3,11 +3,6 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import { Activity, ExternalLink, Flame, PhoneCall, Settings, X } from 'lucide-react';
 import { listen } from '@tauri-apps/api/event';
 import { openMainWindow, quitApp } from '../../api/tauriCommands';
-import {
-  isTauriShell,
-  resolveCueMeshOrigin,
-  resolveLocalStudioBridgeOrigin,
-} from '../../platform/platformAdapter';
 import { useBuddyStore } from '../../stores/useBuddyStore';
 import { useGatewayStore } from '../../stores/useGatewayStore';
 import type { DccInstance, GatewayCallEvent, GatewayRuntimeStatus } from '../../types/gateway';
@@ -116,7 +111,6 @@ export default function TrayApp() {
   const [snapshotLoading, setSnapshotLoading] = useState(true);
   const [snapshotError, setSnapshotError] = useState<string | null>(null);
   const [feedHeadlines, setFeedHeadlines] = useState<TrayFeedHeadline[]>([]);
-  const [bridgeInstances, setBridgeInstances] = useState<DccInstance[]>([]);
   const cursor = useRef<QuickPanelSnapshotCursor>(emptySnapshotCursor);
   const requestTimeout = useRef<number | undefined>(undefined);
   const { events, runtime, instances, gatewayUrl, refreshGateway, connectGateway, setRuntime } = useGatewayStore();
@@ -150,130 +144,8 @@ export default function TrayApp() {
     }
   }, []);
 
-  const hydrateBrowserQuickPanel = useCallback(async () => {
-    const bridgeOrigin = resolveLocalStudioBridgeOrigin();
-    const cuemeshOrigin = resolveCueMeshOrigin();
-    const fetchJson = async (url: string | null, timeoutMs = 2400) => {
-      if (!url) return null;
-      try {
-        const res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
-        return res.ok ? await res.json() : null;
-      } catch {
-        return null;
-      }
-    };
-    const publishSnapshot = (
-      mappedInstances: DccInstance[],
-      rawSessions: Array<Record<string, unknown>>,
-    ) => {
-      const recentSessions: QuickPanelRecentSession[] = rawSessions
-        .slice(0, 4)
-        .map((s, idx) => ({
-          id: String(s.id ?? `session-${idx}`),
-          agent_id: 'voxy-lead',
-          title: String(s.title ?? 'DCC Buddy 主会话'),
-          updated_at: typeof s.updated_at === 'string' ? s.updated_at : new Date().toISOString(),
-          state: s.status === 'running' ? 'running' : 'idle',
-          subagent_count: mappedInstances.length,
-        }));
-      const effectiveSessions: QuickPanelRecentSession[] =
-        recentSessions.length > 0
-          ? recentSessions
-          : [
-              {
-                id: 'personal_voxy-lead',
-                agent_id: 'voxy-lead',
-                title: '跨端个人 AI 助手 · 实时待命',
-                updated_at: new Date().toISOString(),
-                state: 'idle',
-                subagent_count: mappedInstances.length,
-              },
-            ];
-      const nextRevision = Math.max(0, cursor.current.revision + 1);
-      acceptSnapshot({
-        schema_version: 1,
-        revision: nextRevision,
-        published_at: new Date().toISOString(),
-        context: {
-          context_id: 'browser-quick-panel',
-          display_name: mappedInstances.length > 0 ? `本机 · ${mappedInstances.length} DCC 在线` : '本机工作台',
-          state: 'connected',
-        },
-        main_agent: {
-          id: 'voxy-lead',
-          name: 'DCC Buddy',
-          skin: 'fold',
-          activity: 'idle',
-          state: 'idle',
-          active_session_id: effectiveSessions[0]?.id,
-        },
-        recent_sessions: effectiveSessions,
-      });
-    };
-
-    let latestInstances: DccInstance[] = [];
-    let latestSessions: Array<Record<string, unknown>> = [];
-
-    const feedTask = fetchJson(bridgeOrigin ? `${bridgeOrigin}/api/feed` : null, 2000).then((feedResp) => {
-      if (feedResp && Array.isArray(feedResp.items)) {
-        setFeedHeadlines(
-          feedResp.items.slice(0, 6).map((item: Record<string, unknown>, idx: number) => ({
-            id: String(item.id ?? `feed-${idx}`),
-            title: String(item.title ?? ''),
-            source: typeof item.linkText === 'string' ? item.linkText : typeof item.source === 'string' ? item.source : undefined,
-            topic: typeof item.topicTag === 'string' ? item.topicTag : undefined,
-            url: typeof item.linkUrl === 'string' ? item.linkUrl : undefined,
-          })),
-        );
-      }
-    });
-
-    const dccsTask = fetchJson(bridgeOrigin ? `${bridgeOrigin}/api/live/dccs` : null, 3500).then((dccsResp) => {
-      const rawDccs = Array.isArray(dccsResp?.instances)
-        ? dccsResp.instances
-        : Array.isArray(dccsResp)
-          ? dccsResp
-          : [];
-      const mappedInstances: DccInstance[] = rawDccs.map((row: Record<string, unknown>, idx: number) => ({
-        instance_id: String(row.id ?? `dcc-${idx}`),
-        dcc_app: String(row.dcc_app ?? row.name ?? 'DCC'),
-        version: String(row.version ?? 'live'),
-        pid: typeof row.pid === 'number' ? row.pid : 0,
-        protocol: 'gateway_http',
-        scene_path: typeof row.scene === 'string' ? row.scene : null,
-        scene_basename: typeof row.scene === 'string' ? row.scene : String(row.name ?? ''),
-        is_dirty: false,
-        status: 'connected',
-        loaded_skills: ['dcc-mcp'],
-      }));
-      latestInstances = mappedInstances;
-      if (mappedInstances.length > 0) {
-        setBridgeInstances(mappedInstances);
-      }
-      publishSnapshot(latestInstances, latestSessions);
-    });
-
-    const sessionsTask = fetchJson(`${cuemeshOrigin}/api/v1/sessions`, 1800).then((sessionsResp) => {
-      const rawSessions = Array.isArray(sessionsResp?.sessions)
-        ? sessionsResp.sessions
-        : Array.isArray(sessionsResp)
-          ? sessionsResp
-          : [];
-      latestSessions = rawSessions;
-      publishSnapshot(latestInstances, latestSessions);
-    });
-
-    publishSnapshot(latestInstances, latestSessions);
-    await Promise.allSettled([feedTask, dccsTask, sessionsTask]);
-  }, [acceptSnapshot]);
-
   const refreshSnapshot = useCallback(() => {
     window.clearTimeout(requestTimeout.current);
-    if (!isTauriShell()) {
-      setSnapshotLoading(true);
-      void hydrateBrowserQuickPanel().finally(() => setSnapshotLoading(false));
-      return;
-    }
     setSnapshotLoading(true);
     void requestQuickPanelSnapshot().catch((cause: unknown) => {
       setSnapshotLoading(false);
@@ -285,7 +157,7 @@ export default function TrayApp() {
         setSnapshotError((current) => current ?? '主窗口正在同步 CueMesh 状态，请稍候或打开主窗口。');
       }
     }, 2500);
-  }, [hydrateBrowserQuickPanel]);
+  }, []);
 
   const openLocation = useCallback(async (location: CueMeshOpenLocation) => {
     setSnapshotError(null);
@@ -344,9 +216,7 @@ export default function TrayApp() {
   const onPanelKeyDown = useCallback((event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key === 'Escape') {
       event.preventDefault();
-      if (isTauriShell()) {
-        void getCurrentWindow().hide();
-      }
+      void getCurrentWindow().hide();
     } else if ((event.ctrlKey || event.metaKey) && event.key === ',') {
       event.preventDefault();
       openSettings();
@@ -358,44 +228,36 @@ export default function TrayApp() {
     void refreshGateway();
     const stopGatewayEvents = connectGateway();
     const stopBuddyStream = connectBuddy();
-    let unlistenStatus: Promise<() => void> | null = null;
-    let unlistenSnapshot: Promise<() => void> | null = null;
-    let unlistenFeed: Promise<() => void> | null = null;
-    let unlistenFocus: Promise<() => void> | null = null;
-    if (isTauriShell()) {
-      unlistenStatus = listen<GatewayRuntimeStatus>('gateway://status', ({ payload }) => {
-        setRuntime(payload);
-      });
-      unlistenSnapshot = listen<unknown>(QUICK_PANEL_SNAPSHOT_EVENT, ({ payload }) => {
-        if (!disposed) acceptSnapshot(payload);
-      });
-      unlistenFeed = listen<TrayFeedHeadline[]>(TRAY_FEED_HEADLINES_EVENT, ({ payload }) => {
-        if (!disposed && Array.isArray(payload)) {
-          setFeedHeadlines(payload.slice(0, 6));
-        }
-      });
-      unlistenFocus = getCurrentWindow().onFocusChanged(({ payload: focused }) => {
-        if (!focused && !disposed) {
-          void getCurrentWindow().hide();
-        } else if (focused && !disposed) {
-          refreshSnapshot();
-        }
-      });
-    }
+    const unlistenStatus = listen<GatewayRuntimeStatus>('gateway://status', ({ payload }) => {
+      setRuntime(payload);
+    });
+    const unlistenSnapshot = listen<unknown>(QUICK_PANEL_SNAPSHOT_EVENT, ({ payload }) => {
+      if (!disposed) acceptSnapshot(payload);
+    });
+    const unlistenFeed = listen<TrayFeedHeadline[]>(TRAY_FEED_HEADLINES_EVENT, ({ payload }) => {
+      if (!disposed && Array.isArray(payload)) {
+        setFeedHeadlines(payload.slice(0, 6));
+      }
+    });
+    const unlistenFocus = getCurrentWindow().onFocusChanged(({ payload: focused }) => {
+      if (!focused && !disposed) {
+        void getCurrentWindow().hide();
+      } else if (focused && !disposed) {
+        refreshSnapshot();
+      }
+    });
     refreshSnapshot();
     return () => {
       disposed = true;
       window.clearTimeout(requestTimeout.current);
       stopGatewayEvents();
       stopBuddyStream();
-      void unlistenStatus?.then((unlisten) => unlisten());
-      void unlistenSnapshot?.then((unlisten) => unlisten());
-      void unlistenFeed?.then((unlisten) => unlisten());
-      void unlistenFocus?.then((unlisten) => unlisten());
+      void unlistenStatus.then((unlisten) => unlisten());
+      void unlistenSnapshot.then((unlisten) => unlisten());
+      void unlistenFeed.then((unlisten) => unlisten());
+      void unlistenFocus.then((unlisten) => unlisten());
     };
   }, [acceptSnapshot, connectBuddy, connectGateway, gatewayUrl, refreshGateway, refreshSnapshot, setRuntime]);
-
-  const effectiveInstances = instances.length > 0 ? instances : bridgeInstances;
 
   return (
     <div className="magpie-panel tray-shell flex h-full w-full flex-col overflow-hidden text-[#ececef]"
@@ -446,7 +308,7 @@ export default function TrayApp() {
           ['feed', `热点 ${feedHeadlines.length}`],
           ['live', '通话'],
           ['routing', '路由'],
-          ['instances', `实例 ${effectiveInstances.length}`],
+          ['instances', `实例 ${instances.length}`],
           ['calls', `调用 ${events.length}`],
         ] as Array<[TrayTab, string]>).map(([value, label]) => (
           <button key={value} type="button" role="tab" aria-selected={tab === value} onClick={() => setTab(value)}>
@@ -465,7 +327,7 @@ export default function TrayApp() {
           tab={tab}
           runtime={runtime}
           events={events}
-          instances={effectiveInstances}
+          instances={instances}
           buddyEventsCount={buddyEvents.length}
           buddyEvents={buddyEvents}
           feedHeadlines={feedHeadlines}

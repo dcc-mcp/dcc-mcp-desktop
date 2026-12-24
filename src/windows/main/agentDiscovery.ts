@@ -2,8 +2,7 @@ import type { AgentTransport, DetectedAgent } from '../../types/agent';
 
 export function detectedAgentTransport(agent: DetectedAgent): AgentTransport | undefined {
   const transports = agent.supported_transports ?? [];
-  const hasCommand = Boolean(agent.executable ?? agent.preferred_executable ?? agent.managed_executable);
-  if (hasCommand && transports.includes('acp')) return 'acp';
+  if (agent.executable && transports.includes('acp')) return 'acp';
   if (transports.includes('mcp')) return 'mcp';
   return undefined;
 }

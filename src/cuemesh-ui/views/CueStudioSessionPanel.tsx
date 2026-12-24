@@ -405,15 +405,9 @@ export function CueStudioSessionPanel() {
                     <McpAppSandboxHost
                       app={msg.mcp_app}
                       onCallTool={
-                        endpointStatus.status === 'ok' && !msg.mcp_app.read_only
+                        endpointStatus.status === 'ok'
                           ? (toolName, args) =>
-                              callMcpAppTool(
-                                msg.session_id,
-                                msg.mcp_app!.app_id,
-                                toolName,
-                                args,
-                                msg.mcp_app,
-                              )
+                              callMcpAppTool(msg.session_id, msg.mcp_app!.app_id, toolName, args)
                           : undefined
                       }
                     />

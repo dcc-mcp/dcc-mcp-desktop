@@ -8,7 +8,7 @@ import {
   updateCompactionConfig,
   type SessionUsageResponse,
 } from '../api/contextBudgetClient';
-import { AnchoredPopover } from './ui/AnchoredPopover';
+import { useOverlayOcclusion } from '../lib/useOverlayOcclusion';
 
 interface ContextBudgetPopoverProps {
   sessionId?: string | null;
@@ -16,8 +16,6 @@ interface ContextBudgetPopoverProps {
   memoryLines?: number;
   memoryPct?: number;
   isRunning?: boolean;
-  statusTrayOpen?: boolean;
-  onToggleStatusTray?: () => void;
   onOpenMemory?: () => void;
   onCompacted?: (savedTokens: number) => void;
 }
@@ -42,8 +40,6 @@ export const ContextBudgetPopover = memo(function ContextBudgetPopover({
   memoryLines = 0,
   memoryPct = 8,
   isRunning = false,
-  statusTrayOpen = false,
-  onToggleStatusTray,
   onOpenMemory,
   onCompacted,
 }: ContextBudgetPopoverProps) {
@@ -52,7 +48,9 @@ export const ContextBudgetPopover = memo(function ContextBudgetPopover({
   const [snapshot, setSnapshot] = useState<SessionUsageResponse | null>(null);
   const [compacting, setCompacting] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
-  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+
+  useOverlayOcclusion(open);
 
   const refresh = useCallback(async () => {
     if (!sessionId) {
@@ -70,7 +68,13 @@ export const ContextBudgetPopover = memo(function ContextBudgetPopover({
   useEffect(() => {
     if (!open) return undefined;
     void refresh();
-    return undefined;
+    const onPointerDown = (ev: MouseEvent) => {
+      if (rootRef.current && !rootRef.current.contains(ev.target as Node)) {
+        setOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', onPointerDown);
+    return () => window.removeEventListener('mousedown', onPointerDown);
   }, [open, refresh]);
 
   const usage = snapshot?.usage;
@@ -132,27 +136,17 @@ export const ContextBudgetPopover = memo(function ContextBudgetPopover({
   const limits = snapshot?.rateLimits?.limits ?? [];
 
   return (
-    <div className="relative shrink-0">
+    <div ref={rootRef} className="relative shrink-0">
       <button
-        ref={triggerRef}
         type="button"
-        data-testid="composer-context-ring-btn"
-        aria-pressed={onToggleStatusTray ? statusTrayOpen : open}
-        onClick={() => {
-          if (onToggleStatusTray) {
-            setOpen(false);
-            onToggleStatusTray();
-          } else {
-            setOpen((v) => !v);
-          }
-        }}
+        onClick={() => setOpen((v) => !v)}
         title={
           hasTokenBudget
             ? `${t('contextBudget.title', 'Context Window')}: ${formatCompactTokens(usage?.contextUsed)} / ${formatCompactTokens(usage?.contextWindow)} (${pct}%)`
             : `${t('contextBudget.memoryFallback', 'Shared Memory')}: ${memoryLines}/200 (${pct}%)`
         }
         className={`inline-flex h-[28px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-1.5 text-[10.5px] transition-colors ${
-          (onToggleStatusTray ? statusTrayOpen : open)
+          open
             ? 'bg-[var(--dcc-active)] text-[var(--dcc-text)]'
             : 'text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
         }`}
@@ -187,16 +181,11 @@ export const ContextBudgetPopover = memo(function ContextBudgetPopover({
         )}
       </button>
 
-      <AnchoredPopover
-        open={open}
-        onClose={() => setOpen(false)}
-        anchorRef={triggerRef}
-        side="top"
-        align="end"
-        estimatedWidth={280}
-        estimatedHeight={220}
-        className="w-[280px] overflow-y-auto rounded-[13px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-2.5 text-[11.5px] text-[var(--dcc-text)]"
-      >
+      {open && (
+        <div
+          className="absolute bottom-[36px] right-0 z-40 w-[280px] rounded-[13px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-2.5 text-[11.5px] text-[var(--dcc-text)]"
+          style={{ boxShadow: 'var(--dcc-shadow-pop)' }}
+        >
           <div className="flex items-center justify-between gap-2">
             <span className="text-[11.5px] font-semibold text-[var(--dcc-text)]">
               {t('contextBudget.title', 'Context Window')}
@@ -352,7 +341,8 @@ export const ContextBudgetPopover = memo(function ContextBudgetPopover({
               })}
             </div>
           )}
-      </AnchoredPopover>
+        </div>
+      )}
     </div>
   );
 });

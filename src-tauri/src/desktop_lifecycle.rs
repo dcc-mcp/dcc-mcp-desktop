@@ -19,79 +19,23 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use serde::{Deserialize, Serialize};
-
 use sidecarkit::{
     BootstrapOutcome, ControlTransport, ElectionPolicy, EndpointLayout, IpcKitControlTransport,
     ManagedSidecarGroup, ServiceSpec, ShutdownReason, SidecarRuntime, WakeupCallback,
 };
-use tauri::{AppHandle, Emitter, Manager, Runtime, Wry};
+use tauri::{AppHandle, Manager, Runtime, Wry};
 
 pub const DESKTOP_SERVICE_NAME: &str = "dcc-mcp-desktop";
 pub const DESKTOP_PROTOCOL_MAJOR: u32 = 1;
 pub const DESKTOP_ISOLATED_ENV: &str = "DCC_MCP_DESKTOP_ISOLATED";
-
-/// Bounded, non-secret startup phase hints for diagnostics and wakeup activation.
-/// Never store paths, PIDs, or raw OS errors here: these travel through IPC and logs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum StartupPhase {
-    Electing,
-    ProfileOpen,
-    SetupEntered,
-    WindowConfigured,
-    GatewayStarting,
-    BuddyStarting,
-    CueMeshStarting,
-    WindowRevealed,
-    Ready,
-    WindowWatchdog,
-    Failed,
-}
-
-impl StartupPhase {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Electing => "electing",
-            Self::ProfileOpen => "profile_open",
-            Self::SetupEntered => "setup_entered",
-            Self::WindowConfigured => "window_configured",
-            Self::GatewayStarting => "gateway_starting",
-            Self::BuddyStarting => "buddy_starting",
-            Self::CueMeshStarting => "cuemesh_starting",
-            Self::WindowRevealed => "window_revealed",
-            Self::Ready => "ready",
-            Self::WindowWatchdog => "window_watchdog",
-            Self::Failed => "failed",
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct StartupPhaseSnapshot {
-    pub phase: String,
-    pub window_visible: bool,
-    pub daemon_ready: bool,
-}
-
-/// Strip control characters and bound diagnostic detail before it reaches logs, IPC, or UI.
-pub fn sanitize_startup_detail(detail: &str) -> String {
-    detail
-        .chars()
-        .filter(|c| !c.is_control())
-        .take(240)
-        .collect()
-}
 
 static WAKEUP_APP_HANDLE: OnceLock<AppHandle<Wry>> = OnceLock::new();
 
 pub enum SingleInstanceBootstrap {
     /// Proceed with starting Tauri and attach this `DesktopLifecycleState` to `app.manage(...)`.
     Primary(Arc<DesktopLifecycleState>),
-    /// Existing instance acknowledged the wakeup request; exit `0` immediately.
+    /// Existing instance was woken up (or newer version is already active); exit `0` immediately.
     DelegatedToRunningPeer,
-    /// Keep the existing instance intact but report why activation could not be requested.
-    PeerWakeupFailed(String),
 }
 
 pub struct DesktopLifecycleState {
@@ -99,9 +43,6 @@ pub struct DesktopLifecycleState {
     sidecar_group: Option<ManagedSidecarGroup>,
     shutting_down: AtomicBool,
     subsystems_cleaned: AtomicBool,
-    startup_phase: Mutex<StartupPhase>,
-    window_visible: AtomicBool,
-    daemon_ready: AtomicBool,
 }
 
 impl DesktopLifecycleState {
@@ -111,191 +52,7 @@ impl DesktopLifecycleState {
             sidecar_group: ManagedSidecarGroup::new().ok(),
             shutting_down: AtomicBool::new(false),
             subsystems_cleaned: AtomicBool::new(false),
-            startup_phase: Mutex::new(StartupPhase::Electing),
-            window_visible: AtomicBool::new(false),
-            daemon_ready: AtomicBool::new(false),
         }
-    }
-
-    /// Update the startup phase. Direct transitions to `Ready` are rejected so callers
-    /// must go through `complete_startup_ready`, which checks the phase and readiness flags.
-    /// Regression phases (`Failed`, `WindowWatchdog`) are never overwritten by routine
-    /// progress updates; recovery requires a verified reveal (`reveal_startup_phase`) or
-    /// a live daemon handshake.
-    pub fn set_startup_phase<R: Runtime>(&self, app: &AppHandle<R>, phase: StartupPhase) {
-        {
-            let mut current = self
-                .startup_phase
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if phase == StartupPhase::Ready
-                || matches!(
-                    *current,
-                    StartupPhase::Failed | StartupPhase::WindowWatchdog
-                )
-            {
-                return;
-            }
-            *current = phase;
-        }
-        crate::startup_diagnostic(&format!("startup_phase={}", phase.as_str()));
-        self.emit_startup_snapshot(app);
-    }
-
-    /// Recover from `Failed` / `WindowWatchdog` after a verified window reveal.
-    /// Only callers that confirmed the main window is actually visible may use this;
-    /// routine startup progress must keep using `set_startup_phase`.
-    pub fn reveal_startup_phase<R: Runtime>(&self, app: &AppHandle<R>) {
-        {
-            let mut current = self
-                .startup_phase
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            *current = StartupPhase::WindowRevealed;
-        }
-        crate::startup_diagnostic(&format!(
-            "startup_phase={}",
-            StartupPhase::WindowRevealed.as_str()
-        ));
-        self.emit_startup_snapshot(app);
-    }
-
-    /// Complete startup once the window has been revealed and the daemon has either
-    /// completed a live handshake or Buddy is explicitly disabled. The phase check,
-    /// visibility, the readiness flags, and the `Ready` commit all happen under one
-    /// lock so a concurrent daemon or visibility update cannot commit a stale `Ready`.
-    pub fn complete_startup_ready<R: Runtime>(&self, app: &AppHandle<R>, buddy_disabled: bool) {
-        let advanced = {
-            let mut current = self
-                .startup_phase
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if *current != StartupPhase::WindowRevealed
-                || !self.window_visible.load(Ordering::Relaxed)
-                || !(self.daemon_ready.load(Ordering::Relaxed) || buddy_disabled)
-            {
-                false
-            } else {
-                *current = StartupPhase::Ready;
-                true
-            }
-        };
-        if advanced {
-            crate::startup_diagnostic(&format!("startup_phase={}", StartupPhase::Ready.as_str()));
-            self.emit_startup_snapshot(app);
-        }
-    }
-
-    /// Reconcile the startup phase after an observed daemon handshake. A verified
-    /// `Running` handshake recovers a previously failed startup as long as the window
-    /// requirement also holds; disabled Buddy is not a live handshake. When a supervised
-    /// daemon becomes unready, a hidden tray resident returns to `WindowRevealed` so a
-    /// later recovery handshake can advance it back to `Ready`; disabled Buddy emits do
-    /// not shake the phase.
-    pub fn mark_daemon_ready<R: Runtime>(
-        &self,
-        app: &AppHandle<R>,
-        ready: bool,
-        buddy_disabled: bool,
-    ) {
-        let mut current = self
-            .startup_phase
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        self.daemon_ready.store(ready, Ordering::Release);
-        if matches!(
-            *current,
-            StartupPhase::Failed | StartupPhase::WindowWatchdog
-        ) && ready
-        {
-            *current = if self.window_visible.load(Ordering::Relaxed) {
-                StartupPhase::WindowRevealed
-            } else {
-                StartupPhase::WindowConfigured
-            };
-        } else if !ready && !buddy_disabled && *current == StartupPhase::Ready {
-            *current = StartupPhase::WindowRevealed;
-        }
-        drop(current);
-        self.emit_startup_snapshot(app);
-    }
-
-    /// Record an observed visibility change. A tray hide after `Ready` returns to
-    /// `WindowRevealed` (healthy hidden resident), while `Failed` is never cleared by
-    /// a visibility update; recovery requires a live daemon handshake or reveal.
-    pub fn mark_window_visible<R: Runtime>(&self, app: &AppHandle<R>, visible: bool) {
-        let mut current = self
-            .startup_phase
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        self.window_visible.store(visible, Ordering::Release);
-        if !visible && *current == StartupPhase::Ready {
-            *current = StartupPhase::WindowRevealed;
-        }
-        drop(current);
-        self.emit_startup_snapshot(app);
-    }
-
-    /// Mark the main window as missing during wakeup activation, which is an actual
-    /// startup failure rather than an intentional tray hide.
-    pub fn mark_window_missing<R: Runtime>(&self, app: &AppHandle<R>) {
-        self.report_startup_failure(app);
-    }
-
-    /// Commit an explicit startup failure. Only a real reveal or a live daemon
-    /// handshake can recover from it.
-    pub fn report_startup_failure<R: Runtime>(&self, app: &AppHandle<R>) {
-        let mut current = self
-            .startup_phase
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        self.window_visible.store(false, Ordering::Release);
-        *current = StartupPhase::Failed;
-        drop(current);
-        self.emit_startup_snapshot(app);
-    }
-
-    pub fn startup_snapshot(&self) -> StartupPhaseSnapshot {
-        StartupPhaseSnapshot {
-            phase: self
-                .startup_phase
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .as_str()
-                .to_string(),
-            window_visible: self.window_visible.load(Ordering::Relaxed),
-            daemon_ready: self.daemon_ready.load(Ordering::Relaxed),
-        }
-    }
-
-    fn emit_startup_snapshot<R: Runtime>(&self, app: &AppHandle<R>) {
-        let _ = app.emit("desktop://startup-phase", self.startup_snapshot());
-    }
-
-    /// Activate this instance's own main window on an explicit second launch.
-    /// Returns `true` only when a visible window was confirmed; a resident but
-    /// non-ready instance cannot silently claim to be healthy.
-    pub fn activate_existing_window<R: Runtime>(&self, app: &AppHandle<R>) -> bool {
-        let Some(window) = app.get_window("main") else {
-            self.mark_window_missing(app);
-            crate::startup_diagnostic("wakeup_activation=no_main_window");
-            report_unready_startup(app, "main window is missing on wakeup activation");
-            return false;
-        };
-        crate::tray::show_main_window(app);
-        let visible =
-            window.is_visible().unwrap_or(false) && !window.is_minimized().unwrap_or(false);
-        self.mark_window_visible(app, visible);
-        crate::startup_diagnostic(&format!(
-            "wakeup_activation={} window_visible={} phase={}",
-            if visible { "ok" } else { "unavailable" },
-            visible,
-            self.startup_snapshot().phase
-        ));
-        if !visible {
-            report_unready_startup(app, "main window is not visible after wakeup activation");
-        }
-        visible
     }
 
     pub fn is_shutting_down(&self) -> bool {
@@ -355,7 +112,7 @@ pub fn desktop_election_policy() -> ElectionPolicy {
     }
 }
 
-pub(crate) fn is_isolated_mode() -> bool {
+fn is_isolated_mode() -> bool {
     std::env::var(DESKTOP_ISOLATED_ENV)
         .ok()
         .is_some_and(|raw| matches!(raw.trim(), "1" | "true" | "TRUE" | "yes" | "YES"))
@@ -375,11 +132,7 @@ pub fn bootstrap_single_instance() -> SingleInstanceBootstrap {
 
     let wakeup_cb: WakeupCallback = Arc::new(|payload| {
         if let Some(app) = WAKEUP_APP_HANDLE.get() {
-            if let Some(state) = app.try_state::<Arc<DesktopLifecycleState>>() {
-                state.activate_existing_window(app);
-            } else {
-                crate::tray::show_main_window(app);
-            }
+            crate::tray::show_main_window(app);
             if let Some(route) = payload.filter(|r| !r.trim().is_empty() && r != "show_main") {
                 let _ = tauri::Emitter::emit(app, "open-main-route", route);
             }
@@ -392,77 +145,20 @@ pub fn bootstrap_single_instance() -> SingleInstanceBootstrap {
             evict_legacy_pre_sidecarkit_peers();
             SingleInstanceBootstrap::Primary(Arc::new(DesktopLifecycleState::new(Some(runtime))))
         }
-        Ok(BootstrapOutcome::Adopted(peer)) | Ok(BootstrapOutcome::YieldToNewer(peer)) => {
+        Ok(BootstrapOutcome::Adopted(_)) | Ok(BootstrapOutcome::YieldToNewer(_)) => {
             let transport = IpcKitControlTransport::new();
-            let result = transport.request_wakeup(
+            let _ = transport.request_wakeup(
                 &layout.control_endpoint,
                 Some("show_main".to_string()),
                 Duration::from_millis(900),
             );
-            crate::startup_diagnostic(&format!(
-                "single_instance_delegated version={} protocol={} wakeup_requested={}",
-                sanitize_startup_detail(&peer.version.to_string()),
-                peer.protocol_major,
-                matches!(result, Ok(true))
-            ));
-            peer_wakeup_outcome(result)
+            SingleInstanceBootstrap::DelegatedToRunningPeer
         }
-        Err(error) => {
+        Err(_) => {
             // Never brick desktop startup if a transient filesystem permission error occurs in temp/runtime dir.
-            crate::startup_diagnostic(&format!(
-                "single_instance_election_degraded: {}",
-                sanitize_startup_detail(&error.to_string())
-            ));
             SingleInstanceBootstrap::Primary(Arc::new(DesktopLifecycleState::new(None)))
         }
     }
-}
-
-fn peer_wakeup_outcome(result: sidecarkit::Result<bool>) -> SingleInstanceBootstrap {
-    match result {
-        Ok(true) => SingleInstanceBootstrap::DelegatedToRunningPeer,
-        Ok(false) => SingleInstanceBootstrap::PeerWakeupFailed(
-            "The running DCC Buddy instance rejected the window activation request.".into(),
-        ),
-        Err(error) => SingleInstanceBootstrap::PeerWakeupFailed(format!(
-            "Could not request window activation from the running DCC Buddy instance: {error}"
-        )),
-    }
-}
-
-/// Report a startup-blocked phase before the Tauri `AppHandle` exists.
-pub fn report_unready_startup_on_bootstrap(phase: &str, detail: &str) {
-    let sanitized = sanitize_startup_detail(detail);
-    crate::startup_diagnostic(&format!(
-        "startup_unready phase={phase} window_visible=false daemon_ready=false detail={sanitized}"
-    ));
-}
-
-/// Emit a bounded, sanitized readiness report when the resident instance cannot confirm
-/// a visible window or a live daemon handshake, so failures name the specific phase.
-pub fn report_unready_startup<R: Runtime>(app: &AppHandle<R>, detail: &str) {
-    let sanitized = sanitize_startup_detail(detail);
-    let snapshot = app
-        .try_state::<Arc<DesktopLifecycleState>>()
-        .map(|st| st.startup_snapshot())
-        .unwrap_or(StartupPhaseSnapshot {
-            phase: StartupPhase::Failed.as_str().to_string(),
-            window_visible: false,
-            daemon_ready: false,
-        });
-    crate::startup_diagnostic(&format!(
-        "startup_unready phase={} window_visible={} daemon_ready={} detail={}",
-        snapshot.phase, snapshot.window_visible, snapshot.daemon_ready, sanitized
-    ));
-    let _ = app.emit(
-        "desktop://startup-unready",
-        serde_json::json!({
-            "phase": snapshot.phase,
-            "windowVisible": snapshot.window_visible,
-            "daemonReady": snapshot.daemon_ready,
-            "detail": sanitized,
-        }),
-    );
 }
 
 /// Register the live `AppHandle<Wry>` so `Wakeup` IPC requests focus the main window and
@@ -513,10 +209,6 @@ pub fn shutdown_all_subsystems<R: Runtime>(app: &AppHandle<R>, reason: ShutdownR
         }
     }
 
-    // Remove our discovery entry before shutting down transport dependencies.
-    #[cfg(windows)]
-    dcc_mcp_desktop::embedded_assistant::shutdown(app);
-
     // Step 1: Close embedded native child WebView2 before parent window / profile teardown.
     crate::browser_webview::destroy_embedded_browser(app);
 
@@ -531,9 +223,6 @@ pub fn shutdown_all_subsystems<R: Runtime>(app: &AppHandle<R>, reason: ShutdownR
     }
     if let Some(gateway) = app.try_state::<Arc<crate::sidecar::SidecarManager<R>>>() {
         gateway.shutdown();
-    }
-    if let Some(magpie) = app.try_state::<Arc<crate::magpie::MagpieManager<R>>>() {
-        magpie.shutdown();
     }
     if let Some(sessions) = app.try_state::<Arc<crate::agent_workspace::AgentSessionManager>>() {
         sessions.stop_all();
@@ -664,23 +353,6 @@ fn evict_legacy_pre_sidecarkit_peers() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tauri::Listener;
-
-    #[test]
-    fn peer_wakeup_acknowledgment_is_required_for_successful_delegation() {
-        assert!(matches!(
-            peer_wakeup_outcome(Ok(true)),
-            SingleInstanceBootstrap::DelegatedToRunningPeer
-        ));
-        assert!(matches!(
-            peer_wakeup_outcome(Ok(false)),
-            SingleInstanceBootstrap::PeerWakeupFailed(message) if message.contains("rejected")
-        ));
-        assert!(matches!(
-            peer_wakeup_outcome(Err(sidecarkit::SidecarError::Transport("timeout".into()))),
-            SingleInstanceBootstrap::PeerWakeupFailed(message) if message.contains("timeout")
-        ));
-    }
 
     #[test]
     fn desktop_service_spec_parses_package_version() {
@@ -711,173 +383,5 @@ mod tests {
         // Second invocation must short-circuit cleanly without panicking.
         shutdown_all_subsystems(app.handle(), ShutdownReason::AdminStop);
         assert!(state.is_shutting_down());
-    }
-
-    #[test]
-    fn startup_phase_snapshot_reports_readiness_separately_from_process_liveness() {
-        let app = tauri::test::mock_app();
-        let state = Arc::new(DesktopLifecycleState::new(None));
-        app.manage(Arc::clone(&state));
-
-        let initial = state.startup_snapshot();
-        assert_eq!(initial.phase, StartupPhase::Electing.as_str());
-        assert!(!initial.window_visible);
-        assert!(!initial.daemon_ready);
-
-        state.set_startup_phase(app.handle(), StartupPhase::WindowConfigured);
-        state.mark_daemon_ready(app.handle(), true, false);
-        let snapshot = state.startup_snapshot();
-        assert_eq!(snapshot.phase, StartupPhase::WindowConfigured.as_str());
-        assert!(snapshot.daemon_ready);
-        assert!(!snapshot.window_visible);
-
-        state.set_startup_phase(app.handle(), StartupPhase::WindowRevealed);
-        assert_eq!(
-            state.startup_snapshot().phase,
-            StartupPhase::WindowRevealed.as_str()
-        );
-    }
-
-    #[test]
-    fn wakeup_activation_rejects_a_resident_instance_without_a_main_window() {
-        let app = tauri::test::mock_app();
-        let state = Arc::new(DesktopLifecycleState::new(None));
-        app.manage(Arc::clone(&state));
-        state.set_startup_phase(app.handle(), StartupPhase::WindowConfigured);
-        state.mark_window_visible(app.handle(), true);
-        state.set_startup_phase(app.handle(), StartupPhase::WindowRevealed);
-
-        state.mark_daemon_ready(app.handle(), true, false);
-        state.complete_startup_ready(app.handle(), false);
-        assert_eq!(state.startup_snapshot().phase, StartupPhase::Ready.as_str());
-
-        let unready_events = Arc::new(Mutex::new(Vec::<serde_json::Value>::new()));
-        let captured = Arc::clone(&unready_events);
-        app.listen("desktop://startup-unready", move |event| {
-            if let Ok(payload) = serde_json::from_str::<serde_json::Value>(event.payload()) {
-                captured.lock().unwrap().push(payload);
-            }
-        });
-
-        assert!(!state.activate_existing_window(app.handle()));
-        assert!(!state.startup_snapshot().window_visible);
-        assert_eq!(
-            state.startup_snapshot().phase,
-            StartupPhase::Failed.as_str()
-        );
-        let events = unready_events.lock().unwrap();
-        assert_eq!(events.len(), 1);
-        assert_eq!(events[0]["phase"], "failed");
-        assert_eq!(events[0]["windowVisible"], false);
-        assert!(events[0]["detail"]
-            .as_str()
-            .is_some_and(|detail| detail.contains("missing")));
-    }
-
-    #[test]
-    fn sanitize_startup_detail_bounds_and_strips_control_characters() {
-        let raw = format!("value=demo\r\n\u{0007}{}", "x".repeat(400));
-        let sanitized = sanitize_startup_detail(&raw);
-        assert_eq!(sanitized.chars().count(), 240);
-        assert!(!sanitized.chars().any(char::is_control));
-        assert!(sanitized.contains("value=demo"));
-    }
-
-    #[test]
-    fn verified_reveal_recovers_watchdog_and_failed_phases() {
-        let app = tauri::test::mock_app();
-        let state = Arc::new(DesktopLifecycleState::new(None));
-        app.manage(Arc::clone(&state));
-
-        for (daemon_ready, buddy_disabled) in [(true, false), (false, true)] {
-            state.set_startup_phase(app.handle(), StartupPhase::WindowConfigured);
-            state.mark_window_visible(app.handle(), true);
-            state.mark_daemon_ready(app.handle(), daemon_ready, buddy_disabled);
-            state.set_startup_phase(app.handle(), StartupPhase::WindowWatchdog);
-            assert_eq!(
-                state.startup_snapshot().phase,
-                StartupPhase::WindowWatchdog.as_str()
-            );
-
-            // Routine phase updates must not clear the watchdog state.
-            state.set_startup_phase(app.handle(), StartupPhase::WindowConfigured);
-            assert_eq!(
-                state.startup_snapshot().phase,
-                StartupPhase::WindowWatchdog.as_str()
-            );
-
-            // A verified reveal recovers into Ready with either a live handshake or
-            // an explicitly disabled Buddy.
-            state.reveal_startup_phase(app.handle());
-            state.complete_startup_ready(app.handle(), buddy_disabled);
-            let snapshot = state.startup_snapshot();
-            assert_eq!(snapshot.phase, StartupPhase::Ready.as_str());
-            assert!(snapshot.window_visible);
-            assert_eq!(snapshot.daemon_ready, daemon_ready);
-
-            state.report_startup_failure(app.handle());
-            state.mark_window_visible(app.handle(), true);
-            state.reveal_startup_phase(app.handle());
-            state.complete_startup_ready(app.handle(), buddy_disabled);
-            assert_eq!(state.startup_snapshot().phase, StartupPhase::Ready.as_str());
-        }
-    }
-
-    #[test]
-    fn hidden_startup_reveal_never_commits_ready() {
-        let app = tauri::test::mock_app();
-        let state = Arc::new(DesktopLifecycleState::new(None));
-        app.manage(Arc::clone(&state));
-
-        state.set_startup_phase(app.handle(), StartupPhase::WindowConfigured);
-        state.mark_daemon_ready(app.handle(), true, false);
-        state.reveal_startup_phase(app.handle());
-        state.complete_startup_ready(app.handle(), false);
-        let snapshot = state.startup_snapshot();
-        assert_eq!(snapshot.phase, StartupPhase::WindowRevealed.as_str());
-        assert!(!snapshot.window_visible);
-        assert!(snapshot.daemon_ready);
-
-        // The same guard holds when Buddy is disabled.
-        state.complete_startup_ready(app.handle(), true);
-        assert_eq!(
-            state.startup_snapshot().phase,
-            StartupPhase::WindowRevealed.as_str()
-        );
-
-        state.mark_window_visible(app.handle(), true);
-        state.complete_startup_ready(app.handle(), false);
-        assert_eq!(state.startup_snapshot().phase, StartupPhase::Ready.as_str());
-    }
-
-    #[test]
-    fn supervisor_loss_returns_ready_to_revealed_unless_buddy_disabled() {
-        let app = tauri::test::mock_app();
-        let state = Arc::new(DesktopLifecycleState::new(None));
-        app.manage(Arc::clone(&state));
-
-        state.set_startup_phase(app.handle(), StartupPhase::WindowConfigured);
-        state.mark_window_visible(app.handle(), true);
-        state.mark_daemon_ready(app.handle(), true, false);
-        state.reveal_startup_phase(app.handle());
-        state.complete_startup_ready(app.handle(), false);
-        assert_eq!(state.startup_snapshot().phase, StartupPhase::Ready.as_str());
-
-        // Supervised daemon dies: phase must not report Ready with daemon_ready=false.
-        state.mark_daemon_ready(app.handle(), false, false);
-        let lost = state.startup_snapshot();
-        assert_eq!(lost.phase, StartupPhase::WindowRevealed.as_str());
-        assert!(!lost.daemon_ready);
-
-        // A subsequent handshake can advance back to Ready.
-        state.mark_daemon_ready(app.handle(), true, false);
-        state.complete_startup_ready(app.handle(), false);
-        assert_eq!(state.startup_snapshot().phase, StartupPhase::Ready.as_str());
-
-        // Disabled Buddy status emissions must not shake a healthy Ready phase.
-        state.mark_daemon_ready(app.handle(), false, true);
-        let disabled = state.startup_snapshot();
-        assert_eq!(disabled.phase, StartupPhase::Ready.as_str());
-        assert!(!disabled.daemon_ready);
     }
 }

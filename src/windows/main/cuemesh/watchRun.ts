@@ -1,13 +1,16 @@
-import { assertRunOwner, belongsToRun, withLiveExecution, type LiveRunOptions, type ReportExecution } from '../../../lib/assistantExecution.ts';
 import type { PromptEvent, Run, SessionEventPage } from './client';
-import { assertEventCursor, eventPageLimit } from './eventCursor.ts';
+import { assertEventCursor } from './eventCursor.ts';
+
+const eventPageLimit = 128;
 
 function terminal(run: Run) {
   return run.status === 'completed' || run.status === 'failed' || run.status === 'cancelled';
 }
 
-interface WatchRunOptions extends LiveRunOptions {
+interface WatchRunOptions {
+  runId: string;
   cursor: number;
+  signal: AbortSignal;
   load: (cursor: number) => Promise<[Run, SessionEventPage]>;
   onEvents: (events: PromptEvent[]) => void;
   onDisconnect: () => void;
@@ -36,14 +39,7 @@ function retryable(cause: unknown) {
 }
 
 // The server owns the run lifetime; a slow DCC task must not time out in the UI.
-export function watchRun(options: WatchRunOptions) {
-  return withLiveExecution(options, (report) => pollRun(options, report));
-}
-
-async function pollRun(
-  { runId, sessionId, cursor, signal, load, onEvents, onDisconnect, onReconnect, wait = waitForRetry }: WatchRunOptions,
-  report: ReportExecution,
-) {
+export async function watchRun({ runId, cursor, signal, load, onEvents, onDisconnect, onReconnect, wait = waitForRetry }: WatchRunOptions) {
   let failures = 0;
   let terminalRun: Run | undefined;
   while (!signal.aborted) {
@@ -55,7 +51,6 @@ async function pollRun(
     } catch (cause) {
       if (signal.aborted) return;
       if (!retryable(cause)) throw cause;
-      report([], 'disconnected');
       if (failures++ === 0) onDisconnect();
       await wait(Math.min(1000 * 2 ** Math.min(failures - 1, 4), 10_000), signal);
       continue;
@@ -63,13 +58,10 @@ async function pollRun(
     if (signal.aborted) return;
     if (failures) onReconnect();
     failures = 0;
-    assertRunOwner(run, runId, sessionId);
     assertEventCursor(cursor, page);
     cursor = page.next_after;
-    const events = page.events.filter((event) => belongsToRun(event, runId, sessionId));
+    onEvents(page.events.filter((event) => event.data.run_id === runId));
     if (terminal(run)) terminalRun = run;
-    report(events, terminalRun?.status ?? run.status, page.events.length >= eventPageLimit);
-    onEvents(events);
     if (page.events.length >= eventPageLimit) continue;
     // The run and event reads start together. Once a terminal status is first
     // observed, read events again from the returned cursor so a short page

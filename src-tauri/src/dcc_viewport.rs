@@ -8,11 +8,6 @@
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Wry};
 
-#[cfg(any(windows, test))]
-mod wgc_frame_slot;
-#[cfg(windows)]
-use wgc_frame_slot::{FrameRead, WgcFrameSlot};
-
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -57,19 +52,11 @@ pub struct DccLiveFramePayload {
     pub ok: bool,
     pub dcc: String,
     pub live_window_found: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub iconic: Option<bool>,
     pub source: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub window_title: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pid: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub width: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub height: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub frame_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub frame_url: Option<String>,
 }
@@ -87,92 +74,19 @@ pub struct SnapDccWindowResult {
     pub reason: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct RunningDccWindow {
-    pub dcc_app: String,
-    pub pid: u32,
-    pub title: String,
-    pub iconic: bool,
-}
-
 #[tauri::command]
-pub async fn list_running_dcc_windows() -> Vec<RunningDccWindow> {
-    tauri::async_runtime::spawn_blocking(list_running_dcc_windows_impl)
-        .await
-        .unwrap_or_default()
-}
-
-#[tauri::command]
-pub async fn get_dcc_viewport_stream_url(
-    dcc: String,
-    pid: Option<u32>,
-    fps: Option<u32>,
-    max_width: Option<u32>,
-) -> Option<String> {
-    #[cfg(windows)]
-    {
-        let port = ensure_local_mjpeg_server()?;
-        let clean_dcc = dcc.trim().to_lowercase();
-        let target_fps = fps.unwrap_or(60).clamp(1, 60);
-        let cap_width = max_width.unwrap_or(1080).clamp(320, 1440);
-        let mut url = format!(
-            "http://127.0.0.1:{port}/stream?dcc={clean_dcc}&fps={target_fps}&w={cap_width}"
-        );
-        if let Some(p) = pid {
-            if p > 0 {
-                url.push_str(&format!("&pid={p}"));
-            }
-        }
-        Some(url)
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = (dcc, pid, fps, max_width);
-        None
-    }
-}
-
-#[tauri::command]
-pub async fn capture_dcc_live_frame(
-    dcc: String,
-    pid: Option<u32>,
-    max_width: Option<u32>,
-    quality: Option<u8>,
-) -> DccLiveFramePayload {
+pub async fn capture_dcc_live_frame(dcc: String) -> DccLiveFramePayload {
     let target = dcc.trim().to_lowercase();
-    let cap_width = max_width.unwrap_or(1080).clamp(320, 1440) as i32;
-    let jpeg_quality = quality.unwrap_or(78).clamp(45, 92);
-    tauri::async_runtime::spawn_blocking(move || {
-        capture_live_frame_impl(&target, pid, cap_width, jpeg_quality)
-    })
-    .await
-    .unwrap_or_else(|_| DccLiveFramePayload {
-        ok: false,
-        dcc,
-        live_window_found: false,
-        iconic: None,
-        source: "none".to_string(),
-        window_title: None,
-        pid: None,
-        width: None,
-        height: None,
-        frame_ms: None,
-        frame_url: None,
-    })
-}
-
-#[tauri::command]
-pub async fn wake_dcc_window_behind(dcc: String, pid: Option<u32>) -> SnapDccWindowResult {
-    let target = dcc.trim().to_lowercase();
-    tauri::async_runtime::spawn_blocking(move || wake_window_behind_impl(&target, pid))
+    tauri::async_runtime::spawn_blocking(move || capture_live_frame_impl(&target))
         .await
-        .unwrap_or_else(|_| SnapDccWindowResult {
+        .unwrap_or_else(|_| DccLiveFramePayload {
             ok: false,
             dcc,
-            mode: Some("wake-behind".to_string()),
-            title: None,
-            reason: Some("wake window task failed".to_string()),
+            live_window_found: false,
+            source: "none".to_string(),
+            window_title: None,
+            pid: None,
+            frame_url: None,
         })
 }
 
@@ -210,365 +124,38 @@ pub async fn send_dcc_viewport_input(
         })
 }
 
-struct DccWindowMatcher {
-    canonical_id: &'static str,
-    #[cfg_attr(not(windows), allow(dead_code))]
-    aliases: &'static [&'static str],
-    exe_patterns: &'static [&'static str],
-    title_patterns: &'static [&'static str],
-}
-
-const KNOWN_DCC_MATCHERS: &[DccWindowMatcher] = &[
-    DccWindowMatcher {
-        canonical_id: "unreal",
-        aliases: &["unreal", "ue", "ue5", "ue4"],
-        exe_patterns: &["unrealeditor", "ue4editor", "ue5editor", "unrealgame"],
-        title_patterns: &[
-            "unreal editor",
-            "unreal engine",
-            " - unreal",
-            "+++ue5",
-            "+++ue4",
-            "虚幻编辑器",
-        ],
-    },
-    DccWindowMatcher {
-        canonical_id: "maya",
-        aliases: &["maya"],
-        exe_patterns: &["maya"],
-        title_patterns: &["autodesk maya"],
-    },
-    DccWindowMatcher {
-        canonical_id: "blender",
-        aliases: &["blender"],
-        exe_patterns: &["blender"],
-        title_patterns: &["blender"],
-    },
-    DccWindowMatcher {
-        canonical_id: "houdini",
-        aliases: &["houdini"],
-        exe_patterns: &[
-            "houdini",
-            "houdinifx",
-            "houdinicore",
-            "hindie",
-            "hcore",
-            "hescape",
-        ],
-        title_patterns: &["houdini"],
-    },
-    DccWindowMatcher {
-        canonical_id: "3dsmax",
-        aliases: &["3dsmax", "max"],
-        exe_patterns: &["3dsmax"],
-        title_patterns: &["3ds max", "autodesk 3ds max"],
-    },
-    DccWindowMatcher {
-        canonical_id: "speedtree",
-        aliases: &["speedtree"],
-        exe_patterns: &["speedtree_modeler", "speedtree"],
-        title_patterns: &["speedtree modeler", "speedtree"],
-    },
-    DccWindowMatcher {
-        canonical_id: "krita",
-        aliases: &["krita"],
-        exe_patterns: &["krita"],
-        title_patterns: &["krita"],
-    },
-    DccWindowMatcher {
-        canonical_id: "zbrush",
-        aliases: &["zbrush"],
-        exe_patterns: &["zbrush"],
-        title_patterns: &["zbrush"],
-    },
-    DccWindowMatcher {
-        canonical_id: "nuke",
-        aliases: &["nuke"],
-        exe_patterns: &["nuke"],
-        title_patterns: &["nuke"],
-    },
-    DccWindowMatcher {
-        canonical_id: "photoshop",
-        aliases: &["photoshop", "ps"],
-        exe_patterns: &["photoshop"],
-        title_patterns: &["adobe photoshop"],
-    },
-    DccWindowMatcher {
-        canonical_id: "substance3dpainter",
-        aliases: &["substance", "substance3dpainter"],
-        exe_patterns: &["adobe substance 3d painter", "substance 3d painter"],
-        title_patterns: &["substance 3d painter"],
-    },
-    DccWindowMatcher {
-        canonical_id: "substance3ddesigner",
-        aliases: &["substance3ddesigner"],
-        exe_patterns: &["adobe substance 3d designer", "substance 3d designer"],
-        title_patterns: &["substance 3d designer"],
-    },
-    DccWindowMatcher {
-        canonical_id: "cinema4d",
-        aliases: &["cinema4d", "c4d"],
-        exe_patterns: &["cinema 4d"],
-        title_patterns: &["cinema 4d"],
-    },
-    DccWindowMatcher {
-        canonical_id: "godot",
-        aliases: &["godot"],
-        exe_patterns: &["godot"],
-        title_patterns: &["godot engine"],
-    },
-    DccWindowMatcher {
-        canonical_id: "unity",
-        aliases: &["unity"],
-        exe_patterns: &["unity"],
-        title_patterns: &["unity "],
-    },
-    DccWindowMatcher {
-        canonical_id: "aftereffects",
-        aliases: &["aftereffects", "ae"],
-        exe_patterns: &["afterfx"],
-        title_patterns: &["adobe after effects"],
-    },
-    DccWindowMatcher {
-        canonical_id: "premiere",
-        aliases: &["premiere", "pr"],
-        exe_patterns: &["adobe premiere pro"],
-        title_patterns: &["adobe premiere pro"],
-    },
-    DccWindowMatcher {
-        canonical_id: "davinci",
-        aliases: &["davinci", "resolve"],
-        exe_patterns: &["resolve"],
-        title_patterns: &["davinci resolve"],
-    },
-    DccWindowMatcher {
-        canonical_id: "mari",
-        aliases: &["mari"],
-        exe_patterns: &["mari"],
-        title_patterns: &["foundry mari"],
-    },
-    DccWindowMatcher {
-        canonical_id: "katana",
-        aliases: &["katana"],
-        exe_patterns: &["katanabin", "katana"],
-        title_patterns: &["foundry katana"],
-    },
-    DccWindowMatcher {
-        canonical_id: "marmoset",
-        aliases: &["marmoset", "toolbag"],
-        exe_patterns: &["toolbag"],
-        title_patterns: &["marmoset toolbag"],
-    },
-    DccWindowMatcher {
-        canonical_id: "freecad",
-        aliases: &["freecad"],
-        exe_patterns: &["freecad"],
-        title_patterns: &["freecad"],
-    },
-    DccWindowMatcher {
-        canonical_id: "gimp",
-        aliases: &["gimp"],
-        exe_patterns: &["gimp"],
-        title_patterns: &["gnu image manipulation program"],
-    },
-    DccWindowMatcher {
-        canonical_id: "inkscape",
-        aliases: &["inkscape"],
-        exe_patterns: &["inkscape"],
-        title_patterns: &["inkscape"],
-    },
-];
-
-fn is_ignored_helper_process(exe: &str, lower_title: &str) -> bool {
-    matches!(
-        exe.strip_suffix(".exe").unwrap_or(exe),
-        "windowsterminal"
-            | "conhost"
-            | "cmd"
-            | "pwsh"
-            | "powershell"
-            | "openconsole"
-            | "mintty"
-            | "wt"
-            | "code"
-            | "msedge"
-            | "chrome"
-            | "firefox"
-            | "explorer"
-            | "dcc-mcp-desktop"
-    ) || lower_title.ends_with(".exe")
-        || lower_title.contains("dcc buddy")
-        || lower_title.contains("dcc-mcp")
-}
-
-#[cfg_attr(not(windows), allow(dead_code))]
-fn classify_dcc_window(exe_basename: &str, window_title: &str) -> Option<&'static str> {
-    let exe = exe_basename.trim().to_ascii_lowercase();
-    let lower_title = window_title.trim().to_ascii_lowercase();
-    if exe.is_empty() && lower_title.is_empty() {
-        return None;
-    }
-    if is_ignored_helper_process(&exe, &lower_title) {
-        return None;
-    }
-    for matcher in KNOWN_DCC_MATCHERS {
-        if matcher
-            .exe_patterns
-            .iter()
-            .any(|p| exe == *p || exe.starts_with(p) || (p.len() >= 5 && exe.contains(p)))
-        {
-            return Some(matcher.canonical_id);
-        }
-    }
-    for matcher in KNOWN_DCC_MATCHERS {
-        if matcher
-            .title_patterns
-            .iter()
-            .any(|p| p.len() >= 6 && lower_title.contains(p))
-        {
-            return Some(matcher.canonical_id);
-        }
-    }
-    None
-}
-
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 fn dcc_match_patterns(dcc: &str) -> (&'static [&'static str], &'static [&'static str]) {
-    for matcher in KNOWN_DCC_MATCHERS {
-        if matcher.canonical_id == dcc || matcher.aliases.contains(&dcc) {
-            return (matcher.exe_patterns, matcher.title_patterns);
+    match dcc {
+        "unreal" | "ue" | "ue5" | "ue4" => (
+            &["unrealeditor", "ue4editor", "ue5editor"],
+            &["unreal editor", "unreal engine", " - unreal"],
+        ),
+        "maya" => (&["maya"], &["autodesk maya", "maya"]),
+        "blender" => (&["blender"], &["blender"]),
+        "houdini" => (
+            &["houdini", "houdinifx", "houdinicore", "hindie"],
+            &["houdini"],
+        ),
+        "3dsmax" | "max" => (&["3dsmax"], &["3ds max", "autodesk 3ds max"]),
+        "krita" => (&["krita"], &["krita"]),
+        "zbrush" => (&["zbrush"], &["zbrush"]),
+        "nuke" => (&["nuke"], &["nuke"]),
+        "photoshop" | "ps" => (&["photoshop"], &["adobe photoshop", "photoshop"]),
+        "substance" | "substance3dpainter" => {
+            (&["substance 3d painter", "substance"], &["substance 3d"])
         }
+        "cinema4d" | "c4d" => (&["cinema 4d"], &["cinema 4d"]),
+        _ => (&[], &[]),
     }
-    (&[], &[])
-}
-
-// A PID match is checked by the caller before title and process lookup.
-// It cannot make a helper process eligible for a viewport.
-#[cfg(any(windows, test))]
-fn matches_viewport_candidate(dcc: &str, exe: &str, lower_title: &str, pid_matches: bool) -> bool {
-    if is_ignored_helper_process(exe, lower_title) {
-        return false;
-    }
-    if pid_matches {
-        return true;
-    }
-    let (exe_pats, title_pats) = dcc_match_patterns(dcc);
-    if exe_pats.is_empty() && title_pats.is_empty() {
-        return !dcc.is_empty() && (exe.contains(dcc) || lower_title.contains(dcc));
-    }
-    exe_pats.iter().any(|p| exe.contains(p)) || title_pats.iter().any(|p| lower_title.contains(p))
-}
-
-#[cfg(windows)]
-fn list_running_dcc_windows_impl() -> Vec<RunningDccWindow> {
-    use std::collections::HashMap;
-    use windows_sys::core::BOOL;
-    use windows_sys::Win32::Foundation::{HWND, LPARAM, RECT};
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId,
-        IsIconic, IsWindowVisible,
-    };
-
-    struct EnumCtx {
-        self_pid: u32,
-        best_by_key: HashMap<(String, u32), (i64, RunningDccWindow)>,
-    }
-
-    unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
-        let ctx = &mut *(lparam as *mut EnumCtx);
-        if IsWindowVisible(hwnd) == 0 {
-            return 1;
-        }
-        let mut pid = 0u32;
-        GetWindowThreadProcessId(hwnd, &mut pid);
-        if pid == 0 || pid == ctx.self_pid {
-            return 1;
-        }
-        let iconic = IsIconic(hwnd) != 0;
-        let mut rect = RECT {
-            left: 0,
-            top: 0,
-            right: 0,
-            bottom: 0,
-        };
-        if GetWindowRect(hwnd, &mut rect) == 0 {
-            return 1;
-        }
-        let width = (rect.right - rect.left) as i64;
-        let height = (rect.bottom - rect.top) as i64;
-        if !iconic && (width < 220 || height < 140) {
-            return 1;
-        }
-        let title_len = GetWindowTextLengthW(hwnd);
-        let title = if title_len > 0 {
-            let mut buf = vec![0u16; (title_len + 1) as usize];
-            let copied = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
-            String::from_utf16_lossy(&buf[..copied.max(0) as usize])
-        } else {
-            String::new()
-        };
-        if title.trim().is_empty() {
-            return 1;
-        }
-        let exe = query_process_basename(pid).unwrap_or_default();
-        let Some(dcc_app) = classify_dcc_window(&exe, &title) else {
-            return 1;
-        };
-        let lower_title = title.to_ascii_lowercase();
-        let is_console = lower_title.contains("console") || lower_title.contains("output window");
-        let area = if iconic { 100_000 } else { width * height };
-        let score =
-            area + if !iconic { 10_000_000 } else { 0 } + if !is_console { 5_000_000 } else { 0 };
-        let key = (dcc_app.to_string(), pid);
-        let replace = ctx
-            .best_by_key
-            .get(&key)
-            .map(|(best_score, _)| score > *best_score)
-            .unwrap_or(true);
-        if replace {
-            ctx.best_by_key.insert(
-                key,
-                (
-                    score,
-                    RunningDccWindow {
-                        dcc_app: dcc_app.to_string(),
-                        pid,
-                        title,
-                        iconic,
-                    },
-                ),
-            );
-        }
-        1
-    }
-
-    let mut ctx = EnumCtx {
-        self_pid: std::process::id(),
-        best_by_key: HashMap::new(),
-    };
-    unsafe {
-        let _ = EnumWindows(Some(enum_proc), (&mut ctx as *mut EnumCtx) as LPARAM);
-    }
-    let mut windows: Vec<RunningDccWindow> =
-        ctx.best_by_key.into_values().map(|(_, win)| win).collect();
-    windows.sort_by(|a, b| a.dcc_app.cmp(&b.dcc_app).then_with(|| a.pid.cmp(&b.pid)));
-    windows
-}
-
-#[cfg(not(windows))]
-fn list_running_dcc_windows_impl() -> Vec<RunningDccWindow> {
-    Vec::new()
 }
 
 #[cfg(windows)]
-#[allow(dead_code)]
 struct FoundWindow {
     hwnd: isize,
     pid: u32,
     title: String,
     area: i64,
-    iconic: bool,
-    score: i64,
 }
 
 #[cfg(windows)]
@@ -603,22 +190,16 @@ fn query_process_basename(pid: u32) -> Option<String> {
 }
 
 #[cfg(windows)]
-fn find_dcc_window(
-    dcc: &str,
-    preferred_pid: Option<u32>,
-    allow_iconic: bool,
-) -> Option<FoundWindow> {
+fn find_dcc_window(dcc: &str) -> Option<FoundWindow> {
     use windows_sys::core::BOOL;
     use windows_sys::Win32::Foundation::{HWND, LPARAM, RECT};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         EnumWindows, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId,
-        IsIconic, IsWindowVisible,
+        IsWindowVisible,
     };
 
     struct SearchCtx {
         dcc: String,
-        preferred_pid: Option<u32>,
-        allow_iconic: bool,
         self_pid: u32,
         best: Option<FoundWindow>,
     }
@@ -633,16 +214,6 @@ fn find_dcc_window(
         if pid == 0 || pid == ctx.self_pid {
             return 1;
         }
-        if let Some(target_pid) = ctx.preferred_pid {
-            if pid != target_pid {
-                return 1;
-            }
-        }
-
-        let iconic = IsIconic(hwnd) != 0;
-        if iconic && !ctx.allow_iconic {
-            return 1;
-        }
 
         let mut rect = RECT {
             left: 0,
@@ -655,7 +226,7 @@ fn find_dcc_window(
         }
         let width = (rect.right - rect.left) as i64;
         let height = (rect.bottom - rect.top) as i64;
-        if !iconic && (width < 220 || height < 140) {
+        if width < 220 || height < 140 {
             return 1;
         }
 
@@ -667,33 +238,33 @@ fn find_dcc_window(
         } else {
             String::new()
         };
-        if title.trim().is_empty() {
-            return 1;
-        }
         let lower_title = title.to_lowercase();
         if lower_title.contains("dcc buddy") || lower_title.contains("dcc-mcp") {
             return 1;
         }
 
         let exe = query_process_basename(pid).unwrap_or_default();
-        if !matches_viewport_candidate(&ctx.dcc, &exe, &lower_title, ctx.preferred_pid.is_some()) {
+        let (exe_pats, title_pats) = dcc_match_patterns(&ctx.dcc);
+
+        let matched = if !exe_pats.is_empty() || !title_pats.is_empty() {
+            exe_pats.iter().any(|p| exe.contains(p))
+                || title_pats.iter().any(|p| lower_title.contains(p))
+        } else {
+            !ctx.dcc.is_empty() && (exe.contains(&ctx.dcc) || lower_title.contains(&ctx.dcc))
+        };
+
+        if !matched {
             return 1;
         }
 
-        // Strongly prefer main 3D DCC window over console/output helper windows and prefer active non-iconic windows.
-        let is_console = lower_title.contains("console") || lower_title.contains("output window");
-        let area = if iconic { 100_000 } else { width * height };
-        let score =
-            area + if !iconic { 10_000_000 } else { 0 } + if !is_console { 5_000_000 } else { 0 };
-        let replace = ctx.best.as_ref().map(|b| score > b.score).unwrap_or(true);
+        let area = width * height;
+        let replace = ctx.best.as_ref().map(|b| area > b.area).unwrap_or(true);
         if replace {
             ctx.best = Some(FoundWindow {
                 hwnd: hwnd as isize,
                 pid,
                 title: if title.is_empty() { exe } else { title },
                 area,
-                iconic,
-                score,
             });
         }
         1
@@ -701,8 +272,6 @@ fn find_dcc_window(
 
     let mut ctx = SearchCtx {
         dcc: dcc.to_lowercase(),
-        preferred_pid,
-        allow_iconic,
         self_pid: std::process::id(),
         best: None,
     };
@@ -714,609 +283,19 @@ fn find_dcc_window(
 }
 
 #[cfg(windows)]
-struct ReusableCaptureBuffers {
-    src_w: i32,
-    src_h: i32,
-    dst_w: i32,
-    dst_h: i32,
-    screen_dc: windows_sys::Win32::Graphics::Gdi::HDC,
-    src_dc: windows_sys::Win32::Graphics::Gdi::HDC,
-    src_bmp: windows_sys::Win32::Graphics::Gdi::HBITMAP,
-    old_src: windows_sys::Win32::Graphics::Gdi::HGDIOBJ,
-    dst_dc: windows_sys::Win32::Graphics::Gdi::HDC,
-    dst_bmp: windows_sys::Win32::Graphics::Gdi::HBITMAP,
-    old_dst: windows_sys::Win32::Graphics::Gdi::HGDIOBJ,
-    bgr_pixels: Vec<u8>,
-    rgb_pixels: Vec<u8>,
-    jpeg_buf: Vec<u8>,
-}
-
-#[cfg(windows)]
-impl ReusableCaptureBuffers {
-    fn new() -> Self {
-        Self {
-            src_w: 0,
-            src_h: 0,
-            dst_w: 0,
-            dst_h: 0,
-            screen_dc: std::ptr::null_mut(),
-            src_dc: std::ptr::null_mut(),
-            src_bmp: std::ptr::null_mut(),
-            old_src: std::ptr::null_mut(),
-            dst_dc: std::ptr::null_mut(),
-            dst_bmp: std::ptr::null_mut(),
-            old_dst: std::ptr::null_mut(),
-            bgr_pixels: Vec::new(),
-            rgb_pixels: Vec::new(),
-            jpeg_buf: Vec::with_capacity(64 * 1024),
-        }
-    }
-
-    fn release_gdi(&mut self) {
-        use windows_sys::Win32::Graphics::Gdi::{DeleteDC, DeleteObject, ReleaseDC, SelectObject};
-        unsafe {
-            if !self.dst_dc.is_null() {
-                if !self.old_dst.is_null() {
-                    SelectObject(self.dst_dc, self.old_dst);
-                }
-                if !self.dst_bmp.is_null() {
-                    DeleteObject(self.dst_bmp);
-                }
-                DeleteDC(self.dst_dc);
-            }
-            if !self.src_dc.is_null() {
-                if !self.old_src.is_null() {
-                    SelectObject(self.src_dc, self.old_src);
-                }
-                if !self.src_bmp.is_null() {
-                    DeleteObject(self.src_bmp);
-                }
-                DeleteDC(self.src_dc);
-            }
-            if !self.screen_dc.is_null() {
-                ReleaseDC(std::ptr::null_mut(), self.screen_dc);
-            }
-        }
-        self.screen_dc = std::ptr::null_mut();
-        self.src_dc = std::ptr::null_mut();
-        self.src_bmp = std::ptr::null_mut();
-        self.old_src = std::ptr::null_mut();
-        self.dst_dc = std::ptr::null_mut();
-        self.dst_bmp = std::ptr::null_mut();
-        self.old_dst = std::ptr::null_mut();
-        self.src_w = 0;
-        self.src_h = 0;
-        self.dst_w = 0;
-        self.dst_h = 0;
-    }
-
-    fn capture_jpeg(
-        &mut self,
-        hwnd_raw: isize,
-        max_capture_width: i32,
-        jpeg_quality: u8,
-    ) -> Option<&[u8]> {
-        use image::codecs::jpeg::JpegEncoder;
-        use image::ColorType;
-        use windows_sys::Win32::Foundation::{HWND, RECT};
-        use windows_sys::Win32::Graphics::Gdi::{
-            BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, GetDC, GetDIBits, ReleaseDC,
-            SelectObject, SetStretchBltMode, StretchBlt, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
-            COLORONCOLOR, DIB_RGB_COLORS, SRCCOPY,
-        };
-        use windows_sys::Win32::Storage::Xps::PrintWindow;
-        use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect;
-
-        const PW_RENDERFULLCONTENT: u32 = 2;
-
-        unsafe {
-            let hwnd = hwnd_raw as HWND;
-            let mut rect = RECT {
-                left: 0,
-                top: 0,
-                right: 0,
-                bottom: 0,
-            };
-            if GetWindowRect(hwnd, &mut rect) == 0 {
-                return None;
-            }
-            let src_w = rect.right - rect.left;
-            let src_h = rect.bottom - rect.top;
-            if src_w <= 0 || src_h <= 0 {
-                return None;
-            }
-
-            let (dst_w, dst_h) = if src_w > max_capture_width {
-                let scale = max_capture_width as f64 / src_w as f64;
-                (
-                    max_capture_width,
-                    ((src_h as f64) * scale).round().max(1.0) as i32,
-                )
-            } else {
-                (src_w, src_h)
-            };
-
-            if self.src_w != src_w
-                || self.src_h != src_h
-                || self.dst_w != dst_w
-                || self.dst_h != dst_h
-                || self.src_dc.is_null()
-                || self.dst_dc.is_null()
-            {
-                self.release_gdi();
-                let screen_dc = GetDC(std::ptr::null_mut());
-                if screen_dc.is_null() {
-                    return None;
-                }
-                let src_dc = CreateCompatibleDC(screen_dc);
-                let src_bmp = CreateCompatibleBitmap(screen_dc, src_w, src_h);
-                let dst_dc = CreateCompatibleDC(screen_dc);
-                let dst_bmp = CreateCompatibleBitmap(screen_dc, dst_w, dst_h);
-                if src_dc.is_null() || src_bmp.is_null() || dst_dc.is_null() || dst_bmp.is_null() {
-                    self.screen_dc = screen_dc;
-                    self.src_dc = src_dc;
-                    self.src_bmp = src_bmp;
-                    self.dst_dc = dst_dc;
-                    self.dst_bmp = dst_bmp;
-                    self.release_gdi();
-                    return None;
-                }
-                self.screen_dc = screen_dc;
-                self.src_dc = src_dc;
-                self.src_bmp = src_bmp;
-                self.old_src = SelectObject(src_dc, src_bmp);
-                self.dst_dc = dst_dc;
-                self.dst_bmp = dst_bmp;
-                self.old_dst = SelectObject(dst_dc, dst_bmp);
-                SetStretchBltMode(dst_dc, COLORONCOLOR);
-                self.src_w = src_w;
-                self.src_h = src_h;
-                self.dst_w = dst_w;
-                self.dst_h = dst_h;
-            }
-
-            let printed = PrintWindow(hwnd, self.src_dc, PW_RENDERFULLCONTENT) != 0
-                || PrintWindow(hwnd, self.src_dc, 0) != 0;
-            if !printed {
-                let win_dc = GetDC(hwnd);
-                if !win_dc.is_null() {
-                    let _ = BitBlt(self.src_dc, 0, 0, src_w, src_h, win_dc, 0, 0, SRCCOPY);
-                    ReleaseDC(hwnd, win_dc);
-                }
-            }
-
-            let _ = StretchBlt(
-                self.dst_dc,
-                0,
-                0,
-                dst_w,
-                dst_h,
-                self.src_dc,
-                0,
-                0,
-                src_w,
-                src_h,
-                SRCCOPY,
-            );
-
-            let row_stride = ((dst_w * 3 + 3) & !3) as usize;
-            let pixel_bytes = row_stride * (dst_h as usize);
-            if self.bgr_pixels.len() != pixel_bytes {
-                self.bgr_pixels.resize(pixel_bytes, 0);
-            }
-
-            let mut bmi = BITMAPINFO {
-                bmiHeader: BITMAPINFOHEADER {
-                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                    biWidth: dst_w,
-                    biHeight: -dst_h,
-                    biPlanes: 1,
-                    biBitCount: 24,
-                    biCompression: BI_RGB,
-                    biSizeImage: pixel_bytes as u32,
-                    biXPelsPerMeter: 0,
-                    biYPelsPerMeter: 0,
-                    biClrUsed: 0,
-                    biClrImportant: 0,
-                },
-                bmiColors: [std::mem::zeroed()],
-            };
-
-            let lines = GetDIBits(
-                self.dst_dc,
-                self.dst_bmp,
-                0,
-                dst_h as u32,
-                self.bgr_pixels.as_mut_ptr() as *mut _,
-                &mut bmi,
-                DIB_RGB_COLORS,
-            );
-            if lines <= 0 {
-                return None;
-            }
-
-            let w = dst_w as usize;
-            let h = dst_h as usize;
-            let rgb_len = w * h * 3;
-            self.rgb_pixels.clear();
-            if self.rgb_pixels.capacity() < rgb_len {
-                self.rgb_pixels
-                    .reserve(rgb_len - self.rgb_pixels.capacity());
-            }
-            for y in 0..h {
-                let row = &self.bgr_pixels[y * row_stride..y * row_stride + w * 3];
-                for &[b, g, r] in row.as_chunks::<3>().0 {
-                    self.rgb_pixels.push(r);
-                    self.rgb_pixels.push(g);
-                    self.rgb_pixels.push(b);
-                }
-            }
-
-            self.jpeg_buf.clear();
-            let mut encoder = JpegEncoder::new_with_quality(&mut self.jpeg_buf, jpeg_quality);
-            encoder
-                .encode(
-                    &self.rgb_pixels,
-                    dst_w as u32,
-                    dst_h as u32,
-                    ColorType::Rgb8.into(),
-                )
-                .ok()?;
-            Some(&self.jpeg_buf)
-        }
-    }
-}
-
-#[cfg(windows)]
-impl Drop for ReusableCaptureBuffers {
-    fn drop(&mut self) {
-        self.release_gdi();
-    }
-}
-
-#[cfg(windows)]
-static MJPEG_STREAM_PORT: std::sync::OnceLock<Option<u16>> = std::sync::OnceLock::new();
-
-#[cfg(windows)]
-fn ensure_local_mjpeg_server() -> Option<u16> {
-    *MJPEG_STREAM_PORT.get_or_init(|| {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").ok()?;
-        let port = listener.local_addr().ok()?.port();
-        std::thread::Builder::new()
-            .name("dcc-viewport-mjpeg".to_string())
-            .spawn(move || {
-                for incoming in listener.incoming().flatten() {
-                    std::thread::spawn(move || {
-                        handle_mjpeg_client(incoming);
-                    });
-                }
-            })
-            .ok()?;
-        Some(port)
-    })
-}
-
-#[cfg(windows)]
-struct WgcMjpegFlags {
-    max_width: u32,
-    quality: u8,
-    slot: std::sync::Arc<std::sync::Mutex<WgcFrameSlot>>,
-}
-
-#[cfg(windows)]
-struct WgcMjpegHandler {
-    max_width: u32,
-    quality: u8,
-    slot: std::sync::Arc<std::sync::Mutex<WgcFrameSlot>>,
-    scratch_rgba: Vec<u8>,
-    rgb_buf: Vec<u8>,
-    jpeg_buf: Vec<u8>,
-}
-
-#[cfg(windows)]
-impl windows_capture::capture::GraphicsCaptureApiHandler for WgcMjpegHandler {
-    type Flags = WgcMjpegFlags;
-    type Error = Box<dyn std::error::Error + Send + Sync>;
-
-    fn new(ctx: windows_capture::capture::Context<Self::Flags>) -> Result<Self, Self::Error> {
-        Ok(Self {
-            max_width: ctx.flags.max_width,
-            quality: ctx.flags.quality,
-            slot: ctx.flags.slot,
-            scratch_rgba: Vec::new(),
-            rgb_buf: Vec::new(),
-            jpeg_buf: Vec::with_capacity(64 * 1024),
-        })
-    }
-
-    fn on_frame_arrived(
-        &mut self,
-        frame: &mut windows_capture::frame::Frame,
-        _capture_control: windows_capture::graphics_capture_api::InternalCaptureControl,
-    ) -> Result<(), Self::Error> {
-        use image::codecs::jpeg::JpegEncoder;
-        use image::ColorType;
-
-        let src_w = frame.width() as usize;
-        let src_h = frame.height() as usize;
-        if src_w == 0 || src_h == 0 {
-            return Ok(());
-        }
-        let fb = frame.buffer()?;
-        let rgba = fb.as_nopadding_buffer(&mut self.scratch_rgba);
-        if rgba.len() < src_w * src_h * 4 {
-            return Ok(());
-        }
-
-        let max_w = self.max_width as usize;
-        let (dst_w, dst_h) = if src_w > max_w {
-            let scale = max_w as f64 / src_w as f64;
-            (max_w, ((src_h as f64) * scale).round().max(1.0) as usize)
-        } else {
-            (src_w, src_h)
-        };
-
-        self.rgb_buf.clear();
-        let needed = dst_w * dst_h * 3;
-        if self.rgb_buf.capacity() < needed {
-            self.rgb_buf.reserve(needed - self.rgb_buf.capacity());
-        }
-        for dy in 0..dst_h {
-            let sy = (dy * src_h) / dst_h;
-            let row_off = sy * src_w * 4;
-            for dx in 0..dst_w {
-                let sx = (dx * src_w) / dst_w;
-                let idx = row_off + sx * 4;
-                self.rgb_buf.push(rgba[idx]);
-                self.rgb_buf.push(rgba[idx + 1]);
-                self.rgb_buf.push(rgba[idx + 2]);
-            }
-        }
-
-        self.jpeg_buf.clear();
-        let mut encoder = JpegEncoder::new_with_quality(&mut self.jpeg_buf, self.quality);
-        encoder.encode(
-            &self.rgb_buf,
-            dst_w as u32,
-            dst_h as u32,
-            ColorType::Rgb8.into(),
-        )?;
-
-        if let Ok(mut guard) = self.slot.lock() {
-            guard.publish(&mut self.jpeg_buf);
-        }
-        Ok(())
-    }
-
-    fn on_closed(&mut self) -> Result<(), Self::Error> {
-        Ok(())
-    }
-}
-
-#[cfg(windows)]
-struct ActiveWgcSession {
-    hwnd: isize,
-    slot: std::sync::Arc<std::sync::Mutex<WgcFrameSlot>>,
-    control: Option<
-        windows_capture::capture::CaptureControl<
-            WgcMjpegHandler,
-            Box<dyn std::error::Error + Send + Sync>,
-        >,
-    >,
-}
-
-#[cfg(windows)]
-impl ActiveWgcSession {
-    fn start(
-        hwnd: isize,
-        max_width: u32,
-        quality: u8,
-        frame_budget: std::time::Duration,
-    ) -> Option<Self> {
-        use windows_capture::capture::GraphicsCaptureApiHandler;
-        use windows_capture::settings::{
-            ColorFormat, CursorCaptureSettings, DirtyRegionSettings, DrawBorderSettings,
-            MinimumUpdateIntervalSettings, SecondaryWindowSettings, Settings,
-        };
-        use windows_capture::window::Window;
-
-        let slot = std::sync::Arc::new(std::sync::Mutex::new(WgcFrameSlot::default()));
-        let window = Window::from_raw_hwnd(hwnd as *mut std::ffi::c_void);
-        let settings = Settings::new(
-            window,
-            CursorCaptureSettings::WithoutCursor,
-            DrawBorderSettings::WithoutBorder,
-            SecondaryWindowSettings::Default,
-            MinimumUpdateIntervalSettings::Custom(frame_budget),
-            DirtyRegionSettings::Default,
-            ColorFormat::Rgba8,
-            WgcMjpegFlags {
-                max_width,
-                quality,
-                slot: std::sync::Arc::clone(&slot),
-            },
-        );
-        let control = WgcMjpegHandler::start_free_threaded(settings).ok()?;
-        Some(Self {
-            hwnd,
-            slot,
-            control: Some(control),
-        })
-    }
-
-    fn stop(&mut self) {
-        if let Some(ctrl) = self.control.take() {
-            let _ = ctrl.stop();
-        }
-    }
-}
-
-#[cfg(windows)]
-impl Drop for ActiveWgcSession {
-    fn drop(&mut self) {
-        self.stop();
-    }
-}
-
-#[cfg(any(windows, test))]
-mod mjpeg_client;
-
-#[cfg(windows)]
-fn handle_mjpeg_client(mut stream: std::net::TcpStream) {
-    use std::io::Read;
-    use std::time::{Duration, Instant};
-
-    let _ = stream.set_nodelay(true);
-    if stream
-        .set_read_timeout(Some(Duration::from_millis(500)))
-        .is_err()
-    {
-        return;
-    }
-    let mut req_buf = [0u8; 2048];
-    let n = match stream.read(&mut req_buf) {
-        Ok(n) if n > 0 => n,
-        _ => return,
-    };
-    if stream.set_nonblocking(true).is_err() {
-        return;
-    }
-    let mut stream = mjpeg_client::Client::new(stream);
-    let req_text = String::from_utf8_lossy(&req_buf[..n]);
-    let first_line = req_text.lines().next().unwrap_or("");
-    let path_and_query = first_line.split_whitespace().nth(1).unwrap_or("");
-    if !path_and_query.starts_with("/stream") {
-        let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n");
-        return;
-    }
-
-    let query = path_and_query.split_once('?').map(|(_, q)| q).unwrap_or("");
-    let mut dcc = String::from("maya");
-    let mut preferred_pid: Option<u32> = None;
-    let mut target_fps: u32 = 60;
-    let mut max_width: i32 = 1080;
-    for pair in query.split('&') {
-        if let Some((k, v)) = pair.split_once('=') {
-            match k {
-                "dcc" => dcc = v.to_lowercase(),
-                "pid" => preferred_pid = v.parse::<u32>().ok().filter(|p| *p > 0),
-                "fps" => target_fps = v.parse::<u32>().unwrap_or(60).clamp(1, 60),
-                "w" => max_width = v.parse::<i32>().unwrap_or(1080).clamp(320, 1440),
-                _ => {}
-            }
-        }
-    }
-
-    let header = concat!(
-        "HTTP/1.1 200 OK\r\n",
-        "Content-Type: multipart/x-mixed-replace; boundary=dccframe\r\n",
-        "Cache-Control: no-cache, no-store, must-revalidate\r\n",
-        "Access-Control-Allow-Origin: *\r\n",
-        "Connection: keep-alive\r\n\r\n"
-    );
-    if stream.write_all(header.as_bytes()).is_err() {
-        return;
-    }
-
-    let frame_budget = Duration::from_micros((1_000_000u64 / u64::from(target_fps)).max(16_000));
-    let quality: u8 = if max_width <= 680 { 70 } else { 78 };
-    let mut buffers = ReusableCaptureBuffers::new();
-    let mut cached_hwnd: Option<isize> = None;
-    let mut last_lookup = Instant::now() - Duration::from_secs(5);
-    let mut wgc_session: Option<ActiveWgcSession> = None;
-    let mut local_jpeg = Vec::with_capacity(64 * 1024);
-
-    loop {
-        let tick_start = Instant::now();
-        if !stream.begin_frame(tick_start) {
-            break;
-        }
-        if cached_hwnd.is_none() || last_lookup.elapsed() >= Duration::from_secs(1) {
-            cached_hwnd = find_dcc_window(&dcc, preferred_pid, false).map(|f| f.hwnd);
-            last_lookup = Instant::now();
-        }
-        let Some(hwnd) = cached_hwnd else {
-            wgc_session = None;
-            std::thread::sleep(Duration::from_millis(120));
-            continue;
-        };
-
-        // Prefer GPU-accelerated Windows.Graphics.Capture (captures occluded DX11/DX12/OpenGL/Vulkan
-        // child viewports like Maya Viewport 2.0, Houdini Scene View, and Unreal Engine 5.7 cleanly!)
-        if wgc_session.as_ref().map(|s| s.hwnd) != Some(hwnd) {
-            wgc_session = ActiveWgcSession::start(hwnd, max_width as u32, quality, frame_budget);
-        }
-
-        // Release the slot before sleeping or writing to a potentially slow client.
-        let frame = wgc_session
-            .as_ref()
-            .and_then(|wgc| wgc.slot.lock().ok())
-            .map_or(FrameRead::Starting, |mut slot| {
-                slot.read_into(&mut local_jpeg)
-            });
-        if frame == FrameRead::Unchanged {
-            let elapsed = tick_start.elapsed();
-            if elapsed < frame_budget {
-                std::thread::sleep(frame_budget - elapsed);
-            }
-            continue;
-        }
-
-        if frame == FrameRead::Ready {
-            let part_header = format!(
-                "--dccframe\r\nContent-Type: image/jpeg\r\nContent-Length: {}\r\n\r\n",
-                local_jpeg.len()
-            );
-            if stream.write_all(part_header.as_bytes()).is_err()
-                || stream.write_all(&local_jpeg).is_err()
-                || stream.write_all(b"\r\n").is_err()
-            {
-                break;
-            }
-        } else if let Some(jpeg) = buffers.capture_jpeg(hwnd, max_width, quality) {
-            let part_header = format!(
-                "--dccframe\r\nContent-Type: image/jpeg\r\nContent-Length: {}\r\n\r\n",
-                jpeg.len()
-            );
-            if stream.write_all(part_header.as_bytes()).is_err()
-                || stream.write_all(jpeg).is_err()
-                || stream.write_all(b"\r\n").is_err()
-            {
-                break;
-            }
-        } else {
-            cached_hwnd = None;
-            wgc_session = None;
-            std::thread::sleep(Duration::from_millis(60));
-            continue;
-        }
-
-        let elapsed = tick_start.elapsed();
-        if elapsed < frame_budget {
-            std::thread::sleep(frame_budget - elapsed);
-        }
-    }
-}
-
-#[cfg(windows)]
-fn capture_hwnd_as_jpeg_data_url(
-    hwnd_raw: isize,
-    max_capture_width: i32,
-    jpeg_quality: u8,
-) -> Option<(String, u32, u32)> {
+fn capture_hwnd_as_bmp_data_url(hwnd_raw: isize) -> Option<String> {
     use base64::Engine as _;
-    use image::codecs::jpeg::JpegEncoder;
-    use image::ColorType;
     use windows_sys::Win32::Foundation::{HWND, RECT};
     use windows_sys::Win32::Graphics::Gdi::{
         BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC,
         GetDIBits, ReleaseDC, SelectObject, SetStretchBltMode, StretchBlt, BITMAPINFO,
-        BITMAPINFOHEADER, BI_RGB, COLORONCOLOR, DIB_RGB_COLORS, HALFTONE, SRCCOPY,
+        BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HALFTONE, SRCCOPY,
     };
     use windows_sys::Win32::Storage::Xps::PrintWindow;
     use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect;
 
     const PW_RENDERFULLCONTENT: u32 = 2;
+    const MAX_CAPTURE_WIDTH: i32 = 960;
 
     unsafe {
         let hwnd = hwnd_raw as HWND;
@@ -1335,10 +314,10 @@ fn capture_hwnd_as_jpeg_data_url(
             return None;
         }
 
-        let (dst_w, dst_h) = if src_w > max_capture_width {
-            let scale = max_capture_width as f64 / src_w as f64;
+        let (dst_w, dst_h) = if src_w > MAX_CAPTURE_WIDTH {
+            let scale = MAX_CAPTURE_WIDTH as f64 / src_w as f64;
             (
-                max_capture_width,
+                MAX_CAPTURE_WIDTH,
                 ((src_h as f64) * scale).round().max(1.0) as i32,
             )
         } else {
@@ -1380,22 +359,20 @@ fn capture_hwnd_as_jpeg_data_url(
 
         if !dst_dc.is_null() && !dst_bmp.is_null() {
             let old_dst = SelectObject(dst_dc, dst_bmp);
-            // Use fast COLORONCOLOR for smaller multi-screen tiles and HALFTONE for hero views.
-            SetStretchBltMode(dst_dc, if dst_w <= 640 { COLORONCOLOR } else { HALFTONE });
+            SetStretchBltMode(dst_dc, HALFTONE);
             let _ = StretchBlt(
                 dst_dc, 0, 0, dst_w, dst_h, src_dc, 0, 0, src_w, src_h, SRCCOPY,
             );
 
             let row_stride = ((dst_w * 3 + 3) & !3) as usize;
             let pixel_bytes = row_stride * (dst_h as usize);
-            let mut bgr_pixels = vec![0u8; pixel_bytes];
+            let mut pixels = vec![0u8; pixel_bytes];
 
-            // Negative biHeight requests a top-down DIB directly, avoiding a full-frame row flip.
             let mut bmi = BITMAPINFO {
                 bmiHeader: BITMAPINFOHEADER {
                     biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
                     biWidth: dst_w,
-                    biHeight: -dst_h,
+                    biHeight: dst_h,
                     biPlanes: 1,
                     biBitCount: 24,
                     biCompression: BI_RGB,
@@ -1413,37 +390,33 @@ fn capture_hwnd_as_jpeg_data_url(
                 dst_bmp,
                 0,
                 dst_h as u32,
-                bgr_pixels.as_mut_ptr() as *mut _,
+                pixels.as_mut_ptr() as *mut _,
                 &mut bmi,
                 DIB_RGB_COLORS,
             );
 
             if lines > 0 {
-                let w = dst_w as usize;
-                let h = dst_h as usize;
-                let mut rgb = Vec::with_capacity(w * h * 3);
-                for y in 0..h {
-                    let row = &bgr_pixels[y * row_stride..y * row_stride + w * 3];
-                    for &[b, g, r] in row.as_chunks::<3>().0 {
-                        rgb.push(r);
-                        rgb.push(g);
-                        rgb.push(b);
-                    }
-                }
+                let file_size = 54u32 + (pixel_bytes as u32);
+                let mut bmp_bytes = Vec::with_capacity(file_size as usize);
+                bmp_bytes.extend_from_slice(b"BM");
+                bmp_bytes.extend_from_slice(&file_size.to_le_bytes());
+                bmp_bytes.extend_from_slice(&0u32.to_le_bytes());
+                bmp_bytes.extend_from_slice(&54u32.to_le_bytes());
+                bmp_bytes.extend_from_slice(&40u32.to_le_bytes());
+                bmp_bytes.extend_from_slice(&dst_w.to_le_bytes());
+                bmp_bytes.extend_from_slice(&dst_h.to_le_bytes());
+                bmp_bytes.extend_from_slice(&1u16.to_le_bytes());
+                bmp_bytes.extend_from_slice(&24u16.to_le_bytes());
+                bmp_bytes.extend_from_slice(&0u32.to_le_bytes());
+                bmp_bytes.extend_from_slice(&(pixel_bytes as u32).to_le_bytes());
+                bmp_bytes.extend_from_slice(&0i32.to_le_bytes());
+                bmp_bytes.extend_from_slice(&0i32.to_le_bytes());
+                bmp_bytes.extend_from_slice(&0u32.to_le_bytes());
+                bmp_bytes.extend_from_slice(&0u32.to_le_bytes());
+                bmp_bytes.extend_from_slice(&pixels);
 
-                let mut jpeg_buf = Vec::with_capacity(48 * 1024);
-                let mut encoder = JpegEncoder::new_with_quality(&mut jpeg_buf, jpeg_quality);
-                if encoder
-                    .encode(&rgb, dst_w as u32, dst_h as u32, ColorType::Rgb8.into())
-                    .is_ok()
-                {
-                    let b64 = base64::engine::general_purpose::STANDARD.encode(&jpeg_buf);
-                    encoded_result = Some((
-                        format!("data:image/jpeg;base64,{b64}"),
-                        dst_w as u32,
-                        dst_h as u32,
-                    ));
-                }
+                let b64 = base64::engine::general_purpose::STANDARD.encode(bmp_bytes);
+                encoded_result = Some(format!("data:image/bmp;base64,{b64}"));
             }
 
             SelectObject(dst_dc, old_dst);
@@ -1465,137 +438,41 @@ fn capture_hwnd_as_jpeg_data_url(
 }
 
 #[cfg(windows)]
-fn capture_live_frame_impl(
-    dcc: &str,
-    preferred_pid: Option<u32>,
-    max_capture_width: i32,
-    jpeg_quality: u8,
-) -> DccLiveFramePayload {
-    let started = std::time::Instant::now();
-    let Some(found) = find_dcc_window(dcc, preferred_pid, true) else {
+fn capture_live_frame_impl(dcc: &str) -> DccLiveFramePayload {
+    let Some(found) = find_dcc_window(dcc) else {
         return DccLiveFramePayload {
             ok: false,
             dcc: dcc.to_string(),
             live_window_found: false,
-            iconic: None,
             source: "none".to_string(),
             window_title: None,
             pid: None,
-            width: None,
-            height: None,
-            frame_ms: None,
             frame_url: None,
         };
     };
 
-    if found.iconic {
-        return DccLiveFramePayload {
-            ok: false,
-            dcc: dcc.to_string(),
-            live_window_found: true,
-            iconic: Some(true),
-            source: "win32_dwm".to_string(),
-            window_title: Some(found.title),
-            pid: Some(found.pid),
-            width: None,
-            height: None,
-            frame_ms: None,
-            frame_url: None,
-        };
-    }
-
-    let captured = capture_hwnd_as_jpeg_data_url(found.hwnd, max_capture_width, jpeg_quality);
-    let elapsed_ms = started.elapsed().as_millis() as u64;
-    let (frame_url, width, height) = match captured {
-        Some((url, w, h)) => (Some(url), Some(w), Some(h)),
-        None => (None, None, None),
-    };
+    let frame_url = capture_hwnd_as_bmp_data_url(found.hwnd);
     DccLiveFramePayload {
         ok: frame_url.is_some(),
         dcc: dcc.to_string(),
         live_window_found: true,
-        iconic: Some(false),
         source: "win32_dwm".to_string(),
         window_title: Some(found.title),
         pid: Some(found.pid),
-        width,
-        height,
-        frame_ms: Some(elapsed_ms),
         frame_url,
     }
 }
 
-#[cfg(windows)]
-fn wake_window_behind_impl(dcc: &str, preferred_pid: Option<u32>) -> SnapDccWindowResult {
-    use windows_sys::Win32::Foundation::HWND;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        SetWindowPos, ShowWindow, HWND_BOTTOM, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-        SW_SHOWNOACTIVATE,
-    };
-
-    let Some(found) = find_dcc_window(dcc, preferred_pid, true) else {
-        return SnapDccWindowResult {
-            ok: false,
-            dcc: dcc.to_string(),
-            mode: Some("wake-behind".to_string()),
-            title: None,
-            reason: Some(format!("No {} window found to wake", dcc.to_uppercase())),
-        };
-    };
-
-    unsafe {
-        let hwnd = found.hwnd as HWND;
-        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-        let _ = SetWindowPos(
-            hwnd,
-            HWND_BOTTOM,
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-        );
-    }
-
-    SnapDccWindowResult {
-        ok: true,
-        dcc: dcc.to_string(),
-        mode: Some("wake-behind".to_string()),
-        title: Some(found.title),
-        reason: None,
-    }
-}
-
 #[cfg(not(windows))]
-fn capture_live_frame_impl(
-    dcc: &str,
-    _preferred_pid: Option<u32>,
-    _max_capture_width: i32,
-    _jpeg_quality: u8,
-) -> DccLiveFramePayload {
+fn capture_live_frame_impl(dcc: &str) -> DccLiveFramePayload {
     DccLiveFramePayload {
         ok: false,
         dcc: dcc.to_string(),
         live_window_found: false,
-        iconic: None,
         source: "none".to_string(),
         window_title: None,
         pid: None,
-        width: None,
-        height: None,
-        frame_ms: None,
         frame_url: None,
-    }
-}
-
-#[cfg(not(windows))]
-fn wake_window_behind_impl(dcc: &str, _preferred_pid: Option<u32>) -> SnapDccWindowResult {
-    SnapDccWindowResult {
-        ok: false,
-        dcc: dcc.to_string(),
-        mode: Some("wake-behind".to_string()),
-        title: None,
-        reason: Some("wake-behind is only supported on Windows".to_string()),
     }
 }
 
@@ -1610,7 +487,7 @@ fn snap_window_impl(app: &AppHandle<Wry>, dcc: &str, mode: &str) -> SnapDccWindo
         IsIconic, SetForegroundWindow, SetWindowPos, ShowWindow, SWP_NOZORDER, SW_RESTORE,
     };
 
-    let Some(found) = find_dcc_window(dcc, None, true) else {
+    let Some(found) = find_dcc_window(dcc) else {
         return SnapDccWindowResult {
             ok: false,
             dcc: dcc.to_string(),
@@ -1808,7 +685,7 @@ fn send_input_impl(dcc: &str, event: &DccRemoteInputEvent) -> DccRemoteInputResu
         GetWindowRect, IsIconic, SetForegroundWindow, ShowWindow, SW_RESTORE,
     };
 
-    let Some(found) = find_dcc_window(dcc, None, false) else {
+    let Some(found) = find_dcc_window(dcc) else {
         return DccRemoteInputResult {
             ok: false,
             dcc: dcc.to_string(),
@@ -1984,92 +861,5 @@ fn send_input_impl(dcc: &str, _event: &DccRemoteInputEvent) -> DccRemoteInputRes
         reason: Some(
             "Native viewport input pass-through is currently supported on Windows".to_string(),
         ),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{classify_dcc_window, matches_viewport_candidate};
-
-    #[test]
-    fn classifies_houdini_unreal_speedtree_maya_and_rejects_shells() {
-        assert_eq!(
-            classify_dcc_window("houdini", "WillowReview.hip - Houdini FX 21.0.440"),
-            Some("houdini")
-        );
-        assert_eq!(
-            classify_dcc_window("houdini", "Houdini Console"),
-            Some("houdini")
-        );
-        assert_eq!(
-            classify_dcc_window("SpeedTree_Modeler", "SpeedTree Modeler 10.2.0"),
-            Some("speedtree")
-        );
-        assert_eq!(
-            classify_dcc_window("UnrealEditor", "CuaStreetLab - 虚幻编辑器"),
-            Some("unreal")
-        );
-        assert_eq!(
-            classify_dcc_window("maya", "Autodesk Maya 2026: shot.ma"),
-            Some("maya")
-        );
-        assert_eq!(
-            classify_dcc_window("chrome", "Houdini Documentation - Google Chrome"),
-            None
-        );
-        assert_eq!(classify_dcc_window("pwsh", "Houdini build terminal"), None);
-        assert_eq!(classify_dcc_window("dcc-mcp-desktop", "DCC Buddy"), None);
-    }
-
-    #[test]
-    fn viewport_lookup_rejects_helpers_even_when_the_title_or_pid_matches() {
-        for helper in ["explorer", "firefox", "dcc-mcp-desktop"] {
-            for (dcc, title) in [
-                ("substance3dpainter", "adobe substance 3d painter"),
-                ("substance3ddesigner", "substance 3d designer"),
-                ("marmoset", "marmoset toolbag"),
-                ("gaea", "quadspinner gaea"),
-                ("lumion", "lumion"),
-            ] {
-                assert_eq!(classify_dcc_window(helper, title), None);
-                for pid_matches in [false, true] {
-                    assert!(
-                        !matches_viewport_candidate(dcc, helper, title, pid_matches),
-                        "{helper} was accepted for {dcc} (PID match: {pid_matches})"
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn helper_filter_handles_a_lowercased_extension_after_process_lookup() {
-        // Windows paths ending in mixed-case .Exe can keep their suffix after lookup.
-        let title = "adobe substance 3d painter";
-        assert_eq!(classify_dcc_window("explorer.exe", title), None);
-        assert!(!matches_viewport_candidate(
-            "substance3dpainter",
-            "explorer.exe",
-            title,
-            true
-        ));
-    }
-
-    #[test]
-    fn viewport_lookup_preserves_supported_window_matches() {
-        assert!(matches_viewport_candidate(
-            "substance3dpainter",
-            "substance 3d painter",
-            "untitled",
-            false
-        ));
-        assert!(matches_viewport_candidate(
-            "marmoset",
-            "",
-            "marmoset toolbag",
-            false
-        ));
-        assert!(matches_viewport_candidate("maya", "", "untitled", true));
-        assert!(!matches_viewport_candidate("maya", "", "untitled", false));
     }
 }

@@ -7,12 +7,9 @@
 //! and Magpie Interactive Review Artifacts (`/api/v1/artifacts`, `/a/{id}`)
 //! work out of the box with zero external daemon setup.
 
-mod ownership;
-mod web_assets;
-
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -22,7 +19,7 @@ use cuemesh_manifest::{ManifestSet, TeamManifest, TeamMetadata};
 use cuemesh_persist::{SqliteStore, Store};
 use cuemesh_server::{serve_until, AppState};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{json, Value};
 use tauri::{AppHandle, Runtime, Wry};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
@@ -33,15 +30,7 @@ use crate::sidecar;
 pub const CUEMESH_DEFAULT_PORT: u16 = 7474;
 pub const CUEMESH_PORT_ENV: &str = "DCC_BUDDY_CUEMESH_PORT";
 pub const CUEMESH_LAN_ENV: &str = "DCC_BUDDY_CUEMESH_LAN";
-pub const CUEMESH_EMBEDDED_VERSION: &str = env!("CUEMESH_EMBEDDED_VERSION");
-
-#[tauri::command]
-pub async fn get_local_cuemesh_origin(
-    host: tauri::State<'_, Arc<CueMeshHostManager<Wry>>>,
-) -> Result<String, String> {
-    host.local_origin().await
-}
-
+pub const CUEMESH_EMBEDDED_VERSION: &str = "0.5.0";
 /// Matches `cuemesh_server::SHUTDOWN_DRAIN` (3s) when an SSE event stream stays open.
 const CUEMESH_REQUEST_DRAIN_BUDGET: Duration = Duration::from_secs(3);
 /// Dedicated post-drain budget reserved for scheduler lanes, live voice call teardown,
@@ -61,9 +50,6 @@ const TEMPLATE_WORKBUDDY_ENTERPRISE: &str =
     include_str!("../../scripts/windows/preview-workbuddy-enterprise.cuemesh.yaml");
 const TEMPLATE_WORKBUDDY_LOCAL: &str =
     include_str!("../../scripts/windows/preview-workbuddy-local.cuemesh.yaml");
-const TEMPLATE_ANTIGRAVITY: &str =
-    include_str!("../../scripts/windows/preview-antigravity.cuemesh.yaml");
-const TEMPLATE_CURSOR: &str = include_str!("../../scripts/windows/preview-cursor.cuemesh.yaml");
 
 #[derive(Debug, Clone)]
 struct HostedLoopbackCredentials {
@@ -159,6 +145,7 @@ struct OwnedCueMeshServer {
     lan_enabled: bool,
     token: Option<String>,
     web_bundle_hosted: bool,
+    endpoint_file: PathBuf,
     stop_tx: watch::Sender<bool>,
     join_handle: tokio::task::JoinHandle<()>,
 }
@@ -166,6 +153,7 @@ struct OwnedCueMeshServer {
 impl OwnedCueMeshServer {
     async fn stop(self) {
         let _ = self.stop_tx.send(true);
+        withdraw_endpoint_file(&self.endpoint_file);
         let mut handle = self.join_handle;
         let total_budget = CUEMESH_REQUEST_DRAIN_BUDGET + CUEMESH_POST_DRAIN_CLEANUP_BUDGET;
         if tokio::time::timeout(total_budget, &mut handle)
@@ -178,6 +166,7 @@ impl OwnedCueMeshServer {
 
     fn drain_or_abort(self, drain_budget: Duration, cleanup_budget: Duration) {
         let _ = self.stop_tx.send(true);
+        withdraw_endpoint_file(&self.endpoint_file);
         let deadline = std::time::Instant::now() + drain_budget + cleanup_budget;
         while !self.join_handle.is_finished() && std::time::Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(15));
@@ -230,35 +219,8 @@ impl<R: Runtime> CueMeshHostManager<R> {
             .clone()
     }
 
-    // Setup and the origin command can race. Only the winner starts the service.
-    // A waiter must reuse even a failed attempt, leaving retries to explicit starts.
-    pub async fn initial_status(&self) -> Result<CueMeshHostStatus, String> {
-        let mut status = self.snapshot();
-        if status.mode == "starting" {
-            let _guard = self.start_lock.lock().await;
-            status = self.snapshot();
-            if status.mode == "starting" {
-                return self.start_locked().await;
-            }
-        }
-        if status.online || status.mode == "external" {
-            return Ok(status);
-        }
-        Err(status
-            .last_error
-            .unwrap_or_else(|| "CueMesh is offline".into()))
-    }
-
-    async fn local_origin(&self) -> Result<String, String> {
-        Ok(self.initial_status().await?.loopback_url)
-    }
-
     pub async fn start_or_adopt(&self) -> Result<CueMeshHostStatus, String> {
         let _guard = self.start_lock.lock().await;
-        self.start_locked().await
-    }
-
-    async fn start_locked(&self) -> Result<CueMeshHostStatus, String> {
         if self.shutting_down.load(Ordering::Acquire) {
             return Err("Desktop is shutting down".to_string());
         }
@@ -273,12 +235,7 @@ impl<R: Runtime> CueMeshHostManager<R> {
             return Err("Desktop is shutting down".to_string());
         }
         let home = resolve_cuemesh_home();
-
-        // Persist the desired mode BEFORE touching any listener: a disk failure
-        // must not leave an active LAN listener paired with a failed UI status.
-        let previous_mode = load_desired_lan_mode(&home);
-        save_desired_lan_mode(&home, lan_enabled)
-            .map_err(|err| format!("Failed to persist CueMesh network settings: {err}"))?;
+        save_desired_lan_mode(&home, lan_enabled)?;
 
         let current_needs_rebind = {
             let owned_guard = self.owned.lock().unwrap_or_else(|err| err.into_inner());
@@ -297,24 +254,18 @@ impl<R: Runtime> CueMeshHostManager<R> {
                 srv.stop().await;
             }
         }
-        let result = self.ensure_running_locked(&home, lan_enabled, true).await;
-        if result.is_err() {
-            // Never leave disk state claiming a listener configuration that
-            // could not actually be applied (e.g. an externally managed port).
-            let _ = save_desired_lan_mode(&home, previous_mode);
-        }
-        result
+        self.ensure_running_locked(&home, lan_enabled, true).await
     }
 
     pub fn shutdown(&self) {
         self.shutting_down.store(true, Ordering::Release);
+        publish_hosted_credentials(None);
         let previous = self
             .owned
             .lock()
             .unwrap_or_else(|err| err.into_inner())
             .take();
         if let Some(srv) = previous {
-            publish_hosted_credentials(None);
             // Reserve dedicated post-drain cleanup time beyond `SHUTDOWN_DRAIN` (3s) so an open
             // SSE stream cannot consume the budget needed to stop scheduler lanes, live calls,
             // and warm `codex app-server` process trees.
@@ -392,30 +343,28 @@ impl<R: Runtime> CueMeshHostManager<R> {
             }
         }
 
-        crate::startup_milestone("CueMesh acquiring service ownership");
-        let slot = ownership::acquire(configured_port).await;
-        if self.shutting_down.load(Ordering::Acquire) {
-            return Err("Desktop is shutting down".to_string());
-        }
-        let result = match slot {
-            Ok(ownership::Service::Adopt(external)) => {
-                crate::startup_milestone("CueMesh external service verified");
+        // 2. Check if an external CueMesh process is already running on `configured_port` or `cuemesh.endpoint.json`.
+        if configured_port != 0 {
+            if let Some(external) = detect_external_cuemesh(configured_port).await {
                 if require_managed_for_lan_change && external.lan_enabled != lan_enabled {
                     return Err(format!(
-                        "External CueMesh service on {} is managed outside DCC Buddy. Change its network settings at the owner.",
+                        "External CueMesh service on {} is managed outside DCC Buddy; stop the external process to toggle LAN binding from Desktop.",
                         external.bind
                     ));
                 }
-                Ok(external)
+                *self
+                    .status_cache
+                    .lock()
+                    .unwrap_or_else(|err| err.into_inner()) = external.clone();
+                return Ok(external);
             }
-            Ok(ownership::Service::Start(lease)) => {
-                crate::startup_milestone("CueMesh preparing embedded service");
-                self.boot_embedded_server(home, configured_port, lan_enabled, lease)
-                    .await
-            }
-            Err(error) => Err(error),
-        };
-        match result {
+        }
+
+        // 3. Boot embedded `cuemesh-server` in-process!
+        match self
+            .boot_embedded_server(home, configured_port, lan_enabled)
+            .await
+        {
             Ok(status) => {
                 *self
                     .status_cache
@@ -452,7 +401,6 @@ impl<R: Runtime> CueMeshHostManager<R> {
         home: &Path,
         configured_port: u16,
         lan_enabled: bool,
-        mut lease: ownership::Lease,
     ) -> Result<CueMeshHostStatus, String> {
         let manifests_dir = home.join("manifests");
         let data_dir = home.join("data");
@@ -513,14 +461,7 @@ impl<R: Runtime> CueMeshHostManager<R> {
             None
         };
 
-        crate::startup_milestone("CueMesh preparing web assets");
-        let app = self.app.clone();
-        let web_home = home.to_path_buf();
-        let web_dir =
-            tokio::task::spawn_blocking(move || materialize_embedded_web_ui(&app, &web_home))
-                .await
-                .map_err(|err| format!("Failed to prepare CueMesh web assets: {err}"))?;
-        crate::startup_milestone("CueMesh web assets prepared");
+        let web_dir = materialize_embedded_web_ui(&self.app, home);
         let web_bundle_hosted = web_dir
             .as_ref()
             .is_some_and(|dir| dir.join("index.html").is_file());
@@ -547,27 +488,17 @@ impl<R: Runtime> CueMeshHostManager<R> {
         .map_err(|err| format!("Failed to configure CueMesh DCC-MCP Gateway URL: {err}"))?
         .with_owner_pid(Some(std::process::id()));
 
-        // Discovery must also run with desktop or user manifests. Keep their
-        // directory authoritative instead of adding duplicate default agents.
-        let configured_directory = Arc::clone(&app_state.directory);
-        app_state = app_state.with_local_runtime_defaults(workspace_dir);
-        if !automatic_manifests {
-            app_state.directory = configured_directory;
+        if automatic_manifests {
+            app_state = app_state.with_local_runtime_defaults(workspace_dir);
         }
 
         if let Some(dir) = web_dir {
             app_state = app_state.with_web_directory(dir);
         }
 
+        let endpoint_file = run_dir.join("cuemesh.endpoint.json");
         let loopback_bind = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), actual_port);
-        lease
-            .publish(
-                loopback_bind,
-                mode_name,
-                token.is_some(),
-                &app_state.instance_id,
-            )
-            .map_err(|error| format!("Cannot publish the CueMesh endpoint: {error}"))?;
+        let _ = write_endpoint_file(&endpoint_file, loopback_bind, mode_name, token.is_some());
 
         publish_hosted_credentials(Some(HostedLoopbackCredentials {
             port: actual_port,
@@ -577,43 +508,34 @@ impl<R: Runtime> CueMeshHostManager<R> {
 
         let (stop_tx, mut stop_rx) = watch::channel(false);
         let join_handle = tokio::spawn(async move {
-            let _lease = lease;
             let _ = serve_until(listener, app_state, async move {
                 let _ = stop_rx.wait_for(|stopping| *stopping).await;
             })
             .await;
         });
 
-        crate::startup_milestone("CueMesh checking embedded service readiness");
         let ready = wait_until_cuemesh_ready(actual_port, token.as_deref()).await;
         if !ready {
             publish_hosted_credentials(None);
             let _ = stop_tx.send(true);
+            withdraw_endpoint_file(&endpoint_file);
             join_handle.abort();
             return Err(format!(
                 "Embedded CueMesh server on {actual_addr} did not pass readiness check in time"
             ));
         }
 
-        crate::startup_milestone("CueMesh embedded service verified");
         let owned = OwnedCueMeshServer {
             bind: actual_addr,
             port: actual_port,
             lan_enabled,
             token: token.clone(),
             web_bundle_hosted,
+            endpoint_file,
             stop_tx,
             join_handle,
         };
-        {
-            let mut guard = self.owned.lock().unwrap_or_else(|err| err.into_inner());
-            if self.shutting_down.load(Ordering::Acquire) {
-                publish_hosted_credentials(None);
-                let _ = owned.stop_tx.send(true);
-                return Err("Desktop is shutting down".to_string());
-            }
-            *guard = Some(owned);
-        }
+        *self.owned.lock().unwrap_or_else(|err| err.into_inner()) = Some(owned);
 
         Ok(CueMeshHostStatus {
             online: true,
@@ -632,7 +554,20 @@ impl<R: Runtime> CueMeshHostManager<R> {
     }
 }
 
-pub use dcc_mcp_desktop::resolve_cuemesh_home;
+pub fn resolve_cuemesh_home() -> PathBuf {
+    if let Some(explicit) = std::env::var_os("CUEMESH_HOME").filter(|v| !v.is_empty()) {
+        return PathBuf::from(explicit);
+    }
+    let home = if cfg!(windows) {
+        std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))
+    } else {
+        std::env::var_os("HOME")
+    };
+    home.map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join(".dcc-buddy")
+        .join("cuemesh")
+}
 
 fn configured_cuemesh_port() -> u16 {
     for key in [CUEMESH_PORT_ENV, "CUEMESH_PORT"] {
@@ -674,96 +609,32 @@ fn generate_hex_secret() -> String {
     format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple())
 }
 
-fn format_yaml_command(executable: &str, args: &[&str]) -> String {
-    let mut parts = Vec::with_capacity(args.len() + 1);
-    parts.push(serde_json::to_string(executable).unwrap_or_else(|_| format!("\"{executable}\"")));
-    parts.extend(args.iter().map(|arg| (*arg).to_string()));
-    format!("[{}]", parts.join(", "))
-}
-
-fn apply_managed_command(
-    template: &str,
-    bare_command: &str,
-    managed_executable: Option<&str>,
-    args: &[&str],
-) -> String {
-    let Some(path) = managed_executable else {
-        return template.to_string();
-    };
-    let needle = format!("command: {bare_command}");
-    let replacement = format!("command: {}", format_yaml_command(path, args));
-    template.replacen(&needle, &replacement, 1)
-}
-
 fn build_voxy_lead_manifest(gateway_url: &str) -> String {
-    build_voxy_lead_manifest_with_lookup(
-        gateway_url,
-        command_exists_on_path,
-        crate::agent_install::managed_executable_for,
-    )
-}
-
-fn build_voxy_lead_manifest_with_lookup(
-    gateway_url: &str,
-    find_native: impl Fn(&str) -> bool,
-    find_managed: impl Fn(&str) -> Option<String>,
-) -> String {
     let clean_gw = gateway_url.trim_end_matches('/');
-    let native_claude = find_native("claude");
-    let native_codex = find_native("codex");
-    let (agent_type, provider, command_line, protocol, discover_models): (
-        &str,
-        &str,
-        String,
-        &str,
-        bool,
-    ) = if native_claude && !native_codex {
+    let prefer_claude = command_exists_on_path("claude") && !command_exists_on_path("codex");
+    let (agent_type, provider, entrypoint_lines): (&str, &str, &[&str]) = if prefer_claude {
         (
             "claude",
             "anthropic",
-            "        command: [claude]".to_string(),
-            "claude-cli",
-            true,
+            &[
+                "        command: [claude]",
+                "        cwd: env:CUEMESH_WORKSPACE",
+                "        protocol: claude-cli",
+                "        discover_models: true",
+                "        delegation_target: true",
+            ],
         )
-    } else if native_codex {
+    } else {
         (
             "generic",
             "openai",
-            "        command: [codex, app-server]".to_string(),
-            "codex-app-server",
-            false,
+            &[
+                "        command: [codex, app-server]",
+                "        cwd: env:CUEMESH_WORKSPACE",
+                "        protocol: codex-app-server",
+                "        delegation_target: true",
+            ],
         )
-    } else {
-        let managed_claude = find_managed("claude-code");
-        let managed_codex = find_managed("codex");
-        if let Some(claude) = managed_claude.filter(|_| managed_codex.is_none()) {
-            (
-                "claude",
-                "anthropic",
-                format!("        command: {}", format_yaml_command(&claude, &[])),
-                "claude-cli",
-                true,
-            )
-        } else if let Some(codex) = managed_codex {
-            (
-                "generic",
-                "openai",
-                format!(
-                    "        command: {}",
-                    format_yaml_command(&codex, &["app-server"])
-                ),
-                "codex-app-server",
-                false,
-            )
-        } else {
-            (
-                "generic",
-                "openai",
-                "        command: [codex, app-server]".to_string(),
-                "codex-app-server",
-                false,
-            )
-        }
     };
 
     let mut lines = vec![
@@ -779,7 +650,7 @@ fn build_voxy_lead_manifest_with_lookup(
         "agents:".to_string(),
         "  - id: voxy-lead".to_string(),
         format!("    type: {agent_type}"),
-        "    name: DCC Buddy".to_string(),
+        "    name: Voxy".to_string(),
         format!("    provider: {provider}"),
         "    description: DCC Buddy 个人工作室主智能体（支持无限时间线、长期记忆与 DCC/CUA 协同）".to_string(),
         "    instructions: |".to_string(),
@@ -788,14 +659,10 @@ fn build_voxy_lead_manifest_with_lookup(
         "      scoped `dcc-cua` / `ui-control` with P0 YieldOverlay handoff for exact-window UI work.".to_string(),
         "    entrypoints:".to_string(),
         "      acp:".to_string(),
-        command_line,
-        "        cwd: env:CUEMESH_WORKSPACE".to_string(),
-        format!("        protocol: {protocol}"),
     ];
-    if discover_models {
-        lines.push("        discover_models: true".to_string());
+    for ep in entrypoint_lines {
+        lines.push((*ep).to_string());
     }
-    lines.push("        delegation_target: true".to_string());
     lines.extend([
         "    mcpServers:".to_string(),
         "      items:".to_string(),
@@ -858,13 +725,6 @@ fn manifest_dir_defines_agent(manifests_dir: &Path, agent_id: &str) -> bool {
 /// generated by older builds so `discover_models: true` is enabled without overwriting
 /// user edits or explicit `discover_models` settings.
 fn migrate_app_owned_claude_manifest(target: &Path) -> Result<(), String> {
-    // Migration snapshots skip links. Never rewrite a linked manifest's target.
-    if !target
-        .symlink_metadata()
-        .is_ok_and(|m| m.file_type().is_file())
-    {
-        return Ok(());
-    }
     let raw = match fs::read_to_string(target) {
         Ok(content) => content,
         Err(_) => return Ok(()),
@@ -903,40 +763,15 @@ fn migrate_app_owned_claude_manifest(target: &Path) -> Result<(), String> {
 }
 
 fn seed_default_desktop_manifests(manifests_dir: &Path, gateway_url: &str) -> Result<(), String> {
-    if manifests_dir.is_symlink() {
-        return Ok(());
-    }
     let voxy_yaml = build_voxy_lead_manifest(gateway_url);
-    let managed_codex = if command_exists_on_path("codex") {
-        None
-    } else {
-        crate::agent_install::managed_executable_for("codex")
-    };
-    let codex_yaml = apply_managed_command(
-        TEMPLATE_CODEX,
-        "[codex, app-server]",
-        managed_codex.as_deref(),
-        &["app-server"],
-    );
-    let managed_codebuddy = if command_exists_on_path("codebuddy") {
-        None
-    } else {
-        crate::agent_install::managed_executable_for("codebuddy")
-    };
-    let codebuddy_yaml = apply_managed_command(
-        TEMPLATE_CODEBUDDY,
-        "[codebuddy, --acp]",
-        managed_codebuddy.as_deref(),
-        &["--acp"],
-    );
     let specs: &[(&str, &str, &str)] = &[
         ("desktop-voxy-lead.cuemesh.yaml", "voxy-lead", &voxy_yaml),
         ("desktop.cuemesh.yaml", "dcc-main", TEMPLATE_MAIN),
-        ("desktop-codex.cuemesh.yaml", "codex", &codex_yaml),
+        ("desktop-codex.cuemesh.yaml", "codex", TEMPLATE_CODEX),
         (
             "desktop-codebuddy.cuemesh.yaml",
             "codebuddy",
-            &codebuddy_yaml,
+            TEMPLATE_CODEBUDDY,
         ),
         (
             "desktop-workbuddy-acp.cuemesh.yaml",
@@ -959,12 +794,6 @@ fn seed_default_desktop_manifests(manifests_dir: &Path, gateway_url: &str) -> Re
             TEMPLATE_WORKBUDDY_LOCAL,
         ),
         (
-            "desktop-antigravity.cuemesh.yaml",
-            "antigravity",
-            TEMPLATE_ANTIGRAVITY,
-        ),
-        ("desktop-cursor.cuemesh.yaml", "cursor", TEMPLATE_CURSOR),
-        (
             "desktop-parallel.cuemesh.yaml",
             "dcc-parallel",
             TEMPLATE_PARALLEL,
@@ -973,15 +802,8 @@ fn seed_default_desktop_manifests(manifests_dir: &Path, gateway_url: &str) -> Re
 
     for (file_name, agent_id, content) in specs {
         let target = manifests_dir.join(file_name);
-        if target.is_symlink() {
-            continue;
-        }
         if !target.exists() && !manifest_dir_defines_agent(manifests_dir, agent_id) {
-            let rendered = content.replace(
-                "__DCC_MCP_GATEWAY_URL__",
-                &format!("{}/mcp", gateway_url.trim_end_matches('/')),
-            );
-            fs::write(&target, rendered).map_err(|err| {
+            fs::write(&target, content).map_err(|err| {
                 format!(
                     "Failed writing default manifest {}: {err}",
                     target.display()
@@ -1029,24 +851,6 @@ fn load_or_fallback_manifests(
     }
 }
 
-// Vite fingerprints its chunks even for two builds of the same Desktop version.
-// Use the sorted file inventory so a new embedded client replaces the old mobile UI.
-fn web_asset_stamp(keys: &[String]) -> String {
-    use sha2::{Digest, Sha256};
-    let digest = Sha256::digest(keys.join("\0").as_bytes());
-    format!("dcc-buddy-{}-{digest:x}", env!("CARGO_PKG_VERSION"))
-}
-
-fn managed_web_target(home: &Path) -> Option<PathBuf> {
-    ["web-ui", "dcc-buddy-web-ui"]
-        .into_iter()
-        .map(|name| home.join(name))
-        .find(|path| match path.symlink_metadata() {
-            Ok(_) => dcc_mcp_desktop::app_migration::is_managed_web_ui(path),
-            Err(e) => e.kind() == std::io::ErrorKind::NotFound,
-        })
-}
-
 fn materialize_embedded_web_ui<R: Runtime>(app: &AppHandle<R>, home: &Path) -> Option<PathBuf> {
     if let Ok(explicit) = std::env::var("CUEMESH_WEB_DIR") {
         let p = PathBuf::from(explicit.trim());
@@ -1057,12 +861,9 @@ fn materialize_embedded_web_ui<R: Runtime>(app: &AppHandle<R>, home: &Path) -> O
 
     // Extract compiled Tauri frontend assets (`frontendDist = "../dist"`) so Mobile QR pairing
     // and 4G/5G Cloud Relay serve the exact packaged DCC Buddy responsive Web UI.
-    let target_dir = managed_web_target(home)?;
+    let target_dir = home.join("web-ui");
     let stamp_file = target_dir.join(".desktop-web-stamp");
-    let resolver = app.asset_resolver();
-    let mut asset_keys: Vec<String> = resolver.iter().map(|(name, _)| name.into_owned()).collect();
-    asset_keys.sort_unstable();
-    let expected_stamp = web_asset_stamp(&asset_keys);
+    let expected_stamp = format!("dcc-buddy-{}-decompressed", env!("CARGO_PKG_VERSION"));
     if target_dir.join("index.html").is_file()
         && fs::read_to_string(&stamp_file)
             .ok()
@@ -1071,42 +872,42 @@ fn materialize_embedded_web_ui<R: Runtime>(app: &AppHandle<R>, home: &Path) -> O
         return Some(target_dir);
     }
 
-    // Extract into an isolated staging directory first so multi-version jumps never leave
-    // stale hashed JS/CSS chunks behind or corrupt the live web-ui tree on interrupted boot.
-    let staging = tempfile::Builder::new()
-        .prefix("web-ui.staging-")
-        .tempdir_in(home)
-        .ok()?;
-    let staging_dir = staging.path().join("next");
-    let complete = web_assets::extract_all(&asset_keys, &staging_dir, |raw_name, dest| {
-        // The resolver decompresses Tauri's release-mode Brotli assets.
-        resolver
-            .get(raw_name.to_owned())
-            .or_else(|| resolver.get(format!("/{}", raw_name.trim_start_matches('/'))))
-            .is_some_and(|asset| fs::write(dest, asset.bytes()).is_ok())
-    });
-
-    if complete && staging_dir.join("index.html").is_file() {
-        if fs::write(staging_dir.join(".desktop-web-stamp"), &expected_stamp).is_err() {
-            return None;
+    let resolver = app.asset_resolver();
+    let asset_keys: Vec<String> = resolver.iter().map(|(name, _)| name.into_owned()).collect();
+    let mut extracted_count = 0usize;
+    for raw_name in asset_keys {
+        let rel = raw_name.trim_start_matches('/');
+        if rel.is_empty() {
+            continue;
         }
-        let backup_old = staging.path().join("previous");
-        if target_dir.exists() {
-            if !dcc_mcp_desktop::app_migration::is_managed_web_ui(&target_dir) {
-                return None;
-            }
-            fs::rename(&target_dir, &backup_old).ok()?;
-        }
-        if fs::rename(&staging_dir, &target_dir).is_ok() {
-            return Some(target_dir);
-        }
-        // Roll back if swap failed on a locked file.
-        if backup_old.exists()
-            && (target_dir.exists() || fs::rename(&backup_old, &target_dir).is_err())
+        let rel_path = Path::new(rel);
+        if rel_path
+            .components()
+            .any(|c| !matches!(c, Component::Normal(_)))
         {
-            // Leave the last working bundle intact if the rollback itself failed.
-            let _ = staging.keep();
+            continue;
         }
+        // `resolver.get(...)` decompresses Tauri's release-mode Brotli assets into plain bytes!
+        let Some(asset) = resolver
+            .get(raw_name.clone())
+            .or_else(|| resolver.get(format!("/{rel}")))
+        else {
+            continue;
+        };
+        let dest = target_dir.join(rel_path);
+        if let Some(parent) = dest.parent() {
+            if fs::create_dir_all(parent).is_err() {
+                continue;
+            }
+        }
+        if fs::write(&dest, asset.bytes()).is_ok() {
+            extracted_count += 1;
+        }
+    }
+
+    if extracted_count > 0 && target_dir.join("index.html").is_file() {
+        let _ = fs::write(&stamp_file, expected_stamp);
+        return Some(target_dir);
     }
 
     // Dev / workspace checkout fallback when running tests without embedded Tauri assets.
@@ -1118,6 +919,41 @@ fn materialize_embedded_web_ui<R: Runtime>(app: &AppHandle<R>, home: &Path) -> O
         }
     }
     None
+}
+
+fn write_endpoint_file(
+    path: &Path,
+    bind: SocketAddr,
+    mode: &str,
+    token_required: bool,
+) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let payload = json!({
+        "product": "CueMesh",
+        "pid": std::process::id(),
+        "mode": mode,
+        "bind": bind.to_string(),
+        "token_required": token_required,
+        "owner_pid": std::process::id(),
+        "api_version": "v1",
+        "version": CUEMESH_EMBEDDED_VERSION,
+    });
+    fs::write(
+        path,
+        serde_json::to_string_pretty(&payload).unwrap_or_default(),
+    )
+}
+
+fn withdraw_endpoint_file(path: &Path) {
+    if let Ok(bytes) = fs::read(path) {
+        if let Ok(val) = serde_json::from_slice::<Value>(&bytes) {
+            if val.get("pid").and_then(Value::as_u64) == Some(u64::from(std::process::id())) {
+                let _ = fs::remove_file(path);
+            }
+        }
+    }
 }
 
 fn probe_http_client() -> Result<reqwest::Client, String> {
@@ -1160,6 +996,67 @@ async fn wait_until_cuemesh_ready(port: u16, token: Option<&str>) -> bool {
     false
 }
 
+async fn detect_external_cuemesh(port: u16) -> Option<CueMeshHostStatus> {
+    let client = probe_http_client().ok()?;
+    let url = format!("http://127.0.0.1:{port}/api/v1/runtime");
+    let mut req = client.get(&url);
+    let preview_tok =
+        crate::cuemesh::preview_bearer_for_base_url(&format!("http://127.0.0.1:{port}"));
+    if let Some(ref tok) = preview_tok {
+        req = req.bearer_auth(tok);
+    }
+    let resp = req.send().await.ok()?;
+    if resp.status() == reqwest::StatusCode::UNAUTHORIZED {
+        return Some(CueMeshHostStatus {
+            online: false,
+            mode: "external".to_string(),
+            bind: format!("127.0.0.1:{port}"),
+            loopback_url: format!("http://127.0.0.1:{port}"),
+            port,
+            lan_enabled: false,
+            token_required: true,
+            web_bundle_hosted: false,
+            version: "locked".to_string(),
+            home_dir: resolve_cuemesh_home().to_string_lossy().into_owned(),
+            sse_token: None,
+            last_error: Some("External CueMesh listener requires an API token".to_string()),
+        });
+    }
+    if !resp.status().is_success() {
+        return None;
+    }
+    let body = resp.json::<Value>().await.ok()?;
+    if body.get("product").and_then(Value::as_str) != Some("CueMesh") {
+        return None;
+    }
+    let bind = body
+        .get("bind")
+        .and_then(Value::as_str)
+        .unwrap_or("127.0.0.1:7474")
+        .to_string();
+    let version = body
+        .get("version")
+        .and_then(Value::as_str)
+        .unwrap_or(CUEMESH_EMBEDDED_VERSION)
+        .to_string();
+    let lan_enabled = bind.starts_with("0.0.0.0:") || bind.starts_with("[::]:");
+
+    Some(CueMeshHostStatus {
+        online: true,
+        mode: "external".to_string(),
+        bind,
+        loopback_url: format!("http://127.0.0.1:{port}"),
+        port,
+        lan_enabled,
+        token_required: preview_tok.is_some(),
+        web_bundle_hosted: true,
+        version,
+        home_dir: resolve_cuemesh_home().to_string_lossy().into_owned(),
+        sse_token: preview_tok,
+        last_error: None,
+    })
+}
+
 #[tauri::command]
 pub async fn get_cuemesh_host_status(
     host: tauri::State<'_, Arc<CueMeshHostManager<Wry>>>,
@@ -1178,7 +1075,6 @@ pub async fn set_cuemesh_lan_access(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
     use std::net::TcpStream;
 
     static TEST_ENV_LOCK: Mutex<()> = Mutex::new(());
@@ -1207,63 +1103,6 @@ mod tests {
                 }
             }
         }
-    }
-
-    #[test]
-    fn origin_waiter_reuses_the_completed_start_even_on_failure() {
-        use std::future::Future;
-        use std::task::{Context, Waker};
-
-        let app = tauri::test::mock_app();
-        let manager = CueMeshHostManager::new(app.handle().clone());
-        for (mode, online, expected) in [
-            ("inproc", true, Ok("http://127.0.0.1:49152")),
-            ("external", false, Ok("http://127.0.0.1:49152")),
-            ("failed", false, Err("readiness failed")),
-        ] {
-            let guard = manager.start_lock.try_lock().unwrap();
-            manager.status_cache.lock().unwrap().mode = "starting".into();
-            let mut origin = std::pin::pin!(manager.local_origin());
-            let mut context = Context::from_waker(Waker::noop());
-            assert!(origin.as_mut().poll(&mut context).is_pending());
-            {
-                let mut status = manager.status_cache.lock().unwrap();
-                status.mode = mode.into();
-                status.online = online;
-                status.loopback_url = "http://127.0.0.1:49152".into();
-                status.last_error = expected.err().map(String::from);
-            }
-            drop(guard);
-            let resolved = std::task::Poll::Ready(expected.map(String::from).map_err(String::from));
-            assert_eq!(origin.as_mut().poll(&mut context), resolved);
-
-            // A later origin read does not queue behind an unrelated explicit start.
-            let _guard = manager.start_lock.try_lock().unwrap();
-            let mut cached = std::pin::pin!(manager.local_origin());
-            assert_eq!(cached.as_mut().poll(&mut context), resolved);
-        }
-    }
-
-    #[test]
-    fn packaged_web_bundle_uses_a_separate_target_beside_unmanaged_files() {
-        let root = tempfile::tempdir().unwrap();
-        let custom = root.path().join("web-ui");
-        fs::create_dir(&custom).unwrap();
-        fs::write(custom.join("index.html"), b"custom").unwrap();
-        let target = managed_web_target(root.path()).unwrap();
-        assert_eq!(target, root.path().join("dcc-buddy-web-ui"));
-        fs::create_dir(&target).unwrap();
-        assert!(managed_web_target(root.path()).is_none());
-        fs::write(target.join(".desktop-web-stamp"), "dcc-buddy-0.1.0-old").unwrap();
-        assert_eq!(managed_web_target(root.path()).unwrap(), target);
-        assert_eq!(fs::read(custom.join("index.html")).unwrap(), b"custom");
-    }
-
-    #[test]
-    fn changed_web_chunks_invalidate_the_same_version_mobile_cache() {
-        let first = vec!["assets/old.js".to_string(), "index.html".to_string()];
-        let second = vec!["assets/new.js".to_string(), "index.html".to_string()];
-        assert_ne!(web_asset_stamp(&first), web_asset_stamp(&second));
     }
 
     #[test]
@@ -1305,47 +1144,6 @@ mod tests {
             assert!(!started.token_required);
             assert!(started.web_bundle_hosted);
 
-            let run = temp_root.join("run");
-            let record = run.join("cuemesh.endpoint.json");
-            let lock = run.join("cuemesh.service.lock");
-            let raw = fs::read(&record).unwrap();
-            let mut stale: Value = serde_json::from_slice(&raw).unwrap();
-            assert!(stale["instance_id"].is_string());
-            let live = probe_http_client()
-                .unwrap()
-                .get(format!("{}/api/v1/runtime", started.loopback_url))
-                .send()
-                .await
-                .unwrap()
-                .json::<Value>()
-                .await
-                .unwrap();
-            assert_eq!(stale["version"], live["version"]);
-            assert!(cuemesh_lifecycle::is_held(&lock).unwrap());
-            // No matching configured port, only a shared endpoint record.
-            {
-                let _dynamic = ScopedEnv::set(CUEMESH_PORT_ENV, "0");
-                let adopter = CueMeshHostManager::new(app.handle().clone());
-                assert_eq!(adopter.local_origin().await.unwrap(), started.loopback_url);
-                let adopted = adopter.snapshot();
-                assert!(adopted.online);
-                assert_eq!(adopted.mode, "external");
-                assert_eq!(adopted.port, port);
-                assert!(adopter.set_lan_access(true).await.is_err());
-                assert!(!load_desired_lan_mode(&temp_root));
-                adopter.shutdown();
-            }
-            assert_eq!(fs::read(&record).unwrap(), raw);
-            assert!(cuemesh_lifecycle::is_held(&lock).unwrap());
-            // Stale endpoint on the same PID and port must not be adopted.
-            stale["instance_id"] = json!("instance_previous");
-            fs::write(&record, serde_json::to_vec(&stale).unwrap()).unwrap();
-            let entry = crate::cuemesh::read_endpoint().unwrap();
-            assert!(crate::cuemesh::probe_service(entry.bind, Some(&entry))
-                .await
-                .is_none());
-            fs::write(&record, raw).unwrap();
-
             let client = reqwest::Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .build()
@@ -1365,31 +1163,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|a| a["id"] == "voxy-lead" && a["can_chat"] == true));
-
-            // Seeded desktop manifests must not disable real CLI discovery or
-            // acquire duplicate agents from the automatic runtime defaults.
-            for query in ["", "?refresh=true"] {
-                let runtimes: Value = client
-                    .get(format!("{base}/api/v1/runtimes{query}"))
-                    .send()
-                    .await
-                    .unwrap()
-                    .error_for_status()
-                    .unwrap()
-                    .json()
-                    .await
-                    .unwrap();
-                assert!(runtimes["local_discovery"]["runtimes"].is_array());
-                assert!(!runtimes["local_discovery"]["runtimes"]
-                    .as_array()
-                    .unwrap()
-                    .is_empty());
-                let rows = runtimes["runtimes"].as_array().unwrap();
-                for id in ["voxy-lead", "dcc-main", "codex"] {
-                    assert_eq!(rows.iter().filter(|row| row["agent_id"] == id).count(), 1);
-                }
-            }
+                .any(|a| a["id"] == "voxy-lead"));
 
             // Mobile Network & QR Pairing
             let net: Value = client
@@ -1403,7 +1177,7 @@ mod tests {
             assert_eq!(net["loopback_only"], true);
             assert_eq!(net["web_bundle_hosted"], true);
 
-            // WeCom QR Scan Session & live probe route (CueMesh v0.12.0+)
+            // WeCom QR Scan Session
             let wecom_begin = client
                 .post(format!(
                     "{base}/api/v1/personal/voxy-lead/wecom/install/begin"
@@ -1413,31 +1187,6 @@ mod tests {
                 .await
                 .unwrap();
             assert!(wecom_begin.status().is_success());
-
-            let wecom_probe = client
-                .post(format!("{base}/api/v1/personal/voxy-lead/wecom/probe"))
-                .json(&json!({"bot_id": "", "secret": ""}))
-                .send()
-                .await
-                .unwrap();
-            assert_ne!(wecom_probe.status(), reqwest::StatusCode::NOT_FOUND);
-
-            // Personal WeChat (iLink) & Unified GitHub routes (CueMesh v0.12.0+)
-            let wechat_list = client
-                .get(format!(
-                    "{base}/api/v1/personal/voxy-lead/wechat/installations"
-                ))
-                .send()
-                .await
-                .unwrap();
-            assert!(wechat_list.status().is_success());
-
-            let github_status = client
-                .get(format!("{base}/api/v1/personal/voxy-lead/github/status"))
-                .send()
-                .await
-                .unwrap();
-            assert!(github_status.status().is_success());
 
             // 4G/5G Cloud Relay Status
             let relay_resp = client
@@ -1527,8 +1276,6 @@ mod tests {
 
         // 3. Shutdown releases listener cleanly
         manager.shutdown();
-        assert!(!temp_root.join("run/cuemesh.endpoint.json").exists());
-        assert!(!cuemesh_lifecycle::is_held(&temp_root.join("run/cuemesh.service.lock")).unwrap());
         let addr: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         while TcpStream::connect_timeout(&addr, Duration::from_millis(80)).is_ok() {
@@ -1540,25 +1287,6 @@ mod tests {
         }
 
         let _ = fs::remove_dir_all(&temp_root);
-    }
-
-    #[test]
-    #[cfg(unix)]
-    fn seeding_does_not_modify_linked_or_dangling_manifests() {
-        let home = tempfile::tempdir().unwrap();
-        let dir = home.path().join("manifests");
-        fs::create_dir(&dir).unwrap();
-        let custom = home.path().join("custom.yaml");
-        let legacy = "manifest: dcc-desktop-voxy-lead\nprotocol: claude-cli\n";
-        fs::write(&custom, legacy).unwrap();
-        let linked = dir.join("desktop-voxy-lead.cuemesh.yaml");
-        std::os::unix::fs::symlink(&custom, &linked).unwrap();
-        seed_default_desktop_manifests(&dir, "http://127.0.0.1:9765").unwrap();
-        assert_eq!(fs::read_to_string(&custom).unwrap(), legacy);
-        fs::remove_file(&custom).unwrap();
-        seed_default_desktop_manifests(&dir, "http://127.0.0.1:9765").unwrap();
-        assert!(linked.is_symlink());
-        assert!(!custom.exists());
     }
 
     #[test]
@@ -1612,34 +1340,5 @@ mod tests {
         assert_eq!(fs::read_to_string(&target).unwrap(), custom);
 
         let _ = fs::remove_dir_all(&temp_root);
-    }
-
-    #[test]
-    fn binds_managed_absolute_entrypoints_when_native_missing() {
-        let win_codex = r"C:\Users\demo\Dcc Buddy\managed\vx\0.9.38\codex.exe";
-        let yaml = build_voxy_lead_manifest_with_lookup(
-            "http://127.0.0.1:9765",
-            |_| false,
-            |id| (id == "codex").then(|| win_codex.to_string()),
-        );
-        assert!(yaml.contains(
-            r#"command: ["C:\\Users\\demo\\Dcc Buddy\\managed\\vx\\0.9.38\\codex.exe", app-server]"#
-        ));
-
-        let native_wins = build_voxy_lead_manifest_with_lookup(
-            "http://127.0.0.1:9765",
-            |id| id == "claude",
-            |id| (id == "codex").then(|| win_codex.to_string()),
-        );
-        assert!(native_wins.contains("command: [claude]"));
-        assert!(native_wins.contains("discover_models: true"));
-
-        let patched = apply_managed_command(
-            TEMPLATE_CODEBUDDY,
-            "[codebuddy, --acp]",
-            Some(r"C:\Dcc Buddy\codebuddy.exe"),
-            &["--acp"],
-        );
-        assert!(patched.contains(r#"command: ["C:\\Dcc Buddy\\codebuddy.exe", --acp]"#));
     }
 }

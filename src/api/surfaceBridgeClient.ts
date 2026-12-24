@@ -1,5 +1,5 @@
 /**
- * Bidirectional Surface Bridge client connecting DCC Buddy to CueMesh:
+ * Bidirectional Surface Bridge client connecting DCC Buddy Desktop to CueMesh:
  * 1. Pushes bounded live desktop environment & curated hotspots snapshot via
  *    `POST /api/v1/client/state` so any agent turn (chat, voice, subagent) knows
  *    what view, mode, open tabs, online DCCs, and hotspots are currently active.
@@ -67,7 +67,6 @@ export interface ClientSurfaceActionEvent {
     | 'open_file'
     | 'open_report'
     | 'open_artifact'
-    | 'open_session_tab'
     | 'navigate_view'
     | 'toggle_right_pane'
     | 'toggle_sidebar'

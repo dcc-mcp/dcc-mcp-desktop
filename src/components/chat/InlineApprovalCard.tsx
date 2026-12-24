@@ -1,7 +1,6 @@
 import { memo } from 'react';
 import { useTranslation } from 'react-i18next';
-import { AgentApprovalCard } from '@auroraview/agent-ui';
-import { Check, Loader2, X } from 'lucide-react';
+import { Check, Loader2, ShieldAlert, X } from 'lucide-react';
 import type { CueMeshApprovalOption, CueMeshPendingApproval } from '../../api/cuemeshClient';
 
 export interface InlineApprovalCardProps {
@@ -46,73 +45,80 @@ export const InlineApprovalCard = memo(function InlineApprovalCard({
   const { t } = useTranslation();
 
   return (
-    <div data-testid="inline-approval-card" data-approval-id={approval.approval_id}>
-      <AgentApprovalCard
-        approval={{
-          id: approval.approval_id,
-          title: t('approval.title', 'Permission Required'),
-          description: t(
-            'approval.subtitle',
-            'The agent paused to ask for your confirmation before continuing.',
-          ),
-          status: 'pending',
-        }}
-        submitting={resolving}
-        labels={{
-          pending: t('approval.pendingBadge', 'Needs approval'),
-          submitting: t('approval.submitting', 'Submitting…'),
-        }}
-        className="space-y-3 rounded-[14px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] p-4"
-        actions={
-          <div className="flex w-full flex-wrap items-center justify-between gap-2">
-            <span className="min-w-0 text-[11px] text-[var(--dcc-muted)]">
-              {t('approval.voiceHint', 'Click an option below or confirm by voice.')}
+    <section
+      data-testid="inline-approval-card"
+      data-approval-id={approval.approval_id}
+      className="space-y-3 rounded-[14px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] p-4"
+    >
+      <div className="flex items-start gap-2.5">
+        <span className="mt-0.5 grid h-[28px] w-[28px] shrink-0 place-items-center rounded-[8px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] text-[var(--dcc-text)]">
+          <ShieldAlert size={14} />
+        </span>
+        <div className="min-w-0 flex-1 space-y-1">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="min-w-0 truncate text-[13px] font-semibold text-[var(--dcc-text)]">
+              {t('approval.title', 'Permission Required')}
+            </h3>
+            <span className="shrink-0 whitespace-nowrap rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-2 py-0.5 font-mono-tabular text-[10.5px] text-[var(--dcc-secondary)]">
+              {t('approval.pendingBadge', 'Needs approval')}
             </span>
-            <div className="flex flex-wrap items-center gap-2">
-              {approval.options.map((opt, idx) => {
-                const deny = isDenyOption(opt);
-                const primary = isPrimaryAllowOption(opt, idx);
-                return (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    disabled={resolving}
-                    data-testid={`approval-option-${opt.id}`}
-                    onClick={() => onDecide(approval.run_id, approval.approval_id, opt.id)}
-                    className={`inline-flex h-[30px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-3 text-[12px] font-medium transition-opacity disabled:opacity-50 ${
-                      primary
-                        ? 'bg-[var(--dcc-ink-btn)] text-[var(--dcc-ink-btn-fg)] hover:opacity-90'
-                        : deny
-                          ? 'border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] text-[var(--dcc-muted)] hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]'
-                          : 'border border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] text-[var(--dcc-text)] hover:opacity-90'
-                    }`}
-                  >
-                    {resolving ? (
-                      <Loader2 size={12} className="shrink-0 animate-spin" />
-                    ) : deny ? (
-                      <X size={12} className="shrink-0" />
-                    ) : (
-                      <Check size={12} className="shrink-0" />
-                    )}
-                    <span>{resolveOptionLabel(opt, t)}</span>
-                  </button>
-                );
-              })}
-            </div>
           </div>
-        }
-      >
-        <div className="space-y-1.5 rounded-[10px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-3 py-2.5">
-          <div className="break-words font-mono-tabular text-[12px] font-medium text-[var(--dcc-text)]">
-            {approval.title}
-          </div>
-          {approval.detail && (
-            <div className="break-words font-mono-tabular text-[11.5px] leading-[1.45] text-[var(--dcc-secondary)]">
-              {approval.detail}
-            </div>
-          )}
+          <p className="text-[12px] text-[var(--dcc-muted)]">
+            {t(
+              'approval.subtitle',
+              'The agent paused to ask for your confirmation before continuing.',
+            )}
+          </p>
         </div>
-      </AgentApprovalCard>
-    </div>
+      </div>
+
+      <div className="space-y-1.5 rounded-[10px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-3 py-2.5">
+        <div className="break-words font-mono-tabular text-[12px] font-medium text-[var(--dcc-text)]">
+          {approval.title}
+        </div>
+        {approval.detail && (
+          <div className="break-words font-mono-tabular text-[11.5px] leading-[1.45] text-[var(--dcc-secondary)]">
+            {approval.detail}
+          </div>
+        )}
+      </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="min-w-0 text-[11px] text-[var(--dcc-muted)]">
+          {t('approval.voiceHint', 'Click an option below or confirm by voice.')}
+        </span>
+        <div className="flex flex-wrap items-center gap-2">
+          {approval.options.map((opt, idx) => {
+            const deny = isDenyOption(opt);
+            const primary = isPrimaryAllowOption(opt, idx);
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                disabled={resolving}
+                data-testid={`approval-option-${opt.id}`}
+                onClick={() => onDecide(approval.run_id, approval.approval_id, opt.id)}
+                className={`inline-flex h-[30px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-3 text-[12px] font-medium transition-opacity disabled:opacity-50 ${
+                  primary
+                    ? 'bg-[var(--dcc-ink-btn)] text-[var(--dcc-ink-btn-fg)] hover:opacity-90'
+                    : deny
+                      ? 'border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] text-[var(--dcc-muted)] hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]'
+                      : 'border border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] text-[var(--dcc-text)] hover:opacity-90'
+                }`}
+              >
+                {resolving ? (
+                  <Loader2 size={12} className="shrink-0 animate-spin" />
+                ) : deny ? (
+                  <X size={12} className="shrink-0" />
+                ) : (
+                  <Check size={12} className="shrink-0" />
+                )}
+                <span>{resolveOptionLabel(opt, t)}</span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    </section>
   );
 });

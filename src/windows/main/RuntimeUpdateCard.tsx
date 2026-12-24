@@ -42,12 +42,8 @@ export default function RuntimeUpdateCard() {
         <button type="button" onClick={() => void refresh()} className="rounded p-1.5 text-[#8e8e93] hover:bg-[#28282f] hover:text-[#f4f4f5]" title="检查版本"><RefreshCw size={14} /></button>
       </div>
       <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded border border-[#2a2a30] bg-[#131315] px-2.5 py-2 font-mono text-[10px]">
-        <span className="text-[#a1a1aa]">
-          installed <strong className="text-[#f4f4f5]">{status?.installed_version ?? 'checking…'}</strong>
-          {status?.latest_version ? ` · latest v${status.latest_version}` : ''}
-          {` · ${status?.status ?? 'unknown'}`}
-        </span>
-        <button type="button" disabled={busy || !status?.update_supported} onClick={() => void update()} className="flex items-center gap-1 whitespace-nowrap shrink-0 rounded border border-[#35506b] px-2 py-1 text-[#93c5fd] hover:bg-[#172231] disabled:cursor-not-allowed disabled:opacity-40"><Download size={12} />{busy ? '更新中…' : status?.update_available ? '立即升级' : '检查并更新'}</button>
+        <span className="text-[#a1a1aa]">installed <strong className="text-[#f4f4f5]">{status?.installed_version ?? 'checking…'}</strong> · {status?.status ?? 'unknown'}</span>
+        <button type="button" disabled={busy || !status?.update_supported} onClick={() => void update()} className="flex items-center gap-1 rounded border border-[#35506b] px-2 py-1 text-[#93c5fd] hover:bg-[#172231] disabled:cursor-not-allowed disabled:opacity-40"><Download size={12} />{busy ? '更新中…' : '检查并更新'}</button>
       </div>
       {(error || status?.message) && <div className={`mt-2 text-[10px] ${error ? 'text-[#fca5a5]' : 'text-[#71717a]'}`}>{error ?? status?.message}</div>}
     </section>

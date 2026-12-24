@@ -16,25 +16,9 @@ export function boundedNote(value: unknown) {
   const buffer = new Uint8Array(MAX_NOTE_BYTES);
   // encodeInto stops at a whole code point and never allocates an oversized copy.
   const { read, written } = new TextEncoder().encodeInto(value, buffer);
-  // Trim only trailing line endings with a linear reverse scan: `.trim()` would
-  // strip the leading indentation that turns the first line into an indented
-  // code block, while whitespace-only notes still need to be treated as empty.
-  const decoded = new TextDecoder().decode(buffer.subarray(0, written));
-  // Drop leading blank lines before the line cap so a legacy note with many
-  // leading newlines still keeps its first content lines (and indent).
-  let start = 0;
-  while (start < decoded.length) {
-    const next = decoded.indexOf('\n', start);
-    const lineEnd = next < 0 ? decoded.length : next;
-    if (decoded.slice(start, lineEnd).trim()) break;
-    if (next < 0) { start = decoded.length; break; }
-    start = next + 1;
-  }
-  let end = decoded.length;
-  while (end > start && (decoded[end - 1] === '\n' || decoded[end - 1] === '\r')) end--;
-  const lines = decoded.slice(start, end).split(/\r\n?|\n/);
+  const lines = new TextDecoder().decode(buffer.subarray(0, written)).trim().split(/\r\n?|\n/);
   const text = lines.slice(0, MAX_LINES).join('\n');
-  return text.trim() ? { text, truncated: read < value.length || lines.length > MAX_LINES } : null;
+  return text ? { text, truncated: read < value.length || lines.length > MAX_LINES } : null;
 }
 
 export function selectReleaseNotes(

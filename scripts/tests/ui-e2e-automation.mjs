@@ -6,13 +6,13 @@
  * 1. Headless CI Mode (default): serves the built `dist/` bundle + deterministic
  *    local Mock CueMesh HTTP/SSE server + Tauri IPC stub inside headless Chrome/Edge
  *    driven via native Chrome DevTools Protocol (CDP over Node 22 WebSocket).
- * 2. Native WebView2 CDP Mode (`--cdp http://127.0.0.1:9333`): attaches directly
- *    to a live running dcc-mcp-desktop.exe with CDP bridge enabled (`CDP_PORT = 9333`).
+ * 2. Native WebView2 CDP Mode (`--cdp http://127.0.0.1:9222`): attaches directly
+ *    to a live running dcc-mcp-desktop.exe with CDP bridge enabled.
  *
  * Usage:
  *   node scripts/tests/ui-e2e-automation.mjs
  *   node scripts/tests/ui-e2e-automation.mjs --out artifacts/e2e-report
- *   node scripts/tests/ui-e2e-automation.mjs --cdp http://127.0.0.1:9333
+ *   node scripts/tests/ui-e2e-automation.mjs --cdp http://127.0.0.1:9222
  */
 
 import assert from 'node:assert/strict';
@@ -28,17 +28,9 @@ const REPO_ROOT = path.resolve(__dirname, '../..');
 const DIST_DIR = path.join(REPO_ROOT, 'dist');
 
 function parseArgs(argv) {
-  const opts = { cdp: null, cuemeshOrigin: null, outDir: null, width: 1360, height: 860 };
+  const opts = { cdp: null, outDir: null, width: 1360, height: 860 };
   for (let i = 0; i < argv.length; i++) {
-    if (argv[i] === '--cdp') {
-      const next = argv[i + 1];
-      if (next && !next.startsWith('--')) {
-        opts.cdp = next;
-        i += 1;
-      } else {
-        opts.cdp = 'http://127.0.0.1:9333';
-      }
-    } else if (argv[i] === '--cuemesh-origin' && argv[i + 1]) opts.cuemeshOrigin = argv[++i];
+    if (argv[i] === '--cdp' && argv[i + 1]) opts.cdp = argv[++i];
     else if (argv[i] === '--out' && argv[i + 1]) opts.outDir = path.resolve(argv[++i]);
     else if (argv[i] === '--width' && argv[i + 1]) opts.width = Number(argv[++i]);
     else if (argv[i] === '--height' && argv[i + 1]) opts.height = Number(argv[++i]);
@@ -50,11 +42,11 @@ function findChromiumBinary() {
   const candidates =
     process.platform === 'win32'
       ? [
-          process.env.CHROME_PATH || process.env.CHROME_BIN,
-          'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
-          'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+          process.env.CHROME_PATH,
           'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
           'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
+          'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+          'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
         ]
       : process.platform === 'darwin'
         ? [
@@ -550,14 +542,7 @@ async function connectCdp(cdpHttpOrigin) {
       const resp = await fetch(`${cdpHttpOrigin}/json/list`);
       if (resp.ok) {
         targets = await resp.json();
-        // Select the primary desktop main window target (skip tray webview, DevTools, extensions).
-        const page =
-          targets.find(
-            (t) =>
-              t.type === 'page' &&
-              t.webSocketDebuggerUrl &&
-              !/tray\.html|^devtools:|^chrome-extension:/i.test(String(t.url || '')),
-          ) || targets.find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
+        const page = targets.find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
         if (page) {
           const ws = new WebSocket(page.webSocketDebuggerUrl);
           await new Promise((resolve, reject) => {
@@ -578,10 +563,6 @@ async function connectCdp(cdpHttpOrigin) {
 async function runSuite() {
   const opts = parseArgs(process.argv.slice(2));
   const report = { startedAt: new Date().toISOString(), mode: opts.cdp ? 'live-cdp' : 'headless', tests: [] };
-  const recordSkipped = (name, reason) => {
-    report.tests.push({ name, status: 'skipped', durationMs: 0, reason });
-    console.log(`  SKIP  ${name} — ${reason}`);
-  };
   const record = async (name, fn) => {
     const t0 = Date.now();
     try {
@@ -669,64 +650,6 @@ async function runSuite() {
       await cdp.send('Runtime.enable');
     }
 
-    if (opts.cdp) {
-      await record('1. Real desktop window boot, contract snapshot, and zero horizontal overflow', async () => {
-        await cdp.waitFor(
-          `Boolean(window.__DCC_CONTRACT__?.snapshot?.()?.workbenchRootAlive)`,
-          15000,
-          'Real desktop workbench root alive',
-        );
-        const metrics = await cdp.eval(`({
-          scrollWidth: document.documentElement.scrollWidth,
-          innerWidth: window.innerWidth,
-          snapshot: window.__DCC_CONTRACT__.snapshot(),
-          invariants: window.__DCC_CONTRACT__.checkInvariants(),
-        })`);
-        assert.ok(
-          metrics.scrollWidth <= metrics.innerWidth + 2,
-          `Horizontal overflow detected: scrollWidth=${metrics.scrollWidth} > innerWidth=${metrics.innerWidth}`,
-        );
-        assert.equal(metrics.snapshot.errorBoundaryVisible, false, 'RootErrorBoundary must not be visible');
-        assert.equal(metrics.invariants.ok, true, `Invariants failed: ${JSON.stringify(metrics.invariants.checks.filter((c) => !c.ok))}`);
-        if (opts.outDir) await cdp.screenshot(path.join(opts.outDir, '01-real-window-boot.png'));
-      });
-      recordSkipped(
-        '2. Right-click thread context menu, cross-thread reference, and deletion',
-        'Uses synthetic mock session IDs (ses_voice_demo / ses_empty_cleanup_01) in headless fixture mode.',
-      );
-      recordSkipped(
-        '3. GrokBot mode roster, collapsible 56px mini mascot rail, and Create Bot modal',
-        'Legacy GrokBot layout check applies to headless mock seed only; workspace mode switching is verified by desktop-e2e-scenarios.',
-      );
-      recordSkipped(
-        '4. Codex two-column Settings layout, search filter, and QR pairing plate',
-        'Headless mock settings layout check; real window settings verified via __DCC_CONTRACT__ invariants.',
-      );
-      if (opts.cuemeshOrigin) {
-        await record('5. Real CueMesh backend reachability from live desktop session', async () => {
-          const base = opts.cuemeshOrigin.replace(/\/$/, '');
-          let okStatus = 0;
-          for (const endpoint of ['/api/v1/daemon/status', '/api/v1/health', '/health']) {
-            try {
-              const resp = await fetch(`${base}${endpoint}`);
-              if (resp.ok) {
-                okStatus = resp.status;
-                break;
-              }
-              okStatus = resp.status;
-            } catch {
-              // try next health endpoint
-            }
-          }
-          assert.equal(okStatus, 200, `Isolated CueMesh health check failed on ${base}: HTTP ${okStatus}`);
-        });
-      } else {
-        recordSkipped(
-          '5. Surface Bridge state mirror and agent-dispatched UI action over SSE',
-          'No mock server or --cuemesh-origin supplied in live --cdp attach mode.',
-        );
-      }
-    } else {
     await record('1. Boot, patrol banner hidden, and zero horizontal overflow', async () => {
       await cdp.waitFor(
         `document.querySelector('aside[aria-label="Codex + Dots Threads Sidebar"]') !== null`,
@@ -938,14 +861,8 @@ async function runSuite() {
           'Agent-dispatched report rendered in Desktop right split pane',
         );
         if (opts.outDir) await cdp.screenshot(path.join(opts.outDir, '06-surface-bridge-action.png'));
-      } else {
-        recordSkipped(
-          '5. Surface Bridge state mirror and agent-dispatched UI action over SSE',
-          'Mock server not active; pass --cuemesh-origin for real backend verification.',
-        );
       }
     });
-    }
 
     await record('6. Zero uncaught page exceptions or console errors', async () => {
       assert.equal(cdp.pageErrors.length, 0, `Uncaught page errors: ${cdp.pageErrors.join('; ')}`);

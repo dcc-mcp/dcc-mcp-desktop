@@ -106,20 +106,15 @@ const SUBSTRING_SEARCH_PAIRS: Array<{ id: string; token: string }> = MATCH_RULES
   rule.substringTokens.map((token) => ({ id: rule.id, token })),
 ).sort((a, b) => b.token.length - a.token.length);
 
-function cleanDccKey(raw: string | null | undefined): string {
-  return String(raw || '')
+export function normalizeDccKey(raw: string | null | undefined): string {
+  const s = String(raw || '')
     .toLowerCase()
     .trim()
     .replace(/^@+/, '')
     .replace(/^dcc-target:/, '')
     .trim();
-}
+  if (!s) return 'dcc';
 
-// Use exact product names for activity already bound to a host. Fuzzy matching
-// is useful for a search box but can put a cue on the wrong viewport.
-export function exactDccKey(raw: string | null | undefined): string | undefined {
-  const s = cleanDccKey(raw);
-  if (!s) return undefined;
   // 1. Exact ID / alias / adapter match
   for (const rule of MATCH_RULES) {
     if (rule.exactTokens.has(s)) {
@@ -137,14 +132,6 @@ export function exactDccKey(raw: string | null | undefined): string | undefined 
     }
   }
 
-  return undefined;
-}
-
-export function normalizeDccKey(raw: string | null | undefined): string {
-  const s = cleanDccKey(raw);
-  if (!s) return 'dcc';
-  const exact = exactDccKey(s);
-  if (exact) return exact;
   // 3. Longest-token substring match (e.g. "Autodesk 3ds Max 2024", "SideFX Houdini 21.0", "Substance 3D Designer")
   for (const { id, token } of SUBSTRING_SEARCH_PAIRS) {
     if (s.includes(token)) {

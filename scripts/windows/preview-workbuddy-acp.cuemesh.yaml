@@ -2,11 +2,6 @@ apiVersion: cuemesh.dev/v1
 kind: Team
 metadata:
   manifest: dcc-desktop-workbuddy-acp
-catalogs:
-  mcpServers:
-    - id: dcc-mcp-gateway
-      transport: streamable-http
-      endpoint: __DCC_MCP_GATEWAY_URL__
 agents:
   - id: workbuddy-acp
     type: workbuddy
@@ -18,9 +13,6 @@ agents:
         protocol: workbuddy-http-acp
         managed: true
         cwd: env:CUEMESH_WORKSPACE
-    mcpServers:
-      items:
-        - { ref: dcc-mcp-gateway, enabled: true }
     capabilities:
       sessions: supported
       acp: supported

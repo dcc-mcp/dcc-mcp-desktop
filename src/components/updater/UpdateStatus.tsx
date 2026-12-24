@@ -9,9 +9,7 @@ export function UpdateStatus({ state }: { state: DesktopUpdaterState }) {
   return (
     <div className="min-w-0 space-y-1.5 text-[12px] text-[var(--dcc-secondary)]">
       <p role="status" className="break-words">
-        {phase === 'error' && state.unconfirmedVersion
-          ? t('desktopUpdate.unconfirmed', { current: state.currentVersion, target: state.unconfirmedVersion })
-          : t(`desktopUpdate.status.${phase}`, {
+        {t(`desktopUpdate.status.${phase}`, {
           channel: t(`desktopUpdate.channels.${channel}`), version: availableVersion,
         })}
       </p>

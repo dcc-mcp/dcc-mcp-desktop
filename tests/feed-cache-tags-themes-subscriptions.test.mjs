@@ -35,7 +35,6 @@ async function bundleVirtualEntry(stdinContents) {
       loader: 'tsx',
     },
     bundle: true,
-    loader: { '.css': 'empty' },
     jsx: 'automatic',
     format: 'esm',
     platform: 'node',
@@ -319,8 +318,6 @@ test('FeedSubscriptionSettingsCard reuses shared WeCom/WeChat/Feishu/DingTalk ch
         enabled: true,
         autoReply: true,
         callbackUrl: `${baseUrl}/api/v1/channels/ch_wecom_1/ingress`,
-        // CueMesh 0.14 requires the session of an active inbound WeCom reply.
-        sessionId: 'ses_wecom_live_1',
         lastStatus: 'ready',
       },
       {
@@ -413,10 +410,6 @@ test('FeedSubscriptionSettingsCard reuses shared WeCom/WeChat/Feishu/DingTalk ch
         String(d.body?.text || '').includes('Live Triggered Update #1'),
       ),
     );
-    const wecomDispatch = receivedDispatches.find((d) =>
-      d.path === '/api/v1/channels/ch_wecom_1/messages',
-    );
-    assert.equal(wecomDispatch?.body?.session_id, 'ses_wecom_live_1');
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }

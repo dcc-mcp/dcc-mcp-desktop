@@ -1,23 +1,15 @@
-import { BUDDY_NAME } from '../../lib/buddyIdentity';
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
+  BookOpen,
   CalendarCheck2,
-  ChevronLeft,
-  ChevronRight,
   Compass,
   Copy,
-  Users,
-  GitPullRequest,
-  GraduationCap,
   Layers,
   LayoutGrid,
   MessageCircle,
   Minus,
-  MonitorPlay,
   Moon,
-  PanelLeftClose,
-  PanelLeftOpen,
   PanelRight,
   Power,
   Search,
@@ -36,37 +28,18 @@ import {
   openDesktopQuitConfirm,
   requestDesktopWindowClose,
 } from '../../components/shell/DesktopExitPrompt';
-import { useNavigationLabels } from './navigationLabels';
-import { useExternalSessionsStore } from '../../stores/useExternalSessionsStore';
-import { QuietUpdateCorner } from '../../components/updater/QuietUpdateCorner';
 import { resolveWorkspaceModePreset } from '../../config/workspaceModes';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
 import type { RailViewId } from '../../types/workbench';
 
-export function AgentIdentity({ name }: { name: string }) {
-  const { t } = useTranslation();
-  return (
-    <span className="flex min-w-0 items-baseline gap-2" data-tauri-drag-region>
-      <span className="min-w-0 truncate" data-tauri-drag-region>{name}</span>
-      <span className="hidden shrink-0 whitespace-nowrap text-xs text-[var(--dcc-muted)] sm:inline" data-tauri-drag-region>
-        {t('cards.personalAgent')}
-      </span>
-    </span>
-  );
-}
-
-export function CustomTitlebar({ showUpdates = false }: { showUpdates?: boolean }) {
+export function CustomTitlebar() {
   const { t } = useTranslation();
   const {
     railView,
     workspaceMode,
     rightPaneCollapsed,
     runtimeConfig,
-    navHistory,
-    navHistoryIndex,
     setRailView,
-    navigateBack,
-    navigateForward,
     toggleRightPane,
     setFilePickerOpen,
   } = useWorkbenchStore();
@@ -97,55 +70,23 @@ export function CustomTitlebar({ showUpdates = false }: { showUpdates?: boolean 
       }}
     >
       <div
-        className="flex min-w-0 items-center gap-1.5 text-[12px] font-medium text-[var(--dcc-secondary)]"
+        className="flex min-w-0 items-center gap-2 text-[12px] font-medium text-[var(--dcc-secondary)]"
         data-tauri-drag-region
       >
-        {workspaceMode === 'studio' && (
-          <div className="mr-1 flex shrink-0 items-center gap-0.5">
-            <button
-              type="button"
-              disabled={navHistoryIndex <= 0}
-              onClick={() => void navigateBack()}
-              title="返回上一视图 (Alt+←)"
-              aria-label="返回上一视图"
-              className="grid h-[22px] w-[22px] place-items-center rounded text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)] disabled:opacity-35"
-            >
-              <ChevronLeft size={13} />
-            </button>
-            <button
-              type="button"
-              disabled={navHistoryIndex >= navHistory.length - 1}
-              onClick={() => void navigateForward()}
-              title="前进下一视图 (Alt+→)"
-              aria-label="前进下一视图"
-              className="grid h-[22px] w-[22px] place-items-center rounded text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)] disabled:opacity-35"
-            >
-              <ChevronRight size={13} />
-            </button>
-          </div>
-        )}
-        <AgentIdentity name={runtimeConfig?.agentName || BUDDY_NAME} />
+        <span className="truncate" data-tauri-drag-region>
+          {runtimeConfig?.agentName || 'Voxy'} · Personal Agent
+        </span>
         <button
           type="button"
           onClick={() => setRailView('settings')}
           title={`当前工作台模式：${modePreset.name}（点击前往设置切换）`}
-          className="ml-1 min-w-0 shrink-0 whitespace-nowrap rounded-lg border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 py-0.5 text-[11px] text-[var(--dcc-muted)] transition-colors hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]"
+          className="rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 py-[1px] font-mono-tabular text-[10px] text-[var(--dcc-muted)] transition-colors hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]"
         >
           {modePreset.shortName}
         </button>
       </div>
 
       <div className="flex shrink-0 items-center gap-0.5">
-        {showUpdates && <QuietUpdateCorner />}
-        <button
-          type="button"
-          onClick={() => window.dispatchEvent(new CustomEvent('dcc:toggle-teaching-flow'))}
-          className="grid h-[24px] w-[26px] place-items-center rounded text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
-          title="教学引导模式（灵动岛）"
-          aria-label="教学引导模式"
-        >
-          <GraduationCap size={13} />
-        </button>
         <button
           type="button"
           onClick={() => setFilePickerOpen(true)}
@@ -202,53 +143,32 @@ export function CustomTitlebar({ showUpdates = false }: { showUpdates?: boolean 
   );
 }
 
-export function ActivityRail({ showUpdates = false }: { showUpdates?: boolean }) {
+export function ActivityRail() {
   const {
     railView,
     workspaceMode,
-    sidebarCollapsed,
     setRailView,
-    toggleSidebar,
-    openDccLiveViewportTab,
     theme,
     setTheme,
     feedItems,
     instances,
-    needsYouCount,
   } = useWorkbenchStore();
-  const nav = useNavigationLabels();
+
   const selectView = (view: RailViewId) => {
-    if (view === 'work') useExternalSessionsStore.getState().closeExternalSession();
     setRailView(view);
   };
 
   const navBtnClass = (active: boolean) =>
-    `relative grid h-[34px] w-[34px] place-items-center rounded-[9px] transition-all active:scale-[0.95] ${
+    `relative grid h-[34px] w-[34px] place-items-center rounded-[9px] transition-colors ${
       active
         ? 'bg-[var(--dcc-rail-active)] text-[var(--dcc-rail-fg-active)]'
         : 'text-[var(--dcc-rail-fg)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
     }`;
 
   return (
-    <aside className="dcc-scroll-none relative z-20 flex w-[48px] overflow-x-hidden overflow-y-auto shrink-0 flex-col items-center justify-between border-r border-[var(--dcc-divider)] bg-[var(--dcc-rail)] py-3 select-none">
+    <aside className="relative z-20 flex w-[48px] shrink-0 flex-col items-center justify-between border-r border-[var(--dcc-divider)] bg-[var(--dcc-rail)] py-3 select-none">
       {/* Clean Monochrome Primary Rail (Zero DCC logo clutter — scales cleanly to 40+ DCCs) */}
       <div className="flex flex-col items-center gap-1.5">
-        {/* Sidebar expand / collapse toggle for instant narrow-rail preview focus */}
-        <button
-          type="button"
-          data-testid="rail-toggle-sidebar"
-          onClick={toggleSidebar}
-          title={sidebarCollapsed ? '展开侧边栏 (Ctrl+B)' : '收起为窄边栏以放大预览区 (Ctrl+B)'}
-          aria-label={sidebarCollapsed ? '展开侧边栏' : '收起为窄边栏'}
-          className={navBtnClass(!sidebarCollapsed)}
-        >
-          {sidebarCollapsed ? (
-            <PanelLeftOpen size={16} strokeWidth={1.65} />
-          ) : (
-            <PanelLeftClose size={16} strokeWidth={1.65} />
-          )}
-        </button>
-
         {/* #1 Chat */}
         <button
           type="button"
@@ -257,22 +177,7 @@ export function ActivityRail({ showUpdates = false }: { showUpdates?: boolean })
           aria-label="对话"
           className={navBtnClass(railView === 'home')}
         >
-          <MessageCircle size={16} strokeWidth={1.65} />
-        </button>
-
-        {/* #1b WorkTrackers & Needs You Inbox */}
-        <button
-          type="button"
-          data-testid="rail-work-btn"
-          onClick={() => selectView('work')}
-          title={nav.work}
-          aria-label={nav.work}
-          className={navBtnClass(railView === 'work')}
-        >
-          <Users size={16} strokeWidth={1.65} />
-          {needsYouCount > 0 && railView !== 'work' && (
-            <span className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-[var(--dcc-deferred)]" />
-          )}
+          <MessageCircle size={17.5} strokeWidth={1.75} />
         </button>
 
         {/* #2 Feed */}
@@ -283,10 +188,21 @@ export function ActivityRail({ showUpdates = false }: { showUpdates?: boolean })
           aria-label="动态与热点"
           className={navBtnClass(railView === 'feed')}
         >
-          <Compass size={16} strokeWidth={1.65} />
+          <Compass size={17.5} strokeWidth={1.75} />
           {feedItems.length > 0 && railView !== 'feed' && (
             <span className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-[var(--dcc-text)] opacity-55" />
           )}
+        </button>
+
+        {/* #3 Memory */}
+        <button
+          type="button"
+          onClick={() => selectView('memory')}
+          title="互通记忆 (Memory)"
+          aria-label="互通记忆"
+          className={navBtnClass(railView === 'memory')}
+        >
+          <BookOpen size={17} strokeWidth={1.75} />
         </button>
 
         {/* #4 Automations */}
@@ -297,73 +213,32 @@ export function ActivityRail({ showUpdates = false }: { showUpdates?: boolean })
           aria-label="定时触发与自动化"
           className={navBtnClass(railView === 'automations')}
         >
-          <CalendarCheck2 size={16} strokeWidth={1.65} />
-        </button>
-
-        {/* #4b Codex-style Code Review & PR Status */}
-        <button
-          type="button"
-          data-testid="rail-nav-assay"
-          onClick={() => selectView('assay')}
-          title="代码审查：Pull Request 状态追踪与 StageCut Hook (Code Review)"
-          aria-label="代码审查"
-          className={navBtnClass(railView === 'assay')}
-        >
-          <GitPullRequest size={16} strokeWidth={1.65} />
-          {railView !== 'assay' && (
-            <span className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-[var(--dcc-pr-ready)]" />
-          )}
+          <CalendarCheck2 size={17} strokeWidth={1.75} />
         </button>
 
         {/* #5 Plugins & Gateway Center */}
         <button
           type="button"
           onClick={() => selectView('plugins')}
-          title={nav.plugins}
-          aria-label={nav.plugins}
+          title="插件：DCC-MCP 网关中心、插件目录与技能 (Plugins & Gateway)"
+          aria-label="插件"
           className={navBtnClass(railView === 'plugins')}
         >
-          <LayoutGrid size={16} strokeWidth={1.65} />
+          <LayoutGrid size={17} strokeWidth={1.75} />
         </button>
 
-        {/* #6 Global Deliverable Library & Live DCC Scene Outliner (all workspace modes) */}
-        <button
-          type="button"
-          data-testid="rail-files-btn"
-          onClick={() => selectView('files')}
-          title={nav.files}
-          aria-label={nav.files}
-          className={navBtnClass(railView === 'files')}
-        >
-          <Layers size={16} strokeWidth={1.65} />
-          {instances.length > 0 && railView !== 'files' && (
-            <span className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-[var(--dcc-connected)]" />
-          )}
-        </button>
-
-        {/* #7 Studio Quick Live DCC Viewport */}
-        {workspaceMode === 'studio' && (
+        {/* #6 Codex+Dots Live DCC Scene Outliner & Files */}
+        {workspaceMode === 'codex-dots' && (
           <button
             type="button"
-            data-testid="rail-open-dcc-viewport"
-            onClick={() => {
-              selectView('home');
-              const firstOnline = instances.find((i) => i.online) ?? instances[0];
-              const app = firstOnline?.dccApp || 'maya';
-              const pidMatch = firstOnline?.name?.match(/\bpid\s+(\d+)\b/i);
-              openDccLiveViewportTab(
-                app,
-                firstOnline ? `${firstOnline.name} 实时视口` : 'MAYA 实时视口',
-                pidMatch ? Number(pidMatch[1]) : undefined,
-              );
-            }}
-            title="打开右侧实时 DCC 视口预览"
-            aria-label="实时 DCC 视口"
-            className={navBtnClass(false)}
+            onClick={() => selectView('files')}
+            title="DCC 实时场景大纲与工作区文件"
+            aria-label="DCC 场景与文件"
+            className={navBtnClass(railView === 'files')}
           >
-            <MonitorPlay size={16} strokeWidth={1.65} />
-            {instances.some((i) => i.online) && (
-              <span className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-[var(--dcc-connected)]" />
+            <Layers size={16.5} strokeWidth={1.75} />
+            {instances.length > 0 && railView !== 'files' && (
+              <span className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-[#22c55e]" />
             )}
           </button>
         )}
@@ -379,13 +254,12 @@ export function ActivityRail({ showUpdates = false }: { showUpdates?: boolean })
           className={navBtnClass(false)}
         >
           {theme === 'dark' ? (
-            <Sun size={16} strokeWidth={1.65} />
+            <Sun size={16.5} strokeWidth={1.75} />
           ) : (
-            <Moon size={16} strokeWidth={1.65} />
+            <Moon size={16.5} strokeWidth={1.75} />
           )}
         </button>
 
-        {showUpdates && <QuietUpdateCorner />}
         <button
           type="button"
           onClick={() => selectView('settings')}
@@ -393,7 +267,7 @@ export function ActivityRail({ showUpdates = false }: { showUpdates?: boolean })
           aria-label="设置"
           className={navBtnClass(railView === 'settings')}
         >
-          <Settings size={16} strokeWidth={1.65} />
+          <Settings size={16.5} strokeWidth={1.75} />
         </button>
 
         {isTauriRuntime() && (
@@ -404,7 +278,7 @@ export function ActivityRail({ showUpdates = false }: { showUpdates?: boolean })
             aria-label="退出客户端"
             className={navBtnClass(false)}
           >
-            <Power size={15.5} strokeWidth={1.65} />
+            <Power size={15.5} strokeWidth={1.75} />
           </button>
         )}
       </div>

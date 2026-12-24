@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { chmod, copyFile, mkdtemp, readFile, rm } from 'node:fs/promises';
 import net from 'node:net';
 import os from 'node:os';
@@ -42,37 +42,6 @@ async function waitForJson(url, predicate, timeoutMs = 20_000) {
     await new Promise((r) => setTimeout(r, 200));
   }
   throw new Error(`Timed out waiting for ${url}${lastError ? `: ${lastError}` : ''}`);
-}
-
-async function waitForBuddyStatus(executable, args, env, child, timeoutMs = 10_000) {
-  const deadline = Date.now() + timeoutMs;
-  let lastDetail = 'no output';
-  while (Date.now() < deadline) {
-    if (child.exitCode !== null) {
-      throw new Error(
-        `agent-buddy-daemon exited early with code ${child.exitCode} (signal ${child.signalCode}): ${lastDetail}`,
-      );
-    }
-    const result = spawnSync(executable, args, {
-      encoding: 'utf8',
-      timeout: 10_000,
-      env,
-    });
-    const raw = (result.stdout || '').trim();
-    if (result.status === 0 && raw) {
-      const parsed = parseJsonOutput(raw);
-      if (parsed.running === true) {
-        return { parsed, raw };
-      }
-      lastDetail = `running=${parsed.running} stdout=${raw}`;
-    } else {
-      lastDetail = result.error
-        ? result.error.message
-        : `exit=${result.status} stdout=${raw} stderr=${(result.stderr || '').trim()}`;
-    }
-    await new Promise((r) => setTimeout(r, 150));
-  }
-  throw new Error(`Timed out waiting for agent-buddy-daemon status: ${lastDetail}`);
 }
 
 function terminateChild(child) {
@@ -238,15 +207,12 @@ try {
       { encoding: 'utf8', timeout: 10_000, env: baseEnv },
     );
 
-    // Windows named-pipe probes can transiently report running:false when the
-    // daemon is between accept() and recreating the next pipe instance, or
-    // when the single 150ms ping probe runs under heavy CI load.
-    const { parsed: buddyStatus, raw: statusRaw } = await waitForBuddyStatus(
+    const statusRaw = execFileSync(
       packagedBuddy,
       ['status', '--endpoint', buddyEndpoint, '--http-addr', buddyHttpAddr, '--json'],
-      baseEnv,
-      buddyDaemon,
-    );
+      { encoding: 'utf8', timeout: 10_000, env: baseEnv },
+    ).trim();
+    const buddyStatus = parseJsonOutput(statusRaw);
     assert.equal(buddyStatus.protocol_version, 2, `expected protocol_version 2, got ${statusRaw}`);
 
     const updatedSnap = await waitForJson(

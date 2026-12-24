@@ -11,7 +11,3 @@ src-tauri/binaries/*
 *.dSYM/
 .cargo-target-msvc/
 __pycache__/
-.audit-output/
-.assay/
-.assay.local.toml
-.assay-receipt*.json

@@ -10,11 +10,7 @@ const require = createRequire(import.meta.url);
 
 test('target picker opens at the editing cursor and preserves the surrounding draft', async () => {
   const result = await build({
-    stdin: {
-      contents: `export { ComposerTargetButton } from '@auroraview/agent-ui/composer-targets';`,
-      resolveDir: process.cwd(),
-      loader: 'js',
-    },
+    entryPoints: ['try-auroraview/auroraview-agent-ui/src/composer-targets.tsx'],
     bundle: true, platform: 'node', format: 'esm', write: false, logLevel: 'silent',
     plugins: [{ name: 'target-fixture', setup(builder) {
       builder.onResolve({ filter: /^react(?:\/jsx-runtime)?$/ }, (args) => ({

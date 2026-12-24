@@ -12,61 +12,26 @@ export interface WorkbenchGatewayHealth {
   uptime_seconds: number;
 }
 import {
-  isLoopbackOriginForPort,
-  isLoopbackHostname,
   resolveCueMeshOrigin,
   resolveLocalStudioBridgeOrigin,
-  usesManagedCueMeshOrigin,
 } from '../platform/platformAdapter';
 import { cuemeshClient } from './cuemeshClient';
-import { scanLocalAgents as scanLocalAgentsTauri } from './tauriCommands';
 import type { MarketplaceSource } from '../types/marketplace';
 import type {
   BotChannelBinding,
-  BuddyInstance,
-  CompanionIpcEvent,
+  BuddyIpcEvent,
   CaptureGateAck,
-  CustomDccEndpointConfig,
   EcosystemStatus,
   FeedDispatchReport,
   FeedPreferences,
   FeedResponse,
-  GatewayRegistrationOutcome,
   HydratedSkill,
   LiveDccEndpoint,
-  RunningDccWindow,
   SkillStub,
 } from '../types/workbench';
-import type { BlenderObjectLink } from '../lib/blenderObjectLink.mjs';
-import {
-  blenderFrameProgram, blenderFrameStatus, blenderScriptSelection, blenderSelectionProgram,
-} from '../../scripts/lib/blender-legacy-scene.mjs';
-import { blenderToolCatalog } from '../../scripts/lib/blender-outliner.mjs';
-import { liveDccInstances } from '../lib/dccRunTarget';
-import type { DccDeepLinkResult } from '../types/workbench';
-import { callDccTool, loadDccSkill } from './tauriCommands';
 
 const BROWSER_CHANNEL = 'dcc-buddy-browser-bus';
 export const LIVE_BRIDGE_HTTP = 'http://127.0.0.1:17475';
-
-export interface MagpieWebStatus {
-  state: 'unavailable' | 'starting' | 'running' | 'failed' | 'stopped';
-  source: 'unavailable' | 'bundled' | 'existing' | 'stopped' | string;
-  url?: string | null;
-  pid?: number | null;
-  last_error?: string | null;
-}
-
-export async function ensureMagpieWeb(): Promise<MagpieWebStatus> {
-  if (!isTauriRuntime()) {
-    return {
-      state: 'unavailable',
-      source: 'unavailable',
-      last_error: 'Magpie management pages are launched by the DCC Buddy desktop shell',
-    };
-  }
-  return invoke<MagpieWebStatus>('ensure_magpie_web');
-}
 
 export function isTauriRuntime(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
@@ -74,7 +39,7 @@ export function isTauriRuntime(): boolean {
 
 let browserPetVisible = false;
 
-function broadcastBrowserEvent(payload: CompanionIpcEvent): void {
+function broadcastBrowserEvent(payload: BuddyIpcEvent): void {
   if (typeof BroadcastChannel !== 'undefined') {
     const ch = new BroadcastChannel(BROWSER_CHANNEL);
     ch.postMessage(payload);
@@ -211,7 +176,7 @@ export async function getEcosystemStatus(): Promise<EcosystemStatus> {
     },
     buddy: {
       id: 'agent-buddy',
-      name: 'DCC Buddy',
+      name: 'Agent Buddy',
       online: bridgeOnline,
       endpoint: `${LIVE_BRIDGE_HTTP}`,
       version: 'v0.3.0',
@@ -416,11 +381,9 @@ export async function searchNativeGatewayTools(
 }
 
 export async function scanLocalAgents(): Promise<DetectedAgent[]> {
-  if (isTauriRuntime()) return scanLocalAgentsTauri();
   try {
     const resp = await fetch(`${LIVE_BRIDGE_HTTP}/api/local/cli-agents`, {
       headers: { Accept: 'application/json' },
-      signal: AbortSignal.timeout(3500),
     });
     if (resp.ok) {
       const data = (await resp.json()) as { agents?: DetectedAgent[] };
@@ -429,7 +392,10 @@ export async function scanLocalAgents(): Promise<DetectedAgent[]> {
       }
     }
   } catch {
-    // Browser hosts can continue with CueMesh discovery when the bridge is offline.
+    // Fall through to native Tauri scan when bridge is unreachable
+  }
+  if (isTauriRuntime()) {
+    return invoke<DetectedAgent[]>('scan_local_agents');
   }
   return [];
 }
@@ -535,7 +501,7 @@ export async function hydrateSkill(skillId: string): Promise<HydratedSkill> {
   throw new Error(`Skill ${clean} not found on disk`);
 }
 
-export async function emitBuddyEvent(payload: CompanionIpcEvent): Promise<boolean> {
+export async function emitBuddyEvent(payload: BuddyIpcEvent): Promise<boolean> {
   broadcastBrowserEvent(payload);
   if (isTauriRuntime()) {
     return invoke<boolean>('emit_buddy_event', { payload });
@@ -573,42 +539,6 @@ export async function syncEmbeddedBrowser(params: {
   }
 }
 
-export interface EmbeddedBrowserAgentOp {
-  action: 'navigate' | 'click' | 'fill' | 'press' | 'scroll' | 'highlight' | 'extract' | 'status';
-  url?: string;
-  selector?: string;
-  text?: string;
-  key?: string;
-  deltaY?: number;
-  label?: string;
-}
-
-export interface EmbeddedBrowserAgentResult {
-  ok: boolean;
-  action: string;
-  url?: string;
-  title?: string;
-  selector?: string | null;
-  tag?: string;
-  text?: string;
-  value?: string;
-  headings?: string[];
-  interactiveCount?: number;
-  scrollY?: number;
-  scrollHeight?: number;
-  error?: string;
-  timedOutReadback?: boolean;
-}
-
-export async function runEmbeddedBrowserAgentOp(
-  op: EmbeddedBrowserAgentOp,
-): Promise<EmbeddedBrowserAgentResult> {
-  if (!isTauriRuntime()) {
-    return { ok: false, action: op.action, error: 'not in Tauri runtime' };
-  }
-  return await invoke<EmbeddedBrowserAgentResult>('embedded_browser_agent_op', { op });
-}
-
 export async function embeddedBrowserAction(
   action:
     | 'back'
@@ -623,26 +553,6 @@ export async function embeddedBrowserAction(
   if (isTauriRuntime()) {
     await invoke<void>('embedded_browser_action', { action });
   }
-}
-
-export interface BrowserDownloadEventPayload {
-  phase: 'started' | 'completed' | 'failed';
-  fileName: string;
-  path: string | null;
-  url: string;
-  bytes: number | null;
-  error: string | null;
-}
-
-export async function downloadBrowserUrl(
-  url: string,
-  suggestedName?: string | null,
-): Promise<BrowserDownloadEventPayload | null> {
-  if (!isTauriRuntime()) return null;
-  return await invoke<BrowserDownloadEventPayload>('download_browser_url', {
-    url,
-    suggestedName: suggestedName ?? null,
-  });
 }
 
 export interface HostModelCatalogNative {
@@ -665,63 +575,20 @@ export async function discoverHostModelsNative(
   }
 }
 
-export async function getDccViewportStreamUrlNative(
-  dcc: string,
-  pid?: number | null,
-  fps = 60,
-  maxWidth = 1080,
-): Promise<string | null> {
-  if (!isTauriRuntime()) return null;
-  try {
-    return await invoke<string | null>('get_dcc_viewport_stream_url', {
-      dcc,
-      pid: pid ?? null,
-      fps: Math.min(60, Math.max(1, Math.round(fps))),
-      maxWidth: Math.min(1440, Math.max(320, Math.round(maxWidth))),
-    });
-  } catch {
-    return null;
-  }
-}
-
 export async function captureDccLiveFrameNative(
   dcc: string,
-  pid?: number | null,
-  maxWidth?: number | null,
-  quality?: number | null,
 ): Promise<{
   ok: boolean;
   dcc: string;
   liveWindowFound: boolean;
-  iconic?: boolean;
   source: 'win32_dwm' | 'snapshot_fallback' | 'none';
   windowTitle?: string;
   pid?: number;
-  width?: number;
-  height?: number;
-  frameMs?: number;
   frameUrl?: string;
 } | null> {
   if (!isTauriRuntime()) return null;
   try {
-    return await invoke('capture_dcc_live_frame', {
-      dcc,
-      pid: pid ?? null,
-      maxWidth: maxWidth ?? null,
-      quality: quality ?? null,
-    });
-  } catch {
-    return null;
-  }
-}
-
-export async function wakeDccWindowBehindNative(
-  dcc: string,
-  pid?: number | null,
-): Promise<{ ok: boolean; dcc: string; mode?: string; title?: string; reason?: string } | null> {
-  if (!isTauriRuntime()) return null;
-  try {
-    return await invoke('wake_dcc_window_behind', { dcc, pid: pid ?? null });
+    return await invoke('capture_dcc_live_frame', { dcc });
   } catch {
     return null;
   }
@@ -883,9 +750,6 @@ export async function invokeNativeDispatchFeedToChannels(params?: {
   });
 }
 
-// The native directory is rooted at the user's home. Keep that prefix out of UI text.
-export const BROWSER_PROFILE_DISPLAY_PATH = '~/.dcc-buddy/browser-profile';
-
 export interface BrowserAuthLiveStatus {
   ok?: boolean;
   webviewProfileDir: string;
@@ -929,7 +793,7 @@ export async function fetchBrowserAuthLiveStatus(): Promise<BrowserAuthLiveStatu
     }
   }
   return {
-    webviewProfileDir: bridgeData.webviewProfileDir || BROWSER_PROFILE_DISPLAY_PATH,
+    webviewProfileDir: bridgeData.webviewProfileDir || '~/.dcc-buddy/browser-profile',
     webviewCookiesPresent: Boolean(bridgeData.webviewCookiesPresent),
     cdpProfileDir: bridgeData.cdpProfileDir || '~/.dcc-buddy/cdp-chrome-profile',
     cdpOnline: Boolean(bridgeData.cdpOnline),
@@ -953,584 +817,35 @@ export async function launchSharedCdpBrowser(
   return `chrome.exe --remote-debugging-port=${port} --user-data-dir="%USERPROFILE%\\.dcc-buddy\\cdp-chrome-profile"`;
 }
 
-export interface DiscoverLiveDccsOptions {
-  gatewayUrl?: string;
-  customEndpoints?: CustomDccEndpointConfig[];
-}
-
-function normalizeGatewayOrigin(gatewayUrl?: string): string {
-  const raw = (gatewayUrl || '').trim();
-  if (!raw) return 'http://127.0.0.1:9765';
+export async function discoverLiveDccs(): Promise<LiveDccEndpoint[]> {
   try {
-    const parsed = new URL(raw.startsWith('http://') || raw.startsWith('https://') ? raw : `http://${raw}`);
-    return parsed.origin;
-  } catch {
-    return 'http://127.0.0.1:9765';
-  }
-}
-
-export async function listRunningDccWindows(): Promise<RunningDccWindow[]> {
-  if (!isTauriRuntime()) return [];
-  try {
-    const rows = await invoke<RunningDccWindow[]>('list_running_dcc_windows');
-    return Array.isArray(rows) ? rows : [];
-  } catch {
-    return [];
-  }
-}
-
-export async function registerGatewayDccEndpoint(
-  endpoint: CustomDccEndpointConfig,
-): Promise<GatewayRegistrationOutcome | null> {
-  if (!isTauriRuntime()) return null;
-  try {
-    return await invoke<GatewayRegistrationOutcome>('register_gateway_dcc_endpoint', {
-      endpoint,
-    });
-  } catch {
-    return null;
-  }
-}
-
-export async function deregisterGatewayDccEndpoint(params: {
-  dccApp: string;
-  endpointUrl: string;
-  instanceId?: string;
-}): Promise<boolean> {
-  if (!isTauriRuntime()) return false;
-  try {
-    return await invoke<boolean>('deregister_gateway_dcc_endpoint', {
-      dccApp: params.dccApp,
-      endpointUrl: params.endpointUrl,
-      instanceId: params.instanceId ?? null,
-    });
-  } catch {
-    return false;
-  }
-}
-
-// Share only an outstanding GET to the same bridge. Native probes and gateway fallbacks
-// remain caller-specific, and a settled result never replaces the next discovery.
-const pendingBridgeLists = new Map<string, Promise<unknown>>();
-
-function exactLiveDccIdentity(endpoint: LiveDccEndpoint): string {
-  return [
-    endpoint.id.trim(),
-    endpoint.dcc_app.trim().toLowerCase(),
-    endpoint.endpoint_url.trim(),
-    endpoint.port ?? 0,
-    endpoint.host_pid ?? endpoint.pid ?? 0,
-    endpoint.pid ?? 0,
-    endpoint.parent_pid ?? 0,
-    endpoint.launch_id?.trim() ?? '',
-  ].join('\u001f');
-}
-
-function dedupeExactLiveDccs(endpoints: LiveDccEndpoint[]): LiveDccEndpoint[] {
-  const seen = new Set<string>();
-  return endpoints.filter((endpoint) => {
-    const identity = exactLiveDccIdentity(endpoint);
-    if (seen.has(identity)) return false;
-    seen.add(identity);
-    return true;
-  });
-}
-
-const fetchJsonWithDeadline = async (url: string, timeoutMs = 4500): Promise<unknown> => {
-  const controller = new AbortController();
-  const timer = globalThis.setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const resp = await fetch(url, {
+    const resp = await fetch(`${LIVE_BRIDGE_HTTP}/api/live/dccs`, {
       headers: { Accept: 'application/json' },
-      redirect: 'error',
-      signal: controller.signal,
     });
-    return resp.ok ? await resp.json() : null;
-  } finally {
-    globalThis.clearTimeout(timer);
-  }
-};
-
-const mcpSessionIds = new Map<string, string>();
-let rpcRequestId = 0;
-
-async function ensureMcpSessionId(endpointUrl: string, timeoutMs = 4000): Promise<string | null> {
-  const cached = mcpSessionIds.get(endpointUrl);
-  if (cached) return cached;
-  const controller = new AbortController();
-  const timer = globalThis.setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const resp = await fetch(endpointUrl, {
-      method: 'POST',
-      redirect: 'error',
-      signal: controller.signal,
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
-      body: JSON.stringify({
-        jsonrpc: '2.0',
-        id: ++rpcRequestId,
-        method: 'initialize',
-        params: {
-          protocolVersion: '2025-06-18',
-          capabilities: {},
-          clientInfo: { name: 'dcc-buddy-desktop', version: '0.1.16' },
-        },
-      }),
-    });
-    const sid = resp.headers.get('mcp-session-id');
-    await resp.text().catch(() => '');
-    if (sid) mcpSessionIds.set(endpointUrl, sid);
-    return sid;
-  } catch {
-    return null;
-  } finally {
-    globalThis.clearTimeout(timer);
-  }
-}
-
-async function fetchJsonRpc(
-  endpointUrl: string,
-  method: string,
-  params: Record<string, unknown>,
-  timeoutMs = 6000,
-  _retried = false,
-): Promise<Record<string, unknown>> {
-  const controller = new AbortController();
-  const timer = globalThis.setTimeout(() => controller.abort(), timeoutMs);
-  const id = ++rpcRequestId;
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-    Accept: 'application/json, text/event-stream',
-  };
-  if (method !== 'initialize') {
-    const sid = mcpSessionIds.get(endpointUrl);
-    if (sid) headers['mcp-session-id'] = sid;
-  }
-  try {
-    const resp = await fetch(endpointUrl, {
-      method: 'POST',
-      redirect: 'error',
-      signal: controller.signal,
-      headers,
-      body: JSON.stringify({ jsonrpc: '2.0', id, method, params }),
-    });
-    const returnedSid = resp.headers.get('mcp-session-id');
-    if (returnedSid) mcpSessionIds.set(endpointUrl, returnedSid);
-    if (!resp.ok && !_retried && method !== 'initialize' && (resp.status === 400 || resp.status === 404)) {
-      mcpSessionIds.delete(endpointUrl);
-      const freshSid = await ensureMcpSessionId(endpointUrl, Math.min(timeoutMs, 4000));
-      if (freshSid) return fetchJsonRpc(endpointUrl, method, params, timeoutMs, true);
-    }
-    if (!resp.ok) throw new Error(`Blender MCP ${method} failed: ${resp.status}`);
-    const contentType = String(resp.headers.get('content-type') || '').toLowerCase();
-    if (contentType.includes('text/event-stream') && resp.body?.getReader) {
-      const reader = resp.body.getReader();
-      const decoder = new TextDecoder();
-      let buffer = '';
-      try {
-        while (true) {
-          const { value, done } = await reader.read();
-          if (done) break;
-          buffer += decoder.decode(value, { stream: true });
-          const lines = buffer.split(/\r?\n/);
-          buffer = lines.pop() ?? '';
-          for (const line of lines) {
-            if (!line.startsWith('data:')) continue;
-            const payload = line.slice(5).trim();
-            if (!payload.startsWith('{')) continue;
-            const parsed = JSON.parse(payload) as Record<string, unknown>;
-            if (parsed.id === id) {
-              void reader.cancel().catch(() => {});
-              return parsed;
-            }
-          }
-        }
-      } finally {
-        reader.releaseLock();
-      }
-      throw new Error('Blender MCP stream ended without a response');
-    }
-    return await resp.json() as Record<string, unknown>;
-  } finally {
-    globalThis.clearTimeout(timer);
-  }
-}
-
-async function ownsSceneOrigin(origin: string): Promise<boolean> {
-  if (origin !== cuemeshClient.getBaseUrl() || !usesManagedCueMeshOrigin(origin)) return false;
-  const owner = await getCueMeshHostStatus();
-  return owner?.online === true && owner.mode === 'inproc' &&
-    owner.loopback_url === origin && isLoopbackOriginForPort(origin, owner.port);
-}
-
-async function bridgeDccInventory(): Promise<LiveDccEndpoint[]> {
-  const native = isTauriRuntime();
-  const revision = cuemeshClient.getConnectionRevision();
-  const preferredBridge = cuemeshClient.getStudioBridgeUrl();
-  const current = () => revision === cuemeshClient.getConnectionRevision() &&
-    preferredBridge === cuemeshClient.getStudioBridgeUrl();
-  // A listener on the historical companion port is not proof of ownership.
-  // Only the current in-process origin can contribute additional native rows.
-  if (native && (!(await ownsSceneOrigin(preferredBridge)) || !current())) return [];
-  const bridgeCandidates = native || preferredBridge === LIVE_BRIDGE_HTTP
-    ? [preferredBridge]
-    : [preferredBridge, LIVE_BRIDGE_HTTP].filter(Boolean);
-  for (const bridgeOrigin of bridgeCandidates) {
-    try {
-      const key = JSON.stringify([native, revision, bridgeOrigin]);
-      let pending = pendingBridgeLists.get(key);
-      if (!pending) {
-        pending = fetchJsonWithDeadline(`${bridgeOrigin}/api/live/dccs`)
-          .finally(() => pendingBridgeLists.delete(key));
-        pendingBridgeLists.set(key, pending);
-      }
-      const list = await pending;
+    if (resp.ok) {
+      const list = (await resp.json()) as LiveDccEndpoint[];
       if (Array.isArray(list) && list.length > 0) {
-        if (!native) return list;
-        if (!current() || !(await ownsSceneOrigin(preferredBridge)) || !current()) return [];
-        return list.filter(localRegistration);
-      }
-    } catch {
-      // Try next bridge candidate
-    }
-  }
-  return [];
-}
-
-function endpointIdentity(ep: LiveDccEndpoint): string | null {
-  const raw = ep.endpoint_url?.trim();
-  if (!raw) return null;
-  try {
-    const url = new URL(raw);
-    const host = url.hostname.replace(/^\[|\]$/g, '').toLowerCase();
-    const normalizedHost = host === 'localhost' || host === '::1' ? '127.0.0.1' : host;
-    const port = url.port || (url.protocol === 'https:' ? '443' : '80');
-    return `${ep.dcc_app.trim().toLowerCase()}|${normalizedHost}|${port}|${url.pathname.replace(/\/+$/, '')}`;
-  } catch {
-    return null;
-  }
-}
-
-function localRegistration(row: LiveDccEndpoint): boolean {
-  if (!row || row.online !== true || typeof row.id !== 'string' || !row.id.trim() ||
-      typeof row.dcc_app !== 'string' || !row.dcc_app.trim() || !Number.isInteger(row.port) ||
-      typeof row.endpoint_url !== 'string' || row.port <= 0) return false;
-  try {
-    const url = new URL(row.endpoint_url);
-    return url.protocol === 'http:' && isLoopbackHostname(url.hostname) &&
-      Number(url.port || 80) === row.port && !url.username && !url.password && !url.search && !url.hash;
-  } catch {
-    return false;
-  }
-}
-
-// The UI selection must still name the same registered process on the currently
-// owned transport. Never use a discovered MCP address as a Studio HTTP origin.
-// Remote and PID-less gateway registrations are verified by their owned
-// registration identity rather than by a local process ID.
-export async function hasNativeBlenderTarget(host: BuddyInstance): Promise<boolean> {
-  if (!isTauriRuntime() || !host.online || host.dccApp.toLowerCase() !== 'blender') return false;
-  const revision = cuemeshClient.getConnectionRevision();
-  const origin = cuemeshClient.getStudioBridgeUrl();
-  const rows = await discoverLiveDccs();
-  if (revision !== cuemeshClient.getConnectionRevision() ||
-      origin !== cuemeshClient.getStudioBridgeUrl() ||
-      !await ownsSceneOrigin(cuemeshClient.getStudioBridgeUrl()) ||
-      revision !== cuemeshClient.getConnectionRevision() ||
-      origin !== cuemeshClient.getStudioBridgeUrl()) return false;
-  const matches = rows.filter(row => row.id === host.id);
-  if (matches.length !== 1 || matches[0].dcc_app !== 'blender' || matches[0].online !== true) return false;
-  const row = matches[0];
-  return row.endpoint_url === host.endpointUrl && String(row.port) === host.port &&
-    row.launch_id === host.launchId &&
-    (row.host_pid ?? row.pid) === (host.hostPid ?? host.pid) && row.pid === host.pid;
-}
-
-function unwrapToolResult(value: Record<string, unknown>): Record<string, unknown> {
-  const result = value.result;
-  if (result && typeof result === 'object') {
-    const structured = (result as Record<string, unknown>).structuredContent;
-    if (structured && typeof structured === 'object') return structured as Record<string, unknown>;
-    const content = (result as Record<string, unknown>).content;
-    if (Array.isArray(content) && content[0] && typeof content[0] === 'object') {
-      const text = (content[0] as Record<string, unknown>).text;
-      if (typeof text === 'string') {
-        try {
-          const parsed = JSON.parse(text);
-          if (parsed && typeof parsed === 'object') return parsed;
-        } catch {
-          // Keep the outer receipt when the content is not JSON.
-        }
+        return list;
       }
     }
-  }
-  const structured = value.structuredContent;
-  return structured && typeof structured === 'object'
-    ? structured as Record<string, unknown>
-    : value;
-}
-
-function matchesBlenderReceipt(reply: Record<string, unknown>, instanceId: string, tool: string) {
-  if (reply.success === false || reply.isError === true || record(reply.result).isError === true) return false;
-  if (reply.source === 'local_mcp') {
-    return reply.success === true && reply.instance_id === instanceId &&
-      reply.dcc_type === 'blender' && reply.backend_tool === tool;
-  }
-  return (reply.instance_id === undefined || reply.instance_id === instanceId) &&
-    (reply.dcc_type === undefined || reply.dcc_type === 'blender') &&
-    (reply.backend_tool === undefined || reply.backend_tool === tool);
-}
-
-function selectionReceipt(value: Record<string, unknown>, instanceId: string, target: string): DccDeepLinkResult {
-  const payload = unwrapToolResult(value);
-  const context = payload.context && typeof payload.context === 'object'
-    ? payload.context as Record<string, unknown>
-    : payload;
-  const selected = context.selected;
-  const active = context.active_object;
-  const success = matchesBlenderReceipt(value, instanceId, 'blender_objects__set_selection') &&
-    payload.success === true && Array.isArray(selected) &&
-    selected.length === 1 && selected[0] === target && active === target;
-  return {
-    ok: success,
-    dcc: 'blender',
-    instanceId,
-    selected: success ? [target] : [],
-    detail: success ? target : String(payload.message || 'Blender rejected the guarded selection'),
-    staleScene: !success,
-  };
-}
-
-// Legacy scene readers emit `scope`-only links. Resolve their exact registered
-// Blender endpoint through the owned gateway and verify the legacy scope inside
-// that instance, without passing scope as a typed selection reference.
-function inactiveBlenderTarget(link: BlenderObjectLink): DccDeepLinkResult {
-  return { ok: false, dcc: 'blender', instanceId: link.instanceId, selected: [],
-    detail: 'The Blender target is no longer current.' };
-}
-
-export async function activateLegacyBlenderScope(
-  link: BlenderObjectLink, current: () => boolean = () => true,
-): Promise<DccDeepLinkResult> {
-  if (!isTauriRuntime() || !link.scope) {
-    throw new Error('Legacy Blender scope routing requires DCC Buddy Desktop');
-  }
-  const instances = liveDccInstances(await discoverLiveDccs()).filter(row =>
-    row.online && row.dccApp === 'blender' && row.id === link.instanceId);
-  if (instances.length !== 1 || !await hasNativeBlenderTarget(instances[0])) {
-    return {
-      ok: false, dcc: 'blender', instanceId: link.instanceId, selected: [],
-      detail: 'The Blender instance is not available on the owned gateway.', staleScene: false,
-    };
-  }
-  const host = instances[0];
-  const endpoint = host.endpointUrl;
-  let validEndpoint = false;
-  try {
-    const parsed = new URL(endpoint);
-    validEndpoint = parsed.protocol === 'http:' || parsed.protocol === 'https:';
   } catch {
-    validEndpoint = false;
+    // Fall through to direct DCC-MCP Gateway (:9765) discovery so online DCCs never falsely show offline!
   }
-  if (!validEndpoint) {
-    return {
-      ok: false, dcc: 'blender', instanceId: link.instanceId, selected: [],
-      detail: 'The Blender instance has no valid registered MCP endpoint.', staleScene: false,
-    };
-  }
-  const rpc = (url: string, method: string, params: Record<string, unknown>, timeoutMs = 6000) =>
-    fetchJsonRpc(url, method, params, timeoutMs);
-  let receipt: DccDeepLinkResult;
-  let scriptTool = '';
+
   try {
-    const tools = await blenderToolCatalog(endpoint, rpc);
-    const script = tools.filter(tool =>
-      ['execute_python', 'blender_scripting__execute_python'].includes(tool.name) &&
-      Object.hasOwn(tool.inputSchema?.properties ?? {}, 'code'));
-    if (script.length !== 1) throw new Error('No unique Blender script tool');
-    if (!current()) return inactiveBlenderTarget(link);
-    scriptTool = script[0].name;
-    const reply = await rpc(endpoint, 'tools/call', {
-      name: scriptTool,
-      arguments: { code: blenderSelectionProgram(link.instanceId, link.target, link.scope) },
+    const gwResp = await fetch('http://127.0.0.1:9765/instances', {
+      headers: { Accept: 'application/json' },
     });
-    receipt = { ...blenderScriptSelection(reply, link.target), instanceId: link.instanceId };
-  } catch {
-    return {
-      ok: false, dcc: 'blender', instanceId: link.instanceId, selected: [],
-      detail: 'The legacy Blender selection tool is unavailable.', staleScene: false,
-    };
-  }
-  if (!current()) return inactiveBlenderTarget(link);
-  if (!receipt.ok || !link.frame) return receipt;
-  try {
-    const framing = await rpc(endpoint, 'tools/call', {
-      name: scriptTool,
-      arguments: { code: blenderFrameProgram(link) },
-    });
-    const status = blenderFrameStatus(framing, host, link.target);
-    if (status === 'stale') {
-      return { ok: false, dcc: 'blender', instanceId: link.instanceId, staleScene: true, selected: [],
-        detail: 'The active Blender object changed before framing.' };
-    }
-    return { ...receipt, framed: status === 'framed' };
-  } catch {
-    return { ...receipt, framed: false };
-  }
-}
-
-function record(value: unknown): Record<string, unknown> {
-  return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
-}
-
-// A successful dispatch alone cannot confirm the active 3D View changed.
-function verifiedBlenderFrame(reply: Record<string, unknown>, link: BlenderObjectLink): boolean {
-  const { target, instanceId } = link;
-  const payload = unwrapToolResult(reply);
-  const context = record(payload.context);
-  const proof = record(payload.postcondition);
-  const actual = record(proof.actual);
-  const location = actual.view_location;
-  return matchesBlenderReceipt(reply, instanceId, 'blender_objects__frame_selected') &&
-    payload.success === true && context.framed === true && context.object_name === target &&
-    proof.method === 'viewport_readback' && proof.verified === true &&
-    record(proof.expected).object_name === target && actual.object_name === target &&
-    Array.isArray(location) && location.length === 3 && location.every(Number.isFinite) &&
-    typeof actual.view_distance === 'number' && Number.isFinite(actual.view_distance) && actual.view_distance > 0;
-}
-
-export async function activateNativeBlenderObject(
-  link: BlenderObjectLink, current: () => boolean = () => true,
-): Promise<DccDeepLinkResult> {
-  if (!isTauriRuntime()) {
-    throw new Error('Native Blender routing requires DCC Buddy Desktop');
-  }
-  const expected = link.ref;
-  if (!expected) {
-    return activateLegacyBlenderScope(link, current);
-  }
-  try {
-    const loaded = await loadDccSkill({
-      dcc_type: 'blender',
-      instance_id: link.instanceId,
-      skill_name: 'blender-objects',
-    });
-    if (!current()) return inactiveBlenderTarget(link);
-    if (loaded.success === false || loaded.isError === true) throw new Error('Object tools unavailable');
-  } catch {
-    return {
-      ok: false, dcc: 'blender', instanceId: link.instanceId, selected: [],
-      detail: 'The typed Blender object tools are unavailable.', staleScene: false,
-    };
-  }
-  let selection: Record<string, unknown>;
-  try {
-    selection = await callDccTool({
-      toolSlug: 'blender_objects__set_selection',
-      dccType: 'blender',
-      instanceId: link.instanceId,
-      arguments: {
-        object_names: [link.target],
-        mode: 'replace',
-        expected_selection_ref: expected,
-      },
-    });
-  } catch {
-    return {
-      ok: false, dcc: 'blender', instanceId: link.instanceId, selected: [],
-      detail: 'The typed Blender selection tool is unavailable.', staleScene: false,
-    };
-  }
-  const receipt = selectionReceipt(selection, link.instanceId, link.target);
-  if (!current()) return inactiveBlenderTarget(link);
-  if (!receipt.ok || !link.frame) return receipt;
-  try {
-    const framing = await callDccTool({
-      toolSlug: 'blender_objects__frame_selected',
-      dccType: 'blender',
-      instanceId: link.instanceId,
-      arguments: {
-        object_name: link.target,
-        expected_selection_ref: expected,
-      },
-    });
-    if (!current()) return inactiveBlenderTarget(link);
-    return { ...receipt, framed: verifiedBlenderFrame(framing, link) };
-  } catch {
-    return { ...receipt, framed: false };
-  }
-}
-
-function mergeBridgeEndpoints(
-  primary: LiveDccEndpoint[],
-  bridge: LiveDccEndpoint[],
-): LiveDccEndpoint[] {
-  if (!bridge.length) return primary;
-  const seenIds = new Set(primary.map((ep) => ep.id));
-  const seenEndpoints = new Set(primary.map(endpointIdentity).filter(Boolean));
-  return [...primary, ...bridge.filter((ep) => {
-    if (!ep.online || !ep.endpoint_url?.trim()) return false;
-    if (seenIds.has(ep.id)) return false;
-    const identity = endpointIdentity(ep);
-    if (!identity || seenEndpoints.has(identity)) return false;
-    seenIds.add(ep.id);
-    seenEndpoints.add(identity);
-    return true;
-  })];
-}
-
-export async function discoverLiveDccs(
-  options?: DiscoverLiveDccsOptions,
-): Promise<LiveDccEndpoint[]> {
-  const customEndpoints = (options?.customEndpoints ?? []).filter(
-    (ep) => ep && ep.enabled !== false && Boolean(ep.endpoint_url?.trim()),
-  );
-
-  // In packaged Tauri Desktop, use the native control-plane command first: it respects
-  // the active gateway profile / DCC_MCP_REGISTRY_DIR, checks standard dcc-mcp-core
-  // fallback registries with live liveness verification, and probes user-configured
-  // custom loopback MCP endpoints. Only supplement it with the same managed origin.
-  if (isTauriRuntime()) {
-    try {
-      const revision = cuemeshClient.getConnectionRevision();
-      const origin = cuemeshClient.getStudioBridgeUrl();
-      const native = await invoke<LiveDccEndpoint[]>('discover_live_dccs', {
-        customEndpoints: customEndpoints.length > 0 ? customEndpoints : null,
-      });
-      if (Array.isArray(native)) {
-        const bridge = await bridgeDccInventory();
-        if (revision !== cuemeshClient.getConnectionRevision() || origin !== cuemeshClient.getStudioBridgeUrl()) return [];
-        return mergeBridgeEndpoints(native, bridge);
-      }
-    } catch {
-      // Never change profiles or consult another port after a native failure.
-    }
-    return [];
-  }
-
-  const bridge = await bridgeDccInventory();
-  if (bridge.length > 0) return bridge;
-
-  const gatewayOrigin = normalizeGatewayOrigin(options?.gatewayUrl);
-  try {
-    const listing = await fetchJsonWithDeadline(`${gatewayOrigin}/instances`);
-    if (listing) {
-      const gwData = listing as {
+    if (gwResp.ok) {
+      const gwData = (await gwResp.json()) as {
         instances?: Array<{
           instance_id?: string;
           dcc_type?: string;
           version?: string;
           host?: string;
           port?: number;
-          pid?: number;
-          host_pid?: number;
-          parent_pid?: number;
-          launch_id?: string;
-          role?: string;
-          display_name?: string;
-          source?: string;
           scene?: string;
           mcp_url?: string;
-          metadata?: Record<string, unknown>;
           stale?: boolean;
           diagnostics?: { probe_failure?: unknown };
         }>;
@@ -1541,27 +856,9 @@ export async function discoverLiveDccs(
           const host = i.host || '127.0.0.1';
           const port = Number(i.port);
           const app = String(i.dcc_type).toLowerCase();
-          const hostPid = Number(i.host_pid ?? 0);
-          const rawPid = Number(i.pid ?? 0);
-          const parentPid = Number(i.parent_pid ?? i.metadata?.parent_pid ?? 0);
-          const pid = rawPid || hostPid;
-          const rawInstType = String(i.metadata?.dcc_mcp_instance_type ?? '').toLowerCase();
-          const role = String(i.role ?? i.metadata?.dcc_mcp_role ?? '').trim() || undefined;
-          const instance_type: LiveDccEndpoint['instance_type'] =
-            rawInstType === 'standalone'
-              ? 'standalone'
-              : rawInstType === 'headless' || rawInstType === 'batch'
-                ? 'headless'
-                : rawInstType === 'worker' || rawInstType === 'farm'
-                  ? 'worker'
-                  : parentPid > 0 && !hostPid
-                    ? 'standalone'
-                    : 'gui';
           return {
             id: i.instance_id || `${app}-${port}`,
-            name:
-              i.display_name?.trim() ||
-              `${app.charAt(0).toUpperCase() + app.slice(1)} ${i.version || ''}`.trim(),
+            name: `${app.charAt(0).toUpperCase() + app.slice(1)} ${i.version || ''}`.trim(),
             dcc_app: app,
             version: i.version || '',
             scene: i.scene || 'connected',
@@ -1570,30 +867,18 @@ export async function discoverLiveDccs(
             endpoint_url: i.mcp_url || `http://${host}:${port}/mcp`,
             transport: 'mcp' as const,
             online: true,
-            instance_type,
-            ...(pid > 0 ? { pid } : {}),
-            ...(hostPid > 0 ? { host_pid: hostPid } : {}),
-            ...(parentPid > 0 ? { parent_pid: parentPid } : {}),
-            ...(i.launch_id ? { launch_id: i.launch_id } : {}),
-            ...(role ? { role } : {}),
-            ...(i.display_name ? { display_name: i.display_name } : {}),
-            ...(i.source ? { source: i.source } : {}),
           };
         });
-      const unique = dedupeExactLiveDccs(valid);
-      if (unique.length > 0) return unique;
+      if (valid.length > 0) return valid;
     }
   } catch {
-    // Gateway unavailable in current browser session
+    // Fall through to native Tauri loopback TCP probe
   }
 
+  if (isTauriRuntime()) {
+    return invoke<LiveDccEndpoint[]>('discover_live_dccs');
+  }
   return [];
-}
-
-/** Clears the embedded browser's cookies, cache and site data. alse = browser not open. */
-export async function clearEmbeddedBrowserData(): Promise<boolean> {
-  if (!isTauriRuntime()) return false;
-  return invoke<boolean>('clear_embedded_browser_data');
 }
 
 export async function openExternalUrl(url: string): Promise<void> {
@@ -1602,24 +887,6 @@ export async function openExternalUrl(url: string): Promise<void> {
   }
   const normalized = url.startsWith('http://') || url.startsWith('https://') ? url : `http://${url}`;
   window.open(normalized, '_blank', 'noopener,noreferrer');
-}
-
-export async function revealPathInExplorer(path: string): Promise<void> {
-  if (isTauriRuntime()) {
-    return invoke<void>('reveal_path_in_explorer', { path });
-  }
-  if (typeof navigator !== 'undefined' && navigator.clipboard) {
-    await navigator.clipboard.writeText(path).catch(() => undefined);
-  }
-}
-
-export async function openPathInOs(path: string): Promise<void> {
-  if (isTauriRuntime()) {
-    return invoke<void>('open_path_in_os', { path });
-  }
-  if (typeof navigator !== 'undefined' && navigator.clipboard) {
-    await navigator.clipboard.writeText(path).catch(() => undefined);
-  }
 }
 
 export async function openMainWindow(route?: string): Promise<void> {
@@ -1637,20 +904,20 @@ export async function quitApp(): Promise<void> {
 }
 
 export async function subscribeBuddyEvents(
-  handler: (event: CompanionIpcEvent) => void,
+  handler: (event: BuddyIpcEvent) => void,
 ): Promise<UnlistenFn> {
   let ch: BroadcastChannel | null = null;
   if (typeof BroadcastChannel !== 'undefined') {
     ch = new BroadcastChannel(BROWSER_CHANNEL);
     ch.onmessage = (ev) => {
       if (ev.data && typeof ev.data === 'object') {
-        handler(ev.data as CompanionIpcEvent);
+        handler(ev.data as BuddyIpcEvent);
       }
     };
   }
 
   if (isTauriRuntime()) {
-    const unlistenTauri = await listen<CompanionIpcEvent>('buddy-event', (ev) => {
+    const unlistenTauri = await listen<BuddyIpcEvent>('buddy-event', (ev) => {
       handler(ev.payload);
     });
     return () => {
@@ -1760,7 +1027,7 @@ export function windowClose(): void {
 
 export function windowHide(): void {
   if (isTauriRuntime()) {
-    void invoke('hide_main_window');
+    void getCurrentWindow().hide();
   }
 }
 

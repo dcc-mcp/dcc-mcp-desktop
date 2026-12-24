@@ -57,10 +57,6 @@ pub fn install<R: Runtime>(window: &WebviewWindow<R>) {
                         "https://tauri.localhost",
                         "http://127.0.0.1:1420",
                         "http://localhost:1420",
-                        "http://127.0.0.1:4173",
-                        "http://localhost:4173",
-                        "http://127.0.0.1:5173",
-                        "http://localhost:5173",
                     ] {
                         let origin_h = HSTRING::from(origin);
                         for kind in [
@@ -126,8 +122,6 @@ mod tests {
         assert!(is_trusted_app_origin("https://tauri.localhost/"));
         assert!(is_trusted_app_origin("http://127.0.0.1:1420/"));
         assert!(is_trusted_app_origin("http://localhost:1420/"));
-        assert!(is_trusted_app_origin("http://127.0.0.1:4173/"));
-        assert!(is_trusted_app_origin("http://localhost:5173/"));
         assert!(!is_trusted_app_origin("https://evil.example.com/"));
         assert!(!is_trusted_app_origin("https://tauri.localhost.evil.com/"));
         assert!(!is_trusted_app_origin(""));

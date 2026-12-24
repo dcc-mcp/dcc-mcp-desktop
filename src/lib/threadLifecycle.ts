@@ -4,15 +4,6 @@
  * and Start Fresh keyboard shortcut matching.
  */
 
-import type { ChatTurn, WorkbenchThread } from '../types/workbench';
-
-/** Retiring one lane must leave any other streaming turn active. */
-export function updateThreadTurns(thread: WorkbenchThread, turns: ChatTurn[]): WorkbenchThread {
-  const remaining = turns.find((turn) => turn.streaming && turn.runId === thread.activeRunId)
-    ?? turns.find((turn) => turn.streaming);
-  return { ...thread, turns, running: !!remaining, activeRunId: remaining?.runId };
-}
-
 export const DRAFT_THREAD_PREFIX = 'draft:';
 export const STOP_REPEAT_GUARD_MS = 1_000;
 
@@ -64,14 +55,12 @@ export function isOrphanEmptySideThread(
 }
 
 export type TurnFailureKind =
-  | 'input_rejected'
   | 'reconciliation'
   | 'predecessor_blocked'
   | 'rate_limit'
   | 'auth'
   | 'model_rejected'
   | 'timeout'
-  | 'dcc_cua'
   | 'generic';
 
 export interface ClassifiedTurnFailure {
@@ -88,41 +77,6 @@ export interface ClassifiedTurnFailure {
 export function classifyTurnFailure(rawError: string): ClassifiedTurnFailure {
   const detail = (rawError || '').trim();
   const low = detail.toLowerCase();
-
-  if (/^(?:CueMesh HTTP 422|Invalid run input)\b/.test(detail)) {
-    return {
-      kind: 'input_rejected',
-      titleKey: 'chat.failure.inputRejectedTitle',
-      defaultTitle: 'Message not accepted',
-      hintKey: 'chat.failure.inputRejectedHint',
-      defaultHint: 'Check the model and attachments before sending again. See technical details for the rejected field.',
-      rawDetail: detail,
-      canRetry: false,
-      suggestFreshStart: false,
-    };
-  }
-
-  if (
-    low.includes('window_already_held') ||
-    low.includes('queue_unavailable') ||
-    low.includes('target_minimized') ||
-    low.includes('foreground_activation_refused') ||
-    low.includes('dcc-cua') ||
-    low.includes('dcc_cua') ||
-    low.includes('ui-control')
-  ) {
-    return {
-      kind: 'dcc_cua',
-      titleKey: 'chat.failure.dccCuaTitle',
-      defaultTitle: 'DCC control route could not reach the bound window',
-      hintKey: 'chat.failure.dccCuaHint',
-      defaultHint:
-        'Verify the exact DCC PID/HWND and release any stale DCC-CUA task lease, then retry. The desktop client will keep the failed receipt for review.',
-      rawDetail: detail,
-      canRetry: true,
-      suggestFreshStart: false,
-    };
-  }
 
   if (
     low.includes('needs_reconciliation') ||
@@ -236,15 +190,15 @@ export function classifyTurnFailure(rawError: string): ClassifiedTurnFailure {
   };
 }
 
-/** A double-click targets one run. A new run in the same thread is independent. */
-const lastStopByThread = new Map<string, { runId: string; at: number }>();
+/** Per-thread Stop debouncer (1000ms double-click guard). */
+const lastStopByThread = new Map<string, number>();
 
-export function shouldSuppressRepeatStop(threadId: string, nowMs = Date.now(), runId = threadId): boolean {
+export function shouldSuppressRepeatStop(threadId: string, nowMs = Date.now()): boolean {
   const prev = lastStopByThread.get(threadId);
-  if (prev?.runId === runId && nowMs - prev.at < STOP_REPEAT_GUARD_MS) {
+  if (prev !== undefined && nowMs - prev < STOP_REPEAT_GUARD_MS) {
     return true;
   }
-  lastStopByThread.set(threadId, { runId, at: nowMs });
+  lastStopByThread.set(threadId, nowMs);
   return false;
 }
 

@@ -1,11 +1,5 @@
-import { BUDDY_NAME } from '../../lib/buddyIdentity';
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import {
-  AgentDecodedImageCache,
-  AgentFeedViewCache,
-  AgentProgressiveFeed,
-} from '@auroraview/agent-ui/feed';
 import {
   BarChart2,
   Bell,
@@ -34,7 +28,7 @@ import {
   FloatingLinkContextMenu,
   type LinkContextMenuState,
 } from '../../components/RichMarkdown';
-import { WorkbenchAvatar } from '../../components/WorkbenchAvatar';
+import { VoxyAvatar } from '../../components/VoxyMascot';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
 import type { FeedCuratedItem, FeedTopicTag } from '../../types/workbench';
 import {
@@ -146,7 +140,7 @@ function deriveXAuthorMeta(item: FeedCuratedItem, agentName: string): {
   };
 }
 
-const XTimelinePost = memo(function XTimelinePost({
+function XTimelinePost({
   item,
   agentName,
   theme,
@@ -165,11 +159,10 @@ const XTimelinePost = memo(function XTimelinePost({
   onOpenContainer: (url: string, title: string) => void;
   onContextLink: (e: React.MouseEvent, url: string, label: string) => void;
 }) {
+  const { skin } = useWorkbenchStore();
   const [avatarFailed, setAvatarFailed] = useState(false);
   const [coverFailed, setCoverFailed] = useState(false);
-  const [coverLoaded, setCoverLoaded] = useState(() =>
-    AgentDecodedImageCache.has(item.coverImageUrl),
-  );
+  const [coverLoaded, setCoverLoaded] = useState(false);
   const [expanded, setExpanded] = useState(false);
 
   const palette = useMemo(() => resolveFeedThemePalette(theme), [theme]);
@@ -203,7 +196,7 @@ const XTimelinePost = memo(function XTimelinePost({
         className="mt-0.5 flex h-[40px] w-[40px] shrink-0 items-center justify-center overflow-hidden rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] transition-opacity hover:opacity-90"
       >
         {author.isVoxy ? (
-          <WorkbenchAvatar size={27} live={false} />
+          <VoxyAvatar skin={skin} size={27} />
         ) : author.avatarUrl && !avatarFailed ? (
           <img
             src={author.avatarUrl}
@@ -261,7 +254,7 @@ const XTimelinePost = memo(function XTimelinePost({
 
         {/* 2. Post Text */}
         <div
-          style={{ fontWeight: 'var(--dcc-chat-weight, 400)' }}
+          style={{ fontWeight: 'var(--dcc-chat-weight, 440)' }}
           className="mt-1 space-y-1.5 text-[14.75px] leading-[1.58] text-[var(--dcc-text)]"
         >
           <div className="font-semibold leading-[1.48] tracking-[-0.008em] text-[var(--dcc-text)]">
@@ -326,12 +319,7 @@ const XTimelinePost = memo(function XTimelinePost({
             <img
               src={item.coverImageUrl}
               alt={item.title}
-              loading="lazy"
-              decoding="async"
-              onLoad={() => {
-                AgentDecodedImageCache.markLoaded(item.coverImageUrl);
-                setCoverLoaded(true);
-              }}
+              onLoad={() => setCoverLoaded(true)}
               onError={() => setCoverFailed(true)}
               className={`aspect-[16/8.6] max-h-[276px] w-full object-cover transition-all duration-200 group-hover/card:scale-[1.01] ${
                 coverLoaded ? 'block opacity-100' : 'hidden opacity-0'
@@ -463,9 +451,9 @@ const XTimelinePost = memo(function XTimelinePost({
       </div>
     </article>
   );
-});
+}
 
-const RedNoteGridCard = memo(function RedNoteGridCard({
+function RedNoteGridCard({
   item,
   agentName,
   theme,
@@ -482,13 +470,14 @@ const RedNoteGridCard = memo(function RedNoteGridCard({
   onOpenExternal: (url: string, title: string) => void;
   onContextLink: (e: React.MouseEvent, url: string, label: string) => void;
 }) {
+  const { skin } = useWorkbenchStore();
   const [imgFailed, setImgFailed] = useState(false);
   const palette = useMemo(() => resolveFeedThemePalette(theme), [theme]);
 
   return (
     <article
       data-feed-card-theme={theme}
-      className="overflow-hidden rounded-[14px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] transition-colors hover:border-[var(--dcc-border-strong)]"
+      className="mb-4 break-inside-avoid overflow-hidden rounded-[14px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] transition-colors hover:border-[var(--dcc-border-strong)]"
     >
       {item.coverImageUrl && !imgFailed ? (
         <a
@@ -507,9 +496,6 @@ const RedNoteGridCard = memo(function RedNoteGridCard({
           <img
             src={item.coverImageUrl}
             alt={item.title}
-            loading="lazy"
-            decoding="async"
-            onLoad={() => AgentDecodedImageCache.markLoaded(item.coverImageUrl)}
             onError={() => setImgFailed(true)}
             className="aspect-[16/10] w-full object-cover"
           />
@@ -546,7 +532,7 @@ const RedNoteGridCard = memo(function RedNoteGridCard({
 
         <div className="flex items-center justify-between gap-2 pt-1 text-[11.5px] text-[var(--dcc-muted)]">
           <div className="flex min-w-0 items-center gap-1.5">
-            <WorkbenchAvatar size={15} live={false} />
+            <VoxyAvatar skin={skin} size={15} />
             <span className="truncate">
               {(item.metrics.source || agentName).replace(/^Voxy\b/i, agentName)}
             </span>
@@ -575,9 +561,7 @@ const RedNoteGridCard = memo(function RedNoteGridCard({
       </div>
     </article>
   );
-});
-
-const FEED_VIEW_CACHE_KEY = 'dcc-feed-main';
+}
 
 export function FeedView() {
   const { t } = useTranslation();
@@ -619,68 +603,17 @@ export function FeedView() {
   const [editingTagId, setEditingTagId] = useState<string | null>(null);
   const [newTagLabel, setNewTagLabel] = useState('');
   const [newTagKeywords, setNewTagKeywords] = useState('');
-  const [activeTopic, setActiveTopic] = useState<string>(() => {
-    const saved = AgentFeedViewCache.get(FEED_VIEW_CACHE_KEY)?.meta?.activeTopic;
-    return typeof saved === 'string' && saved.trim() ? saved : '全部';
-  });
+  const [activeTopic, setActiveTopic] = useState('全部');
   const [ctxMenu, setCtxMenu] = useState<LinkContextMenuState | null>(null);
-  const mainScrollRef = useRef<HTMLElement | null>(null);
 
-  const agentName = runtimeConfig?.agentName || BUDDY_NAME;
+  const agentName = runtimeConfig?.agentName || 'Voxy';
   const isXLayout = feedPreferences.layout !== 'xiaohongshu';
 
-  useEffect(() => {
-    const existing = AgentFeedViewCache.get(FEED_VIEW_CACHE_KEY);
-    AgentFeedViewCache.set(FEED_VIEW_CACHE_KEY, {
-      scrollTop: existing?.scrollTop ?? 0,
-      visibleCount: existing?.visibleCount ?? 24,
-      meta: { ...(existing?.meta ?? {}), activeTopic },
-    });
-  }, [activeTopic]);
-
-  const handleContextLink = useCallback(
-    (e: React.MouseEvent, url: string, label: string) => {
-      e.preventDefault();
-      e.stopPropagation();
-      setCtxMenu({ x: e.clientX, y: e.clientY, url, label });
-    },
-    [],
-  );
-
-  const handleLikeItem = useCallback(
-    (it: FeedCuratedItem) => {
-      void toggleLikeFeedItem(it);
-    },
-    [toggleLikeFeedItem],
-  );
-
-  const handleDiscussItem = useCallback(
-    (it: FeedCuratedItem) => {
-      void discussFeedItemInChat({ ...it, actionKind: 'discuss' });
-    },
-    [discussFeedItemInChat],
-  );
-
-  const handleDoItItem = useCallback(
-    (it: FeedCuratedItem) => {
-      void discussFeedItemInChat({ ...it, actionKind: 'do_it' });
-    },
-    [discussFeedItemInChat],
-  );
-
-  const handleGridDiscuss = useCallback(
-    (it: FeedCuratedItem) => {
-      void discussFeedItemInChat(it);
-    },
-    [discussFeedItemInChat],
-  );
-
-  const handleOpenContainer = useCallback(
-    (url: string, title: string) => {
-      openBrowserTab(url, title);
-    },
-    [openBrowserTab],
-  );
+  const handleContextLink = (e: React.MouseEvent, url: string, label: string) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setCtxMenu({ x: e.clientX, y: e.clientY, url, label });
+  };
 
   useEffect(() => {
     setPromptDraft(feedPreferences.prompt);
@@ -759,7 +692,6 @@ export function FeedView() {
 
   return (
     <main
-      ref={mainScrollRef}
       data-feed-theme={theme}
       data-feed-accent={palette.accentHex}
       style={{ colorScheme: theme }}
@@ -876,8 +808,8 @@ export function FeedView() {
           </div>
 
           {/* Dynamic Customizable Topic Tabs + Tag Editor Trigger */}
-          <div className="flex items-center gap-2 pr-2">
-            <nav className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto select-none">
+          <div className="flex items-center gap-1 pr-2">
+            <nav className="flex min-w-0 flex-1 items-center overflow-x-auto select-none">
               {visibleTopicTabs.map((tab) => {
                 const active = activeTopic === tab.id;
                 return (
@@ -885,7 +817,7 @@ export function FeedView() {
                     key={tab.id}
                     type="button"
                     onClick={() => setActiveTopic(tab.id)}
-                    className={`relative shrink-0 whitespace-nowrap px-3 py-2.5 text-center text-[13px] transition-colors hover:bg-[var(--dcc-hover)] ${
+                    className={`relative flex-1 whitespace-nowrap px-3 py-2.5 text-center text-[13px] transition-colors hover:bg-[var(--dcc-hover)] ${
                       active
                         ? 'font-bold text-[var(--dcc-text)]'
                         : 'font-medium text-[var(--dcc-muted)] hover:text-[var(--dcc-secondary)]'
@@ -907,7 +839,7 @@ export function FeedView() {
               type="button"
               onClick={() => setTagManagerOpen((v) => !v)}
               title="动态添加、编辑或删除主题标签"
-              className={`inline-flex h-[26px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2.5 text-[11px] transition-colors ${
+              className={`inline-flex h-[26px] shrink-0 items-center gap-1 rounded-full border px-2.5 text-[11px] transition-colors ${
                 tagManagerOpen
                   ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-ink-btn)] font-medium text-[var(--dcc-ink-btn-fg)]'
                   : 'border-[var(--dcc-card-border)] bg-[var(--dcc-card)] text-[var(--dcc-secondary)] hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]'
@@ -1020,7 +952,7 @@ export function FeedView() {
                           setTagDrafts((prev) => removeDynamicFeedTag(prev, tag.id))
                         }
                         title="删除标签"
-                        className="rounded p-1 text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-error)] disabled:opacity-35"
+                        className="rounded p-1 text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[#ef4444] disabled:opacity-35"
                       >
                         <Trash2 size={12.5} />
                       </button>
@@ -1188,60 +1120,40 @@ export function FeedView() {
               </button>
             )}
           </div>
+        ) : isXLayout ? (
+          <div className="pb-12">
+            {filteredItems.map((item) => (
+              <XTimelinePost
+                key={item.id}
+                item={item}
+                agentName={agentName}
+                theme={theme}
+                onLike={(it) => void toggleLikeFeedItem(it)}
+                onDiscuss={(it) =>
+                  void discussFeedItemInChat({ ...it, actionKind: 'discuss' })
+                }
+                onDoIt={(it) =>
+                  void discussFeedItemInChat({ ...it, actionKind: 'do_it' })
+                }
+                onOpenContainer={(url, title) => openBrowserTab(url, title)}
+                onContextLink={handleContextLink}
+              />
+            ))}
+          </div>
         ) : (
-          <div className={isXLayout ? 'pb-12' : 'pt-3 pb-12'}>
-            <AgentProgressiveFeed
-              items={filteredItems}
-              getKey={(item) => item.id}
-              layout={isXLayout ? 'stream' : 'masonry'}
-              cacheKey={`${FEED_VIEW_CACHE_KEY}:${isXLayout ? 'stream' : 'masonry'}:${activeTopic}`}
-              scrollContainerRef={mainScrollRef}
-              initialBatchSize={24}
-              batchSize={24}
-              minColumnWidth={270}
-              maxColumns={3}
-              revalidating={feedLoading && filteredItems.length > 0}
-              estimateItemHeight={(item) =>
-                isXLayout
-                  ? item.coverImageUrl
-                    ? 360
-                    : 210
-                  : item.coverImageUrl
-                    ? 330
-                    : 225
-              }
-              labels={{
-                loadMore: '加载更多',
-                loadingMore: '正在加载…',
-                showingCount: (visible, total) => `已显示 ${visible} / ${total}`,
-                freshBanner: (count) => `↑ 有 ${count} 条新动态`,
-                revalidating: '正在后台更新…',
-              }}
-              renderItem={(item) =>
-                isXLayout ? (
-                  <XTimelinePost
-                    item={item}
-                    agentName={agentName}
-                    theme={theme}
-                    onLike={handleLikeItem}
-                    onDiscuss={handleDiscussItem}
-                    onDoIt={handleDoItItem}
-                    onOpenContainer={handleOpenContainer}
-                    onContextLink={handleContextLink}
-                  />
-                ) : (
-                  <RedNoteGridCard
-                    item={item}
-                    agentName={agentName}
-                    theme={theme}
-                    onLike={handleLikeItem}
-                    onDiscuss={handleGridDiscuss}
-                    onOpenExternal={handleOpenContainer}
-                    onContextLink={handleContextLink}
-                  />
-                )
-              }
-            />
+          <div className="columns-1 gap-4 pt-3 sm:columns-2 lg:columns-3">
+            {filteredItems.map((item) => (
+              <RedNoteGridCard
+                key={item.id}
+                item={item}
+                agentName={agentName}
+                theme={theme}
+                onLike={(it) => void toggleLikeFeedItem(it)}
+                onDiscuss={(it) => void discussFeedItemInChat(it)}
+                onOpenExternal={(url, title) => openBrowserTab(url, title)}
+                onContextLink={handleContextLink}
+              />
+            ))}
           </div>
         )}
       </div>

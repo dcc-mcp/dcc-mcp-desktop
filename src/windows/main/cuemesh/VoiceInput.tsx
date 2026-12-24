@@ -1,9 +1,8 @@
 import { useAui } from '@assistant-ui/react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
-import { AgentVoiceButton } from '@auroraview/agent-ui/composer-controls';
+import { Mic, MicOff } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import { isLocalVoiceReady, transcribeBlobViaLocalVoice } from '../../../api/localVoiceClient';
 import {
   appendTranscript,
   nativeRecognitionError,
@@ -93,10 +92,6 @@ function recognitionConstructor(): RecognitionConstructor | undefined {
 export default function VoiceInput({ disabled }: { disabled: boolean }) {
   const { composer } = useAui();
   const recognition = useRef<Recognition | null>(null);
-  const localRecorder = useRef<{ recorder: MediaRecorder; stream: MediaStream; chunks: BlobPart[] } | null>(null);
-  const localSessionToken = useRef(0);
-  const localStarting = useRef(false);
-  const localFailedFallback = useRef(false);
   const webResultPolicy = useRef<WebResultPolicy>('reject');
   const webStopTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const native = useRef<NativeSession | null>(null);
@@ -255,26 +250,6 @@ export default function VoiceInput({ disabled }: { disabled: boolean }) {
     nativeBarrier = Promise.allSettled([previousBarrier, release]).then(() => {});
   }
 
-  function cancelLocalVoice() {
-    localSessionToken.current += 1;
-    localStarting.current = false;
-    const active = localRecorder.current;
-    if (!active) return;
-    localRecorder.current = null;
-    try {
-      active.recorder.ondataavailable = null;
-      active.recorder.onstop = null;
-      if (active.recorder.state !== 'inactive') active.recorder.stop();
-    } catch {
-      // ignore stop errors on teardown
-    }
-    try {
-      active.stream.getTracks().forEach((t) => t.stop());
-    } catch {
-      // ignore track release errors
-    }
-  }
-
   useEffect(() => {
     mounted.current = true;
     const onReleaseChange = (sessionId: string | null) => setNotice((current) =>
@@ -284,7 +259,6 @@ export default function VoiceInput({ disabled }: { disabled: boolean }) {
     return () => {
       mounted.current = false;
       nativeReleaseListeners.delete(onReleaseChange);
-      cancelLocalVoice();
       if (native.current) cancelNative(native.current);
       if (recognition.current) {
         const current = recognition.current;
@@ -294,15 +268,20 @@ export default function VoiceInput({ disabled }: { disabled: boolean }) {
   }, []);
 
   useEffect(() => {
-    if (!disabled) return;
-    setWebConsentPending(false);
-    setNotice((current) => current === WEB_CONSENT_NOTICE ? '' : current);
-    // A transcription can still be pending after the recorder itself was released.
-    cancelLocalVoice();
-    if (recognition.current) releaseWebRecognition(recognition.current, true);
-    if (native.current) cancelNative(native.current);
-    setInterim('');
-    setVoiceState('idle');
+    if (disabled) {
+      setWebConsentPending(false);
+      setNotice((current) => current === WEB_CONSENT_NOTICE ? '' : current);
+    }
+    if (disabled && recognition.current) {
+      releaseWebRecognition(recognition.current, true);
+      setInterim('');
+      setVoiceState('idle');
+    }
+    if (disabled && native.current) {
+      cancelNative(native.current);
+      setInterim('');
+      setVoiceState('idle');
+    }
   }, [disabled]);
 
   async function startNative() {
@@ -377,105 +356,8 @@ export default function VoiceInput({ disabled }: { disabled: boolean }) {
     }
   }
 
-  async function startLocalVoice(token: number): Promise<boolean> {
-    if (
-      localStarting.current ||
-      localRecorder.current ||
-      localFailedFallback.current ||
-      typeof navigator === 'undefined' ||
-      !navigator.mediaDevices?.getUserMedia ||
-      typeof MediaRecorder === 'undefined'
-    ) {
-      return false;
-    }
-    localStarting.current = true;
-    let acquiredStream: MediaStream | null = null;
-    try {
-      const ready = await isLocalVoiceReady().catch(() => false);
-      if (!ready || !mounted.current || disabledRef.current || localSessionToken.current !== token) {
-        return false;
-      }
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      acquiredStream = stream;
-      if (!mounted.current || disabledRef.current || localSessionToken.current !== token) {
-        stream.getTracks().forEach((t) => t.stop());
-        return false;
-      }
-      const chunks: BlobPart[] = [];
-      const recorder = new MediaRecorder(stream);
-      recorder.ondataavailable = (ev) => {
-        if (ev.data.size > 0) chunks.push(ev.data);
-      };
-      recorder.start();
-      localRecorder.current = { recorder, stream, chunks };
-      acquiredStream = null;
-      setNotice('');
-      setInterim('');
-      setVoiceState('listening');
-      return true;
-    } catch {
-      acquiredStream?.getTracks().forEach((t) => t.stop());
-      return false;
-    } finally {
-      if (localSessionToken.current === token) {
-        localStarting.current = false;
-      }
-    }
-  }
-
-  async function stopLocalVoice() {
-    const active = localRecorder.current;
-    if (!active) return;
-    const token = localSessionToken.current;
-    localRecorder.current = null;
-    setVoiceState('stopping');
-    await new Promise<void>((resolve) => {
-      active.recorder.onstop = () => resolve();
-      if (active.recorder.state !== 'inactive') active.recorder.stop();
-      else resolve();
-    });
-    active.stream.getTracks().forEach((t) => t.stop());
-    if (!mounted.current || disabledRef.current || localSessionToken.current !== token) {
-      return;
-    }
-    const blob = new Blob(active.chunks, { type: active.recorder.mimeType || 'audio/webm' });
-    try {
-      const res = await transcribeBlobViaLocalVoice(blob, navigator.language || 'zh-CN');
-      if (!mounted.current || disabledRef.current || localSessionToken.current !== token) {
-        return;
-      }
-      if (res.text.trim()) {
-        const current = composer.getState().text;
-        const next = appendTranscript(current, res.text);
-        if (next !== current) composer.setText(next);
-      }
-      localFailedFallback.current = false;
-      setNotice('');
-    } catch {
-      if (!mounted.current || localSessionToken.current !== token) return;
-      localFailedFallback.current = true;
-      if (nativeAvailable) {
-        setNotice('本地离线语音服务暂不可用，下次点击将自动切换系统听写。');
-      } else if (supported) {
-        setWebConsentPending(true);
-        setNotice('本地离线语音服务暂不可用，可再次点击使用浏览器语音识别。');
-      } else {
-        setNotice('本地离线语音服务暂不可用，请重试或在设置中检查离线语音状态。');
-      }
-    } finally {
-      if (mounted.current && localSessionToken.current === token) {
-        setInterim('');
-        setVoiceState('idle');
-      }
-    }
-  }
-
   function toggle() {
-    if (voiceState === 'stopping' || localStarting.current) return;
-    if (localRecorder.current) {
-      void stopLocalVoice();
-      return;
-    }
+    if (voiceState === 'stopping') return;
     if (native.current) {
       if (voiceState === 'starting') {
         cancelNative(native.current);
@@ -487,27 +369,10 @@ export default function VoiceInput({ disabled }: { disabled: boolean }) {
       return;
     }
     if (recognition.current) { stopWebRecognition(recognition.current, true); return; }
+    if (nativeAvailable && !webConsentPending) { void startNative(); return; }
     if (!webConsentPending) {
-      if (localFailedFallback.current) {
-        localFailedFallback.current = false;
-        if (nativeAvailable) {
-          void startNative();
-        } else if (supported) {
-          setWebConsentPending(true);
-          setNotice(WEB_CONSENT_NOTICE);
-        }
-        return;
-      }
-      const token = ++localSessionToken.current;
-      void startLocalVoice(token).then((started) => {
-        if (started || !mounted.current || disabledRef.current || localSessionToken.current !== token) return;
-        if (nativeAvailable) {
-          void startNative();
-        } else {
-          setWebConsentPending(true);
-          setNotice(WEB_CONSENT_NOTICE);
-        }
-      });
+      setWebConsentPending(true);
+      setNotice(WEB_CONSENT_NOTICE);
       return;
     }
     setWebConsentPending(false);
@@ -558,11 +423,13 @@ export default function VoiceInput({ disabled }: { disabled: boolean }) {
 
   const active = voiceState !== 'idle';
   return <span className="cm-voice-input">
-    <AgentVoiceButton state={voiceState} className={active ? 'cm-voice-button is-listening' : 'cm-voice-button'}
-      disabled={disabled || voiceState === 'stopping' || (!supported && !nativeAvailable)} onClick={toggle}
+    <button type="button" data-voice-primary={true} className={active ? 'cm-voice-button is-listening' : 'cm-voice-button'}
+      disabled={disabled || voiceState === 'stopping' || (!supported && !nativeAvailable)} onClick={toggle} aria-pressed={active}
       onKeyDown={(event) => { if (event.key === 'Escape' && webConsentPending) { setWebConsentPending(false); setNotice(''); } }}
-      label={voiceState === 'starting' ? '取消启动语音输入' : voiceState === 'stopping' ? '正在停止语音输入' : voiceState === 'listening' ? '停止语音输入' : webConsentPending ? '使用浏览器语音，可能联网' : '语音输入'}
-      title={supported || nativeAvailable ? (active ? '停止语音输入' : webConsentPending ? '使用浏览器语音，可能联网' : nativeAvailable ? '使用 Windows 本地听写' : '语音输入') : '当前系统的 WebView 不支持语音识别'} />
+      aria-label={voiceState === 'starting' ? '取消启动语音输入' : voiceState === 'stopping' ? '正在停止语音输入' : voiceState === 'listening' ? '停止语音输入' : webConsentPending ? '使用浏览器语音，可能联网' : '语音输入'}
+      title={supported || nativeAvailable ? (active ? '停止语音输入' : webConsentPending ? '使用浏览器语音，可能联网' : nativeAvailable ? '使用 Windows 本地听写' : '语音输入') : '当前系统的 WebView 不支持语音识别'}>
+      {active ? <MicOff size={15} /> : <Mic size={15} />}
+    </button>
     {voiceState === 'starting' && <span className="cm-voice-status" role="status">正在启动语音输入</span>}
     {voiceState === 'listening' && <span className="cm-voice-status" role="status">正在聆听</span>}
     {voiceState === 'stopping' && <span className="cm-voice-status" role="status">正在停止语音输入</span>}

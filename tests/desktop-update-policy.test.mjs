@@ -26,9 +26,7 @@ function session(storage = new Map(), check = (channel) => release(channel), clo
   const module = { exports: {} };
   runInNewContext(outputFiles[0].text, {
     module, exports: module.exports, window: { ...clock, localStorage: {
-      getItem: (k) => storage.get(k) ?? null,
-      setItem: (k, v) => storage.set(k, v),
-      removeItem: (k) => storage.delete(k),
+      getItem: (k) => storage.get(k) ?? null, setItem: (k, v) => storage.set(k, v),
     } },
   });
   const api = module.exports;
@@ -136,67 +134,6 @@ function clockFor(t) {
 }
 const MIN = 60_000;
 
-test('a rejected or wrong installer receipt cannot show ready and a retry must be rechecked', async () => {
-  for (const receipt of [{ installed: false, version: '2.0.0' }, { installed: true, version: '1.9.0' }]) {
-    const { get, api } = session();
-    let installs = 0;
-    api.__setUpdaterInvokeForTests(async (cmd) => {
-      if (cmd === CHECK) return release('stable');
-      if (cmd === INSTALL) return ++installs === 1 ? receipt : { installed: true, version: '2.0.0' };
-      throw new Error('unexpected operation');
-    });
-    await get().checkForUpdate();
-    await get().installUpdate();
-    assert.equal(get().phase, 'error');
-    await get().installUpdate();
-    assert.equal(installs, 1);
-    await get().checkForUpdate();
-    await get().installUpdate();
-    assert.equal(get().phase, 'ready');
-  }
-});
-
-test('an unreadable restart record blocks automatic installation but permits manual recovery', async () => {
-  const { get, api } = session(new Map([['dcc_desktop_auto_update', 'true']]));
-  const calls = [];
-  api.__setUpdaterInvokeForTests(async (cmd) => {
-    calls.push(cmd);
-    if (cmd === 'consume_post_update_handoff') throw new Error('invalid record');
-    return cmd === CHECK ? release('stable') : { installed: true, version: '2.0.0' };
-  });
-  await api.consumePostUpdateHandoff();
-  await get().checkForUpdate({ silentAutoInstall: true });
-  assert.equal(get().phase, 'error');
-  assert.deepEqual(calls, ['consume_post_update_handoff']);
-  await get().checkForUpdate();
-  await get().installUpdate();
-  assert.deepEqual(calls, ['consume_post_update_handoff', CHECK, INSTALL]);
-});
-
-test('returning to the old desktop build stops silent retries even after a manual check', async () => {
-  const { get, api } = session();
-  const calls = [];
-  api.__setUpdaterInvokeForTests(async (cmd) => {
-    calls.push(cmd);
-    if (cmd === 'consume_post_update_handoff') return { fromVersion: bundledVersion, toVersion: '99.0.0' };
-    return release('stable');
-  });
-  assert.equal(await api.consumePostUpdateHandoff(), null);
-  assert.equal(get().phase, 'error');
-  await get().checkForUpdate({ silentAutoInstall: true });
-  assert.deepEqual(calls, ['consume_post_update_handoff']);
-  api.__setUpdaterInvokeForTests(async () => { throw new Error('offline'); });
-  await get().checkForUpdate();
-  assert.equal(get().phase, 'error');
-  api.__setUpdaterInvokeForTests(async (cmd) => { calls.push(cmd); return release('stable'); });
-  await get().checkForUpdate({ silentAutoInstall: true });
-  assert.deepEqual(calls, ['consume_post_update_handoff']);
-  await get().checkForUpdate();
-  assert.equal(get().phase, 'available');
-  await get().checkForUpdate({ silentAutoInstall: true });
-  assert.deepEqual(calls, ['consume_post_update_handoff', CHECK]);
-});
-
 test('daemons share a timer; changes take effect live and unmounts release only their own lease', async (t) => {
   const clock = clockFor(t);
   const { get, start, calls, api } = session(new Map(), undefined, clock);
@@ -207,7 +144,7 @@ test('daemons share a timer; changes take effect live and unmounts release only 
 
   const stopFirst = start(), stopSecond = start();
   stopFirst(); stopFirst();
-  await clock.advance(1499);
+  await clock.advance(5999);
   assert.equal(calls.length, 0);
   await clock.advance(1);
   assert.deepEqual(calls.map(c => c.cmd), [CHECK]);
@@ -230,7 +167,7 @@ test('manual-only survives restart and disabling checks cancels a pending startu
   const clock = clockFor(t), storage = new Map();
   const before = session(storage, undefined, clock);
   const stop = before.start();
-  await clock.advance(1499);
+  await clock.advance(5999);
   before.get().setAutoCheckEnabled(false);
   await clock.advance(2 * 60 * MIN);
   assert.equal(before.calls.length, 0);
@@ -265,19 +202,6 @@ test('scheduled checks install the exact release only after opt-in; later manual
   await get().checkForUpdate();
   assert.deepEqual(calls.map(c => c.cmd), [CHECK, CHECK, INSTALL, CHECK]);
   stop();
-});
-
-test('a bridge requirement blocks both silent and manual installation of the selected release', async () => {
-  const { get, calls } = session(new Map(), (channel) => ({
-    ...release(channel), directUpgradeSupported: false, bridgeRequiredVersion: '1.5.0',
-  }));
-  get().setAutoUpdateEnabled(true);
-  await get().checkForUpdate({ silentAutoInstall: true });
-  assert.equal(get().phase, 'available');
-  assert.equal(get().bridgeRequiredVersion, '1.5.0');
-  await get().installUpdate();
-  assert.equal(get().phase, 'error');
-  assert.deepEqual(calls.map(c => c.cmd), [CHECK]);
 });
 
 test('changes during a slow background check cannot grant or revive install consent', async (t) => {
@@ -363,40 +287,4 @@ test('disabling background checks before a queued request dispatches makes no tr
   assert.equal(get().autoCheckEnabled, false);
   assert.deepEqual(calls, []);
   assert.equal(get().phase, 'idle');
-});
-
-test('skipVersion persists across restarts and suppresses only the skipped version indicator', async () => {
-  const storage = new Map();
-  const first = session(storage, (ch) => release(ch, '2.1.0'));
-  await first.get().checkForUpdate();
-  assert.equal(first.api.isDesktopUpdateIndicatorVisible(first.get()), true);
-
-  first.get().openUpdateModal();
-  assert.equal(first.get().updateModalOpen, true);
-  first.get().skipVersion();
-  assert.equal(first.get().skippedVersion, '2.1.0');
-  assert.equal(first.get().updateModalOpen, false);
-  assert.equal(first.api.isDesktopUpdateIndicatorVisible(first.get()), false);
-  assert.equal(storage.get('dcc_desktop_skipped_version'), '2.1.0');
-
-  // Simulated restart: same version stays suppressed, newer version re-prompts.
-  const second = session(storage, (ch) => release(ch, '2.1.0'));
-  await second.get().checkForUpdate();
-  assert.equal(second.get().skippedVersion, '2.1.0');
-  assert.equal(second.api.isDesktopUpdateIndicatorVisible(second.get()), false);
-
-  const third = session(storage, (ch) => release(ch, '2.2.0'));
-  await third.get().checkForUpdate();
-  assert.equal(third.api.isDesktopUpdateIndicatorVisible(third.get()), true);
-
-  // Error phase never surfaces the top indicator.
-  assert.equal(
-    third.api.isDesktopUpdateIndicatorVisible({
-      phase: 'error',
-      availableVersion: '2.2.0',
-      bannerDismissedVersion: null,
-      skippedVersion: null,
-    }),
-    false,
-  );
 });

@@ -12,7 +12,6 @@ const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 const fixtures = {
   name: 'studio-approval-fixtures',
   setup(builder) {
-    builder.onResolve({ filter: /\/UniversalAssetViewport$/ }, () => ({ path: 'viewport', namespace: 'fixture' }));
     builder.onResolve({ filter: /^react(?:\/jsx-runtime)?$/ }, (args) => ({
       path: pathToFileURL(require.resolve(args.path)).href, external: true,
     }));
@@ -22,8 +21,6 @@ const fixtures = {
     builder.onResolve({ filter: /\.css$/ }, () => ({ path: 'style', namespace: 'style-fixture' }));
     builder.onLoad({ filter: /.*/, namespace: 'style-fixture' }, () => ({ loader: 'js', contents: 'export default undefined;' }));
     builder.onLoad({ filter: /.*/, namespace: 'fixture' }, ({ path }) => ({ loader: 'js', contents: {
-      viewport: `import React from 'react';
-        export const ThreeDModelSurface = (props) => React.createElement('test-model', props);`,
       portal: 'export const createPortal = (content) => content;',
       tauri: 'export const invoke = (...args) => globalThis.__studioTestInvoke(...args);',
       icons: `import React from 'react'; const Icon = () => React.createElement('i');
@@ -32,70 +29,6 @@ const fixtures = {
     }[path] }));
   },
 };
-
-test('Studio files route local media, release hidden players and keep unsupported binaries out of text', async () => {
-  const previousAct = globalThis.IS_REACT_ACT_ENVIRONMENT;
-  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
-  let renderer;
-  try {
-    const result = await build({ entryPoints: ['src/windows/main/cuemesh/StudioFilePreview.tsx'], bundle: true,
-      platform: 'node', format: 'esm', write: false, plugins: [fixtures], logLevel: 'silent' });
-    const component = (await import(`data:text/javascript;base64,${Buffer.from(result.outputFiles[0].text).toString('base64')}`)).default;
-    const view = (active) => React.createElement(component, { active });
-    await act(async () => { renderer = create(view(true)); });
-    const pick = async (name, type = '', content = 'fixture') => {
-      const currentTarget = { files: [new File([content], name, { type })], value: name };
-      await act(async () => { renderer.root.findByType('input').props.onChange({ currentTarget }); });
-      assert.equal(currentTarget.value, '');
-    };
-    await pick('sample.MP3');
-    const audio = renderer.root.findByType('audio').props;
-    assert.equal(audio.controls, true);
-    assert.equal(audio.preload, 'metadata');
-    assert.equal(audio.autoPlay, undefined);
-    assert.equal(await (await fetch(audio.src)).text(), 'fixture');
-    await act(async () => { renderer.update(view(false)); });
-    assert.equal(renderer.root.findAllByType('audio').length, 0);
-    await assert.rejects(fetch(audio.src));
-    await act(async () => { renderer.update(view(true)); });
-    assert.notEqual(renderer.root.findByType('audio').props.src, audio.src);
-    await pick('take', 'video/mp4');
-    const video = renderer.root.findByType('video').props;
-    assert.equal(video.controls, true);
-    await act(async () => { video.onError(); });
-    assert.match(renderer.root.findByProps({ role: 'alert' }).children.join(''), /解码/);
-    for (const ext of ['GLB', 'gltf', 'fbx', 'obj', 'stl', 'ply']) {
-      await pick('mesh.' + ext);
-      const model = renderer.root.findByType('test-model').props;
-      assert.equal(model.localOnly, true);
-      assert.equal(model.file.ext, '.' + ext.toLowerCase());
-      assert.match(model.file.mediaUrl, /^blob:/);
-    }
-    await assert.rejects(fetch(video.src));
-    await pick('broken.blend');
-    assert.match(renderer.root.findByProps({ role: 'alert' }).children.join(''), /完整/);
-    await pick('shot.blend', '', 'BLENDER-v402GLOB' + '\0'.repeat(30));
-    assert.equal(renderer.root.findAllByType('pre').length, 0);
-    assert.match(renderer.root.findByProps({ role: 'status' }).children.join(''), /GLB/);
-    const rgb = new Uint8Array(43);
-    rgb.set([56, 66, 80, 83, 0, 1]); // PSD v1
-    rgb.set([0, 3, 0, 0, 0, 1, 0, 0, 0, 1, 0, 8, 0, 3], 12);
-    rgb.set([255, 128, 64], 40);
-    await pick('shot.PSD', '', rgb);
-    const composite = renderer.root.findByType('img').props;
-    assert.match(composite.alt, /合成图/);
-    assert.equal((await fetch(composite.src)).headers.get('content-type'), 'image/bmp');
-    await pick('file.bin');
-    assert.match(renderer.root.findByProps({ role: 'status' }).children.join(''), /暂不支持/);
-    await pick('note.md', 'text/plain', 'x'.repeat(262145));
-    assert.equal(renderer.root.findByType('pre').children[0].length, 262144);
-    await pick('frame.png');
-    assert.equal(renderer.root.findByType('img').props.alt, 'frame.png');
-  } finally {
-    if (renderer) await act(async () => { renderer.unmount(); });
-    globalThis.IS_REACT_ACT_ENVIRONMENT = previousAct;
-  }
-});
 
 test('approval identifies and executes the captured target even when another instance is previewed', async () => {
   const previousInvoke = globalThis.__studioTestInvoke;

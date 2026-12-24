@@ -1,2 +1,2 @@
 @echo off
-wscript.exe "%~dpn0.vbs"
+wscript.exe "%~dp0Launch DCC-MCP Desktop.vbs"

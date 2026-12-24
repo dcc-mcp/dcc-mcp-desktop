@@ -1,5 +1,5 @@
 import { ChevronRight, CircleAlert, RefreshCw, UsersRound } from 'lucide-react';
-import { AssistantAvatar } from '../../components/AssistantAvatar';
+import IntegrationIcon from '../../components/IntegrationIcon';
 import { BUDDY_ROLE_COLORS, type SessionSnapshot } from '../../types/buddy';
 import type {
   QuickPanelAgentState,
@@ -47,13 +47,10 @@ function AgentRow({ snapshot, onOpenAgent }: {
     </div>;
   }
   const active = snapshot.recent_sessions.find(({ id }) => id === agent.active_session_id);
-  const state = agent.state === 'waiting' ? 'waiting' : agent.state === 'error' ? 'failed'
-    : agent.state === 'running' && active?.state === 'running' && snapshot.context.state === 'connected'
-      ? agent.activity ?? 'thinking' : agent.activity === 'success' ? 'success' : 'idle';
   return <button type="button" className="tray-agent-row" data-current="true"
     onClick={() => onOpenAgent(snapshot)}
     aria-label={`打开主 Agent ${agent.name}${active ? `，会话 ${active.title}` : ''}`}>
-    <AssistantAvatar avatar={agent.avatar} skin={agent.skin} state={state} size={28} />
+    <IntegrationIcon kind="agent" integrationId={agent.id} size={24} />
     <span className="tray-agent-copy">
       <strong>{agent.name}</strong>
       <small>{active?.title || '开始新的主 Agent 对话'}</small>

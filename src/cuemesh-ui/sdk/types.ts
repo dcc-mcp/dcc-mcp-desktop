@@ -136,10 +136,6 @@ export interface CueMcpAppDescriptor {
   title: string;
   resource_uri: string;
   html_source: string;
-  /** Explicit allowlist of MCP tools this sandboxed panel is permitted to request. */
-  allowed_tools?: readonly string[];
-  /** Read-only panels are blocked from calling any tool even if `allowed_tools` is set. */
-  read_only?: boolean;
 }
 
 export interface CueMessage {

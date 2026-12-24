@@ -20,35 +20,6 @@ describe('CueMeshClient admission, provenance, and warm-pool APIs', () => {
     mockFetch.mockReset();
   });
 
-  it('preserves typed chat eligibility without inferring it from availability or strings', async () => {
-    mockFetch.mockResolvedValueOnce(jsonResponse({ agents: [
-      { id: 'voxy-lead', name: 'Voxy', can_chat: true, available: false, available_pending: true },
-      { id: 'tools', available: true, can_chat: false, avatar: 'rig' },
-      { id: 'legacy', name: 'My Assistant', can_chat: 'false' },
-    ] }));
-    const [lead, tools, legacy] = await cuemeshClient.listAgents();
-    expect(lead).toMatchObject({ id: 'voxy-lead', name: 'DCC Buddy', can_chat: true, available: false, available_pending: true });
-    expect(tools).toMatchObject({ id: 'tools', can_chat: false, available: true, avatar: 'rig' });
-    expect(legacy.name).toBe('My Assistant');
-    expect(legacy.can_chat).toBeUndefined();
-    expect(legacy.available).toBeUndefined();
-  });
-
-  it('reads fresh discovery evidence and does not confuse service recommendation with a saved choice', async () => {
-    mockFetch.mockResolvedValueOnce(jsonResponse({
-      runtimes: [], installed_commands: [{ id: 'workbuddy', command: 'codebuddy', name: 'WorkBuddy' }],
-      local_discovery: { runtimes: [{ id: 'workbuddy', availability: 'needs_login' }] },
-      default_agent_id: 'codex', discovery_pending: true,
-    })).mockResolvedValueOnce(jsonResponse({ default_agent_id: null }));
-    const result = await cuemeshClient.listRuntimes(true);
-    expect(mockFetch.mock.calls[0][0]).toMatch(/runtimes\?refresh=true$/);
-    expect(result.inventory).toEqual({
-      probes: [{ id: 'workbuddy', availability: 'needs_login' }], pending: true,
-      installed: ['workbuddy'], serviceDefault: 'codex',
-    });
-    expect(await cuemeshClient.preferredAssistant()).toBeNull();
-  });
-
   it('fetches and normalizes session provenance snapshots', async () => {
     mockFetch.mockResolvedValueOnce(
       jsonResponse({
