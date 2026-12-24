@@ -119,6 +119,26 @@ it('passes the newer ledger version to recovery as the minimum compatible versio
   expect(element.props.requiredVersion).toBe('0.1.19');
 });
 
+it('does not run storage migrations on the isolated monitor entry surface', async () => {
+  const session = '0123456789abcdef0123456789abcdef';
+  const { saved } = stubDesktop(`?window=monitor&session=${session}`);
+  saved.set(STORAGE_LEDGER_KEY, '{broken');
+  const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const monitor = vi.fn(() => null);
+  vi.doMock('./components/viewport/PrivateDisplayMonitor', () => ({ PrivateDisplayMonitor: monitor }));
+  try {
+    await import('./main');
+    await vi.dynamicImportSettled();
+    expect(errorSpy).not.toHaveBeenCalled();
+    expect(invoke).not.toHaveBeenCalled();
+    expect(render).toHaveBeenCalledOnce();
+    expect(render.mock.calls[0][0].props.surface).toBe('monitor');
+    expect(saved.get(STORAGE_LEDGER_KEY)).toBe('{broken');
+  } finally {
+    vi.doUnmock('./components/viewport/PrivateDisplayMonitor');
+  }
+});
+
 it('shows recovery steps in the saved language when storage is full', async () => {
   const { saved } = stubDesktop('', 'zh-CN');
   stubRecoveryRenderer();

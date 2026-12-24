@@ -175,8 +175,9 @@ function prepareStorage(): boolean {
 
 const container = document.getElementById('root');
 const storageRecoveryOptions = { preWriteFailure: false };
-const storageReady = container ? prepareStorage() : false;
-if (container && resolveWorkbenchEntrySurface() === 'monitor') {
+const monitorEntry = container && resolveWorkbenchEntrySurface() === 'monitor';
+const storageReady = container && !monitorEntry ? prepareStorage() : false;
+if (container && monitorEntry) {
   void Promise.all([
     import('./styles/tokens.css'),
     import('./i18n'),

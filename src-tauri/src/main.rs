@@ -481,11 +481,6 @@ fn start_portable_launcher() -> Result<bool, String> {
         .creation_flags(0x08000000)
         .spawn()
         .map_err(|error| format!("Unable to start the desktop launcher: {error}"))?;
-    // The launcher checks this file after the profile gate fails and surfaces
-    // the native recovery message to the user.
-    if let Ok(message) = std::fs::read_to_string(recovery_message_path()) {
-        startup_diagnostic(&message);
-    }
     Ok(true)
 }
 
@@ -513,11 +508,7 @@ fn startup_blocked(error: &str) {
         // native probe cannot run before the Tauri runtime is available.
         NativeProbeOutcome::Unavailable => (true, None, None),
     };
-    let preserved_notice = if compatibility.downgrade_detected {
-        "Your existing data is untouched."
-    } else {
-        "Keep this profile and avoid launching an older build. A storage migration may have partially written data before failing."
-    };
+    let preserved_notice = preserved_profile_notice(compatibility.downgrade_detected);
     let message = format_native_recovery_message(
         running,
         error,
@@ -529,6 +520,14 @@ fn startup_blocked(error: &str) {
     );
     let _ = std::fs::write(recovery_message_path(), &message);
     report_startup_error(&message);
+}
+
+fn preserved_profile_notice(downgrade_detected: bool) -> &'static str {
+    if downgrade_detected {
+        "Your existing data is untouched."
+    } else {
+        "Keep this profile and avoid launching an older build. A storage migration may have partially written data before failing."
+    }
 }
 
 fn recovery_message_path() -> std::path::PathBuf {
@@ -637,13 +636,19 @@ fn select_native_compatible_release(
     let Some(parsed) = SimpleSemver::parse(clean).filter(|v| v.pre.is_none()) else {
         return NativeProbeOutcome::NoCompatiblePackage;
     };
-    if SimpleSemver::parse(running).is_some_and(|r| parsed <= r)
-        || required_version
-            .filter(|floor| !floor.contains(['-', '+']))
-            .and_then(SimpleSemver::parse)
-            .is_some_and(|floor| parsed < floor)
-    {
+    if SimpleSemver::parse(running).is_some_and(|r| parsed <= r) {
         return NativeProbeOutcome::NoCompatiblePackage;
+    }
+    // Fail closed when a non-empty minimum floor cannot be parsed: a prerelease
+    // or build-metadata floor still describes a real compatibility boundary.
+    if let Some(floor) = required_version
+        .map(str::trim)
+        .filter(|floor| !floor.is_empty())
+    {
+        match SimpleSemver::parse(floor) {
+            Some(floor) if parsed >= floor => {}
+            _ => return NativeProbeOutcome::NoCompatiblePackage,
+        }
     }
     let platform_entry = manifest
         .platforms
@@ -773,7 +778,8 @@ fn format_native_recovery_message(
         message.push_str(
             &format!("\n\nA verified compatible package is not available yet.\nOfficial releases: {OFFICIAL_RELEASES_URL}"),
         );
-    } else if required_version.is_none() && verified_version.is_none() {
+    }
+    if required_version.is_none() && verified_version.is_none() {
         message
             .push_str("\n\nMinimum compatible version: unknown; do not install an older release.");
     }
@@ -836,11 +842,7 @@ fn portable_gate_blocked(error: &str) {
         running,
         Some(error),
     );
-    let preserved_notice = if compatibility.downgrade_detected {
-        "Your existing data is untouched."
-    } else {
-        "No profile files or settings were modified by this blocked startup."
-    };
+    let preserved_notice = preserved_profile_notice(compatibility.downgrade_detected);
     let message = format_native_recovery_message(
         running,
         error,
@@ -2390,6 +2392,20 @@ mod startup_lifecycle_tests {
         );
         assert!(unavailable_with_floor.contains("Minimum compatible version: v0.1.18 or newer."));
         assert!(unavailable_with_floor.contains(OFFICIAL_RELEASES_URL));
+
+        let unknown_floor = format_native_recovery_message(
+            "0.1.17",
+            "Newer DCC Buddy data detected. Startup stopped.",
+            None,
+            None,
+            None,
+            true,
+            preserved_profile_notice(false),
+        );
+        assert!(unknown_floor
+            .contains("Minimum compatible version: unknown; do not install an older release."));
+        assert!(unknown_floor.contains(preserved_profile_notice(false)));
+        assert!(!unknown_floor.contains("No profile files or settings were modified"));
     }
 
     #[test]
@@ -2495,6 +2511,20 @@ mod startup_lifecycle_tests {
                 select_native_compatible_release(&loose, "windows-x86_64", "0.1.17", None),
                 NativeProbeOutcome::NoCompatiblePackage,
                 "rejected version: {version}",
+            );
+        }
+        // Floor strings may carry prerelease or build metadata; they must still
+        // gate candidate releases instead of silently disabling the floor check.
+        for floor in ["0.2.0+meta", "0.1.19-rc.1", "not-a-version"] {
+            assert_eq!(
+                select_native_compatible_release(
+                    &manifest,
+                    "windows-x86_64",
+                    "0.1.17",
+                    Some(floor),
+                ),
+                NativeProbeOutcome::NoCompatiblePackage,
+                "floor must reject 0.1.18: {floor}",
             );
         }
         assert_eq!(
