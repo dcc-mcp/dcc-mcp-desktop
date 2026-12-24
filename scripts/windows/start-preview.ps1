@@ -232,6 +232,9 @@ try {
         throw 'DCC Buddy could not prepare this profile. Keep your data, use the latest build, and check free space and access permissions.'
     }
     $env:CUEMESH_AUTO_UPGRADE = 'off'
+    if (!$env:CUEMESH_CLAUDE_TIMEOUT_MS) {
+        $env:CUEMESH_CLAUDE_TIMEOUT_MS = '7200000'
+    }
     if (!$env:CUEMESH_WEB_DIR) {
         foreach ($candidateWeb in @(
             (Join-Path $PSScriptRoot 'web'),

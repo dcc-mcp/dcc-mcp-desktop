@@ -25,6 +25,7 @@ import {
 } from '../api/cuemeshClient';
 import { listMagpieArtifacts } from '../api/artifactsClient';
 import { getNeedsYouInbox } from '../api/cuemeshNextClient';
+import { acpEventTimeMs } from '../lib/acpTurnTiming';
 import {
   DEFAULT_WORKSPACE_MODE,
   normalizeWorkspaceModeId,
@@ -1561,6 +1562,11 @@ export interface WorkbenchState {
 
 const initialPrefs = loadPrefs();
 
+/** Prefer the server EventRecord.created_at, then legacy ts, then client receipt time. */
+function cueMeshEventTimeMs(ev: CueMeshPromptEvent): number {
+  return acpEventTimeMs(ev);
+}
+
 function applyLiveCueMeshEventsToTurn(
   tr: ChatTurn,
   events: CueMeshPromptEvent[],
@@ -1572,9 +1578,38 @@ function applyLiveCueMeshEventsToTurn(
   let effortUsed = tr.effortUsed;
   let thought = tr.thoughtText;
   let steps: ExecutionStep[] = [...tr.steps];
+  let startedAtMs = tr.startedAtMs;
+  let lastProgressAtMs = tr.lastProgressAtMs;
+  let approvalRequestedAtMs = tr.approvalRequestedAtMs;
+  let approvalExpiresAtMs = tr.approvalExpiresAtMs;
 
   for (const ev of events) {
-    if (ev.event_type === 'prompt.started') agentRequestId = undefined;
+    const progressAtMs = cueMeshEventTimeMs(ev);
+    if (ev.event_type === 'prompt.started') {
+      agentRequestId = undefined;
+      startedAtMs = progressAtMs;
+      lastProgressAtMs = progressAtMs;
+      approvalRequestedAtMs = undefined;
+      approvalExpiresAtMs = undefined;
+    }
+    if (
+      ev.event_type === 'prompt.delta' ||
+      ev.event_type === 'prompt.thought.delta' ||
+      ev.event_type === 'prompt.tool.started' ||
+      ev.event_type === 'prompt.tool.updated' ||
+      ev.event_type === 'prompt.tool.completed' ||
+      ev.event_type === 'prompt.approval.requested'
+    ) {
+      lastProgressAtMs = progressAtMs;
+    }
+    if (ev.event_type === 'prompt.approval.requested') {
+      approvalRequestedAtMs = progressAtMs;
+      approvalExpiresAtMs = ev.data.expires_at ? Date.parse(ev.data.expires_at) || undefined : undefined;
+    } else if (ev.event_type === 'prompt.approval.resolved') {
+      approvalRequestedAtMs = undefined;
+      approvalExpiresAtMs = undefined;
+      lastProgressAtMs = progressAtMs;
+    }
     if (ev.event_type === 'prompt.delta' && ev.data.delta) {
       md += ev.data.delta;
     } else if (ev.event_type === 'prompt.thought.delta' && ev.data.delta) {
@@ -1819,6 +1854,10 @@ function applyLiveCueMeshEventsToTurn(
     thoughtText: thought,
     steps,
     thoughtDurationSec: elapsedSec ?? tr.thoughtDurationSec,
+    startedAtMs,
+    lastProgressAtMs,
+    approvalRequestedAtMs,
+    approvalExpiresAtMs,
   };
 }
 const approvalSessionEpochs = new Map<string, number>();
@@ -4378,6 +4417,9 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
                     streaming: false,
                     replyMarkdown: turn.replyMarkdown || finalRun.output || '',
                     errorText: finalRun.status === 'failed' ? finalRun.error || 'Run failed' : undefined,
+                    failedAtMs: finalRun.status === 'failed' || finalRun.status === 'cancelled'
+                      ? Date.now()
+                      : undefined,
                     steps: turn.steps.map((st) => ({
                       ...st,
                       status: finalRun.status === 'failed' ? 'failed' : 'done',
@@ -4714,6 +4756,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     const sessionId = thread.cuemeshSessionId;
     const agentId = thread.agentId;
 
+    const turnStartedAtMs = Date.now();
     const turnId = `turn_${Date.now()}_${++nextLocalTurn}`;
     const connection = cuemeshClient.getConnectionRevision();
     const admission: PendingTurn = { threadId: thread.id, sessionId, submitted: false, stopped: false };
@@ -4760,6 +4803,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       steeredNotes: [],
       replyMarkdown: '',
       streaming: true,
+      startedAtMs: turnStartedAtMs,
+      lastProgressAtMs: turnStartedAtMs,
       timestamp: formatClock(),
     };
 
@@ -5291,6 +5336,10 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
                 finalRun.status === 'failed'
                   ? finalRun.error || 'CueMesh run failed'
                   : undefined,
+              failedAtMs:
+                finalRun.status === 'failed' || finalRun.status === 'cancelled'
+                  ? Date.now()
+                  : undefined,
               steps: finishedSteps,
             };
           });
@@ -5380,6 +5429,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
                     dccRun: retryDccRun,
                     streaming: false,
                     errorText: err instanceof Error ? err.message : String(err),
+                    failedAtMs: Date.now(),
                     steps: tr.steps.map((st) => ({ ...st, status: 'failed' })),
                   }
                 : tr,
@@ -5580,6 +5630,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       steeredNotes: [text],
       replyMarkdown: '',
       streaming: true,
+      startedAtMs: Date.now(),
+      lastProgressAtMs: Date.now(),
       timestamp: formatClock(),
     };
 
@@ -7327,6 +7379,10 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
                       (finalRun.status === 'failed'
                         ? finalRun.error || 'Task execution failed'
                         : undefined),
+                    failedAtMs:
+                      finalRun.status === 'failed' || finalRun.status === 'cancelled'
+                        ? Date.now()
+                        : undefined,
                     thoughtDurationSec: totalSec,
                     steps: tr.steps.map((st) => ({
                       ...st,

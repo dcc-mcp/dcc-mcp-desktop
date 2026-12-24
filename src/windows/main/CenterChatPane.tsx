@@ -274,8 +274,25 @@ const TurnItem = memo(function TurnItem({
 
   const [copiedKind, setCopiedKind] = useState<'reply' | 'thought' | 'user' | null>(null);
   const classifiedFailure = useMemo(
-    () => (turn.errorText ? classifyTurnFailure(turn.errorText) : null),
-    [turn.errorText],
+    () => (turn.errorText
+      ? classifyTurnFailure(turn.errorText, {
+          startedAtMs: turn.startedAtMs,
+          lastProgressAtMs: turn.lastProgressAtMs,
+          approvalRequestedAtMs: turn.approvalRequestedAtMs,
+          approvalExpiresAtMs: turn.approvalExpiresAtMs,
+          nowMs: turn.failedAtMs ?? turn.lastProgressAtMs,
+          cancelled: turn.errorText.toLowerCase().includes('cancelled')
+            || turn.errorText.toLowerCase().includes('canceled'),
+        })
+      : null),
+    [
+      turn.errorText,
+      turn.startedAtMs,
+      turn.lastProgressAtMs,
+      turn.failedAtMs,
+      turn.approvalRequestedAtMs,
+      turn.approvalExpiresAtMs,
+    ],
   );
 
   const currentSurface = useMemo(() => resolveCurrentSurfaceSource(), []);

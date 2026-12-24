@@ -5,12 +5,29 @@
  */
 
 import type { ChatTurn, WorkbenchThread } from '../types/workbench';
+import {
+  classifyAcpTimeoutStage,
+  DEFAULT_ACP_APPROVAL_WAIT_MS,
+  DEFAULT_ACP_IDLE_TIMEOUT_MS,
+  type AcpTimeoutStage,
+} from './acpTurnTiming';
 
 /** Retiring one lane must leave any other streaming turn active. */
 export function updateThreadTurns(thread: WorkbenchThread, turns: ChatTurn[]): WorkbenchThread {
   const remaining = turns.find((turn) => turn.streaming && turn.runId === thread.activeRunId)
     ?? turns.find((turn) => turn.streaming);
   return { ...thread, turns, running: !!remaining, activeRunId: remaining?.runId };
+}
+
+export interface TimeoutStageContext {
+  startedAtMs?: number | null;
+  lastProgressAtMs?: number | null;
+  approvalRequestedAtMs?: number | null;
+  approvalExpiresAtMs?: number | null;
+  idleTimeoutMs?: number;
+  approvalTimeoutMs?: number;
+  nowMs?: number;
+  cancelled?: boolean;
 }
 
 export const DRAFT_THREAD_PREFIX = 'draft:';
@@ -66,6 +83,7 @@ export function isOrphanEmptySideThread(
 export type TurnFailureKind =
   | 'input_rejected'
   | 'reconciliation'
+  | 'cancelled'
   | 'predecessor_blocked'
   | 'rate_limit'
   | 'auth'
@@ -85,7 +103,24 @@ export interface ClassifiedTurnFailure {
   suggestFreshStart: boolean;
 }
 
-export function classifyTurnFailure(rawError: string): ClassifiedTurnFailure {
+function classifyFailureStage(stageContext?: TimeoutStageContext): AcpTimeoutStage | null {
+  if (!stageContext) return null;
+  return classifyAcpTimeoutStage({
+    idleTimeoutMs: stageContext.idleTimeoutMs ?? DEFAULT_ACP_IDLE_TIMEOUT_MS,
+    approvalTimeoutMs: stageContext.approvalTimeoutMs ?? DEFAULT_ACP_APPROVAL_WAIT_MS,
+    startedAtMs: stageContext.startedAtMs,
+    lastProgressAtMs: stageContext.lastProgressAtMs,
+    approvalRequestedAtMs: stageContext.approvalRequestedAtMs,
+    approvalExpiresAtMs: stageContext.approvalExpiresAtMs,
+    nowMs: stageContext.nowMs ?? Date.now(),
+    cancelled: stageContext.cancelled,
+  });
+}
+
+export function classifyTurnFailure(
+  rawError: string,
+  stageContext?: TimeoutStageContext,
+): ClassifiedTurnFailure {
   const detail = (rawError || '').trim();
   const low = detail.toLowerCase();
 
@@ -129,6 +164,36 @@ export function classifyTurnFailure(rawError: string): ClassifiedTurnFailure {
     low.includes('unconfirmed prompt outcome') ||
     (low.includes('409') && low.includes('reconcile'))
   ) {
+    const timeoutStage = classifyFailureStage(stageContext);
+    if (timeoutStage === 'cancelled') {
+      return {
+        kind: 'cancelled',
+        titleKey: 'chat.failure.cancelledTitle',
+        defaultTitle: 'Agent run was cancelled',
+        hintKey: 'chat.failure.cancelledHint',
+        defaultHint: 'The turn was stopped before a tool could be replayed. Nothing was retried automatically.',
+        rawDetail: detail,
+        canRetry: true,
+        suggestFreshStart: false,
+      };
+    }
+    if (timeoutStage === 'idle' || timeoutStage === 'pending_approval') {
+      const isApproval = timeoutStage === 'pending_approval';
+      return {
+        kind: 'timeout',
+        titleKey: isApproval ? 'chat.failure.approvalTimeoutTitle' : 'chat.failure.idleTimeoutTitle',
+        defaultTitle: isApproval
+          ? 'Turn timed out while waiting for approval'
+          : 'Turn timed out after a period of inactivity',
+        hintKey: isApproval ? 'chat.failure.approvalTimeoutHint' : 'chat.failure.idleTimeoutHint',
+        defaultHint: isApproval
+          ? 'The approval card expired before a decision arrived. Inspect the last action before retrying; no tool was replayed automatically.'
+          : 'The agent stopped reporting progress. Inspect the last tool result before retrying; no tool was replayed automatically.',
+        rawDetail: detail,
+        canRetry: true,
+        suggestFreshStart: true,
+      };
+    }
     return {
       kind: 'reconciliation',
       titleKey: 'chat.failure.reconciliationTitle',
@@ -212,12 +277,43 @@ export function classifyTurnFailure(rawError: string): ClassifiedTurnFailure {
   }
 
   if (low.includes('timed out') || low.includes('timeout') || low.includes('no output for')) {
+    const timeoutStage = classifyFailureStage(stageContext);
+    if (timeoutStage === 'cancelled') {
+      return {
+        kind: 'cancelled',
+        titleKey: 'chat.failure.cancelledTitle',
+        defaultTitle: 'Agent run was cancelled',
+        hintKey: 'chat.failure.cancelledHint',
+        defaultHint: 'The turn was stopped before a tool could be replayed. Nothing was retried automatically.',
+        rawDetail: detail,
+        canRetry: true,
+        suggestFreshStart: false,
+      };
+    }
+    const isApproval = timeoutStage === 'pending_approval';
+    const isIdle = timeoutStage === 'idle';
     return {
       kind: 'timeout',
-      titleKey: 'chat.failure.timeoutTitle',
-      defaultTitle: 'Agent run timed out before replying',
-      hintKey: 'chat.failure.timeoutHint',
-      defaultHint: 'Retry the message or Start Fresh to restart the underlying session.',
+      titleKey: isApproval
+        ? 'chat.failure.approvalTimeoutTitle'
+        : isIdle
+          ? 'chat.failure.idleTimeoutTitle'
+          : 'chat.failure.timeoutTitle',
+      defaultTitle: isApproval
+        ? 'Turn timed out while waiting for approval'
+        : isIdle
+          ? 'Turn timed out after a period of inactivity'
+          : 'Agent run timed out before replying',
+      hintKey: isApproval
+        ? 'chat.failure.approvalTimeoutHint'
+        : isIdle
+          ? 'chat.failure.idleTimeoutHint'
+          : 'chat.failure.timeoutHint',
+      defaultHint: isApproval
+        ? 'The approval card expired before a decision arrived. Inspect the last action before retrying; no tool was replayed automatically.'
+        : isIdle
+          ? 'The agent stopped reporting progress. Inspect the last tool result before retrying; no tool was replayed automatically.'
+          : 'Retry the message or Start Fresh to restart the underlying session.',
       rawDetail: detail,
       canRetry: true,
       suggestFreshStart: true,
