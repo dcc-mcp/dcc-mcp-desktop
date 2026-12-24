@@ -4,7 +4,6 @@ import { openExternalUrl } from '../api/workbenchCommands';
 import { quitApp } from '../api/tauriCommands';
 import { version as CURRENT_APP_VERSION } from '../../package.json';
 import {
-  OFFICIAL_RELEASES_URL,
   probeCompatibleRelease,
   RECOVERY_ACTIONS,
   recoveryActionUrl,
@@ -70,7 +69,11 @@ export function StartupRecoveryScreen({
       return;
     }
     setState((prev) => ({ ...prev, checked: false, loading: true }));
-    void probeCompatibleRelease({ currentVersion: CURRENT_APP_VERSION, platformKey })
+    void probeCompatibleRelease({
+      currentVersion: CURRENT_APP_VERSION,
+      platformKey,
+      requiredVersion,
+    })
       .then((result) => {
         if (cancelled) return;
         setState({
@@ -87,7 +90,7 @@ export function StartupRecoveryScreen({
         }
       });
     return () => { cancelled = true; };
-  }, [probe]);
+  }, [probe, requiredVersion]);
 
   const handleAction = async (action: RecoveryAction) => {
     if (action === 'retry') {
@@ -104,7 +107,8 @@ export function StartupRecoveryScreen({
 
   const titleKey = reason === 'newerProfile' ? 'newerProfileTitle' : 'storageFailureTitle';
   const detailKey = reason === 'newerProfile' ? 'newerProfileDetail' : 'storageFailureDetail';
-  const minVersion = state.release?.version ?? requiredVersion ?? null;
+  // The known data floor wins over a probe result that may still be too old.
+  const minVersion = requiredVersion ?? state.release?.version ?? null;
 
   return (
     <div
@@ -134,7 +138,13 @@ export function StartupRecoveryScreen({
         <p className="dcc-startup-recovery-note" role="status">
           {t(state.offline ? 'lifecycle.recoveryOffline' : 'lifecycle.recoveryUnavailable')}
           {' '}
-          <a href={OFFICIAL_RELEASES_URL} target="_blank" rel="noreferrer">
+          <a
+            href={recoveryActionUrl(RECOVERY_ACTIONS.releaseNotes, null)}
+            onClick={(event) => {
+              event.preventDefault();
+              void handleAction(RECOVERY_ACTIONS.releaseNotes);
+            }}
+          >
             {t('lifecycle.releasesPage')}
           </a>
         </p>

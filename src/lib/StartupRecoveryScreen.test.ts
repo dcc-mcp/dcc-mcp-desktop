@@ -49,7 +49,7 @@ describe('StartupRecoveryScreen', () => {
     expect(html).toContain('现有用户数据未被修改');
   });
 
-  it('links the primary button to the exact verified release tag when available', async () => {
+  it('keeps the known required version even when the probe is below that floor', async () => {
     const html = await renderRecovery({
       reason: 'newerProfile',
       requiredVersion: '0.1.18',
@@ -64,8 +64,25 @@ describe('StartupRecoveryScreen', () => {
       },
     });
     expect(html).toContain('data-testid="startup-recovery-primary"');
-    expect(html).toContain('最低兼容版本：v0.1.16 或更高');
+    expect(html).toContain('最低兼容版本：v0.1.18 或更高');
     expect(openExternalUrl).not.toHaveBeenCalled();
+  });
+
+  it('shows the verified candidate when no higher floor is known', async () => {
+    const html = await renderRecovery({
+      reason: 'newerProfile',
+      probe: {
+        compatibleRelease: {
+          version: '0.1.18',
+          downloadUrl: 'https://github.com/dcc-mcp/dcc-mcp-desktop/releases/tag/v0.1.18',
+          notesUrl: 'https://github.com/dcc-mcp/dcc-mcp-desktop/releases/tag/v0.1.18',
+        },
+        manifestReady: true,
+        offline: false,
+      },
+    });
+    expect(html).toContain('最低兼容版本：v0.1.18 或更高');
+    expect(html).toContain('检查并下载兼容版本');
   });
 
   it('renders offline guidance without inventing a download target', async () => {
@@ -85,5 +102,6 @@ describe('StartupRecoveryScreen', () => {
       probe: { compatibleRelease: null, manifestReady: false, offline: false },
     });
     expect(html).toContain('最低兼容版本：v0.1.18 或更高');
+    expect(html).toContain('检查兼容版本');
   });
 });

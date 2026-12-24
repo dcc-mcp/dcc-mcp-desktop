@@ -90,10 +90,32 @@ it.each([
     expect(recoveryRender).toHaveBeenCalledOnce();
     const element = recoveryRender.mock.calls[0][0];
     expect(element.props.reason).toBe(expected === 'newer version' ? 'newerProfile' : 'storageFailure');
+    expect(element.props.requiredVersion).toBe(expected === 'newer version' ? '1.0.0' : null);
     expect(invoke).toHaveBeenCalledExactlyOnceWith('complete_startup', { failed: true });
     expect([...saved.entries()]).toEqual([[STORAGE_LEDGER_KEY, value]]);
   },
 );
+
+it('passes the newer ledger version to recovery as the minimum compatible version', async () => {
+  const { saved } = stubDesktop();
+  stubRecoveryRenderer();
+  saved.set(STORAGE_LEDGER_KEY, JSON.stringify({
+    schemaVersion: 3,
+    lastAppVersion: '0.1.18',
+    pendingAppVersion: '0.1.19',
+    firstInstalledVersion: '0.1.0',
+    lastMigratedAtIso: '2026-12-24T00:00:00.000Z',
+    appliedMigrations: [],
+  }));
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  invoke.mockResolvedValue(undefined);
+  await import('./main');
+  await vi.dynamicImportSettled();
+  expect(recoveryRender).toHaveBeenCalledOnce();
+  const element = recoveryRender.mock.calls[0][0];
+  expect(element.props.reason).toBe('newerProfile');
+  expect(element.props.requiredVersion).toBe('0.1.19');
+});
 
 it('shows recovery steps in the saved language when storage is full', async () => {
   const { saved } = stubDesktop('', 'zh-CN');

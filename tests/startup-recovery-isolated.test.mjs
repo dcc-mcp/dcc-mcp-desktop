@@ -50,18 +50,24 @@ test('isolated frontend startup recovery keeps ledger intact, renders localized 
   t.after(() => server.kill('SIGTERM'));
   await waitForServer(origin, server);
 
-  const browser = await import('playwright-core').catch(() => null);
-  if (!browser) {
-    assert.ok(fs.existsSync(path.join(root, 'dist', 'index.html')));
-    return;
-  }
+  const browser = await import('playwright-core');
+  const executablePath = process.env.CHROME_BIN
+    || 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
+  assert.ok(fs.existsSync(executablePath), 'Chromium executable is required for isolated recovery test');
 
   const chromium = browser.chromium;
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'startup-recovery-'));
-  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
 
-  const context = await chromium.launchPersistentContext(tmp, { headless: true });
-  t.after(() => context.close());
+  const context = await chromium.launchPersistentContext(tmp, {
+    headless: true,
+    executablePath,
+    args: ['--disable-features=AccountKeyStore'],
+  });
+  t.after(async () => {
+    await context.close();
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 });
+  });
   const page = await context.newPage();
 
   const newerLedger = JSON.stringify({
@@ -96,13 +102,13 @@ test('isolated frontend startup recovery keeps ledger intact, renders localized 
   assert.equal(await page.evaluate(() => localStorage.getItem('dcc_desktop_workbench_mode')), 'gateway');
 
   await page.unroute('**/releases/latest/download/latest.json');
+  const signature = 'dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEQ4MkVDRUU2OTZBQUE4NEUKUldST3FLcVc1czR1MkxQOGpONUIzbTgwVVgzRkowUjVFc0VJZU5LcWJLZktrYnFxTi96eDRHUmIK';
   await page.route('**/releases/latest/download/latest.json', async (route) => {
-    const signature = 'dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEQ4MkVDRUU2OTZBQUE4NEUKUldST3FLcVc1czR1MkxQOGpONUIzbTgwVVgzRkowUjVFc0VJZU5LcWJLZktrYnFxTi96eDRHUmIK';
     await route.fulfill({
       status: 200,
       contentType: 'application/json',
       body: JSON.stringify({
-        version: '0.1.16',
+        version: '0.1.18',
         platforms: { 'windows-x86_64': { signature } },
       }),
     });
@@ -110,6 +116,22 @@ test('isolated frontend startup recovery keeps ledger intact, renders localized 
   await page.reload({ waitUntil: 'networkidle' });
   await page.getByTestId('startup-recovery-primary').waitFor();
   assert.match(await page.getByTestId('startup-recovery-primary').textContent(), /检查并下载兼容版本/);
+  assert.match(await recovery.textContent(), /最低兼容版本：v0\.1\.18 或更高/);
+
+  await page.unroute('**/releases/latest/download/latest.json');
+  await page.route('**/releases/latest/download/latest.json', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        version: '0.1.18-nightly.1',
+        platforms: { 'windows-x86_64': { signature } },
+      }),
+    });
+  });
+  await page.reload({ waitUntil: 'networkidle' });
+  await page.getByTestId('startup-recovery-primary').waitFor();
+  await page.waitForFunction(() => document.querySelector('[data-testid="startup-recovery-primary"]')?.textContent === '检查兼容版本');
 
   await page.setViewportSize({ width: 360, height: 640 });
   const box = await page.getByTestId('startup-recovery-primary').boundingBox();

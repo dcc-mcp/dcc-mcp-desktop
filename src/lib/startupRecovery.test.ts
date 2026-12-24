@@ -37,6 +37,19 @@ describe('startup recovery release selection', () => {
     expect(selectCompatibleRelease(signedManifest('0.1.16'), '0.1.5', 'windows-aarch64')).toBeNull();
   });
 
+  it('requires the candidate to meet the known minimum compatible version', () => {
+    expect(selectCompatibleRelease(signedManifest('0.1.18'), '0.1.17', 'windows-x86_64', '0.1.18'))
+      .toEqual({
+        version: '0.1.18',
+        downloadUrl: 'https://github.com/dcc-mcp/dcc-mcp-desktop/releases/tag/v0.1.18',
+        notesUrl: 'https://github.com/dcc-mcp/dcc-mcp-desktop/releases/tag/v0.1.18',
+      });
+    expect(selectCompatibleRelease(signedManifest('0.1.16'), '0.1.17', 'windows-x86_64', '0.1.18'))
+      .toBeNull();
+    expect(selectCompatibleRelease(signedManifest('0.1.18'), '0.1.17', 'windows-x86_64', '0.1.19'))
+      .toBeNull();
+  });
+
   it('never offers Nightly or non-GitHub download URLs', () => {
     const nightly = selectCompatibleRelease(
       { ...signedManifest('0.1.16'), version: '0.1.16-nightly.1' },
@@ -70,6 +83,15 @@ describe('startup recovery release selection', () => {
     expect(result.compatibleRelease?.version).toBe('0.1.16');
     expect(result.offline).toBe(false);
     expect(result.manifestReady).toBe(true);
+
+    const belowFloor = vi.fn(async () => jsonResponse(signedManifest('0.1.16')));
+    const floorResult = await probeCompatibleRelease({
+      currentVersion: '0.1.5',
+      platformKey: 'windows-x86_64',
+      requiredVersion: '0.1.18',
+      fetchImpl: belowFloor,
+    });
+    expect(floorResult).toEqual({ compatibleRelease: null, manifestReady: true, offline: false });
   });
 
   it('never produces a download target when the latest manifest is broken', async () => {

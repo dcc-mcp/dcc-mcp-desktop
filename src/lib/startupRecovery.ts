@@ -19,8 +19,6 @@ export interface CompatibleRelease {
 }
 
 const SEMVER = /^(\d+)\.(\d+)\.(\d+)$/;
-const TAG_VERSION = /^v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/;
-const RELEASE_ASSET_HOST = 'https://github.com/dcc-mcp/dcc-mcp-desktop/releases/download/';
 const RELEASE_TAG_PREFIX = 'https://github.com/dcc-mcp/dcc-mcp-desktop/releases/tag/';
 
 interface TauriUpdaterPlatform {
@@ -43,27 +41,34 @@ function compareSemver(left: string, right: string): number {
   return 0;
 }
 
-/** A compatible release must be stable, newer, and signed for this platform. */
+/**
+ * A compatible release must be Stable, newer than the running version, at
+ * least the version required by the user data, and signed for this platform.
+ */
 export function selectCompatibleRelease(
   manifest: unknown,
   currentVersion: string,
   platformKey: string,
+  requiredVersion?: string | null,
 ): CompatibleRelease | null {
   if (!manifest || typeof manifest !== 'object') return null;
   const parsed = manifest as StableManifest;
-  const candidate = typeof parsed.version === 'string' ? parsed.version.trim() : '';
-  if (!SEMVER.test(candidate.replace(/^v/, '')) || compareSemver(candidate, currentVersion) <= 0) {
+  const candidate = typeof parsed.version === 'string'
+    ? parsed.version.trim().replace(/^v/, '')
+    : '';
+  if (!SEMVER.test(candidate) || compareSemver(candidate, currentVersion) <= 0) {
+    return null;
+  }
+  if (requiredVersion && compareSemver(requiredVersion, candidate) > 0) {
     return null;
   }
   const platform = parsed.platforms?.[platformKey];
   if (!platform || typeof platform.signature !== 'string' || !platform.signature.trim()) {
     return null;
   }
-  const tagMatch = TAG_VERSION.exec(candidate);
-  if (!tagMatch) return null;
-  const tag = `v${tagMatch[1]}`;
+  const tag = `v${candidate}`;
   return {
-    version: tagMatch[1],
+    version: candidate,
     downloadUrl: `${RELEASE_TAG_PREFIX}${tag}`,
     notesUrl: `${RELEASE_TAG_PREFIX}${tag}`,
   };
@@ -97,6 +102,7 @@ export async function probeCompatibleRelease(
   options: {
     currentVersion: string;
     platformKey: string;
+    requiredVersion?: string | null;
     fetchImpl?: RecoveryFetch;
   },
 ): Promise<RecoveryProbe> {
@@ -108,7 +114,12 @@ export async function probeCompatibleRelease(
     }
     const manifest: unknown = await response.json();
     return {
-      compatibleRelease: selectCompatibleRelease(manifest, options.currentVersion, options.platformKey),
+      compatibleRelease: selectCompatibleRelease(
+        manifest,
+        options.currentVersion,
+        options.platformKey,
+        options.requiredVersion,
+      ),
       manifestReady: true,
       offline: false,
     };

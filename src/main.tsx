@@ -1,9 +1,14 @@
 import { invoke } from '@tauri-apps/api/core';
 import { emit } from '@tauri-apps/api/event';
 import { version as appVersion } from '../package.json';
-import { runFrontendStorageMigrations } from './lib/storageMigration';
+import {
+  compareSimpleSemver,
+  runFrontendStorageMigrations,
+  STORAGE_LEDGER_KEY,
+  type StorageLike,
+} from './lib/storageMigration';
 import { StartupRecoveryScreen } from './lib/StartupRecoveryScreen';
-import type { StartupRecoveryReason } from './lib/startupRecovery';
+import { nativeRecoveryHints, type StartupRecoveryReason } from './lib/startupRecovery';
 import { resolveWorkbenchEntrySurface, setDesktopCueMeshOrigin } from './platform/platformAdapter';
 import { installTelemetryBridge } from './lib/telemetryLogger';
 import { installUiAuditBridge } from './lib/uiAuditRuntime';
@@ -71,7 +76,10 @@ const revealMainWindow = (failed = false) => {
     });
 };
 
-const renderStartupRecovery = (reason: StartupRecoveryReason) => {
+const renderStartupRecovery = (
+  reason: StartupRecoveryReason,
+  options: { requiredVersion?: string | null; detail?: string | null } = {},
+) => {
   const container = document.getElementById('root');
   if (!container) return;
   void Promise.all([import('react'), import('react-dom/client'), import('./i18n'), import('./styles/tokens.css')])
@@ -80,7 +88,11 @@ const renderStartupRecovery = (reason: StartupRecoveryReason) => {
         throw new Error('Recovery renderer unavailable');
       }
       ReactDOM.createRoot(container).render(
-        React.createElement(StartupRecoveryScreen, { reason }),
+        React.createElement(StartupRecoveryScreen, {
+          reason,
+          requiredVersion: options.requiredVersion ?? null,
+          detail: options.detail ?? null,
+        }),
       );
     })
     .catch(() => {
@@ -93,19 +105,48 @@ const renderStartupRecovery = (reason: StartupRecoveryReason) => {
     });
 };
 
-const reportStartupFailure = (error: unknown, reason: StartupRecoveryReason = 'storageFailure') => {
+const reportStartupFailure = (
+  error: unknown,
+  reason: StartupRecoveryReason = 'storageFailure',
+  options: { requiredVersion?: string | null; detail?: string | null } = {},
+) => {
   console.error('Desktop startup failed', error);
-  renderStartupRecovery(reason);
+  renderStartupRecovery(reason, options);
   revealMainWindow(true);
 };
 
+/** Read-only look at the ledger floor written by a newer installation. */
+function requiredVersionFromLedger(storage: StorageLike): string | null {
+  const raw = storage.getItem(STORAGE_LEDGER_KEY);
+  if (raw === null) return null;
+  try {
+    const ledger = JSON.parse(raw) as { lastAppVersion?: unknown; pendingAppVersion?: unknown };
+    const candidates = [ledger?.lastAppVersion, ledger?.pendingAppVersion]
+      .filter((value): value is string => typeof value === 'string')
+      .filter((value) => compareSimpleSemver(value, appVersion) > 0);
+    return candidates.length > 0
+      ? candidates.reduce((newest, value) => compareSimpleSemver(value, newest) > 0 ? value : newest)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 function prepareStorage(): boolean {
   let reason: StartupRecoveryReason = 'storageFailure';
+  let recoveryOptions: { requiredVersion?: string | null; detail?: string | null } = {};
   try {
     const storage = window.localStorage;
     const report = runFrontendStorageMigrations(storage, appVersion);
     if (!storage || report.downgradeDetected) {
-      if (report.downgradeDetected) reason = 'newerProfile';
+      if (report.downgradeDetected) {
+        reason = 'newerProfile';
+        recoveryOptions = {
+          requiredVersion: storage
+            ? requiredVersionFromLedger(storage)
+            : nativeRecoveryHints(report.warnings.join(' ')).requiredVersion,
+        };
+      }
       throw new Error(report.warnings.join(' '));
     }
     return true;
@@ -114,7 +155,7 @@ function prepareStorage(): boolean {
       console.error('Pet storage initialization failed', error);
     } else {
       // Localization reads the saved language but does not hydrate workspace stores.
-      reportStartupFailure(error, reason);
+      reportStartupFailure(error, reason, recoveryOptions);
     }
     return false;
   }
