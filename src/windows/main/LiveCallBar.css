@@ -1,0 +1,70 @@
+.dcc-live-call {
+  container: live-call / inline-size;
+}
+
+.dcc-live-actions button:focus-visible {
+  outline: 2px solid var(--dcc-link);
+  outline-offset: 2px;
+}
+
+.dcc-live-stop[aria-disabled="false"]:hover {
+  background: var(--dcc-active);
+}
+
+.dcc-live-stop-short {
+  display: none;
+}
+
+/* A split pane can be narrow even when the desktop window is wide. */
+@container live-call (max-width: 600px) {
+  .dcc-live-call .dcc-live-heading:has(.dcc-live-actions) {
+    display: grid;
+    grid-template-columns: auto auto minmax(0, 1fr);
+    row-gap: 4px;
+  }
+
+  .dcc-live-heading .dcc-live-actions {
+    grid-column: 1 / -1;
+    width: 100%;
+    justify-content: flex-end;
+  }
+
+  .dcc-live-actions .dcc-live-stop {
+    margin-right: auto;
+  }
+
+  .dcc-live-actions button:not(.dcc-live-stop) > span {
+    display: none;
+  }
+}
+
+@media (pointer: coarse) {
+  .dcc-live-actions button {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+
+@container live-call (max-width: 340px) {
+  .dcc-live-stop > span:first-of-type {
+    display: none;
+  }
+
+  .dcc-live-stop .dcc-live-stop-short {
+    display: inline;
+  }
+}
+
+@container live-call (max-width: 280px) {
+  .dcc-live-call .dcc-live-heading {
+    padding-inline: 4px;
+  }
+
+  .dcc-live-heading .dcc-live-actions {
+    gap: 2px;
+  }
+
+  .dcc-live-stop > svg {
+    display: none;
+  }
+}

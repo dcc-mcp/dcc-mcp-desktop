@@ -13,7 +13,7 @@ install:
     vx node scripts/ci/node-env.mjs node node_modules/esbuild/install.js
 
 dev: install
-    vx node scripts/ci/node-env.mjs npm run tauri dev
+    {{ if os_family() == "windows" { "$env:RUSTUP_TOOLCHAIN = '1.98.0-x86_64-pc-windows-msvc'; " } else { "" } }}vx node scripts/ci/node-env.mjs npm run tauri dev
 
 build-frontend: install
     vx node node_modules/typescript/bin/tsc -b
@@ -21,6 +21,20 @@ build-frontend: install
 
 test-frontend: install
     vx node --test tests/*.test.mjs
+    vx node node_modules/vitest/vitest.mjs run
+    vx node scripts/check-locales.mjs
+
+test-ai-ui-audit out=".audit-output": build-frontend
+    vx node scripts/ai-ui-audit.mjs --serve-dist --fail-on-error --out "{{out}}"
+    vx node scripts/bombadil-chaos-verify.mjs --serve-dist --ci --seed 20261217 --steps 30 --out "{{out}}/bombadil-report.json"
+
+# Local autonomous seeded chaos explorer (fresh seed every run, responsive resize + optional fault injection)
+test-chaos steps="45" seed="" fault_rate="0": build-frontend
+    vx node scripts/bombadil-chaos-verify.mjs --serve-dist --steps "{{steps}}" --resize {{ if seed != "" { "--seed " + seed } else { "" } }} {{ if fault_rate != "0" { "--fault-rate " + fault_rate } else { "" } }}
+
+# Synthetic CueMesh transport, real store transitions. No GUI or credentials.
+test-workbench-chaos *args:
+    vx node scripts/workbench-chaos.mjs {{args}}
 
 test-assistant-web:
     vx python -B scripts/tests/test_stage_assistant_web.py
@@ -47,15 +61,17 @@ check-rust:
     vx cargo check --manifest-path src-tauri/Cargo.toml
 
 fmt-check:
-    vx cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
+    vx cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check
 
 clippy target="x86_64-unknown-linux-gnu":
     just fetch-sidecars {{target}}
-    vx cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+    just build-voice-bridge {{target}}
+    vx cargo clippy --manifest-path src-tauri/Cargo.toml --workspace --all-targets -- -D warnings
 
 test-rust target="x86_64-unknown-linux-gnu":
     just fetch-sidecars {{target}}
-    vx cargo test --manifest-path src-tauri/Cargo.toml
+    just build-voice-bridge {{target}}
+    vx cargo test --manifest-path src-tauri/Cargo.toml --workspace
 
 test target="x86_64-unknown-linux-gnu": test-frontend (test-rust target) check-versions
 
@@ -150,8 +166,7 @@ test-agent-ui-comparison:
     vx node scripts/agent-ui-comparison/verify.mjs
 
 test-auroraview-agent-ui:
-    vx node node_modules/typescript/bin/tsc -p try-auroraview/auroraview-agent-ui/tsconfig.json
-    vx node --test try-auroraview/auroraview-agent-ui/tests/*.test.mjs
+    vx node --test tests/agent-ui-dependency.test.mjs tests/agent-ui-composer-availability.test.mjs tests/auroraview-agent-activity.test.mjs tests/cuemesh-skill-completion.test.mjs tests/cuemesh-target-button.test.mjs
 
 test-cuemesh-main-plugin cuemesh:
     vx node scripts/tests/cuemesh-main-plugin-smoke.mjs "{{cuemesh}}"
@@ -196,6 +211,18 @@ test-ui-control:
 test-ui-e2e out="":
     vx node scripts/tests/ui-e2e-automation.mjs {{ if out != "" { "--out " + out } else { "" } }}
 
+test-ui-scenarios out=".e2e-scenarios-output": build-frontend
+    vx node scripts/tests/desktop-e2e-scenarios.mjs --visual-check --out "{{out}}"
+
+test-ui-scenarios-update-baselines out=".e2e-scenarios-output": build-frontend
+    vx node scripts/tests/desktop-e2e-scenarios.mjs --update-baselines --out "{{out}}"
+
+test-ui-real-window out=".real-window-e2e":
+    vx node scripts/tests/desktop-real-window-e2e.mjs --out "{{out}}"
+
+test-native-tray-close out=".tray-e2e-output":
+    vx node scripts/tests/native-tray-close-e2e.mjs --out "{{out}}"
+
 test-sidecars-1to1 target="x86_64-pc-windows-msvc": (fetch-sidecars target)
     vx node scripts/ci/smoke-sidecars.mjs {{target}}
 
@@ -210,21 +237,31 @@ validate target="x86_64-unknown-linux-gnu": test-assistant-web build-frontend fm
 
 desktop-smoke target: install
     just fetch-sidecars {{target}}
+    just build-voice-bridge {{target}}
     vx node node_modules/@tauri-apps/cli/tauri.js build --target {{target}} --no-bundle
+
+build-voice-bridge target:
+    vx cargo build --manifest-path src-tauri/Cargo.toml -p dcc-voice-bridge --bin dcc-voice-bridge --target {{target}} --release
+    vx node scripts/ci/stage-voice-bridge.mjs {{target}}
 
 desktop-bundle target bundles: install
     just fetch-sidecars {{target}}
+    just build-voice-bridge {{target}}
     vx node node_modules/@tauri-apps/cli/tauri.js build --target {{target}} --bundles {{bundles}}
 
-desktop-preview-windows cuemesh output: install (fetch-sidecars "x86_64-pc-windows-msvc")
+desktop-preview-windows cuemesh output: install (fetch-sidecars "x86_64-pc-windows-msvc") (build-voice-bridge "x86_64-pc-windows-msvc")
     powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File scripts/windows/build-preview.ps1 -CueMeshExecutable "{{cuemesh}}" -OutputDirectory "{{output}}"
 
 # Keeps the shared release on CueMesh's HTTP origin, not inside the Tauri webview.
-desktop-preview-windows-assistant cuemesh output archive sha256: install (fetch-sidecars "x86_64-pc-windows-msvc")
+desktop-preview-windows-assistant cuemesh output archive sha256: install (fetch-sidecars "x86_64-pc-windows-msvc") (build-voice-bridge "x86_64-pc-windows-msvc")
     powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File scripts/windows/build-preview.ps1 -CueMeshExecutable "{{cuemesh}}" -OutputDirectory "{{output}}" -AssistantWebArchive "{{archive}}" -AssistantWebSha256 "{{sha256}}"
 
 verify-bundle platform target="":
     vx node scripts/ci/verify-bundle.mjs {{platform}} {{target}}
+
+# Verify a built macOS bundle passes codesign, stapling and Gatekeeper (macOS only).
+verify-macos-gatekeeper bundle_dir="" identifier="dev.dcc-mcp.desktop":
+    vx node scripts/ci/verify-macos-gatekeeper.mjs "{{bundle_dir}}" "{{identifier}}"
 
 contract-check:
     @vx just --list

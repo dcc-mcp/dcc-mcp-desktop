@@ -41,6 +41,26 @@ class AssistantWebTests(unittest.TestCase):
         self.assertEqual((self.web / "index.html").read_bytes(), page)
         self.assertEqual((self.web / "assets/app.js").read_bytes(), b"/* fixture */")
 
+    def test_preview_pins_only_authenticated_public_files(self):
+        entries = [("index.html", b"root"), ("host.js", b"host"), ("assets/main.css", b"css"),
+                   ("assets/main.js", b"js"), ("legal/NOTICE", b"notice")]
+        digest = self.bundle(entries)
+        pin = staging.stage(self.archive, digest.upper(), self.web, preview=True)
+        self.assertEqual(pin, {
+            "bytes": self.archive.stat().st_size, "sha256": digest, "entries": len(entries),
+            "css": "assets/main.css",
+            "assets": {name: hashlib.sha256(data).hexdigest() for name, data in entries[1:4]},
+        })
+
+    def test_preview_rejects_unsupported_assets_before_publishing(self):
+        files = [("index.html", b"root"), ("host.js", b"host"), ("assets/style.css", b"css")]
+        for entries in (files[::2], files[:2], files + [("assets/script.map", b"data")],
+                        files + [("assets/other.css", b"extra")],
+                        files + [("assets/large.js", b"x" * (4 * 1024 * 1024 + 1))]):
+            with self.subTest(name=entries[-1][0]), self.assertRaises(ValueError):
+                staging.stage(self.archive, self.bundle(entries), self.web, preview=True)
+            self.assertFalse(self.web.exists())
+
     def test_bad_pin_is_rejected_before_extracting(self):
         self.bundle([("index.html", b"fixture")])
         for pin in ("", "latest", "0" * 64):

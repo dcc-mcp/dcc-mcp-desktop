@@ -1,0 +1,163 @@
+{
+  "schemaVersion": 1,
+  "version": "0.1.9",
+  "releaseDate": "2026-12-16",
+  "importance": "minor",
+  "autoShowModalOnUpgrade": true,
+  "headline": {
+    "en-US": "Spaces DCC Grouping, Guided Onboarding & Multi-Engine Control",
+    "zh-CN": "Spaces 多实例折叠聚合、新手引导体系与多引擎编排",
+    "ja-JP": "Spaces DCCグループ化・オンボーディング・マルチエンジン制御"
+  },
+  "features": [
+    {
+      "id": "spaces-dcc-grouping-and-projects",
+      "category": "dcc",
+      "badge": "new",
+      "title": {
+        "en-US": "Spaces DCC App Grouping & Renameable Project Threads",
+        "zh-CN": "Spaces DCC 多实例折叠聚合与项目线程绑定",
+        "ja-JP": "Spaces DCC複数インスタンス集約とプロジェクトスレッド"
+      },
+      "summary": {
+        "en-US": "Multiple windows of the same DCC app (e.g. 4 SpeedTree processes) collapse cleanly into one expandable app group with distinct scene/PID rows, while project threads support custom aliases, agent logos, and worktree icons.",
+        "zh-CN": "同款 DCC 多开（如 4 个 SpeedTree 进程）自动折叠为单行可展开分组，展开直显具体场景名与端口；项目分组支持重命名别名，每条线程自带所属 Agent 徽标与 Worktree 分支图标。",
+        "ja-JP": "同じDCCアプリの複数ウィンドウ（例：SpeedTree 4件）を1行に集約し、プロジェクト別名とAgent/Worktreeバッジを表示します。"
+      },
+      "bullets": [
+        {
+          "en-US": "Parameterized across all DCC apps (SpeedTree, Maya, Blender, Houdini, Unreal, Nuke…)",
+          "zh-CN": "全 DCC 参数化自动归组（SpeedTree / Maya / Blender / Houdini / Unreal…），告别重复刷屏",
+          "ja-JP": "すべてのDCCアプリを自動グルーピング"
+        },
+        {
+          "en-US": "Rename project display labels inline without modifying disk folder paths",
+          "zh-CN": "支持直接重命名项目显示标签，不修改磁盘文件夹路径",
+          "ja-JP": "ディスク上のフォルダ名を変えずにプロジェクト表示名を変更可能"
+        },
+        {
+          "en-US": "Threads clearly indicate owning Agent platform badge and bound Git Worktree",
+          "zh-CN": "每条线程清晰标注所属 Agent 平台徽标与关联 Git Worktree",
+          "ja-JP": "スレッドごとにAgentバッジとGit Worktreeを明示"
+        }
+      ],
+      "schematic": "spaces-and-projects",
+      "action": {
+        "label": {
+          "en-US": "Explore Workspace Sidebar →",
+          "zh-CN": "回到侧栏体验 →",
+          "ja-JP": "サイドバーを見る →"
+        },
+        "run": { "type": "navigate_rail", "view": "home" }
+      }
+    },
+    {
+      "id": "create-bot-and-rich-engines",
+      "category": "agent",
+      "badge": "new",
+      "title": {
+        "en-US": "Streamlined Bot Creation & 3-Column Engine Picker",
+        "zh-CN": "全新「新建 Bot」与多平台三列执行引擎选择器",
+        "ja-JP": "Bot作成と3カラム実行エンジンピッカー"
+      },
+      "summary": {
+        "en-US": "Create persistent specialist Bots with preset templates, host targeting, and a responsive 3-column platform/model/reasoning-effort picker — unavailable runtimes link straight to official downloads.",
+        "zh-CN": "统一通过 CueMesh 调度多平台引擎、模型与推理强度（默认/低/中/高/极高），支持 DCC 专项模板一键填入；本机未安装的平台直出官网下载链接，零迁移负担。",
+        "ja-JP": "テンプレート・ホスト・モデル・推論強度を1画面で選択し、未導入エンジンは公式ダウンロードへ直接案内します。"
+      },
+      "bullets": [
+        {
+          "en-US": "Responsive layout collapses cleanly on narrow AuroraView DCC sidebars (340–420px)",
+          "zh-CN": "窄屏 AuroraView DCC 侧边栏（340–420px）自动折叠为单列堆叠，零滚动条挤压",
+          "ja-JP": "AuroraView DCCサイドバー幅でも崩れないレスポンシブ設計"
+        },
+        {
+          "en-US": "Official download guidance replaces brittle migration flows when a CLI is missing",
+          "zh-CN": "未安装或环境不兼容时直接引导官网下载，不做脆弱的黑盒迁移",
+          "ja-JP": "未インストール時は公式ダウンロードを直接案内"
+        }
+      ],
+      "schematic": "bot-and-engines",
+      "action": {
+        "label": {
+          "en-US": "Open Create Bot Modal →",
+          "zh-CN": "体验新建 Bot →",
+          "ja-JP": "Bot作成を開く →"
+        },
+        "run": { "type": "open_specialist_modal" }
+      }
+    },
+    {
+      "id": "orchestration-and-ai-accounts",
+      "category": "orchestration",
+      "badge": "beta",
+      "title": {
+        "en-US": "CLI-First Orchestration & Windows/WSL AI Accounts",
+        "zh-CN": "CLI-First 编排控制、AI 账户发现（Win/WSL）与 5 大类设置",
+        "ja-JP": "CLI優先オーケストレーション＆Windows/WSLアカウント管理"
+      },
+      "summary": {
+        "en-US": "Settings are reorganized into 5 crisp groups with a permanent Getting Started Checklist in the footer, unified CueMesh CLI orchestration controls, and Windows/WSL provider account discovery.",
+        "zh-CN": "设置页重组为 5 大清晰分类，左底常驻「入门清单」进度；新增「编排」「AI 提供商账户（支持 Windows / WSL）」「手机模拟器」入口，CLI 免配 MCP 即可跨平台调度。",
+        "ja-JP": "設定を5カテゴリに再編し、編排・AIアカウント(Windows/WSL)・モバイルエミュレータ管理を統合しました。"
+      },
+      "bullets": [
+        {
+          "en-US": "Version-matched CueMesh CLI skill stubs eliminate per-client MCP approval fatigue",
+          "zh-CN": "通过 CueMesh CLI 轻量存根技能调用，告别逐次手动确认 MCP 的繁琐体验",
+          "ja-JP": "CueMesh CLIスタブによりMCP確認疲れを解消"
+        },
+        {
+          "en-US": "Inspect local Windows and WSL provider accounts without exposing raw secrets to the UI",
+          "zh-CN": "支持切换检测 Windows 与 WSL 子系统账户元数据，严守零明文密钥泄露红线",
+          "ja-JP": "WindowsとWSLの両環境を安全に検出"
+        }
+      ],
+      "schematic": "orchestration-cli",
+      "action": {
+        "label": {
+          "en-US": "Open Orchestration Settings →",
+          "zh-CN": "前往编排与账户设置 →",
+          "ja-JP": "オーケストレーション設定へ →"
+        },
+        "run": { "type": "open_settings", "tab": "orchestration" }
+      }
+    },
+    {
+      "id": "computer-control-and-live-viewport",
+      "category": "control",
+      "badge": "improved",
+      "title": {
+        "en-US": "60 FPS Live DCC Viewports, CUA Allow-List & UI Audit Gate",
+        "zh-CN": "60 FPS 实时 DCC 视口、电脑操控白名单与三断点布局门禁",
+        "ja-JP": "60FPS DCCビューポート・PC制御許可リスト・UI監査ゲート"
+      },
+      "summary": {
+        "en-US": "Stream live DCC viewports at up to 60 FPS, authorize desktop apps explicitly under Computer Control, and keep every modal/rail verified across AuroraView Dock, Compact, and Standard Desktop breakpoints.",
+        "zh-CN": "内置 60 FPS DCC 实时视口与显式授权的电脑操控白名单；内置三断点自动布局审计（AuroraView 380px / 紧凑 1080px / 桌面 1440px），彻底消灭窄轨滚动条与文案碰撞。",
+        "ja-JP": "60FPSライブビューポートと明示的なPC制御許可リスト、3ブレークポイント自動レイアウト監査を導入しました。"
+      },
+      "bullets": [
+        {
+          "en-US": "Computer Control defaults to OFF and asks before touching unapproved desktop apps",
+          "zh-CN": "电脑操控默认关闭，首次操作未授权应用前必定询问",
+          "ja-JP": "PC制御は既定でオフ、未許可アプリ操作前に確認"
+        },
+        {
+          "en-US": "Automated audit enforces zero narrow-rail scrollbar clipping and dialog viewport bounds",
+          "zh-CN": "自动拦截窄栏原生白粗滚动条、水平溢出与弹窗出界问题",
+          "ja-JP": "狭いカラムのスクロールバー崩れやはみ出しを自動検出"
+        }
+      ],
+      "schematic": "computer-control",
+      "action": {
+        "label": {
+          "en-US": "Review Computer Control →",
+          "zh-CN": "查看电脑操控白名单 →",
+          "ja-JP": "PC制御設定を開く →"
+        },
+        "run": { "type": "open_settings", "tab": "computer" }
+      }
+    }
+  ]
+}

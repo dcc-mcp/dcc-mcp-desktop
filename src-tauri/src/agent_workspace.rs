@@ -7,10 +7,18 @@ use std::hash::{Hash, Hasher};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-use std::sync::{Arc, Mutex, Weak};
-use tauri::{AppHandle, Manager, Runtime};
+use std::sync::{Arc, Condvar, Mutex, Weak};
+use std::time::Duration;
+use tauri::{AppHandle, Emitter, Manager, Runtime};
+use uuid::Uuid;
 
 const PROFILE_FILE: &str = "agent-profiles.json";
+pub const ACP_PERMISSION_REQUEST_EVENT: &str = "acp-permission-request";
+const CANCEL_TIMEOUT: Duration = Duration::from_secs(5);
+const PERMISSION_TIMEOUT: Duration = Duration::from_secs(300);
+
+type PermissionNotifier<'a> =
+    dyn Fn(&AcpPermissionRequestEvent) -> Result<(), String> + Send + Sync + 'a;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentProfile {
@@ -58,6 +66,39 @@ pub struct AgentChatResponse {
     pub text: String,
     pub session_id: Option<String>,
     pub transport: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stop_reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AcpPermissionRequestEvent {
+    pub request_id: String,
+    pub profile_id: String,
+    pub session_id: String,
+    pub tool_call: Value,
+    pub options: Value,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum AcpPermissionDecision {
+    Selected {
+        #[serde(rename = "optionId", alias = "option_id")]
+        option_id: String,
+    },
+    Cancelled,
+}
+
+impl AcpPermissionDecision {
+    fn into_rpc_outcome(self) -> Value {
+        match self {
+            Self::Selected { option_id } => json!({
+                "outcome": "selected",
+                "optionId": option_id,
+            }),
+            Self::Cancelled => json!({ "outcome": "cancelled" }),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -75,6 +116,68 @@ struct ProcessRegistry {
 struct ProcessRegistryState {
     closing: bool,
     children: Vec<Weak<Mutex<Child>>>,
+    controls: Vec<Weak<SessionControl>>,
+}
+
+#[derive(Default)]
+struct SessionControl {
+    state: Mutex<SessionControlState>,
+    cv: Condvar,
+}
+
+#[derive(Default)]
+struct SessionControlState {
+    in_flight: bool,
+    turn_seq: u64,
+    cancel_requested: bool,
+    closing: bool,
+    close_reason: Option<String>,
+    pending: HashMap<String, PendingPermission>,
+}
+
+impl SessionControlState {
+    fn is_turn_active(&self, target_turn: u64) -> bool {
+        self.in_flight && self.turn_seq == target_turn && !self.closing
+    }
+}
+
+struct PendingPermission {
+    valid_option_ids: Vec<String>,
+    decision: Option<AcpPermissionDecision>,
+}
+
+struct InFlightGuard<'a> {
+    control: &'a SessionControl,
+}
+
+impl Drop for InFlightGuard<'_> {
+    fn drop(&mut self) {
+        let mut state = self
+            .control
+            .state
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        state.in_flight = false;
+        state.cancel_requested = false;
+        state.pending.clear();
+        self.control.cv.notify_all();
+    }
+}
+
+impl SessionControl {
+    fn begin_close(&self, reason: &str) {
+        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        state.closing = true;
+        if state.close_reason.is_none() {
+            state.close_reason = Some(reason.to_string());
+        }
+        for pending in state.pending.values_mut() {
+            if pending.decision.is_none() {
+                pending.decision = Some(AcpPermissionDecision::Cancelled);
+            }
+        }
+        self.cv.notify_all();
+    }
 }
 
 impl ProcessRegistry {
@@ -89,7 +192,11 @@ impl ProcessRegistry {
         Ok(())
     }
 
-    fn register(&self, child: &Arc<Mutex<Child>>) -> Result<(), String> {
+    fn register(
+        &self,
+        child: &Arc<Mutex<Child>>,
+        control: &Arc<SessionControl>,
+    ) -> Result<(), String> {
         let mut state = self
             .state
             .lock()
@@ -99,13 +206,31 @@ impl ProcessRegistry {
         }
         state.children.retain(|child| child.strong_count() > 0);
         state.children.push(Arc::downgrade(child));
+        state.controls.retain(|control| control.strong_count() > 0);
+        state.controls.push(Arc::downgrade(control));
         Ok(())
     }
 
     fn stop_all(&self) {
-        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-        state.closing = true;
-        for child in state.children.drain(..).filter_map(|child| child.upgrade()) {
+        let (children, controls) = {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            state.closing = true;
+            let children = state
+                .children
+                .drain(..)
+                .filter_map(|child| child.upgrade())
+                .collect::<Vec<_>>();
+            let controls = state
+                .controls
+                .drain(..)
+                .filter_map(|control| control.upgrade())
+                .collect::<Vec<_>>();
+            (children, controls)
+        };
+        for control in controls {
+            control.begin_close("Desktop is shutting down");
+        }
+        for child in children {
             terminate_child(&mut child.lock().unwrap_or_else(|error| error.into_inner()));
         }
     }
@@ -113,13 +238,18 @@ impl ProcessRegistry {
 
 struct AgentSessionEntry {
     fingerprint: String,
+    session_id: String,
+    stdin: Arc<Mutex<ChildStdin>>,
+    child: Arc<Mutex<Child>>,
+    control: Arc<SessionControl>,
     session: Mutex<AgentSession>,
 }
 
 struct AgentSession {
     child: Arc<Mutex<Child>>,
-    stdin: ChildStdin,
+    stdin: Arc<Mutex<ChildStdin>>,
     reader: BufReader<ChildStdout>,
+    control: Arc<SessionControl>,
     session_id: String,
     next_request_id: i64,
     prompt_count: usize,
@@ -140,12 +270,198 @@ impl AgentSessionManager {
     }
 
     pub fn close(&self, profile_id: &str) {
-        if let Ok(mut sessions) = self.sessions.lock() {
-            sessions.remove(profile_id);
+        let removed = self
+            .sessions
+            .lock()
+            .ok()
+            .and_then(|mut sessions| sessions.remove(profile_id));
+        if let Some(entry) = removed {
+            entry.control.begin_close("ACP session was closed");
         }
     }
 
+    #[cfg(test)]
     pub fn run_prompt(&self, request: AgentChatRequest) -> Result<AgentChatResponse, String> {
+        self.run_prompt_inner(request, None, PERMISSION_TIMEOUT)
+    }
+
+    pub fn run_prompt_with_permission_notifier<F>(
+        &self,
+        request: AgentChatRequest,
+        on_permission: F,
+    ) -> Result<AgentChatResponse, String>
+    where
+        F: Fn(&AcpPermissionRequestEvent) -> Result<(), String> + Send + Sync,
+    {
+        self.run_prompt_inner(request, Some(&on_permission), PERMISSION_TIMEOUT)
+    }
+
+    pub fn respond_permission(
+        &self,
+        request_id: &str,
+        decision: AcpPermissionDecision,
+    ) -> Result<(), String> {
+        if request_id.trim().is_empty() {
+            return Err("permission request id cannot be empty".to_string());
+        }
+        let entries = self
+            .sessions
+            .lock()
+            .map_err(|_| "ACP session registry lock is poisoned".to_string())?
+            .values()
+            .cloned()
+            .collect::<Vec<_>>();
+        for entry in entries {
+            let mut state = entry
+                .control
+                .state
+                .lock()
+                .map_err(|_| "ACP session control lock is poisoned".to_string())?;
+            if !state.pending.contains_key(request_id) {
+                continue;
+            }
+            if state.closing || state.cancel_requested {
+                return Err(format!(
+                    "permission request {request_id} is no longer active"
+                ));
+            }
+            if let AcpPermissionDecision::Selected { ref option_id } = decision {
+                if option_id.trim().is_empty() {
+                    return Err("permission optionId cannot be empty".to_string());
+                }
+                let pending = state.pending.get(request_id).expect("checked key exists");
+                if !pending.valid_option_ids.is_empty()
+                    && !pending.valid_option_ids.contains(option_id)
+                {
+                    return Err(format!("unknown permission optionId: {option_id}"));
+                }
+            }
+            let pending = state
+                .pending
+                .get_mut(request_id)
+                .expect("checked key exists");
+            if pending.decision.is_some() {
+                return Err(format!(
+                    "permission request {request_id} was already resolved"
+                ));
+            }
+            pending.decision = Some(decision);
+            entry.control.cv.notify_all();
+            return Ok(());
+        }
+        Err(format!(
+            "unknown or already-resolved permission request: {request_id}"
+        ))
+    }
+
+    pub fn cancel_turn(&self, profile_id: &str) -> Result<bool, String> {
+        self.cancel_turn_with_timeout(profile_id, CANCEL_TIMEOUT)
+    }
+
+    fn cancel_turn_with_timeout(
+        &self,
+        profile_id: &str,
+        timeout: Duration,
+    ) -> Result<bool, String> {
+        if profile_id.trim().is_empty() {
+            return Err("agent profile id cannot be empty".to_string());
+        }
+        let Some(entry) = self
+            .sessions
+            .lock()
+            .map_err(|_| "ACP session registry lock is poisoned".to_string())?
+            .get(profile_id)
+            .cloned()
+        else {
+            return Ok(false);
+        };
+
+        let target_turn = {
+            let mut state = entry
+                .control
+                .state
+                .lock()
+                .map_err(|_| "ACP session control lock is poisoned".to_string())?;
+            if !state.in_flight {
+                return Ok(false);
+            }
+            state.cancel_requested = true;
+            for pending in state.pending.values_mut() {
+                if pending.decision.is_none() {
+                    pending.decision = Some(AcpPermissionDecision::Cancelled);
+                }
+            }
+            state.turn_seq
+        };
+
+        if let Err(error) = write_json_locked(
+            &entry.stdin,
+            json!({
+                "jsonrpc": "2.0",
+                "method": "session/cancel",
+                "params": {
+                    "sessionId": entry.session_id
+                }
+            }),
+        ) {
+            entry.control.begin_close("ACP session/cancel write failed");
+            terminate_child(
+                &mut entry
+                    .child
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner()),
+            );
+            self.evict_if_current(profile_id, &entry);
+            return Err(error);
+        }
+
+        // Notify after writing session/cancel so the agent observes cancellation before
+        // pending permission requests receive their cancelled outcomes.
+        entry.control.cv.notify_all();
+
+        let state = entry
+            .control
+            .state
+            .lock()
+            .map_err(|_| "ACP session control lock is poisoned".to_string())?;
+        let (mut state, wait_result) = entry
+            .control
+            .cv
+            .wait_timeout_while(state, timeout, |state| state.is_turn_active(target_turn))
+            .map_err(|_| "ACP session control lock is poisoned".to_string())?;
+        if wait_result.timed_out() && state.is_turn_active(target_turn) {
+            state.closing = true;
+            if state.close_reason.is_none() {
+                state.close_reason = Some("ACP turn cancellation timed out".to_string());
+            }
+            for pending in state.pending.values_mut() {
+                if pending.decision.is_none() {
+                    pending.decision = Some(AcpPermissionDecision::Cancelled);
+                }
+            }
+            entry.control.cv.notify_all();
+            drop(state);
+            terminate_child(
+                &mut entry
+                    .child
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner()),
+            );
+            self.evict_if_current(profile_id, &entry);
+            return Err(
+                "ACP agent did not respond to session/cancel in time; session was terminated"
+                    .to_string(),
+            );
+        }
+        Ok(true)
+    }
+
+    fn run_prompt_inner(
+        &self,
+        request: AgentChatRequest,
+        on_permission: Option<&PermissionNotifier<'_>>,
+        permission_timeout: Duration,
+    ) -> Result<AgentChatResponse, String> {
         validate_chat_request(&request)?;
         let fingerprint = profile_fingerprint(&request.profile, &request.gateway_url)?;
         let entry = self.get_or_create_session(&request, &fingerprint)?;
@@ -153,18 +469,22 @@ impl AgentSessionManager {
             .session
             .lock()
             .map_err(|_| "ACP session lock is poisoned".to_string())?
-            .prompt(&request);
+            .prompt(&request, on_permission, permission_timeout);
         if result.is_err() {
-            if let Ok(mut sessions) = self.sessions.lock() {
-                if sessions
-                    .get(&request.profile.id)
-                    .is_some_and(|current| Arc::ptr_eq(current, &entry))
-                {
-                    sessions.remove(&request.profile.id);
-                }
-            }
+            self.evict_if_current(&request.profile.id, &entry);
         }
         result
+    }
+
+    fn evict_if_current(&self, profile_id: &str, entry: &Arc<AgentSessionEntry>) {
+        if let Ok(mut sessions) = self.sessions.lock() {
+            if sessions
+                .get(profile_id)
+                .is_some_and(|current| Arc::ptr_eq(current, entry))
+            {
+                sessions.remove(profile_id);
+            }
+        }
     }
 
     fn get_or_create_session(
@@ -182,10 +502,18 @@ impl AgentSessionManager {
                 return Ok(Arc::clone(entry));
             }
         }
-        sessions.remove(&request.profile.id);
+        if let Some(removed) = sessions.remove(&request.profile.id) {
+            removed
+                .control
+                .begin_close("ACP session configuration changed");
+        }
         let session = AgentSession::start(&request.profile, &request.gateway_url, &self.processes)?;
         let entry = Arc::new(AgentSessionEntry {
             fingerprint: fingerprint.to_string(),
+            session_id: session.session_id.clone(),
+            stdin: Arc::clone(&session.stdin),
+            child: Arc::clone(&session.child),
+            control: Arc::clone(&session.control),
             session: Mutex::new(session),
         });
         sessions.insert(request.profile.id.clone(), Arc::clone(&entry));
@@ -244,13 +572,19 @@ pub fn list_skills() -> Vec<AgentSkill> {
     skills
 }
 
-pub async fn run_prompt(
+pub async fn run_prompt<R: Runtime>(
     manager: Arc<AgentSessionManager>,
+    app: AppHandle<R>,
     request: AgentChatRequest,
 ) -> Result<AgentChatResponse, String> {
-    tauri::async_runtime::spawn_blocking(move || manager.run_prompt(request))
-        .await
-        .map_err(|error| format!("agent task failed to join: {error}"))?
+    tauri::async_runtime::spawn_blocking(move || {
+        manager.run_prompt_with_permission_notifier(request, move |event| {
+            app.emit(ACP_PERMISSION_REQUEST_EVENT, event)
+                .map_err(|error| format!("failed to emit ACP permission request: {error}"))
+        })
+    })
+    .await
+    .map_err(|error| format!("agent task failed to join: {error}"))?
 }
 
 #[cfg(test)]
@@ -261,7 +595,7 @@ fn run_prompt_blocking(request: AgentChatRequest) -> Result<AgentChatResponse, S
         &request.gateway_url,
         &ProcessRegistry::default(),
     )?;
-    session.prompt(&request)
+    session.prompt(&request, None, PERMISSION_TIMEOUT)
 }
 
 impl AgentSession {
@@ -281,8 +615,8 @@ impl AgentSession {
             .stderr(Stdio::null())
             .spawn()
             .map_err(|error| format!("failed to start ACP agent {command}: {error}"))?;
-        let mut stdin = match child.stdin.take() {
-            Some(stdin) => stdin,
+        let stdin = match child.stdin.take() {
+            Some(stdin) => Arc::new(Mutex::new(stdin)),
             None => {
                 terminate_child(&mut child);
                 return Err("ACP agent stdin is unavailable".to_string());
@@ -296,13 +630,13 @@ impl AgentSession {
             }
         };
         let child = Arc::new(Mutex::new(child));
-        if let Err(error) = processes.register(&child) {
+        let control = Arc::new(SessionControl::default());
+        if let Err(error) = processes.register(&child, &control) {
             terminate_child(&mut child.lock().unwrap_or_else(|error| error.into_inner()));
             return Err(error);
         }
         let mut reader = BufReader::new(stdout);
-        let session_id = match initialize_acp_session(&mut stdin, &mut reader, profile, gateway_url)
-        {
+        let session_id = match initialize_acp_session(&stdin, &mut reader, profile, gateway_url) {
             Ok(session_id) => session_id,
             Err(error) => {
                 terminate_child(&mut child.lock().unwrap_or_else(|error| error.into_inner()));
@@ -313,13 +647,19 @@ impl AgentSession {
             child,
             stdin,
             reader,
+            control,
             session_id,
             next_request_id: 2,
             prompt_count: 0,
         })
     }
 
-    fn prompt(&mut self, request: &AgentChatRequest) -> Result<AgentChatResponse, String> {
+    fn prompt(
+        &mut self,
+        request: &AgentChatRequest,
+        on_permission: Option<&PermissionNotifier<'_>>,
+        permission_timeout: Duration,
+    ) -> Result<AgentChatResponse, String> {
         let request_id = self.next_request_id;
         self.next_request_id += 1;
         let prompt = if self.prompt_count == 0 {
@@ -327,8 +667,21 @@ impl AgentSession {
         } else {
             request.prompt.trim().to_string()
         };
-        write_json(
-            &mut self.stdin,
+        {
+            let state = self
+                .control
+                .state
+                .lock()
+                .map_err(|_| "ACP session control lock is poisoned".to_string())?;
+            if state.closing {
+                return Err(state
+                    .close_reason
+                    .clone()
+                    .unwrap_or_else(|| "ACP session is closing".to_string()));
+            }
+        }
+        write_json_locked(
+            &self.stdin,
             json!({
                 "jsonrpc": "2.0",
                 "id": request_id,
@@ -339,24 +692,67 @@ impl AgentSession {
                 }
             }),
         )?;
+        {
+            let mut state = self
+                .control
+                .state
+                .lock()
+                .map_err(|_| "ACP session control lock is poisoned".to_string())?;
+            if state.closing {
+                return Err(state
+                    .close_reason
+                    .clone()
+                    .unwrap_or_else(|| "ACP session is closing".to_string()));
+            }
+            state.turn_seq = state.turn_seq.wrapping_add(1);
+            state.in_flight = true;
+            state.cancel_requested = false;
+            state.pending.clear();
+        }
+        let _in_flight_guard = InFlightGuard {
+            control: &self.control,
+        };
         let mut text = String::new();
-        let response = read_response(&mut self.reader, request_id, &mut text)?;
+        let permission_ctx = on_permission.map(|notifier| PermissionContext {
+            profile_id: &request.profile.id,
+            session_id: &self.session_id,
+            control: &self.control,
+            on_permission: notifier,
+            timeout: permission_timeout,
+        });
+        let response = read_response(
+            &mut self.reader,
+            &self.stdin,
+            request_id,
+            &mut text,
+            permission_ctx.as_ref(),
+        )?;
         self.prompt_count += 1;
         if let Some(error) = response.get("error") {
             return Err(format!("ACP prompt failed: {error}"));
         }
+        let stop_reason = response
+            .get("result")
+            .and_then(|result| result.get("stopReason"))
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned);
         if text.trim().is_empty() {
             text = response
                 .get("result")
                 .and_then(|result| result.get("text"))
                 .and_then(Value::as_str)
-                .unwrap_or("ACP agent completed without a text response")
+                .unwrap_or(if stop_reason.as_deref() == Some("cancelled") {
+                    "ACP prompt cancelled"
+                } else {
+                    "ACP agent completed without a text response"
+                })
                 .to_string();
         }
         Ok(AgentChatResponse {
             text,
             session_id: Some(self.session_id.clone()),
             transport: "acp".to_string(),
+            stop_reason,
         })
     }
 }
@@ -395,12 +791,12 @@ fn build_agent_command(command: &str, args: &[String]) -> Command {
 }
 
 fn initialize_acp_session(
-    stdin: &mut ChildStdin,
+    stdin: &Arc<Mutex<ChildStdin>>,
     reader: &mut BufReader<ChildStdout>,
     profile: &AgentProfile,
     gateway_url: &str,
 ) -> Result<String, String> {
-    write_json(
+    write_json_locked(
         stdin,
         json!({
             "jsonrpc": "2.0",
@@ -416,7 +812,7 @@ fn initialize_acp_session(
             }
         }),
     )?;
-    let initialize = read_response(reader, 0, &mut String::new())?;
+    let initialize = read_response(reader, stdin, 0, &mut String::new(), None)?;
     if let Some(error) = initialize.get("error") {
         return Err(format!("ACP initialize failed: {error}"));
     }
@@ -447,7 +843,7 @@ fn initialize_acp_session(
             "url": format!("{}/mcp", gateway_url.trim_end_matches('/'))
         }]);
     }
-    write_json(
+    write_json_locked(
         stdin,
         json!({
             "jsonrpc": "2.0",
@@ -456,7 +852,7 @@ fn initialize_acp_session(
             "params": session_params
         }),
     )?;
-    let session = read_response(reader, 1, &mut String::new())?;
+    let session = read_response(reader, stdin, 1, &mut String::new(), None)?;
     if let Some(error) = session.get("error") {
         return Err(format!("ACP session creation failed: {error}"));
     }
@@ -526,10 +922,20 @@ fn build_system_prompt(profile: &AgentProfile) -> String {
     sections.join("\n\n")
 }
 
+struct PermissionContext<'a> {
+    profile_id: &'a str,
+    session_id: &'a str,
+    control: &'a SessionControl,
+    on_permission: &'a PermissionNotifier<'a>,
+    timeout: Duration,
+}
+
 fn read_response<R: BufRead>(
     reader: &mut R,
+    stdin: &Arc<Mutex<ChildStdin>>,
     expected_id: i64,
     text: &mut String,
+    permission_ctx: Option<&PermissionContext<'_>>,
 ) -> Result<Value, String> {
     let mut line = String::new();
     loop {
@@ -544,14 +950,164 @@ fn read_response<R: BufRead>(
             Ok(value) => value,
             Err(_) => continue,
         };
-        if value.get("method").and_then(Value::as_str) == Some("session/update") {
+        let method = value.get("method").and_then(Value::as_str);
+        if method == Some("session/update") {
             append_text(value.get("params"), text);
             continue;
         }
-        if value.get("id").and_then(Value::as_i64) == Some(expected_id) {
+        if method == Some("session/request_permission") {
+            if let Some(rpc_id) = value.get("id").filter(|id| !id.is_null()).cloned() {
+                handle_permission_request(stdin, rpc_id, value.get("params"), permission_ctx)?;
+                continue;
+            }
+        }
+        if method.is_none() && value.get("id").and_then(Value::as_i64) == Some(expected_id) {
             return Ok(value);
         }
     }
+}
+
+fn handle_permission_request(
+    stdin: &Arc<Mutex<ChildStdin>>,
+    rpc_id: Value,
+    params: Option<&Value>,
+    permission_ctx: Option<&PermissionContext<'_>>,
+) -> Result<(), String> {
+    let Some(ctx) = permission_ctx else {
+        return write_permission_response(stdin, rpc_id, AcpPermissionDecision::Cancelled);
+    };
+    let tool_call = params
+        .and_then(|params| params.get("toolCall"))
+        .cloned()
+        .unwrap_or(Value::Null);
+    let options = params
+        .and_then(|params| params.get("options"))
+        .cloned()
+        .unwrap_or_else(|| json!([]));
+    let valid_option_ids = options
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|item| item.get("optionId").and_then(Value::as_str))
+        .map(ToOwned::to_owned)
+        .collect::<Vec<_>>();
+    let session_id = params
+        .and_then(|params| params.get("sessionId"))
+        .and_then(Value::as_str)
+        .unwrap_or(ctx.session_id)
+        .to_string();
+
+    let request_id = Uuid::new_v4().to_string();
+    {
+        let mut state = ctx
+            .control
+            .state
+            .lock()
+            .map_err(|_| "ACP session control lock is poisoned".to_string())?;
+        if state.closing {
+            let reason = state
+                .close_reason
+                .clone()
+                .unwrap_or_else(|| "ACP session is closing".to_string());
+            drop(state);
+            let _ = write_permission_response(stdin, rpc_id, AcpPermissionDecision::Cancelled);
+            return Err(reason);
+        }
+        if state.cancel_requested {
+            drop(state);
+            return write_permission_response(stdin, rpc_id, AcpPermissionDecision::Cancelled);
+        }
+        state.pending.insert(
+            request_id.clone(),
+            PendingPermission {
+                valid_option_ids,
+                decision: None,
+            },
+        );
+    }
+
+    let event = AcpPermissionRequestEvent {
+        request_id: request_id.clone(),
+        profile_id: ctx.profile_id.to_string(),
+        session_id,
+        tool_call,
+        options,
+    };
+    if (ctx.on_permission)(&event).is_err() {
+        if let Ok(mut state) = ctx.control.state.lock() {
+            state.pending.remove(&request_id);
+        }
+        return write_permission_response(stdin, rpc_id, AcpPermissionDecision::Cancelled);
+    }
+
+    let (decision, closing_reason) = {
+        let state = ctx
+            .control
+            .state
+            .lock()
+            .map_err(|_| "ACP session control lock is poisoned".to_string())?;
+        let (mut state, _) = ctx
+            .control
+            .cv
+            .wait_timeout_while(state, ctx.timeout, |state| {
+                !state.closing
+                    && !state.cancel_requested
+                    && state
+                        .pending
+                        .get(&request_id)
+                        .and_then(|pending| pending.decision.as_ref())
+                        .is_none()
+            })
+            .map_err(|_| "ACP session control lock is poisoned".to_string())?;
+        let decision = resolve_permission_decision(
+            state
+                .pending
+                .remove(&request_id)
+                .and_then(|pending| pending.decision),
+            state.cancel_requested,
+        );
+        let closing_reason = state.closing.then(|| {
+            state
+                .close_reason
+                .clone()
+                .unwrap_or_else(|| "ACP session is closing".to_string())
+        });
+        (decision, closing_reason)
+    };
+
+    if let Some(reason) = closing_reason {
+        let _ = write_permission_response(stdin, rpc_id, AcpPermissionDecision::Cancelled);
+        return Err(reason);
+    }
+    write_permission_response(stdin, rpc_id, decision)
+}
+
+fn resolve_permission_decision(
+    decision: Option<AcpPermissionDecision>,
+    cancel_requested: bool,
+) -> AcpPermissionDecision {
+    if cancel_requested {
+        AcpPermissionDecision::Cancelled
+    } else {
+        decision.unwrap_or(AcpPermissionDecision::Cancelled)
+    }
+}
+
+fn write_permission_response(
+    stdin: &Arc<Mutex<ChildStdin>>,
+    rpc_id: Value,
+    decision: AcpPermissionDecision,
+) -> Result<(), String> {
+    write_json_locked(
+        stdin,
+        json!({
+            "jsonrpc": "2.0",
+            "id": rpc_id,
+            "result": {
+                "outcome": decision.into_rpc_outcome()
+            }
+        }),
+    )
 }
 
 fn append_text(value: Option<&Value>, output: &mut String) {
@@ -567,6 +1123,13 @@ fn append_text(value: Option<&Value>, output: &mut String) {
     if let Some(update) = value.get("update") {
         append_text(Some(update), output);
     }
+}
+
+fn write_json_locked(writer: &Arc<Mutex<ChildStdin>>, value: Value) -> Result<(), String> {
+    let mut guard = writer
+        .lock()
+        .map_err(|_| "ACP agent stdin lock is poisoned".to_string())?;
+    write_json(&mut *guard, value)
 }
 
 fn write_json(writer: &mut impl Write, value: Value) -> Result<(), String> {
@@ -699,10 +1262,12 @@ fn collect_skills(root: &Path, source: &str, output: &mut Vec<AgentSkill>) {
 #[cfg(test)]
 mod tests {
     use super::{
-        run_prompt_blocking, AgentChatRequest, AgentProfile, AgentSessionManager, AgentTurn,
+        resolve_permission_decision, run_prompt_blocking, AcpPermissionDecision,
+        AcpPermissionRequestEvent, AgentChatRequest, AgentProfile, AgentSessionManager, AgentTurn,
+        SessionControlState,
     };
     use std::path::{Path, PathBuf};
-    use std::sync::Arc;
+    use std::sync::{mpsc, Arc};
     use std::time::{Duration, Instant};
 
     fn fixture_request(fixture: &Path, prompt: &str) -> AgentChatRequest {
@@ -742,6 +1307,27 @@ mod tests {
         let response = run_prompt_blocking(fixture_request(&fixture, "continue the task"))
             .expect("ACP fixture should complete a request");
 
+        assert_eq!(response.text, "fixture response");
+        assert_eq!(response.session_id.as_deref(), Some("fixture-session"));
+    }
+
+    #[test]
+    fn absolute_managed_style_entrypoint_round_trips_without_shell_resolution() {
+        let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("tests")
+            .join("fixtures")
+            .join("acp-fixture.mjs");
+        let node = crate::provisioner::agents::find_command("node")
+            .expect("the test toolchain must provide node");
+        let mut request = fixture_request(&fixture, "absolute entrypoint");
+        request.profile.command = Some(node.to_string_lossy().into_owned());
+        request.profile.args = vec![
+            fixture.to_string_lossy().into_owned(),
+            "--fixture-arg".into(),
+        ];
+        let response =
+            run_prompt_blocking(request).expect("absolute ACP entrypoint should complete");
         assert_eq!(response.text, "fixture response");
         assert_eq!(response.session_id.as_deref(), Some("fixture-session"));
     }
@@ -857,5 +1443,397 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(5));
         assert!(worker.join().unwrap().is_err());
         assert!(child.lock().unwrap().try_wait().unwrap().is_some());
+    }
+
+    fn fixture_path() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("tests")
+            .join("fixtures")
+            .join("acp-fixture.mjs")
+    }
+
+    fn wait_until_in_flight(manager: &AgentSessionManager, profile_id: &str) -> u32 {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            let pid = manager.sessions.lock().ok().and_then(|sessions| {
+                let entry = sessions.get(profile_id)?;
+                let in_flight = entry.control.state.lock().ok()?.in_flight;
+                if in_flight {
+                    Some(entry.child.lock().ok()?.id())
+                } else {
+                    None
+                }
+            });
+            if let Some(pid) = pid {
+                return pid;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "fixture did not enter in-flight prompt state"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn wait_for_permission(
+        rx: &mpsc::Receiver<AcpPermissionRequestEvent>,
+    ) -> AcpPermissionRequestEvent {
+        rx.recv_timeout(Duration::from_secs(60))
+            .expect("fixture should emit session/request_permission")
+    }
+
+    #[test]
+    fn acp_permission_request_approves_and_rejects_duplicate_or_unknown_ids() {
+        let fixture = fixture_path();
+        let manager = Arc::new(AgentSessionManager::default());
+        let mut request = fixture_request(&fixture, "run guarded tool");
+        request
+            .profile
+            .args
+            .push("--request-permission".to_string());
+
+        let (tx, rx) = mpsc::channel();
+        let worker_manager = Arc::clone(&manager);
+        let worker = std::thread::spawn(move || {
+            worker_manager.run_prompt_with_permission_notifier(request, move |event| {
+                tx.send(event.clone()).map_err(|error| error.to_string())
+            })
+        });
+
+        let event = wait_for_permission(&rx);
+        assert_eq!(event.profile_id, "fixture");
+        assert_eq!(event.session_id, "fixture-session");
+        assert!(event.options.as_array().is_some_and(|opts| opts.len() == 2));
+
+        assert!(manager
+            .respond_permission("missing-id", AcpPermissionDecision::Cancelled)
+            .is_err());
+        assert!(manager
+            .respond_permission(
+                &event.request_id,
+                AcpPermissionDecision::Selected {
+                    option_id: "bogus".to_string(),
+                },
+            )
+            .is_err());
+
+        manager
+            .respond_permission(
+                &event.request_id,
+                AcpPermissionDecision::Selected {
+                    option_id: "allow_once".to_string(),
+                },
+            )
+            .expect("approving pending permission should succeed");
+        assert!(manager
+            .respond_permission(&event.request_id, AcpPermissionDecision::Cancelled)
+            .is_err());
+
+        let response = worker
+            .join()
+            .unwrap()
+            .expect("approved permission turn should complete");
+        assert_eq!(response.text, "permission approved");
+        assert_eq!(response.stop_reason.as_deref(), Some("end_turn"));
+        assert_eq!(response.session_id.as_deref(), Some("fixture-session"));
+        manager.stop_all();
+    }
+
+    #[test]
+    fn acp_permission_request_supports_reject_and_cancel_outcomes() {
+        let fixture = fixture_path();
+        for (decision, expected_text, expected_stop) in [
+            (
+                AcpPermissionDecision::Selected {
+                    option_id: "reject_once".to_string(),
+                },
+                "permission rejected",
+                "end_turn",
+            ),
+            (
+                AcpPermissionDecision::Cancelled,
+                "permission cancelled",
+                "cancelled",
+            ),
+        ] {
+            let manager = Arc::new(AgentSessionManager::default());
+            let mut request = fixture_request(&fixture, "run guarded tool");
+            request
+                .profile
+                .args
+                .push("--request-permission".to_string());
+            let (tx, rx) = mpsc::channel();
+            let worker_manager = Arc::clone(&manager);
+            let worker = std::thread::spawn(move || {
+                worker_manager.run_prompt_with_permission_notifier(request, move |event| {
+                    tx.send(event.clone()).map_err(|error| error.to_string())
+                })
+            });
+
+            let event = wait_for_permission(&rx);
+            manager
+                .respond_permission(&event.request_id, decision)
+                .expect("responding to pending permission should succeed");
+
+            let response = worker
+                .join()
+                .unwrap()
+                .expect("rejected/cancelled permission turn should complete");
+            assert_eq!(response.text, expected_text);
+            assert_eq!(response.stop_reason.as_deref(), Some(expected_stop));
+            manager.stop_all();
+        }
+    }
+
+    #[test]
+    fn acp_permission_request_fails_closed_without_interactive_handler() {
+        let fixture = fixture_path();
+        let manager = AgentSessionManager::default();
+        let mut request = fixture_request(&fixture, "headless guarded tool");
+        request
+            .profile
+            .args
+            .push("--request-permission".to_string());
+
+        let headless = manager
+            .run_prompt(request.clone())
+            .expect("headless permission turn should fail closed instead of hanging");
+        assert_eq!(headless.text, "permission cancelled");
+        assert_eq!(headless.stop_reason.as_deref(), Some("cancelled"));
+
+        let notifier_err = manager
+            .run_prompt_with_permission_notifier(request, |_| Err("emit failed".to_string()))
+            .expect("notifier failure should fail closed instead of hanging");
+        assert_eq!(notifier_err.text, "permission cancelled");
+        assert_eq!(notifier_err.stop_reason.as_deref(), Some("cancelled"));
+        manager.stop_all();
+    }
+
+    #[test]
+    fn acp_cancel_turn_unblocks_stalled_prompt_and_reuses_session() {
+        let fixture = fixture_path();
+        let manager = Arc::new(AgentSessionManager::default());
+        let mut first_request = fixture_request(&fixture, "long turn");
+        first_request
+            .profile
+            .args
+            .push("--cancellable-prompt".to_string());
+        let second_request = first_request.clone();
+
+        assert!(!manager.cancel_turn("fixture").unwrap());
+
+        let worker_manager = Arc::clone(&manager);
+        let worker = std::thread::spawn(move || worker_manager.run_prompt(first_request));
+        let first_pid = wait_until_in_flight(&manager, "fixture");
+
+        let started = Instant::now();
+        assert!(manager
+            .cancel_turn("fixture")
+            .expect("cancel_turn should succeed"));
+        assert!(started.elapsed() < Duration::from_secs(5));
+
+        let cancelled = worker
+            .join()
+            .unwrap()
+            .expect("cancelled turn should finish cleanly");
+        assert_eq!(cancelled.stop_reason.as_deref(), Some("cancelled"));
+        assert_eq!(cancelled.session_id.as_deref(), Some("fixture-session"));
+
+        assert!(!manager.cancel_turn("fixture").unwrap());
+
+        let followup = manager
+            .run_prompt(second_request)
+            .expect("follow-up turn should reuse the live ACP session");
+        let second_pid = manager
+            .sessions
+            .lock()
+            .unwrap()
+            .get("fixture")
+            .unwrap()
+            .child
+            .lock()
+            .unwrap()
+            .id();
+        assert_eq!(followup.session_id, cancelled.session_id);
+        assert_eq!(followup.text, "fixture response");
+        assert_eq!(followup.stop_reason.as_deref(), Some("end_turn"));
+        assert_eq!(first_pid, second_pid);
+        manager.stop_all();
+    }
+
+    #[test]
+    fn acp_cancel_turn_cancels_pending_permission_and_reuses_session() {
+        let fixture = fixture_path();
+        let manager = Arc::new(AgentSessionManager::default());
+        let mut first_request = fixture_request(&fixture, "guarded turn");
+        first_request
+            .profile
+            .args
+            .push("--request-permission".to_string());
+        first_request
+            .profile
+            .args
+            .push("--cancellable-prompt".to_string());
+        let second_request = first_request.clone();
+
+        let (tx, rx) = mpsc::channel();
+        let worker_manager = Arc::clone(&manager);
+        let worker = std::thread::spawn(move || {
+            worker_manager.run_prompt_with_permission_notifier(first_request, move |event| {
+                tx.send(event.clone()).map_err(|error| error.to_string())
+            })
+        });
+
+        let event = wait_for_permission(&rx);
+        let first_pid = wait_until_in_flight(&manager, "fixture");
+
+        let started = Instant::now();
+        assert!(manager
+            .cancel_turn("fixture")
+            .expect("cancel_turn should cancel pending permission"));
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(manager
+            .respond_permission(&event.request_id, AcpPermissionDecision::Cancelled)
+            .is_err());
+
+        let cancelled = worker
+            .join()
+            .unwrap()
+            .expect("cancelled permission turn should finish cleanly");
+        assert_eq!(cancelled.stop_reason.as_deref(), Some("cancelled"));
+        assert_eq!(cancelled.text, "permission cancelled");
+
+        let followup = manager
+            .run_prompt(second_request)
+            .expect("follow-up turn should reuse the same ACP session");
+        let second_pid = manager
+            .sessions
+            .lock()
+            .unwrap()
+            .get("fixture")
+            .unwrap()
+            .child
+            .lock()
+            .unwrap()
+            .id();
+        assert_eq!(followup.session_id, cancelled.session_id);
+        assert_eq!(followup.text, "fixture response");
+        assert_eq!(first_pid, second_pid);
+        manager.stop_all();
+    }
+
+    #[test]
+    fn acp_cancel_turn_times_out_and_evicts_unresponsive_session() {
+        let fixture = fixture_path();
+        let manager = Arc::new(AgentSessionManager::default());
+        let mut request = fixture_request(&fixture, "unresponsive turn");
+        request
+            .profile
+            .args
+            .push("--cancellable-prompt".to_string());
+        request.profile.args.push("--ignore-cancel".to_string());
+
+        let worker_manager = Arc::clone(&manager);
+        let worker = std::thread::spawn(move || worker_manager.run_prompt(request));
+        let _ = wait_until_in_flight(&manager, "fixture");
+        let child = Arc::clone(
+            &manager
+                .sessions
+                .lock()
+                .unwrap()
+                .get("fixture")
+                .unwrap()
+                .child,
+        );
+
+        let err = manager
+            .cancel_turn_with_timeout("fixture", Duration::from_millis(250))
+            .expect_err("unresponsive cancel should fail after timeout");
+        assert!(err.contains("did not respond to session/cancel"));
+        assert!(worker.join().unwrap().is_err());
+        assert!(child.lock().unwrap().try_wait().unwrap().is_some());
+        assert!(!manager.sessions.lock().unwrap().contains_key("fixture"));
+    }
+
+    #[test]
+    fn shutdown_unblocks_pending_permission_within_five_seconds() {
+        let fixture = fixture_path();
+        let manager = Arc::new(AgentSessionManager::default());
+        let mut request = fixture_request(&fixture, "await permission during shutdown");
+        request
+            .profile
+            .args
+            .push("--request-permission".to_string());
+
+        let (tx, rx) = mpsc::channel();
+        let worker_manager = Arc::clone(&manager);
+        let worker = std::thread::spawn(move || {
+            worker_manager.run_prompt_with_permission_notifier(request, move |event| {
+                tx.send(event.clone()).map_err(|error| error.to_string())
+            })
+        });
+
+        let _event = wait_for_permission(&rx);
+        let child = Arc::clone(
+            &manager
+                .sessions
+                .lock()
+                .unwrap()
+                .get("fixture")
+                .unwrap()
+                .child,
+        );
+
+        let started = Instant::now();
+        manager.stop_all();
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(worker.join().unwrap().is_err());
+        assert!(child.lock().unwrap().try_wait().unwrap().is_some());
+    }
+
+    #[test]
+    fn cancel_turn_predicate_ignores_subsequent_turn_after_sequence_advances() {
+        let mut state = SessionControlState {
+            in_flight: true,
+            turn_seq: 1,
+            cancel_requested: true,
+            closing: false,
+            close_reason: None,
+            pending: Default::default(),
+        };
+        assert!(state.is_turn_active(1));
+
+        state.in_flight = false;
+        assert!(!state.is_turn_active(1));
+
+        // A queued second turn starts before the waiter wakes up.
+        state.turn_seq = state.turn_seq.wrapping_add(1);
+        state.in_flight = true;
+        state.cancel_requested = false;
+        assert!(!state.is_turn_active(1));
+        assert!(state.is_turn_active(2));
+
+        state.closing = true;
+        assert!(!state.is_turn_active(2));
+    }
+
+    #[test]
+    fn permission_decision_overrides_selected_to_cancelled_when_cancel_requested() {
+        let selected = AcpPermissionDecision::Selected {
+            option_id: "allow_once".to_string(),
+        };
+        assert_eq!(
+            resolve_permission_decision(Some(selected.clone()), false),
+            selected
+        );
+        assert_eq!(
+            resolve_permission_decision(Some(selected), true),
+            AcpPermissionDecision::Cancelled
+        );
+        assert_eq!(
+            resolve_permission_decision(None, false),
+            AcpPermissionDecision::Cancelled
+        );
     }
 }

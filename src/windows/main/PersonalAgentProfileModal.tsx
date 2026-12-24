@@ -1,3 +1,10 @@
+import { useTranslation } from 'react-i18next';
+import { CardMarkdown } from '../../components/CardMarkdown';
+import { ReleaseNotesSummary } from '../../components/updater/ReleaseNotesMarkdown';
+import { BUDDY_NAME } from '../../lib/buddyIdentity';
+import { nextVoxySkin, type VoxySkin } from '../../types/workbench';
+import { AssistantAvatar } from '../../components/AssistantAvatar';
+import type { PersonaState } from '../../vendor/conversation/Persona';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
@@ -37,11 +44,20 @@ import {
   isTauriRuntime,
   setCueMeshLanAccess,
 } from '../../api/workbenchCommands';
-import { resolveMuseMicroStatus, VoxyAvatar } from '../../components/VoxyMascot';
+import { resolveMuseMicroStatus } from '../../components/VoxyMascot';
+import { WorkbenchAvatar, useWorkbenchAppearance } from '../../components/WorkbenchAvatar';
 import { BotGeometricAvatar } from '../../components/BotGeometricAvatar';
+import { AgentModelSelector } from '../../components/guidance/AgentModelSelector';
 import { resolveBotEmblemStyle } from '../../config/workspaceModes';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
 import type { PersonalAgentBackend, StudioAutomationJob } from '../../types/workbench';
+import { ExternalSourceIcon } from '../../components/ExternalSourceIcon';
+import {
+  BUILT_IN_RUNTIME_OPTIONS,
+  getBuiltInRuntimeOption,
+  resolveRuntimeStatus,
+  runtimeIdForAgent,
+} from '../../lib/runtimeCatalog';
 
 async function writeClipboardReliable(text: string): Promise<boolean> {
   if (!text) return false;
@@ -102,13 +118,17 @@ function formatDayBucket(iso?: string): string {
 }
 
 export function PersonalAgentProfileModal() {
+  const { t } = useTranslation();
   const {
     agentProfileOpen,
     agentProfileTab,
     skin,
-    oraPhase,
     cuemeshOnline,
     cuemeshAgents,
+    cuemeshRuntimes,
+    cuemeshRuntimeDiscovery,
+    cuemeshRuntimeDiscoveryPending,
+    detectedAgents,
     leadAgentId,
     activeAgentId,
     runtimeConfig,
@@ -154,8 +174,24 @@ export function PersonalAgentProfileModal() {
 
   const [renaming, setRenaming] = useState(false);
   const [nameDraft, setNameDraft] = useState('');
+  const [previewState, setPreviewState] = useState<PersonaState | null>(null);
   const [switchingBackend, setSwitchingBackend] = useState<PersonalAgentBackend | null>(null);
-  const [modelFilter, setModelFilter] = useState('');
+
+  const FEATURED_BUDDY_SKINS: ReadonlyArray<{ id: VoxySkin; label: string }> = [
+    { id: 'fold', label: '白色团子' },
+    { id: 'classic', label: '经典 Voxy' },
+    { id: 'chick', label: '元气小鸡' },
+    { id: 'model', label: '建模方糖' },
+    { id: 'rig', label: '绑定关节豆' },
+    { id: 'lookdev', label: '灯光材质' },
+  ];
+  const LIVE_PREVIEW_STATES: ReadonlyArray<{ id: PersonaState; label: string }> = [
+    { id: 'idle', label: '待机' },
+    { id: 'thinking', label: '思考' },
+    { id: 'executing', label: '执行' },
+    { id: 'speaking', label: '通话' },
+    { id: 'success', label: '完成' },
+  ];
   const [logQuery, setLogQuery] = useState('');
   const [expandedLogId, setExpandedLogId] = useState<string | null>(null);
   const [schedExpanded, setSchedExpanded] = useState(true);
@@ -203,8 +239,30 @@ export function PersonalAgentProfileModal() {
     void getCueMeshHostStatus().then(setHostStatus);
   }, [agentProfileOpen, agentProfileTab]);
 
-  const agentName = runtimeConfig?.agentName || 'Voxy';
-  const activeBackend: PersonalAgentBackend = runtimeConfig?.backend || 'claude-code';
+  const agentName = runtimeConfig?.agentName || BUDDY_NAME;
+  const activeBackend: PersonalAgentBackend =
+    runtimeIdForAgent(activeAgentId) ??
+    runtimeConfig?.selectedRuntimeId ??
+    runtimeConfig?.backend ??
+    'claude-code';
+  const runtimeStatuses = useMemo(
+    () =>
+      new Map(
+        BUILT_IN_RUNTIME_OPTIONS.map((option) => {
+          const discovery = cuemeshRuntimeDiscovery.find((runtime) =>
+            option.detectionIds.includes(runtime.id),
+          );
+          const detected = detectedAgents.find((agent) => option.detectionIds.includes(agent.id));
+          const agent = cuemeshAgents.find((candidate) => candidate.id === option.agentId);
+          const runtime = cuemeshRuntimes.find((candidate) => candidate.agent_id === option.agentId);
+          return [
+            option.id,
+            resolveRuntimeStatus(option, { agent, runtime, discovery, detected }),
+          ] as const;
+        }),
+      ),
+    [cuemeshAgents, cuemeshRuntimes, cuemeshRuntimeDiscovery, detectedAgents],
+  );
   const proactive = personalMemory?.proactive ?? {
     enabled: true,
     interval_minutes: 60,
@@ -215,8 +273,8 @@ export function PersonalAgentProfileModal() {
   const idleConsolidationMins = proactive.idle_consolidation_minutes ?? 30;
 
   const personalThread = useMemo(
-    () => threads.find((t) => t.id === 'personal_voxy-lead') ?? threads[0] ?? null,
-    [threads],
+    () => threads.find((t) => t.id === `personal_${leadAgentId}`) ?? null,
+    [threads, leadAgentId],
   );
 
   const scheduledItems = useMemo(() => {
@@ -253,19 +311,11 @@ export function PersonalAgentProfileModal() {
 
     const turns = [...(personalThread?.turns ?? [])].reverse();
     for (const turn of turns.slice(0, 14)) {
-      const cleanTitle = (turn.userText || 'Proactive studio check-in')
-        .replace(/\s+/g, ' ')
-        .slice(0, 38);
-      const cleanReply = (turn.replyMarkdown || '')
-        .replace(/[#*`>|[\]]/g, ' ')
-        .replace(/\s+/g, ' ')
-        .trim()
-        .slice(0, 64);
       items.push({
         id: turn.id,
         bucket: 'Today',
-        title: cleanTitle,
-        summary: cleanReply || (turn.streaming ? 'Running…' : 'Completed in CueMesh'),
+        title: turn.userText || 'Proactive studio check-in',
+        summary: turn.replyMarkdown || (turn.streaming ? 'Running…' : 'Completed in CueMesh'),
         time: turn.timestamp || '',
       });
     }
@@ -294,33 +344,8 @@ export function PersonalAgentProfileModal() {
     return Array.from(grouped.entries());
   }, [personalThread?.turns, traceLogs]);
 
-  const filteredModels = useMemo(() => {
-    const q = modelFilter.trim().toLowerCase();
-    if (!q) return modelCatalog.models;
-    return modelCatalog.models.filter(
-      (m) => m.label.toLowerCase().includes(q) || m.value.toLowerCase().includes(q),
-    );
-  }, [modelCatalog.models, modelFilter]);
-
-  const latestPersonalTurn = useMemo(() => {
-    const list = personalThread?.turns ?? [];
-    return list.length > 0 ? list[list.length - 1] ?? null : null;
-  }, [personalThread?.turns]);
-
-  const museStatus = useMemo(
-    () =>
-      resolveMuseMicroStatus({
-        running: Boolean(personalThread?.running),
-        oraPhase,
-        latestTurn: latestPersonalTurn,
-        activeLanes,
-      }),
-    [personalThread?.running, oraPhase, latestPersonalTurn, activeLanes],
-  );
-
-  const isAgentBusy = Boolean(
-    personalThread?.running || latestPersonalTurn?.streaming || oraPhase !== 'idle',
-  );
+  const appearance = useWorkbenchAppearance();
+  const museStatus = resolveMuseMicroStatus(appearance.state, activeLanes.length);
   const selectedAutomation: StudioAutomationJob | null = useMemo(
     () => automations.find((a) => a.id === selectedAutoId) ?? null,
     [automations, selectedAutoId],
@@ -338,7 +363,7 @@ export function PersonalAgentProfileModal() {
       try {
         await updateAgentProfileDetails(activeSpecialist.id, {
           name: specName.trim(),
-          avatar: activeSpecialist.avatar || 'classic',
+          avatar: activeSpecialist.avatar ?? '',
           description: specDesc.trim(),
           instructions: specInstructions.trim(),
         });
@@ -362,14 +387,18 @@ export function PersonalAgentProfileModal() {
         </button>
 
         <div className="flex shrink-0 flex-col items-center border-b border-[var(--dcc-divider)] px-5 pb-4 pt-6">
-          <BotGeometricAvatar
-            agentId={activeSpecialist.id}
-            name={activeSpecialist.name}
-            shape={emblem.shape}
-            accent={emblem.accent}
-            size={56}
-            active
-          />
+          {activeSpecialist.avatar ? (
+            <WorkbenchAvatar agentId={activeSpecialist.id} size={56} />
+          ) : (
+            <BotGeometricAvatar
+              agentId={activeSpecialist.id}
+              name={activeSpecialist.name}
+              shape={emblem.shape}
+              accent={emblem.accent}
+              size={56}
+              active
+            />
+          )}
           <div className="mt-2.5 text-[15px] font-semibold text-[var(--dcc-text)]">
             {activeSpecialist.name}
           </div>
@@ -513,7 +542,7 @@ export function PersonalAgentProfileModal() {
 
   return (
     <aside
-      aria-label="Personal Agent Right Sidebar"
+      aria-label={t('cards.personalAgent')}
       className="relative flex h-full w-[min(344px,calc(100vw-54px))] shrink-0 flex-col overflow-hidden border-l border-[var(--dcc-divider)] bg-[var(--dcc-pane)] text-[var(--dcc-text)] select-none"
     >
       {/* Top Close Button */}
@@ -529,21 +558,83 @@ export function PersonalAgentProfileModal() {
       {/* Avatar + Name + Calm Muse Micro-Status Header */}
       <div className="flex shrink-0 flex-col items-center px-5 pb-3 pt-5">
         <div className="relative">
-          <div className="grid h-[86px] w-[86px] place-items-center overflow-hidden rounded-full border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)]">
-            <VoxyAvatar skin={skin} size={76} animated active={isAgentBusy} />
+          <div className="grid h-[112px] w-[112px] place-items-center overflow-hidden rounded-full border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] shadow-sm">
+            {previewState ? (
+              <AssistantAvatar skin={skin} state={previewState} size={96} animate />
+            ) : (
+              <WorkbenchAvatar size={96} animate />
+            )}
           </div>
           <button
             type="button"
             onClick={() => {
-              const nextSkin = skin === 'classic' ? 'fold' : 'classic';
+              const nextSkin = nextVoxySkin(skin);
               setSkin(nextSkin);
               showToast(`✓ 已切换 ${agentName} 形象皮肤`);
             }}
             title={`切换 ${agentName} 形象皮肤`}
-            className="absolute bottom-0 right-0 grid h-[24px] w-[24px] place-items-center rounded-full border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+            className="absolute bottom-0.5 right-0.5 grid h-[28px] w-[28px] place-items-center rounded-full border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] text-[var(--dcc-secondary)] shadow-sm hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
           >
-            <Pencil size={11.5} />
+            <Pencil size={12.5} />
           </button>
+        </div>
+
+        {/* 6-Skin Live Animated Switcher + Interactive Multi-State Motion Preview */}
+        <div
+          data-testid="buddy-six-skin-picker"
+          className="mt-3 flex items-center justify-center gap-1.5"
+        >
+          {FEATURED_BUDDY_SKINS.map((item) => {
+            const active = skin === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                aria-pressed={active}
+                aria-label={`切换形象：${item.label}`}
+                title={`${item.label}（点击实时切换形象）`}
+                onClick={() => {
+                  setSkin(item.id);
+                  showToast(`✓ 已切换为「${item.label}」`);
+                }}
+                className={`grid h-[38px] w-[38px] shrink-0 place-items-center overflow-hidden rounded-full border transition-all ${
+                  active
+                    ? 'scale-105 border-[var(--dcc-link)] bg-[var(--dcc-active)] ring-2 ring-[var(--dcc-link)]/30'
+                    : 'border-[var(--dcc-card-border)] bg-[var(--dcc-card)] opacity-80 hover:scale-105 hover:border-[var(--dcc-border-strong)] hover:opacity-100'
+                }`}
+              >
+                <AssistantAvatar
+                  skin={item.id}
+                  state={active ? (previewState ?? 'idle') : 'idle'}
+                  size={32}
+                  animate={active}
+                />
+              </button>
+            );
+          })}
+        </div>
+
+        <div
+          data-testid="buddy-state-motion-strip"
+          className="mt-1.5 flex flex-wrap items-center justify-center gap-1"
+        >
+          {LIVE_PREVIEW_STATES.map((st) => {
+            const active = (previewState ?? 'idle') === st.id;
+            return (
+              <button
+                key={st.id}
+                type="button"
+                onClick={() => setPreviewState(st.id === 'idle' ? null : st.id)}
+                className={`whitespace-nowrap rounded-full border px-2 py-[2px] text-[10px] transition-colors ${
+                  active
+                    ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
+                    : 'border-transparent bg-[var(--dcc-canvas)] text-[var(--dcc-muted)] hover:text-[var(--dcc-text)]'
+                }`}
+              >
+                {st.label}
+              </button>
+            );
+          })}
         </div>
 
         {renaming ? (
@@ -569,7 +660,7 @@ export function PersonalAgentProfileModal() {
               setNameDraft(agentName);
               setRenaming(true);
             }}
-            title="点击自定义 Personal Agent 名称"
+            title={t('cards.rename')}
             className="mt-2 inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[15px] font-semibold tracking-[-0.01em] text-[var(--dcc-text)] hover:bg-[var(--dcc-hover)]"
           >
             <span>{agentName}</span>
@@ -583,7 +674,7 @@ export function PersonalAgentProfileModal() {
             />
             <span>
               {cuemeshOnline ? 'Connected' : 'Offline'} ·{' '}
-              {activeBackend === 'codex' ? 'Codex' : 'Claude Code'}
+              {getBuiltInRuntimeOption(activeBackend)?.label ?? activeBackend}
             </span>
           </span>
           {museStatus && (
@@ -688,9 +779,9 @@ export function PersonalAgentProfileModal() {
                   </div>
                 </div>
               </div>
-              <p className="mt-2.5 text-[12px] leading-[1.55] text-[var(--dcc-secondary)]">
-                {selectedAutomation.prompt}
-              </p>
+              <div className="mt-2.5 min-w-0 text-[12px]">
+                <CardMarkdown text={selectedAutomation.prompt} />
+              </div>
             </div>
 
             <div className="space-y-2">
@@ -708,10 +799,10 @@ export function PersonalAgentProfileModal() {
                       )}
                     </span>
                     <div className="text-[12px] font-medium text-[var(--dcc-text)]">
-                      {ev.title}
+                      <ReleaseNotesSummary text={ev.title} />
                     </div>
                     <div className="text-[11px] leading-[1.45] text-[var(--dcc-muted)]">
-                      {ev.detail}
+                      <CardMarkdown text={ev.detail} />
                     </div>
                     <div className="font-mono-tabular text-[10px] text-[var(--dcc-subtle)]">
                       {new Date(ev.ts).toLocaleString([], {
@@ -988,11 +1079,11 @@ export function PersonalAgentProfileModal() {
                             }`}
                           />
                           <span className="truncate text-[12px] font-medium text-[var(--dcc-text)]">
-                            {task.title}
+                            <ReleaseNotesSummary text={task.title} />
                           </span>
                         </div>
                         <div className="mt-0.5 line-clamp-1 text-[10.5px] text-[var(--dcc-muted)]">
-                          {task.last_result || task.goal}
+                          <ReleaseNotesSummary text={task.last_result || task.goal} />
                         </div>
                       </div>
                       <div className="flex shrink-0 items-center gap-1">
@@ -1039,10 +1130,10 @@ export function PersonalAgentProfileModal() {
                       />
                       <div className="min-w-0 flex-1">
                         <div className="truncate text-[12.5px] font-medium text-[var(--dcc-text)]">
-                          {act.title}
+                          <ReleaseNotesSummary text={act.title} />
                         </div>
                         <div className="line-clamp-1 text-[11.5px] text-[var(--dcc-muted)]">
-                          {act.summary}
+                          <ReleaseNotesSummary text={act.summary} />
                         </div>
                         {act.time && (
                           <div className="mt-0.5 font-mono-tabular text-[10.5px] text-[var(--dcc-subtle)]">
@@ -1058,112 +1149,75 @@ export function PersonalAgentProfileModal() {
           </div>
         )}
 
-        {/* TAB 2: Personal Agent Backend Switcher (Claude Code vs Codex), Full Models & Proactive Config */}
+        {/* TAB 2: Main-chat runtime directory, full models, and proactive config */}
         {agentProfileTab === 'backend' && (
           <div className="space-y-4">
             <div className="space-y-1.5">
               <div className="text-[11.5px] font-semibold text-[var(--dcc-secondary)]">
-                Personal Agent 推理后端 (CueMesh Runtime)
+                {t('cards.backend')} (CueMesh Runtime)
               </div>
               <div className="grid grid-cols-2 gap-2">
-                {(
-                  [
-                    {
-                      id: 'claude-code' as const,
-                      title: 'Claude Code',
-                      sub: '本机 ~/.claude 全量模型与 MCP',
-                    },
-                    {
-                      id: 'codex' as const,
-                      title: 'Codex',
-                      sub: 'codex app-server JSON-RPC',
-                    },
-                  ] as const
-                ).map((opt) => {
-                  const selected = activeBackend === opt.id;
-                  const busy = switchingBackend === opt.id;
+                {BUILT_IN_RUNTIME_OPTIONS.map((option) => {
+                  const selected = activeBackend === option.id;
+                  const busy = switchingBackend === option.id;
+                  const runtimeStatus = runtimeStatuses.get(option.id);
+                  const disabled = !runtimeStatus?.selectable;
                   return (
                     <button
-                      key={opt.id}
+                      key={option.id}
                       type="button"
-                      disabled={Boolean(switchingBackend)}
-                      onClick={() => void handleBackendSwitch(opt.id)}
+                      disabled={Boolean(switchingBackend) || disabled}
+                      onClick={() => void handleBackendSwitch(option.id)}
+                      data-testid={`profile-runtime-${option.id}`}
+                      title={disabled ? `${runtimeStatus?.label ?? '待验证'} · ${runtimeStatus?.detail ?? option.nextSteps}` : option.description}
                       className={`flex flex-col items-start rounded-[12px] border p-3 text-left transition-colors ${
                         selected
                           ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-active)]'
-                          : 'border-[var(--dcc-card-border)] bg-[var(--dcc-card)] hover:border-[var(--dcc-border-strong)]'
+                          : disabled
+                            ? 'cursor-not-allowed border-[var(--dcc-card-border)] bg-[var(--dcc-card)] opacity-65'
+                            : 'border-[var(--dcc-card-border)] bg-[var(--dcc-card)] hover:border-[var(--dcc-border-strong)]'
                       }`}
                     >
-                      <div className="flex w-full items-center justify-between">
-                        <span className="text-[13px] font-semibold text-[var(--dcc-text)]">
-                          {opt.title}
+                      <div className="flex w-full min-w-0 items-center justify-between gap-2">
+                        <span className="flex min-w-0 items-center gap-1.5 text-[13px] font-semibold text-[var(--dcc-text)]">
+                          <ExternalSourceIcon source={option.id} size={15} />
+                          <span className="min-w-0 truncate">{option.label}</span>
                         </span>
                         {busy ? (
-                          <RefreshCw size={12} className="animate-spin text-[var(--dcc-muted)]" />
+                          <RefreshCw size={12} className="shrink-0 animate-spin text-[var(--dcc-muted)]" />
                         ) : (
-                          selected && <Check size={13} className="text-[#22c55e]" />
+                          selected && <Check size={13} className="shrink-0 text-[#22c55e]" />
                         )}
                       </div>
-                      <span className="mt-1 text-[11px] leading-[1.4] text-[var(--dcc-muted)]">
-                        {opt.sub}
+                      <span className="mt-1 line-clamp-2 text-[11px] leading-[1.4] text-[var(--dcc-muted)]">
+                        {option.description}
+                      </span>
+                      <span className="mt-2 flex w-full min-w-0 items-center justify-between gap-2 text-[10px]">
+                        <span className="min-w-0 truncate font-medium text-[var(--dcc-secondary)]">
+                          {runtimeStatus?.label ?? '待验证'}
+                        </span>
+                        <span className="shrink-0 font-mono-tabular text-[var(--dcc-muted)]">
+                          {runtimeStatus?.status === 'available' ? 'ACP · DCC-MCP' : option.nextSteps}
+                        </span>
                       </span>
                     </button>
                   );
                 })}
               </div>
+              <div className="rounded-[11px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-2.5 py-2 text-[10.5px] text-[var(--dcc-muted)]">
+                {cuemeshRuntimeDiscoveryPending
+                  ? 'CueMesh 正在验证本机 ACP 入口。验证完成前不可用项保持禁用。'
+                  : '每次切换都会创建新的运行时会话，原会话与输入草稿保留在原归属下。'}
+              </div>
             </div>
 
-            {/* Full Searchable Model Selector */}
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between text-[11.5px]">
-                <span className="font-semibold text-[var(--dcc-secondary)]">
-                  可用模型列表 ({modelCatalog.models.length})
-                </span>
-                <span className="font-mono-tabular text-[10.5px] text-[var(--dcc-muted)]">
-                  当前: {modelCatalog.currentModel}
-                </span>
-              </div>
-
-              <div className="relative">
-                <Search
-                  size={12.5}
-                  className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--dcc-muted)]"
-                />
-                <input
-                  value={modelFilter}
-                  onChange={(e) => setModelFilter(e.target.value)}
-                  placeholder={`搜索 ${modelCatalog.models.length} 个已发现模型…`}
-                  className="h-[30px] w-full rounded-[9px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] pl-7 pr-2.5 text-[12px] text-[var(--dcc-text)]"
-                />
-              </div>
-
-              <div className="max-h-[176px] space-y-0.5 overflow-y-auto rounded-[11px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] p-1">
-                {filteredModels.map((m) => {
-                  const selected = m.value === modelCatalog.currentModel;
-                  return (
-                    <button
-                      key={m.value}
-                      type="button"
-                      onClick={() => void selectModelOption(m.value)}
-                      className={`flex w-full items-center justify-between gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[12px] ${
-                        selected
-                          ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
-                          : 'text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)]'
-                      }`}
-                    >
-                      <div className="min-w-0">
-                        <div className="truncate">{m.label}</div>
-                        {m.label !== m.value && (
-                          <div className="truncate font-mono-tabular text-[10px] text-[var(--dcc-muted)]">
-                            {m.value}
-                          </div>
-                        )}
-                      </div>
-                      {selected && <Check size={12.5} className="shrink-0 text-[#22c55e]" />}
-                    </button>
-                  );
-                })}
-              </div>
+            <AgentModelSelector
+              models={modelCatalog.models}
+              value={modelCatalog.currentModel}
+              onChange={selectModelOption}
+              label="可用模型"
+              emptyLabel="暂无可用模型"
+            />
 
               {/* Reasoning Effort */}
               <div className="flex flex-wrap gap-1 pt-1">
@@ -1185,7 +1239,6 @@ export function PersonalAgentProfileModal() {
                   );
                 })}
               </div>
-            </div>
 
             {/* Global & Per-Agent Reply Language Policy */}
             <div className="space-y-2 rounded-[12px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] p-3">
@@ -1406,7 +1459,7 @@ export function PersonalAgentProfileModal() {
                       setAgentProfileOpen(false);
                     }
                   }}
-                  className="font-mono-tabular text-[11px] text-[#22c55e] hover:underline"
+                  className="font-mono-tabular text-[11px] text-[var(--dcc-connected)] hover:underline"
                   title="点击打开完整 5 层互通记忆中心"
                 >
                   ● Active →

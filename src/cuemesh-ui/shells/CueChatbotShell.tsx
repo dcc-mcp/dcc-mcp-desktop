@@ -339,9 +339,15 @@ export function CueChatbotShell() {
                     <McpAppSandboxHost
                       app={msg.mcp_app}
                       onCallTool={
-                        endpointStatus.status === 'ok'
+                        endpointStatus.status === 'ok' && !msg.mcp_app.read_only
                           ? (toolName, args) =>
-                              callMcpAppTool(msg.session_id, msg.mcp_app!.app_id, toolName, args)
+                              callMcpAppTool(
+                                msg.session_id,
+                                msg.mcp_app!.app_id,
+                                toolName,
+                                args,
+                                msg.mcp_app,
+                              )
                           : undefined
                       }
                     />

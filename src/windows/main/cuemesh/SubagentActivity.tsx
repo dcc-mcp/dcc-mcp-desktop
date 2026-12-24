@@ -255,7 +255,7 @@ export default function SubagentActivity({
           <span>子任务</span><span style={{ color: 'var(--cm-muted, #98a19f)', fontSize: '0.68rem', fontWeight: 500 }}>{children.length} 个 <span aria-hidden="true">{expanded ? '⌄' : '›'}</span></span>
         </summary>
         <ul style={listStyle}>{children.map((child) => <ChildActivity key={`${child.session_id}:${child.proposal_id}:${child.run_id}`}
-          child={child} directory={directory} approvalNow={approvalNow} navigationLocked={navigationLocked} locked={locked}
+          child={child} directory={directory} approvalNow={approvalNow} navigationLocked={navigationLocked} locked={locked || !!child.stopDisabled}
           hasFollowupResult={resultSessionIds?.has(child.session_id) === true}
           onOpenSession={onOpenSession} onCancelRun={onCancelRun} />)}</ul>
       </details>
@@ -315,7 +315,7 @@ function CompactSubagentActivity({
           approvalNow={approvalNow}
           selected={!!selectedSessionId && child.session_id === selectedSessionId}
           navigationLocked={navigationLocked}
-          locked={locked}
+          locked={locked || !!child.stopDisabled}
           onOpenSession={onOpenSession}
           onCancelRun={onCancelRun}
         />)}

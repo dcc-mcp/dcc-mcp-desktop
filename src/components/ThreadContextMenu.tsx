@@ -81,7 +81,7 @@ export function ThreadContextMenu({
   if (!target) return null;
 
   const { thread } = target;
-  const isInbox = thread.cuemeshSessionId.startsWith('personal_');
+  const isInbox = Boolean(thread.cuemeshSessionId?.startsWith('personal_'));
   const clampedX =
     typeof window !== 'undefined' ? Math.min(target.x, Math.max(8, window.innerWidth - 224)) : target.x;
   const clampedY =

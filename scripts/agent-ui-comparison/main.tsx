@@ -97,7 +97,7 @@ function App() {
   return <div className="comparison-shell">
     <header className="comparison-header">
       <div className="comparison-title">
-        <span className="eyebrow">DCC-MCP Desktop</span>
+        <span className="eyebrow">DCC Buddy</span>
         <h1>Agent UI comparison harness</h1>
         <p>One deterministic event sequence. No live process or credential is accessed.</p>
       </div>

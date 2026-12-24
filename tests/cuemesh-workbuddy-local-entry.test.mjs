@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { installViewFixtures } from './fixtures/cuemesh-view.mjs';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import test from 'node:test';
@@ -33,7 +34,7 @@ const cueMeshFixture = {
       external: true,
     }));
     builder.onResolve({ filter: /^@auroraview\/agent-ui$/ }, () => ({ path: 'workspace', namespace: 'view' }));
-    builder.onResolve({ filter: /^lucide-react$/ }, () => ({ path: 'icons', namespace: 'view' }));
+    installViewFixtures(builder);
     builder.onResolve({ filter: /^\.\/cuemesh\// }, (args) => {
       const names = new Set([
         'Reports', 'Avatar', 'Settings', 'Instances', 'Bots', 'ReferenceImage', 'TeamWorkflows',
@@ -50,9 +51,6 @@ const cueMeshFixture = {
           export function AgentWorkspace({history, children, preview}) {
             return React.createElement('test-workspace', null, history, children, preview);
           }`,
-        icons: `import React from 'react'; const Icon=()=>React.createElement('i');
-          export {Icon as Blocks, Icon as Bot, Icon as ChevronDown, Icon as Circle, Icon as ListChecks,
-            Icon as PanelRight, Icon as Settings2, Icon as ShieldCheck, Icon as Sparkles, Icon as UsersRound, Icon as Waypoints};`,
         Thread: `import React from 'react';
           export default function Thread(props) { return React.createElement('test-thread', props); }`,
         WorkspaceSidebar: `import React from 'react';

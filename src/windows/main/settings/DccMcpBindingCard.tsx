@@ -91,9 +91,19 @@ export function DccMcpBindingCard() {
     setLoading(true);
     try {
       const snap = await fetchDccMcpBindingSnapshot();
-      setPolicy(snap.policy);
-      setDiscovery(snap.discovery);
-      setLiveCount(snap.live_instances_count ?? 0);
+      if (snap?.policy && typeof snap.policy.mode === 'string') {
+        setPolicy((prev) => ({
+          ...prev,
+          ...snap.policy,
+          selected_dccs: Array.isArray(snap.policy.selected_dccs)
+            ? snap.policy.selected_dccs
+            : prev.selected_dccs,
+        }));
+      }
+      if (snap?.discovery) {
+        setDiscovery(snap.discovery);
+      }
+      setLiveCount(snap?.live_instances_count ?? 0);
     } catch {
       // Keep safe defaults
     } finally {
@@ -110,8 +120,18 @@ export function DccMcpBindingCard() {
     setSaving(true);
     try {
       const snap = await saveDccMcpBindingPolicy(next);
-      setPolicy(snap.policy);
-      setDiscovery(snap.discovery);
+      if (snap?.policy && typeof snap.policy.mode === 'string') {
+        setPolicy((prev) => ({
+          ...prev,
+          ...snap.policy,
+          selected_dccs: Array.isArray(snap.policy.selected_dccs)
+            ? snap.policy.selected_dccs
+            : prev.selected_dccs,
+        }));
+      }
+      if (snap?.discovery) {
+        setDiscovery(snap.discovery);
+      }
       showToast('已更新 DCC-MCP 绑定与用户配置兼容策略');
     } catch (err) {
       showToast(err instanceof Error ? err.message : '保存 DCC-MCP 策略失败');

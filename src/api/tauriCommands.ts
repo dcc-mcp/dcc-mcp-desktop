@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import type {
+  AcpPermissionDecision,
   AgentChatResponse,
   AgentProfile,
   AgentSkill,
@@ -22,6 +23,9 @@ export const getBuddyLogs = () => invoke<SidecarLog[]>('get_buddy_logs');
 
 export const queryBuddySnapshot = (session?: string) =>
   invoke<DaemonSnapshot>('query_buddy_snapshot', { session: session ?? null });
+
+export const emitBuddyDaemonEvent = (event: Record<string, unknown>) =>
+  invoke<boolean>('emit_buddy_daemon_event', { event });
 
 export const startGateway = () => invoke<SidecarStatus>('start_gateway');
 
@@ -75,9 +79,15 @@ export const callDccTool = (params: {
 });
 
 let agentScan: Promise<DetectedAgent[]> | undefined;
+export const invalidateAgentScan = () => { agentScan = undefined; };
 export const scanLocalAgents = () => {
-  agentScan ??= invoke<DetectedAgent[]>('scan_local_agents').finally(() => { agentScan = undefined; });
-  return agentScan;
+  const current = agentScan;
+  if (current) return current;
+  const pending = invoke<DetectedAgent[]>('scan_local_agents').finally(() => {
+    if (agentScan === pending) agentScan = undefined;
+  });
+  agentScan = pending;
+  return pending;
 };
 
 export const provisionAgent = (agentId: string, mode: IngressMode, enabled: boolean) =>
@@ -131,13 +141,24 @@ export const runAgentPrompt = ({ gatewayUrl, ...request }: {
   request: { ...request, gateway_url: gatewayUrl },
 });
 
+export const respondAgentPermission = (
+  requestId: string,
+  decision: AcpPermissionDecision,
+) => invoke<void>('respond_agent_permission', { requestId, decision });
+
+export const cancelAgentPrompt = (profileId: string) =>
+  invoke<boolean>('cancel_agent_prompt', { profileId });
+
 export const resetAgentSession = (profileId: string) =>
   invoke<void>('reset_agent_session', { profileId });
 
 export interface RuntimeUpdateStatus {
   component: string;
   installed_version: string | null;
+  latest_version?: string | null;
+  update_available?: boolean;
   installed_path: string | null;
+  release_url?: string | null;
   status: string;
   update_supported: boolean;
   message: string;
@@ -150,6 +171,7 @@ export const updateDccCua = () => invoke<RuntimeUpdateStatus>('update_dcc_cua');
 export interface ComponentVersionStatus {
   id: string;
   label: string;
+  repo?: string | null;
   version: string | null;
   path: string | null;
   status: string;
@@ -159,3 +181,48 @@ export interface ComponentVersionStatus {
 
 export const getComponentVersions = () =>
   invoke<ComponentVersionStatus[]>('get_component_versions');
+
+export interface EcosystemComponentCheck {
+  publication_note?: string | null;
+  id: string;
+  repo: string;
+  installed_version: string | null;
+  latest_version: string | null;
+  installed_path: string | null;
+  managed_by: string;
+  update_available: boolean;
+  release_url: string | null;
+  status: string;
+  error: string | null;
+}
+
+export interface EcosystemUpdateCheckReport {
+  channel: string;
+  checked_at: string;
+  components: EcosystemComponentCheck[];
+  errors: Record<string, string>;
+}
+
+export interface ComponentUpgradeReport {
+  ok: boolean;
+  component_id: string;
+  executed: boolean;
+  upgraded: boolean;
+  previous_version: string | null;
+  installed_version: string | null;
+  latest_version: string | null;
+  installed_path: string | null;
+  restart_required: boolean;
+  restarted: boolean;
+  message: string;
+  error: string | null;
+}
+
+export const checkEcosystemUpdatesNative = (channel?: string) =>
+  invoke<EcosystemUpdateCheckReport>('check_ecosystem_updates', { channel: channel ?? null });
+
+export const upgradeEcosystemComponentNative = (componentId: string, channel?: string) =>
+  invoke<ComponentUpgradeReport>('upgrade_ecosystem_component', {
+    componentId,
+    channel: channel ?? null,
+  });

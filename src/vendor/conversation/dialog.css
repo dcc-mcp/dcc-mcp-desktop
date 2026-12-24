@@ -1,0 +1,91 @@
+/* DCC Buddy dialog frames. Load after the consumer's base styles. */
+.dc-dialog-identity, .dc-user-bubble, .dc-assistant-reply, .dc-composer-frame {
+  box-sizing: border-box;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  color: var(--dcc-text, var(--dc-text, inherit));
+  overflow-wrap: anywhere;
+}
+.dc-dialog-identity {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.dc-dialog-avatar { flex: none; display: grid; place-items: center; }
+.dc-dialog-heading { flex: 1 1 8rem; min-inline-size: 0; }
+.dc-dialog-title { font-size: 1em; line-height: 1.5; font-weight: 600; }
+.dc-dialog-status {
+  color: var(--dcc-secondary, var(--dc-muted, inherit));
+  font-size: max(12px, .875em);
+  line-height: 1.5;
+}
+.dc-dialog-actions, .dc-composer-actions { margin-inline-start: auto; }
+.dc-user-bubble {
+  align-self: flex-end;
+  margin-inline-start: auto;
+  inline-size: fit-content;
+  max-inline-size: min(88%, 42rem);
+  border: 0;
+  background: var(--dcc-user, var(--dc-inset, transparent));
+  border-radius: var(--dcc-user-radius, 16px);
+  padding: 8px 13px;
+  line-height: 1.6;
+}
+.dc-assistant-reply {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  line-height: 1.6;
+  background: transparent;
+  border: 0;
+}
+.dc-user-bubble:has(.dc-gallery) { inline-size: min(88%, 38rem); }
+.dc-reply-content, .dc-reply-identity, .dc-composer-content { min-inline-size: 0; }
+.dc-dialog-actions, .dc-reply-actions, .dc-composer-bottom, .dc-composer-toolbar, .dc-composer-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
+.dc-reply-actions { color: var(--dcc-secondary, var(--dc-muted, inherit)); }
+.dc-composer-frame {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 9px;
+  border: 1px solid var(--dcc-card-border, var(--dc-line, transparent));
+  border-color: color-mix(in srgb, currentColor 12%, transparent);
+  border-radius: var(--dcc-composer-radius, 18px);
+  background: var(--dcc-card, var(--dc-panel, transparent));
+}
+.dc-composer-frame:focus-within {
+  border-color: var(--dcc-focus-border, var(--dc-focus, currentColor));
+}
+.dc-composer-frame[data-disabled] { border-color: var(--dcc-divider, var(--dc-line, transparent)); }
+.dc-composer-bottom { align-items: flex-end; }
+.dc-composer-toolbar { flex: 1 1 8rem; }
+.dc-composer-actions { justify-content: flex-end; }
+:is(.dc-dialog-actions,.dc-reply-actions,.dc-composer-toolbar,.dc-composer-actions) :where(button,[role="button"],a,select) {
+  box-sizing: border-box;
+  min-inline-size: 44px;
+  min-block-size: 44px;
+  max-inline-size: 100%;
+  touch-action: manipulation;
+}
+:is(.dc-dialog-identity,.dc-user-bubble,.dc-assistant-reply,.dc-composer-frame) :focus-visible {
+  outline: 2px solid var(--dc-focus, var(--dcc-focus-border, currentColor));
+  outline-offset: 2px;
+}
+@container (max-width: 420px) {
+  .dc-dialog-identity { gap: 4px 8px; }
+  .dc-user-bubble { max-inline-size: 90%; padding: 7px 12px; }
+  .dc-composer-frame { padding: 5px 7px; }
+  .dc-composer-toolbar { flex-basis: 5.5rem; }
+}
+@media (forced-colors: active) {
+  .dc-composer-frame, .dc-user-bubble { border: 1px solid CanvasText; }
+}

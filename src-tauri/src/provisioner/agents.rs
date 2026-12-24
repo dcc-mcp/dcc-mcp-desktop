@@ -1,7 +1,9 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+#[cfg(test)]
 use serde_json::Value;
 use std::env;
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -16,6 +18,8 @@ pub struct DetectedAgent {
     pub supported_ingress: Vec<String>,
     pub supported_transports: Vec<String>,
     pub executable: Option<String>,
+    pub preferred_executable: Option<String>,
+    pub managed_executable: Option<String>,
     pub default_args: Vec<String>,
     pub detected_from: Vec<String>,
     pub provider_count: Option<usize>,
@@ -110,10 +114,18 @@ fn candidates() -> Vec<AgentCandidate> {
         AgentCandidate::new(
             "cursor",
             "Cursor",
-            "cursor",
+            "cursor-agent",
             vec![".cursor/mcp.json", ".cursor"],
             vec!["mcp", "dual"],
             vec!["mcp", "stream"],
+        ),
+        AgentCandidate::new(
+            "antigravity",
+            "Google Antigravity",
+            "agy",
+            vec![".gemini/antigravity", ".gemini/settings.json"],
+            vec!["cli", "dual"],
+            vec!["acp"],
         ),
         AgentCandidate::new(
             "kimi-cli",
@@ -183,7 +195,7 @@ fn candidates() -> Vec<AgentCandidate> {
             "magpie",
             "Magpie Gateway",
             "magpie",
-            vec![".config/magpie/providers.json", ".config/magpie"],
+            vec![".config/magpie"],
             vec!["mcp", "dual"],
             vec!["stream", "mcp"],
         ),
@@ -234,13 +246,17 @@ impl AgentCandidate {
     }
 
     fn detect(&self) -> DetectedAgent {
-        let executable_path = self.command.and_then(find_command);
+        let (executable_path, blocked) = self.command.map(discover_command).unwrap_or_default();
         let paths = self
             .config_paths
             .iter()
             .map(|relative| home_config_path(relative))
             .collect::<Vec<_>>();
-        self.detect_with(executable_path, paths, agent_config_path(self.id).ok())
+        let mut result = self.detect_with(executable_path, paths, agent_config_path(self.id).ok());
+        if blocked {
+            result.detected_from.push("not_executable".to_string());
+        }
+        result
     }
 
     fn detect_with(
@@ -250,7 +266,10 @@ impl AgentCandidate {
         owned_path: Option<PathBuf>,
     ) -> DetectedAgent {
         let command_installed = executable_path.is_some();
-        let existing_path = paths.iter().find(|path| path.exists());
+        let magpie = self.id == "magpie";
+        let existing_path = paths
+            .iter()
+            .find(|path| if magpie { path.is_dir() } else { path.exists() });
         let config_installed = existing_path.is_some();
         let installed = command_installed || config_installed;
         let mut detected_from = Vec::new();
@@ -260,36 +279,33 @@ impl AgentCandidate {
         if config_installed {
             detected_from.push("config".to_string());
         }
-        if owned_path
-            .as_deref()
-            .is_some_and(|path| config_contains(path, OWNED_MARKER))
-        {
+        // Magpie's directory is only an installation hint. Provider data is
+        // private and cannot establish a Desktop binding.
+        let owned = owned_path.as_deref().is_some_and(|path| {
+            if magpie {
+                magpie_binding_enabled(path)
+            } else {
+                config_contains(path, OWNED_MARKER)
+            }
+        });
+        if owned {
             detected_from.push("dcc-mcp config".to_string());
         }
-        let provider_count = if self.id == "magpie" {
-            existing_path.and_then(read_provider_count)
-        } else {
-            None
-        };
 
         DetectedAgent {
             id: self.id.to_string(),
             display_name: self.display_name.to_string(),
             version: if command_installed {
-                executable_path
-                    .as_deref()
-                    .and_then(detect_version)
-                    .unwrap_or_else(|| "detected".to_string())
+                // CueMesh owns runtime and login probes. Never spawn arbitrary PATH entries at boot.
+                "detected".to_string()
             } else if config_installed {
                 "config detected".to_string()
             } else {
                 "not detected".to_string()
             },
             installed,
-            connected: paths.iter().any(|path| config_contains(path, OWNED_MARKER))
-                || owned_path
-                    .as_deref()
-                    .is_some_and(|path| config_contains(path, OWNED_MARKER)),
+            connected: owned
+                || (!magpie && paths.iter().any(|path| config_contains(path, OWNED_MARKER))),
             config_path: existing_path.map(|path| path.to_string_lossy().into_owned()),
             supported_ingress: self
                 .supported_ingress
@@ -302,9 +318,11 @@ impl AgentCandidate {
                 .map(|value| (*value).to_string())
                 .collect(),
             executable: executable_path.map(|path| path.to_string_lossy().into_owned()),
+            preferred_executable: None,
+            managed_executable: None,
             default_args: self.default_args(),
             detected_from,
-            provider_count,
+            provider_count: None,
             managed_config_supported: owned_path.is_some(),
         }
     }
@@ -395,13 +413,52 @@ fn home_config_path(relative: &str) -> PathBuf {
     PathBuf::from(home).join(relative)
 }
 
-fn read_provider_count(path: &PathBuf) -> Option<usize> {
-    let content = fs::read_to_string(path).ok()?;
-    let value: Value = serde_json::from_str(&content).ok()?;
-    value
-        .get("providers")
-        .and_then(Value::as_object)
-        .map(|providers| providers.len())
+#[derive(Deserialize)]
+struct MagpieBinding {
+    #[serde(rename = "_managed_by")]
+    owner: String,
+    agent: String,
+    ingress: String,
+    gateway: String,
+    #[serde(default = "binding_enabled_by_default")]
+    enabled: bool,
+}
+
+// managed_config_content omits enabled for active bindings.
+fn binding_enabled_by_default() -> bool {
+    true
+}
+
+fn magpie_binding_enabled(path: &Path) -> bool {
+    const MAX_BYTES: u64 = 64 * 1024;
+    if path.file_name().is_none_or(|name| name != "dcc-mcp.json")
+        || !path
+            .symlink_metadata()
+            .is_ok_and(|meta| meta.is_file() && meta.len() <= MAX_BYTES)
+    {
+        return false;
+    }
+    let Ok(file) = fs::File::open(path) else {
+        return false;
+    };
+    // Bound the read itself even if the file grows after the metadata check.
+    let mut bytes = Vec::new();
+    if file.take(MAX_BYTES + 1).read_to_end(&mut bytes).is_err() || bytes.len() as u64 > MAX_BYTES {
+        return false;
+    }
+    let Ok(binding) = serde_json::from_slice::<MagpieBinding>(&bytes) else {
+        return false;
+    };
+    binding.enabled
+        && binding.owner == OWNED_MARKER
+        && binding.agent == "magpie"
+        && matches!(binding.ingress.as_str(), "mcp" | "dual")
+        && binding
+            .gateway
+            .strip_prefix("http://")
+            .filter(|authority| !authority.contains('%'))
+            .and_then(|authority| authority.parse::<std::net::SocketAddr>().ok())
+            .is_some_and(|address| address.ip().is_loopback() && address.port() != 0)
 }
 
 fn agent_config_path(agent_id: &str) -> Result<PathBuf, String> {
@@ -446,7 +503,7 @@ fn config_contains(path: &Path, needle: &str) -> bool {
         .unwrap_or(false)
 }
 
-fn find_command(command: &str) -> Option<PathBuf> {
+pub(crate) fn find_command(command: &str) -> Option<PathBuf> {
     let probe = if cfg!(windows) { "where" } else { "which" };
     let mut process = std::process::Command::new(probe);
     process.arg(command);
@@ -464,40 +521,130 @@ fn find_command(command: &str) -> Option<PathBuf> {
         .next()
         .map(|value| PathBuf::from(value.trim()))
 }
+// Mirror CueMesh's WorkBuddy Code aliases without treating the desktop app as a CLI.
+fn discover_command(command: &str) -> (Option<PathBuf>, bool) {
+    let explicit = (command == "codebuddy")
+        .then(|| env::var_os("WORKBUDDY_CODE_BIN"))
+        .flatten()
+        .map(|s| s.to_string_lossy().trim().to_owned())
+        .filter(|s| !s.is_empty());
+    let paths = env::var_os("PATH").unwrap_or_default();
+    resolve_command(
+        command,
+        explicit.as_deref().map(Path::new),
+        env::split_paths(&paths),
+    )
+}
 
-fn detect_version(path: &Path) -> Option<String> {
-    let mut process = if cfg!(windows)
-        && path
-            .extension()
-            .and_then(|extension| extension.to_str())
-            .is_some_and(|extension| {
-                matches!(extension.to_ascii_lowercase().as_str(), "cmd" | "bat")
-            }) {
-        let mut process = std::process::Command::new("cmd");
-        process.args(["/D", "/C"]).arg(path).arg("--version");
-        process
-    } else {
-        let mut process = std::process::Command::new(path);
-        process.arg("--version");
-        process
+fn resolve_command(
+    command: &str,
+    explicit: Option<&Path>,
+    paths: impl Iterator<Item = PathBuf>,
+) -> (Option<PathBuf>, bool) {
+    let mut blocked = false;
+    let roots: Vec<_> = paths.filter(|p| p.is_absolute()).collect();
+    let names = match explicit {
+        Some(path) if path.is_absolute() => vec![path.to_path_buf()],
+        Some(path)
+            if matches!(
+                path.components().next(),
+                Some(std::path::Component::Normal(_))
+            ) && path.components().count() == 1 =>
+        {
+            vec![path.to_path_buf()]
+        }
+        Some(_) => return (None, true),
+        None if command == "codebuddy" => ["codebuddy", "workbuddy-code", "codebuddy-code"]
+            .into_iter()
+            .map(PathBuf::from)
+            .collect(),
+        None => vec![PathBuf::from(command)],
     };
+    for name in names {
+        let bases = if name.is_absolute() {
+            vec![name]
+        } else {
+            roots.iter().map(|dir| dir.join(&name)).collect()
+        };
+        for base in bases {
+            let files = if cfg!(windows) && base.extension().is_none() {
+                ["exe", "cmd", "bat", "com"]
+                    .map(|ext| base.with_extension(ext))
+                    .to_vec()
+            } else {
+                vec![base]
+            };
+            for path in files {
+                let Ok(meta) = path.metadata() else { continue };
+                if is_executable(&path, &meta) {
+                    return (Some(path), false);
+                }
+                blocked = true;
+            }
+        }
+    }
+    (None, blocked)
+}
+
+fn is_executable(_path: &Path, meta: &fs::Metadata) -> bool {
+    if !meta.is_file() || meta.len() == 0 {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.permissions().mode() & 0o111 != 0
+    }
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
-        process.creation_flags(0x08000000);
+        _path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| {
+                matches!(
+                    ext.to_ascii_lowercase().as_str(),
+                    "exe" | "cmd" | "bat" | "com"
+                )
+            })
     }
-    match process.output() {
-        Ok(output) if output.status.success() => {
-            let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
-            (!text.is_empty()).then_some(text)
-        }
-        _ => None,
-    }
+    #[cfg(not(any(unix, windows)))]
+    false
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn workbuddy_aliases_are_metadata_only_and_never_override_an_explicit_path() {
+        let root = env::temp_dir().join(format!("dcc-buddy-path-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let resolve = |explicit| resolve_command("codebuddy", explicit, [root.clone()].into_iter());
+        assert_eq!(resolve(None), (None, false));
+        for invalid in [".", "..", "relative/command"] {
+            assert_eq!(resolve(Some(Path::new(invalid))), (None, true));
+        }
+        for name in ["workbuddy-code", "codebuddy-code", "codebuddy"] {
+            let path = if cfg!(windows) {
+                root.join(name).with_extension("cmd")
+            } else {
+                root.join(name)
+            };
+            fs::write(&path, "").unwrap();
+            assert_eq!(resolve(None), (None, true));
+            fs::write(&path, "test fixture").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                assert_eq!(resolve(None), (None, true));
+                fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            assert_eq!(resolve(None), (Some(path.clone()), false));
+            assert_eq!(resolve(Some(Path::new("unknown"))), (None, false));
+            fs::remove_file(path).unwrap();
+        }
+        fs::remove_dir(root).unwrap();
+    }
 
     #[test]
     fn owned_agent_config_uses_the_selected_gateway() {
@@ -555,5 +702,147 @@ mod tests {
         assert!(!workbuddy.managed_config_supported);
         fs::remove_dir(&workbuddy_config).unwrap();
         fs::remove_dir(&root).unwrap();
+    }
+
+    fn inspect_fixture(id: &str, unrelated: Option<&str>, binding: Option<&str>) -> DetectedAgent {
+        let root = tempfile::tempdir().unwrap();
+        let owned = root.path().join("dcc-mcp.json");
+        let mut paths = vec![root.path().to_path_buf()];
+        if let Some(content) = unrelated {
+            let other = root.path().join("unrelated.json");
+            fs::write(&other, content).unwrap();
+            paths.insert(0, other);
+        }
+        if let Some(content) = binding {
+            fs::write(&owned, content).unwrap();
+        }
+        candidates()
+            .into_iter()
+            .find(|candidate| candidate.id == id)
+            .unwrap()
+            .detect_with(None, paths, Some(owned))
+    }
+
+    fn check_magpie(binding: &str, expected: bool) {
+        let result = inspect_fixture("magpie", None, Some(binding));
+        assert_eq!(result.connected, expected);
+        assert_eq!(
+            result.detected_from.iter().any(|s| s == "dcc-mcp config"),
+            expected
+        );
+    }
+
+    #[test]
+    fn magpie_uses_only_the_directory_for_installation_discovery() {
+        let candidate = candidates().into_iter().find(|c| c.id == "magpie").unwrap();
+        assert_eq!(candidate.config_paths, [".config/magpie"]);
+        let result = inspect_fixture("magpie", None, None);
+        assert!(result.installed);
+        assert!(!result.connected);
+        assert_eq!(result.provider_count, None);
+    }
+
+    #[test]
+    fn magpie_does_not_count_providers_or_trust_markers_in_unrelated_files() {
+        let unrelated = r#"{"providers":{"fixture":{}},"note":"dcc-mcp-desktop"}"#;
+        let result = inspect_fixture("magpie", Some(unrelated), None);
+        assert_eq!(result.provider_count, None);
+        assert!(!result.connected);
+        assert_eq!(result.detected_from, ["config"]);
+    }
+
+    #[test]
+    fn magpie_honors_the_desktop_writer_and_explicit_disable() {
+        for ingress in [Ingress::Mcp, Ingress::Dual] {
+            let content =
+                managed_config_content("magpie", ingress, Some("http://127.0.0.1:19865"), false);
+            check_magpie(&content, true);
+            let mut binding: Value = serde_json::from_str(&content).unwrap();
+            binding["enabled"] = true.into();
+            check_magpie(&binding.to_string(), true);
+            binding["enabled"] = false.into();
+            check_magpie(&binding.to_string(), false);
+            check_magpie(
+                &managed_config_content("magpie", ingress, None, false),
+                false,
+            );
+        }
+    }
+
+    #[test]
+    fn magpie_rejects_unowned_malformed_or_ambiguous_bindings() {
+        for bad in [
+            "dcc-mcp-desktop",
+            r#"{"note":"dcc-mcp-desktop"}"#,
+            r#"{"_managed_by":"dcc-mcp-desktop"}"#,
+        ] {
+            check_magpie(bad, false);
+        }
+        let valid =
+            managed_config_content("magpie", Ingress::Mcp, Some("http://[::1]:65535"), false);
+        for (field, value) in [
+            ("_managed_by", Value::from("other")),
+            ("agent", Value::from("other")),
+            ("ingress", Value::from("cli")),
+            ("enabled", Value::from("true")),
+            ("enabled", Value::from(1)),
+            ("enabled", Value::Null),
+        ] {
+            let mut binding: Value = serde_json::from_str(&valid).unwrap();
+            binding[field] = value;
+            check_magpie(&binding.to_string(), false);
+        }
+        check_magpie(
+            &valid.replacen('{', r#"{"enabled":false,"enabled":true,"#, 1),
+            false,
+        );
+    }
+
+    #[test]
+    fn magpie_requires_an_http_loopback_socket_address() {
+        for gateway in ["http://127.0.0.1:1", "http://[::1]:65535"] {
+            check_magpie(
+                &managed_config_content("magpie", Ingress::Mcp, Some(gateway), false),
+                true,
+            );
+        }
+        for gateway in [
+            "https://127.0.0.1:12",
+            "http://localhost:12",
+            "http://127.0.0.1",
+            "http://127.0.0.1:0",
+            "http://[::1]:65536",
+            "http://0.0.0.0:12",
+            "http://192.0.2.1:12",
+            "http://[::]:12",
+            "http://[::1%1]:12",
+            "http://127.0.0.1:12/mcp",
+            "http://127.0.0.1:12?x",
+            "http://127.0.0.1:12#x",
+            "http://user@127.0.0.1:12",
+            "http://127.0.0.1.example.invalid:12",
+        ] {
+            check_magpie(
+                &managed_config_content("magpie", Ingress::Mcp, Some(gateway), false),
+                false,
+            );
+        }
+    }
+
+    #[test]
+    fn magpie_never_accepts_a_truncated_binding() {
+        let mut text =
+            managed_config_content("magpie", Ingress::Mcp, Some("http://127.0.0.1:12"), false);
+        text.push_str(&" ".repeat(64 * 1024 - text.len()));
+        check_magpie(&text, true);
+        text.push(' ');
+        check_magpie(&text, false);
+    }
+
+    #[test]
+    fn other_agents_keep_marker_discovery() {
+        assert!(inspect_fixture("codex", Some(OWNED_MARKER), None).connected);
+        assert!(inspect_fixture("codex", None, Some(OWNED_MARKER)).connected);
+        assert!(!inspect_fixture("codex", None, None).connected);
     }
 }

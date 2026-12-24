@@ -9,6 +9,7 @@ export type CueMeshRequest = { kind: 'instance'; id: string } | { kind: 'skill' 
 export type DccSetupAction = 'software' | 'bridge' | 'instance';
 
 export function supportsAgentChat(agent?: Agent) {
+  if (typeof agent?.can_chat === 'boolean') return agent.can_chat;
   return !!agent && (agent.capabilities.acp === 'supported'
     || (agent.type === 'monica' && agent.capabilities.sessions === 'supported'));
 }
@@ -158,7 +159,7 @@ function runtimeEntrypoint(agent?: Agent, runtime?: AgentRuntime) {
 }
 
 export function supportsCueMeshConversation(agent?: Agent, runtime?: AgentRuntime) {
-  if (!agent) return false;
+  if (!agent || agent.can_chat === false) return false;
   const entrypoint = runtimeEntrypoint(agent, runtime);
   if (agent.type === 'workbuddy' && !entrypoint && !resolveRuntimeProvider(runtime)) return false;
   if (agent.type === 'workbuddy' && entrypoint?.available === false && !resolveRuntimeProvider(runtime)) return false;
@@ -248,7 +249,8 @@ export function preferredChatAgent(agents: Agent[], preferredId?: string | null,
   const status = (agent: Agent) => {
     const runtime = runtimeFor(agent);
     const providerStatus = runtimeProviderSupportsChat(runtime, agent);
-    return providerStatus === undefined ? runtimeEntrypoint(agent, runtime)?.available : providerStatus;
+    if (providerStatus !== undefined) return providerStatus;
+    return runtimeEntrypoint(agent, runtime)?.available ?? (agent.available_pending ? undefined : agent.available);
   };
   if (!first || status(first) !== false) return first;
   return available.find((agent) => status(agent) === true)

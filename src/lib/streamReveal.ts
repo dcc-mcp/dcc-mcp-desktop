@@ -12,11 +12,13 @@
  *   or once the burst catches up to the delivered target.
  */
 
-export const DRAIN_WINDOW_SECONDS = 0.16;
-export const MAX_CHARS_PER_SECOND = 2000;
+// Keep the visual projection close to the native client. The renderer still
+// batches commits, while the reveal cursor should never become the bottleneck.
+export const DRAIN_WINDOW_SECONDS = 0.08;
+export const MAX_CHARS_PER_SECOND = 8000;
 export const VELOCITY_LERP = 0.15;
 export const MAX_FRAME_SECONDS = 0.05;
-export const MIN_EMIT_INTERVAL_MS = 40;
+export const MIN_EMIT_INTERVAL_MS = 32;
 export const STALE_FRAME_MS = 250;
 export const SMALL_DELTA_CHARS = 24;
 

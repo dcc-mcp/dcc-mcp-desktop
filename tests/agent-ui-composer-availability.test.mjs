@@ -7,7 +7,11 @@ import { build } from 'esbuild';
 
 test('the shared composer can accept a draft while sending is temporarily disabled', async () => {
   const output = await build({
-    entryPoints: ['try-auroraview/auroraview-agent-ui/src/thread.tsx'],
+    stdin: {
+      contents: `export { AgentThread } from '@auroraview/agent-ui';`,
+      resolveDir: process.cwd(),
+      loader: 'js',
+    },
     bundle: true, platform: 'node', format: 'cjs', write: false, logLevel: 'silent',
     external: ['react', 'react-dom', 'react/jsx-runtime', '@assistant-ui/react', '@lobehub/streamdown'],
   });

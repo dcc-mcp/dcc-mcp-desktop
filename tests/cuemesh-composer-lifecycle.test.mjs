@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { installViewFixtures } from './fixtures/cuemesh-view.mjs';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import test from 'node:test';
@@ -22,7 +23,7 @@ const mockPlugin = {
       path: pathToFileURL(require.resolve(args.path)).href, external: true,
     }));
     builder.onResolve({ filter: /^@auroraview\/agent-ui$/ }, () => ({ path: 'workspace', namespace: 'mock' }));
-    builder.onResolve({ filter: /^lucide-react$/ }, () => ({ path: 'icons', namespace: 'mock' }));
+    installViewFixtures(builder);
     builder.onResolve({ filter: /^\.\/cuemesh\// }, (args) => {
       const name = args.path.split('/').at(-1);
       return childNames.has(name) ? { path: name, namespace: 'mock' } : undefined;
@@ -33,9 +34,6 @@ const mockPlugin = {
         tauri: 'export const invoke = (...args) => globalThis.__desktopTestInvoke(...args);',
         workspace: `import React from 'react';
           export function AgentWorkspace({history, children, preview}) { return React.createElement('test-workspace', null, history, children, preview); }`,
-        icons: `import React from 'react'; const Icon = () => React.createElement('i');
-          export {Icon as Blocks, Icon as Bot, Icon as ChevronDown, Icon as Circle, Icon as ListChecks,
-            Icon as PanelRight, Icon as Settings2, Icon as ShieldCheck, Icon as Sparkles, Icon as UsersRound, Icon as Waypoints};`,
         Thread: `import React, {useState} from 'react';
           export default function Thread({controls, activity, messages, pending, onSend, onCancel, canCancel, enabled, inputEnabled, targets, skills, draft, onDraftApplied}) {
             const [value, setValue] = useState('');
@@ -3156,6 +3154,142 @@ test('retries an explicit sidebar Agent fork with one key and retains the source
       await flushTasks();
     });
     assert.equal(renderer.root.findByType('test-thread').props.messages[0].content, sourceSession.id);
+  } finally {
+    if (renderer) await act(async () => renderer.unmount());
+    globalThis.window = previousWindow;
+    globalThis.localStorage = previousStorage;
+    globalThis.__desktopTestInvoke = previousInvoke;
+    globalThis.IS_REACT_ACT_ENVIRONMENT = previousAct;
+  }
+});
+
+test('publishes working session model controls while Overview hides the chat view', async () => {
+  const previousWindow = globalThis.window;
+  const previousStorage = globalThis.localStorage;
+  const previousInvoke = globalThis.__desktopTestInvoke;
+  const previousAct = globalThis.IS_REACT_ACT_ENVIRONMENT;
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  globalThis.window = { setTimeout: () => 1, clearTimeout() {}, addEventListener() {}, removeEventListener() {} };
+  globalThis.localStorage = { getItem: () => null, setItem() {} };
+  const writes = [];
+  let optionsFail = false;
+  let readOptions = true;
+  let sessionCreated = false;
+  const option = (value) => ({ id: 'model', name: 'Model', category: 'model', currentValue: value,
+    options: [{ value, name: value }, { value: 'other-model', name: 'Other Model' }] });
+  globalThis.__desktopTestInvoke = async (command, args) => {
+    if (command === 'cuemesh_discover') return { base_url: 'http://127.0.0.1:7474', token_required: false };
+    const operation = args.request;
+    let data;
+    switch (operation.kind) {
+      case 'agents': data = { agents: [{ id: 'agent', type: 'custom-plugin', name: 'Agent', capabilities: { acp: 'unsupported' } }] }; break;
+      case 'runtimes': data = { runtimes: [{ agent_id: 'agent', entrypoints: { acp: { available: true } },
+        runtime_provider: {
+          id: 'provider-session-options', kind: 'agent', registered: true, execution: 'native',
+          options_source: 'session_discovery',
+          availability: { command: 'resolved', command_available: true, login: 'unknown' },
+          capabilities: { prompt: true },
+        },
+      }] }; break;
+      case 'sessions': data = { sessions: sessionCreated ? [{ id: 'session-options', agent_id: 'agent' }] : [] }; break;
+      case 'runs': data = { runs: [] }; break;
+      case 'options': data = { models: [], efforts: [], tiers: [] }; break;
+      case 'dcc_instances': data = { instances: [] }; break;
+      case 'create_session': sessionCreated = true; data = { id: 'session-options', agent_id: 'agent' }; break;
+      case 'session_acp_options':
+        if (optionsFail && readOptions) throw new Error('options unavailable');
+        data = { configOptions: [option('initial-model')] }; break;
+      case 'set_session_acp_option':
+        writes.push(operation);
+        if (optionsFail) throw new Error('write unavailable');
+        data = { configOptions: [option(operation.value)] }; break;
+      default: throw new Error(`Unexpected request: ${operation.kind}`);
+    }
+    return { data, revision: null };
+  };
+  let renderer;
+  const states = [];
+  try {
+    const Component = await loadCueMeshComponent();
+    await act(async () => {
+      renderer = create(React.createElement(Component, {
+        visible: false, modelControlsActive: true, onManageLocal() {},
+        onModelStateChange: (state) => states.push(state),
+      }));
+      await flushTasks();
+    });
+    const latest = () => states.at(-1);
+    assert.equal(latest().status, 'unavailable');
+    assert.equal(latest().detail, '当前 Agent 需要活跃会话才能加载可选模型。');
+    await act(async () => { latest().onRetry(); await flushTasks(); await flushTasks(); });
+    assert.equal(latest().status, 'ready', 'preparing an ACP session must load its model options while Overview is open');
+    assert.equal(latest().disabled, false, 'Overview model controls must stay enabled without chat visibility');
+    assert.equal(latest().value, 'initial-model');
+    await act(async () => { await latest().onSelect('other-model'); await flushTasks(); });
+    assert.equal(writes.length, 1);
+    assert.equal(writes[0].value, 'other-model');
+    assert.equal(latest().value, 'other-model');
+    optionsFail = true;
+    await act(async () => { await latest().onSelect('initial-model'); await flushTasks(); });
+    assert.equal(latest().status, 'error', `missing stale error; states=${JSON.stringify(states.slice(-3))}`);
+    assert.ok(latest().onRetry, 'a failed option refresh must expose retry in Overview');
+    readOptions = false;
+    optionsFail = false;
+    await act(async () => { latest().onRetry(); await flushTasks(); });
+    assert.equal(latest().status, 'ready', 'retry must recover model options in Overview');
+  } finally {
+    if (renderer) await act(async () => renderer.unmount());
+    globalThis.window = previousWindow;
+    globalThis.localStorage = previousStorage;
+    globalThis.__desktopTestInvoke = previousInvoke;
+    globalThis.IS_REACT_ACT_ENVIRONMENT = previousAct;
+  }
+});
+
+test('catalog model choices include a default option in published control state', async () => {
+  const previousWindow = globalThis.window;
+  const previousStorage = globalThis.localStorage;
+  const previousInvoke = globalThis.__desktopTestInvoke;
+  const previousAct = globalThis.IS_REACT_ACT_ENVIRONMENT;
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  globalThis.window = { setTimeout: () => 1, clearTimeout() {}, addEventListener() {}, removeEventListener() {} };
+  globalThis.localStorage = { getItem: () => null, setItem() {} };
+  const contract = {
+    id: 'claude-cli', kind: 'agent', registered: true, execution: 'native', options_source: 'run_options',
+    availability: { command: 'resolved', command_available: true, login: 'unknown' },
+    capabilities: { prompt: true, model_options: true, thought_level_options: true },
+  };
+  globalThis.__desktopTestInvoke = async (command, args) => {
+    if (command === 'cuemesh_discover') return { base_url: 'http://127.0.0.1:7474', token_required: false };
+    const data = ({
+      agents: { agents: [{ id: 'claude-contract', type: 'claude', name: 'Claude Contract', capabilities: { acp: 'supported' } }] },
+      sessions: { sessions: [] },
+      runtimes: { runtimes: [{ agent_id: 'claude-contract', entrypoints: { acp: { available: false } }, runtime_provider: null, runtime_contract: contract }] },
+      runs: { runs: [] }, options: { models: ['sonnet', 'opus'], efforts: ['high'], tiers: ['standard'] },
+      dcc_instances: { instances: [] },
+    })[args.request.kind];
+    if (!data) throw new Error(`Unexpected request: ${args.request.kind}`);
+    return { data, revision: null };
+  };
+  let renderer;
+  const states = [];
+  try {
+    const Component = await loadCueMeshComponent();
+    await act(async () => {
+      renderer = create(React.createElement(Component, {
+        visible: false, modelControlsActive: true, onManageLocal() {},
+        onModelStateChange: (state) => states.push(state),
+      }));
+      await flushTasks();
+      await flushTasks();
+    });
+    const latest = states.at(-1);
+    assert.equal(latest.status, 'ready');
+    assert.deepEqual(latest.models.map(({ value }) => value), ['', 'sonnet', 'opus']);
+    await act(async () => { await latest.onSelect('sonnet'); });
+    assert.equal(states.at(-1).value, 'sonnet');
+    await act(async () => { await states.at(-1).onSelect(''); });
+    assert.equal(states.at(-1).value, '', 'the default choice restores the Agent default model');
   } finally {
     if (renderer) await act(async () => renderer.unmount());
     globalThis.window = previousWindow;

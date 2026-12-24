@@ -57,6 +57,28 @@
   background: var(--cmp-studio-bg);
 }
 
+.cm-workbench .cmp-studio .cmp-studio__model {
+  display: flex;
+  flex: 1 0 280px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.cm-workbench .cmp-studio .cm-preview-body > figure {
+  flex: 1 1 auto;
+  justify-content: center;
+}
+
+.cm-workbench .cmp-studio .cm-preview-body > video {
+  max-height: 100%;
+  background: var(--dcc-viewport-bg);
+}
+
+.cm-workbench .cmp-studio .cm-preview-body > audio {
+  min-height: 54px;
+  max-width: 100%;
+}
+
 .cm-workbench .cm-inspector.cmp-studio .cmp-studio__secondary > .cm-preview-body {
   gap: .65rem;
   padding: .7rem;

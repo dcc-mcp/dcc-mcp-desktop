@@ -1,0 +1,120 @@
+# Public-safe AssayKit guardrail and verification policy for dcc-mcp-desktop.
+# Keep secrets, personal emails, and machine-local paths out of this file;
+# put local overrides in `.assay.local.toml` (gitignored) or `~/.config/assay/policy.d/*.toml`.
+
+[doctor]
+min_disk_gb = 15
+required_tools = ["git", "vx"]
+require_git_repo = true
+
+[[profiles]]
+name = "default"
+match_remotes = ["github.com/dcc-mcp/dcc-mcp-desktop*"]
+forge = "github"
+presets = [
+  "secrets",
+  "local-paths",
+  "public-boundary",
+  "config-hygiene",
+  "release-hygiene",
+  "code-review",
+  "en-comments",
+]
+forbid_force_push = true
+protected_branches = ["main", "master"]
+
+[[hooks.require_wrappers]]
+id = "WRAP-VX"
+when_file_exists = "vx.toml"
+wrapper = "vx"
+commands = ["cargo", "just", "node", "npm", "npx", "python"]
+
+[verify]
+include_guard = true
+
+[[verify.gates]]
+name = "repo-contract"
+when = [
+  "justfile",
+  "vx.toml",
+  "vx.lock",
+  "assay.toml",
+  "scripts/ci/check-repo-contract.mjs",
+]
+run = "vx just contract-check"
+description = "Verify repository root file allowlist and vx + just contract"
+
+[[verify.gates]]
+name = "i18n-and-locales"
+when = [
+  "src/**/*.ts",
+  "src/**/*.tsx",
+  "src/locales/**/*.json",
+  "tests/i18n-locale-parity.test.mjs",
+  "scripts/check-locales.mjs",
+]
+run = "vx node --test tests/i18n-locale-parity.test.mjs && vx node scripts/check-locales.mjs"
+description = "Enforce English-only source comments and locale key parity"
+
+[[verify.gates]]
+name = "hardcoded-colors-ratchet"
+when = [
+  "src/**/*.ts",
+  "src/**/*.tsx",
+  "src/**/*.css",
+  "src/lib/hardcodedColors.gate.test.ts",
+  "src/lib/hardcoded-colors.baseline.json",
+]
+run = "vx node node_modules/vitest/vitest.mjs run src/lib/hardcodedColors.gate.test.ts"
+description = "Ensure zero new hardcoded colors above the Magpie theme baseline"
+
+[[verify.gates]]
+name = "frontend-tests"
+when = [
+  "src/**/*.ts",
+  "src/**/*.tsx",
+  "tests/**/*.mjs",
+  "scripts/check-locales.mjs",
+  "package.json",
+]
+run = "vx just test-frontend"
+description = "Run Node contract tests, Vitest suite, and locale parity checks"
+
+[[verify.gates]]
+name = "frontend-build"
+when = [
+  "src/**/*.ts",
+  "src/**/*.tsx",
+  "index.html",
+  "external.html",
+  "tray.html",
+  "vite.config.ts",
+  "tsconfig.json",
+  "package.json",
+]
+run = "vx just build-frontend"
+description = "Type-check (tsc -b) and build production Vite bundle"
+
+[[verify.gates]]
+name = "rust-fmt"
+when = ["src-tauri/**/*.rs", "src-tauri/Cargo.toml"]
+run = "vx just fmt-check"
+description = "Verify Rust formatting on src-tauri"
+
+[[verify.gates]]
+name = "rust-clippy"
+when = ["src-tauri/**/*.rs", "src-tauri/Cargo.toml", "src-tauri/Cargo.lock"]
+run = "vx cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings"
+description = "Run strict Rust clippy (-D warnings) on src-tauri"
+
+[[verify.gates]]
+name = "versions-and-sidecars"
+when = [
+  "package.json",
+  "src-tauri/Cargo.toml",
+  "src-tauri/tauri.conf.json",
+  "config/sidecars.json",
+  "scripts/ci/check-version.mjs",
+]
+run = "vx just check-versions && vx node --test tests/sidecar-contract.test.mjs"
+description = "Verify desktop version alignment and sidecar manifest schema"

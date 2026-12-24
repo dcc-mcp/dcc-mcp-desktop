@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" role="img">
+<title>灯滴 / idle</title>
+<g data-part="tab.L"><path fill="#E78050" d="M14 73C14 56 23 40 35 33Q39 31 40 36L42 44C60 42 80 31 89 14Q93 7 96 15C98 39 114 48 114 72C114 98 92 113 64 113C34 113 14 98 14 73Z"/></g>
+<g data-part="body"><path fill="#F6BA91" d="M14 73C14 56 23 40 35 33Q39 31 40 36L42 44C60 42 80 31 89 14Q93 7 96 15C94 37 83 46 90 62C101 92 54 113 27 102Q14 91 14 73Z"/></g>
+<g data-part="face"><g transform="translate(57 73) scale(1)"><ellipse cx="-12" cy="0" rx="4.25" ry="6.5" fill="#102544"/><ellipse cx="12" cy="0" rx="4.25" ry="6.5" fill="#102544"/></g></g>
+
+</svg>

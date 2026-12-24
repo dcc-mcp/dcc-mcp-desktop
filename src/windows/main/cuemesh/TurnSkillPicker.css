@@ -29,6 +29,25 @@
   display: none;
 }
 
+.cm-dcc-skill-picker :is(select, input[type="search"]) {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  min-height: 2rem;
+  margin-block: .25rem;
+  padding-inline: .5rem;
+  font: inherit;
+  color: var(--cm-text);
+  border: 1px solid var(--cm-edge);
+  border-radius: var(--dcc-radius-4, 4px);
+  background: var(--cm-panel);
+}
+
+.cm-dcc-skill-picker input[type="radio"] {
+  align-self: start;
+  flex-shrink: 0;
+}
+
 .cm-turn-skill-picker > summary:hover,
 .cm-turn-skill-picker[open] > summary {
   color: var(--cm-text, #e7e7e8);

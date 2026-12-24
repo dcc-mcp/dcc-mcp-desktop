@@ -9,6 +9,10 @@ let outputName = 'latest.json';
 let changelogPath;
 let preparedPath;
 let allowOptionalTargets = false;
+let minDirectFrom;
+let bridgeVersion;
+let bridgeUrl;
+let diskSchemaVersion;
 
 for (let i = 0; i < args.length; i += 1) {
   if (args[i] === '--output' && args[i + 1]) {
@@ -20,6 +24,15 @@ for (let i = 0; i < args.length; i += 1) {
   } else if (args[i] === '--changelog' && args[i + 1]) {
     changelogPath = path.resolve(args[i + 1]);
     i += 1;
+  } else if (args[i] === '--min-direct-from' && args[i + 1]) {
+    minDirectFrom = args[++i];
+  } else if (args[i] === '--bridge-version' && args[i + 1]) {
+    bridgeVersion = args[++i];
+  } else if (args[i] === '--bridge-url' && args[i + 1]) {
+    bridgeUrl = args[++i];
+  } else if (args[i] === '--disk-schema-version' && args[i + 1]) {
+    const parsed = Number(args[++i]);
+    if (Number.isInteger(parsed) && parsed > 0) diskSchemaVersion = parsed;
   } else if (args[i] === '--allow-partial') {
     allowOptionalTargets = true;
   } else {
@@ -99,6 +112,11 @@ const manifest = {
   version,
   ...fields,
   pub_date: new Date().toISOString(),
+  ...(diskSchemaVersion ? { disk_schema_version: diskSchemaVersion } : {}),
+  ...(minDirectFrom ? { min_direct_from: minDirectFrom } : {}),
+  ...(bridgeVersion && bridgeUrl
+    ? { bridge_release: { version: bridgeVersion, url: bridgeUrl } }
+    : {}),
   platforms: {},
 };
 

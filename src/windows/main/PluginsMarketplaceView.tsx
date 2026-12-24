@@ -1,5 +1,7 @@
+import { BUDDY_NAME } from '../../lib/buddyIdentity';
 import { useEffect, useMemo, useState } from 'react';
 import {
+  ArrowLeft,
   ArrowRight,
   Check,
   ChevronRight,
@@ -24,8 +26,9 @@ import type {
   StudioPluginEntry,
 } from '../../types/workbench';
 import { GatewayCenterPluginPanel } from './plugins/GatewayCenterPluginPanel';
+import { GitHubConnectionCard } from './integrations/GitHubConnectionCard';
 
-type CustomizeSectionId = 'plugins' | 'skills' | 'mcp';
+type CustomizeSectionId = 'plugins' | 'skills' | 'mcp' | 'runtimes';
 
 function PluginsTopSectionSwitch({
   active,
@@ -80,7 +83,7 @@ function localizedSummary(plugin: StudioPluginEntry, lang: string): string {
   return plugin.summaryZh;
 }
 
-function buildTryPromptsForPlugin(plugin: StudioPluginEntry, agentName = 'Voxy'): string[] {
+function buildTryPromptsForPlugin(plugin: StudioPluginEntry, agentName = BUDDY_NAME): string[] {
   if (plugin.id === 'dcc-mcp') {
     return [
       '帮我看看当前场景：巡检 DCC-MCP 网关中所有在线实例的网格数、顶点数与灯光状态，并用表格展示',
@@ -166,7 +169,7 @@ function PluginInlineDetailView({ plugin }: { plugin: StudioPluginEntry }) {
     );
   }, [plugin.endpoint, plugin.id, runtimeConfig?.dccMcpGatewayUrl]);
 
-  const agentName = runtimeConfig?.agentName || 'Voxy';
+  const agentName = runtimeConfig?.agentName || BUDDY_NAME;
   const tryPrompts = useMemo(
     () => buildTryPromptsForPlugin(plugin, agentName),
     [plugin, agentName],
@@ -336,6 +339,9 @@ function PluginInlineDetailView({ plugin }: { plugin: StudioPluginEntry }) {
           <GatewayCenterPluginPanel compact />
         )}
 
+        {/* Embedded CueMesh GitHub App / PAT / gh CLI Connection Card for GitHub plugin */}
+        {plugin.id === 'github' && <GitHubConnectionCard agentId="voxy-lead" compact />}
+
         {/* Matte Hero Showcase Card with 3 Clickable Try-It Prompts (`→`) — Strict Matte Tokens, Zero Neon/Purple Gradient */}
         <div className="rounded-[16px] border border-[var(--dcc-card-border)] bg-[var(--dcc-pane)] p-5 sm:p-6">
           <div className="mx-auto max-w-[560px] space-y-2.5">
@@ -493,7 +499,7 @@ function McpAndGatewayConfigView() {
     showToast,
   } = useWorkbenchStore();
 
-  const [agentName, setAgentName] = useState(runtimeConfig?.agentName || 'Voxy');
+  const [agentName, setAgentName] = useState(runtimeConfig?.agentName || BUDDY_NAME);
   const [gatewayUrl, setGatewayUrl] = useState(
     runtimeConfig?.dccMcpGatewayUrl || 'http://127.0.0.1:9765',
   );
@@ -535,7 +541,7 @@ function McpAndGatewayConfigView() {
   const handleSaveGateway = async (e: React.FormEvent) => {
     e.preventDefault();
     await saveRuntimeConfig({
-      agentName: agentName.trim() || 'Voxy',
+      agentName: agentName.trim() || BUDDY_NAME,
       dccMcpGatewayUrl: gatewayUrl.trim() || 'http://127.0.0.1:9765',
       autoScanLocalPorts: autoScan,
       independentMcpServers: servers,
@@ -652,7 +658,7 @@ function McpAndGatewayConfigView() {
               <input
                 value={agentName}
                 onChange={(e) => setAgentName(e.target.value)}
-                placeholder="Voxy"
+                placeholder={BUDDY_NAME}
                 className="h-[36px] w-full rounded-[9px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-3 text-[12.5px] text-[var(--dcc-text)]"
               />
             </label>
@@ -1054,11 +1060,23 @@ export function PluginsMarketplaceView() {
         {/* Header Bar */}
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
-            <h1 className="text-[24px] font-semibold tracking-[-0.02em] text-[var(--dcc-text)]">
-              插件
-            </h1>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                data-testid="plugins-back-to-chat"
+                aria-label="返回主对话"
+                title="返回主对话"
+                onClick={() => setRailView('home')}
+                className="grid h-[28px] w-[28px] place-items-center rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] text-[var(--dcc-muted)] transition-colors hover:text-[var(--dcc-text)]"
+              >
+                <ArrowLeft size={14} />
+              </button>
+              <h1 className="text-[24px] font-semibold tracking-[-0.02em] text-[var(--dcc-text)]">
+                插件
+              </h1>
+            </div>
             <p className="mt-1 text-[13px] text-[var(--dcc-muted)]">
-              连接插件，让 {runtimeConfig?.agentName || 'Voxy'} 在你的各类 DCC 与研发工具中协同工作
+              连接插件，让 {runtimeConfig?.agentName || BUDDY_NAME} 在你的各类 DCC 与研发工具中协同工作
             </p>
           </div>
 

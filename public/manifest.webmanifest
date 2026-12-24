@@ -1,6 +1,6 @@
 {
-  "name": "DCC-MCP Personal Workbench",
-  "short_name": "DCC Workbench",
+  "name": "DCC Buddy",
+  "short_name": "DCC Buddy",
   "description": "CueMesh Personal Agent, Magpie Interactive Artifacts, and DCC-MCP Studio Control Plane",
   "start_url": "/?mobile=1",
   "display": "standalone",
@@ -8,7 +8,7 @@
   "theme_color": "#161614",
   "icons": [
     {
-      "src": "/dcc-logos/openusd.svg",
+      "src": "/favicon.svg",
       "sizes": "any",
       "type": "image/svg+xml"
     }

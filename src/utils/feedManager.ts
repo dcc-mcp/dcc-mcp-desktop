@@ -397,11 +397,53 @@ export function filterFeedItemsByTopic(
   });
 }
 
+/** Canonicalize a feed item's link URL for cross-source deduplication. */
+export function normalizeFeedLinkUrl(raw?: string | null): string {
+  if (!raw) return '';
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  try {
+    const u = new URL(trimmed);
+    u.hash = '';
+    for (const key of Array.from(u.searchParams.keys())) {
+      if (/^(?:utm_|ref$|fbclid$|gclid$|spm$)/i.test(key)) {
+        u.searchParams.delete(key);
+      }
+    }
+    const cleanPath = u.pathname.replace(/\/+$/, '') || '/';
+    return `${u.protocol}//${u.host.toLowerCase()}${cleanPath}${u.search}`;
+  } catch {
+    return trimmed.replace(/\/+$/, '').toLowerCase();
+  }
+}
+
+/** Preserve the earliest valid publication/first-seen timestamp so refreshed items never resurface as "1m ago". */
+function preserveStablePublishedAt(prevIso?: string, nextIso?: string): string {
+  const prevMs = prevIso ? Date.parse(prevIso) : Number.NaN;
+  const nextMs = nextIso ? Date.parse(nextIso) : Number.NaN;
+  const prevValid = Number.isFinite(prevMs) && prevMs > 0;
+  const nextValid = Number.isFinite(nextMs) && nextMs > 0;
+  if (prevValid && nextValid) {
+    return prevMs <= nextMs ? prevIso! : nextIso!;
+  }
+  if (prevValid) return prevIso!;
+  if (nextValid) return nextIso!;
+  return prevIso || nextIso || '';
+}
+
+function compareFeedItemsStable(a: FeedCuratedItem, b: FeedCuratedItem): number {
+  const ta = Date.parse(a.publishedAt) || 0;
+  const tb = Date.parse(b.publishedAt) || 0;
+  if (tb !== ta) return tb - ta;
+  return a.id.localeCompare(b.id);
+}
+
 /**
  * Incrementally merges freshly fetched Feed items with previously cached items:
- * - Preserves all prior collected items (deduplicated by `id`, sorted newest first)
+ * - Deduplicates by both `id` AND canonical `linkUrl` so the same article/repo never duplicates
+ * - Preserves earlier `publishedAt` so previously-seen items never jump back to the top as "just now"
  * - Preserves `liked` state from both prior cache and `preferences.likedIds`
- * - Re-maps items cleanly against the user's dynamic `topicTags`
+ * - Uses deterministic timestamp + id tie-breaking to eliminate refresh jitter
  */
 export function mergeFeedItemsWithCache(
   existing: FeedCuratedItem[],
@@ -411,26 +453,45 @@ export function mergeFeedItemsWithCache(
 ): { items: FeedCuratedItem[]; freshCount: number } {
   const likedSet = new Set(prefs.likedIds ?? []);
   const tags = normalizeFeedTopicTags(prefs.topicTags, prefs.topics);
-  const existingIds = new Set(existing.map((it) => it.id));
   const map = new Map<string, FeedCuratedItem>();
+  const urlToId = new Map<string, string>();
 
   for (const prev of existing) {
-    map.set(prev.id, {
+    const entry: FeedCuratedItem = {
       ...prev,
       liked: likedSet.has(prev.id) || Boolean(prev.liked),
-    });
+    };
+    map.set(prev.id, entry);
+    const normUrl = normalizeFeedLinkUrl(prev.linkUrl);
+    if (normUrl && !urlToId.has(normUrl)) {
+      urlToId.set(normUrl, prev.id);
+    }
   }
 
   let freshCount = 0;
   for (const item of incoming) {
-    const isNew = !existingIds.has(item.id);
-    if (isNew) freshCount += 1;
-    const prev = map.get(item.id);
-    map.set(item.id, {
+    const normUrl = normalizeFeedLinkUrl(item.linkUrl);
+    const urlMatchedId = normUrl ? urlToId.get(normUrl) : undefined;
+    const urlCandidate = urlMatchedId ? map.get(urlMatchedId) : undefined;
+    const isUrlDuplicate =
+      Boolean(urlCandidate) &&
+      urlCandidate!.title.trim().toLowerCase() === item.title.trim().toLowerCase();
+    const matchedId = map.has(item.id) ? item.id : (isUrlDuplicate ? urlMatchedId : undefined);
+    const prev = matchedId ? map.get(matchedId) : undefined;
+    if (!prev) {
+      freshCount += 1;
+    }
+    const targetId = prev?.id ?? item.id;
+    map.set(targetId, {
       ...item,
-      liked: likedSet.has(item.id) || Boolean(prev?.liked) || Boolean(item.liked),
+      id: targetId,
+      publishedAt: prev ? preserveStablePublishedAt(prev.publishedAt, item.publishedAt) : item.publishedAt,
+      liked: likedSet.has(targetId) || likedSet.has(item.id) || Boolean(prev?.liked) || Boolean(item.liked),
       topicTag: classifyFeedItemTopic(item, tags),
     });
+    if (normUrl && !urlToId.has(normUrl)) {
+      urlToId.set(normUrl, targetId);
+    }
   }
 
   const activeIds = new Set(tags.filter((t) => t.enabled).map((t) => t.id));
@@ -443,20 +504,12 @@ export function mergeFeedItemsWithCache(
         },
   );
 
-  merged.sort((a, b) => {
-    const ta = Date.parse(a.publishedAt) || 0;
-    const tb = Date.parse(b.publishedAt) || 0;
-    return tb - ta;
-  });
+  merged.sort(compareFeedItemsStable);
 
   // Always preserve saved favorites outside the rolling history cap so long-term bookmarks are never evicted.
   const likedItems = merged.filter((it) => it.liked);
   const regularItems = merged.filter((it) => !it.liked).slice(0, maxItems);
-  const retained = [...likedItems, ...regularItems].sort((a, b) => {
-    const ta = Date.parse(a.publishedAt) || 0;
-    const tb = Date.parse(b.publishedAt) || 0;
-    return tb - ta;
-  });
+  const retained = [...likedItems, ...regularItems].sort(compareFeedItemsStable);
 
   return {
     items: retained,

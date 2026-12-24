@@ -19,8 +19,9 @@ pub use buddy::{BuddySidecarManager, BuddySidecarStatus, BUDDY_SIDECAR};
 use lifecycle::GatewayLifecycleGuard;
 
 pub const GATEWAY_HOST: &str = "127.0.0.1";
-pub const GATEWAY_PORT: u16 = 9_765;
-pub const GATEWAY_PORT_ENV: &str = "DCC_MCP_GATEWAY_PORT";
+pub use dcc_mcp_desktop::{configured_gateway_port, GATEWAY_PORT};
+#[cfg(test)]
+pub use dcc_mcp_desktop::{parse_gateway_port, GATEWAY_PORT_ENV};
 pub const GATEWAY_MODE_ENV: &str = "DCC_MCP_DESKTOP_GATEWAY_MODE";
 pub const GATEWAY_SIDECAR: &str = "dcc-mcp-server";
 pub const INPROC_GATEWAY_BINARY: &str = "dcc-mcp-sdk";
@@ -285,34 +286,6 @@ fn parse_gateway_launch_mode(value: Option<&str>) -> Result<GatewayLaunchMode, S
             "{GATEWAY_MODE_ENV} must be 'inproc' or 'sidecar', got '{raw}'"
         )),
     }
-}
-
-pub(crate) fn configured_gateway_port() -> Result<u16, String> {
-    match env::var(GATEWAY_PORT_ENV) {
-        Ok(value) => parse_gateway_port(Some(&value)),
-        Err(env::VarError::NotPresent) => parse_gateway_port(None),
-        Err(env::VarError::NotUnicode(_)) => Err(format!(
-            "{GATEWAY_PORT_ENV} must contain a decimal TCP port from 1 to 65535"
-        )),
-    }
-}
-
-fn parse_gateway_port(value: Option<&str>) -> Result<u16, String> {
-    let Some(value) = value else {
-        return Ok(GATEWAY_PORT);
-    };
-    if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
-        return Err(format!(
-            "{GATEWAY_PORT_ENV} must contain a decimal TCP port from 1 to 65535"
-        ));
-    }
-    value
-        .parse::<u16>()
-        .ok()
-        .filter(|port| *port != 0)
-        .ok_or_else(|| {
-            format!("{GATEWAY_PORT_ENV} must contain a decimal TCP port from 1 to 65535")
-        })
 }
 
 fn path_string(path: &Path) -> String {

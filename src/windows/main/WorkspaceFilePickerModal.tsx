@@ -1,7 +1,16 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Box, Eye, FileCode2, FolderOpen, Plus, Search, X } from 'lucide-react';
+import { isComposingKey, useResultNavigation } from '../../lib/useResultNavigation';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
+import type { WorkspaceFileItem } from '../../types/workbench';
+import { useWorkspaceSearch } from './useWorkspaceSearch';
+
+type FileFilter = 'all' | 'dcc' | 'workspace';
+
+function isArtifact(file: WorkspaceFileItem) {
+  return file.source === 'dcc_output' || /^\.(obj|fbx|ma|mb|hip|blend|png|usd[ac]?|glb|gltf|exr)$/i.test(file.ext);
+}
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -9,219 +18,205 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
-export function WorkspaceFilePickerModal() {
+interface PickerProps {
+  onPreview?: () => void;
+  onAttached?: () => void;
+  canPreview?: boolean;
+}
+
+export function WorkspaceFilePickerModal({ onPreview, onAttached, canPreview = true }: PickerProps) {
   const { t } = useTranslation();
-  const {
-    filePickerOpen,
-    workspaceFiles,
-    setFilePickerOpen,
-    searchFiles,
-    attachWorkspaceFile,
-    attachNativeFileList,
-    openFileInRightPane,
-  } = useWorkbenchStore();
+  const setOpen = useWorkbenchStore(state => state.setFilePickerOpen);
+  const attachWorkspaceFile = useWorkbenchStore(state => state.attachWorkspaceFile);
+  const attachNativeFileList = useWorkbenchStore(state => state.attachNativeFileList);
+  const openFileInRightPane = useWorkbenchStore(state => state.openFileInRightPane);
+  const dialog = useRef<HTMLDialogElement>(null);
+  const input = useRef<HTMLInputElement>(null);
+  const diskInput = useRef<HTMLInputElement>(null);
+  const pending = useRef<AbortController | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [actionHint, setActionHint] = useState('');
+  const [filter, setFilter] = useState<FileFilter>('all');
+  const { query, changeQuery, status, items, retry } = useWorkspaceSearch();
+  const files = useMemo(() => {
+    if (filter === 'all') return items;
+    return items.filter(item => filter === 'dcc' ? isArtifact(item) : item.source === 'workspace');
+  }, [filter, items]);
+  const nav = useResultNavigation<HTMLDivElement>(filter + ':' + query, files.length);
 
-  const [query, setQuery] = useState('');
-  const [filter, setFilter] = useState<'all' | 'dcc' | 'code'>('all');
-  const [selectedIndex, setSelectedIndex] = useState(0);
-  const diskInputRef = useRef<HTMLInputElement | null>(null);
+  useLayoutEffect(() => {
+    const node = dialog.current;
+    node?.showModal();
+    input.current?.focus();
+    return () => {
+      pending.current?.abort();
+      node?.close();
+    };
+  }, []);
 
-  useEffect(() => {
-    if (!filePickerOpen) return;
-    setSelectedIndex(0);
-    const timer = window.setTimeout(() => {
-      void searchFiles(query);
-    }, 120);
-    return () => window.clearTimeout(timer);
-  }, [filePickerOpen, query, searchFiles]);
+  function close() {
+    pending.current?.abort();
+    setOpen(false);
+  }
 
-  const filtered = useMemo(() => {
-    return workspaceFiles.filter((item) => {
-      if (filter === 'dcc') {
-        return (
-          item.source === 'dcc_output' ||
-          ['.obj', '.fbx', '.ma', '.mb', '.hip', '.blend', '.png', '.usd'].includes(
-            item.ext.toLowerCase(),
-          )
-        );
-      }
-      if (filter === 'code') {
-        return item.source === 'workspace';
-      }
-      return true;
-    });
-  }, [workspaceFiles, filter]);
+  // WebView2 displays native title tooltips over the next row on keyboard focus.
+  // Use the same visible action name and accessible label without a second popup.
+  function actionLabel(label: string) {
+    return {
+      'aria-label': label,
+      onFocus: () => setActionHint(label),
+      onBlur: () => setActionHint(''),
+    };
+  }
 
-  if (!filePickerOpen) return null;
-
-  const activeItem = filtered[selectedIndex] ?? filtered[0];
-
-  const onKeyDown = (ev: React.KeyboardEvent) => {
-    if (ev.key === 'Escape') {
-      ev.preventDefault();
-      setFilePickerOpen(false);
-    } else if (ev.key === 'ArrowDown') {
-      ev.preventDefault();
-      setSelectedIndex((idx) => (filtered.length ? (idx + 1) % filtered.length : 0));
-    } else if (ev.key === 'ArrowUp') {
-      ev.preventDefault();
-      setSelectedIndex((idx) =>
-        filtered.length ? (idx - 1 + filtered.length) % filtered.length : 0,
-      );
-    } else if (ev.key === 'Enter' && activeItem) {
-      ev.preventDefault();
-      void attachWorkspaceFile(activeItem);
+  async function attach(item: WorkspaceFileItem) {
+    if (pending.current) return;
+    const request = new AbortController();
+    pending.current = request;
+    setBusy(true);
+    await attachWorkspaceFile(item, request.signal);
+    if (!request.signal.aborted) {
+      close();
+      onAttached?.();
     }
-  };
+  }
+
+  const filters = [
+    ['all', t('filePicker.filterAll', { count: items.length })],
+    ['dcc', t('filePicker.filterDcc')],
+    ['workspace', t('filePicker.filterCode')],
+  ] as const;
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-start justify-center bg-black/45 pt-[11vh] backdrop-blur-[2px]"
-      onClick={() => setFilePickerOpen(false)}
+    <dialog
+      ref={dialog}
+      aria-label={t('filePicker.title')}
+      onCancel={close}
+      onClick={event => { if (event.target === event.currentTarget) close(); }}
+      onKeyDown={event => {
+        if (event.defaultPrevented || isComposingKey(event) || event.key !== 'Escape') return;
+        event.preventDefault();
+        event.stopPropagation();
+        close();
+      }}
+      className="dcc-file-picker dcc-search-surface m-auto w-[580px] overflow-hidden rounded-2xl border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-0 text-[var(--dcc-text)] backdrop:bg-black/45"
+      style={{ boxShadow: 'var(--dcc-shadow-pop)' }}
     >
-      <div
-        className="flex w-full max-w-[580px] flex-col overflow-hidden rounded-[16px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] text-[var(--dcc-text)]"
-        style={{ boxShadow: 'var(--dcc-shadow-pop)' }}
-        onClick={(e) => e.stopPropagation()}
-        onKeyDown={onKeyDown}
-      >
-        {/* Top Command Search Bar */}
-        <div className="flex items-center gap-2.5 border-b border-[var(--dcc-divider)] px-3.5 py-3">
-          <Search size={15} className="shrink-0 text-[var(--dcc-muted)]" />
-          <input
-            autoFocus
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder={t('filePicker.searchPlaceholder')}
-            className="flex-1 bg-transparent text-[13.5px] text-[var(--dcc-text)] placeholder:text-[var(--dcc-muted)]"
-          />
-          <button
-            type="button"
-            onClick={() => diskInputRef.current?.click()}
-            className="inline-flex h-[28px] items-center gap-1.5 rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 text-[11.5px] text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
-          >
-            <FolderOpen size={12.5} />
-            <span>{t('filePicker.browseDiskBtn')}</span>
+      <div className="flex flex-col">
+        <header className="flex shrink-0 items-center gap-2 px-3 pt-2">
+          <h2 className="min-w-0 flex-1 truncate text-sm font-semibold">{t('filePicker.title')}</h2>
+          <button type="button" disabled={busy} {...actionLabel(t('filePicker.browseDiskBtn'))}
+            onClick={() => diskInput.current?.click()}
+            className="inline-flex h-8 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-2 text-xs text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)]">
+            <FolderOpen size={15} />
+            <span className="dcc-file-label">{t('filePicker.browseDiskBtn')}</span>
           </button>
-          <input
-            ref={diskInputRef}
-            type="file"
-            multiple
-            className="hidden"
-            onChange={(e) => {
-              if (e.target.files && e.target.files.length > 0) {
-                void attachNativeFileList(e.target.files);
+          <input ref={diskInput} type="file" multiple className="hidden"
+            onChange={event => {
+              const files = event.currentTarget.files;
+              if (files?.length) {
+                void attachNativeFileList(files);
+                close();
+                onAttached?.();
               }
-              e.target.value = '';
-            }}
-          />
-          <button
-            type="button"
-            onClick={() => setFilePickerOpen(false)}
-            className="grid h-6 w-6 place-items-center rounded-md text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
-          >
-            <X size={14} />
+              event.currentTarget.value = '';
+            }} />
+          <button type="button" {...actionLabel(t('titlebar.close'))} onClick={close}
+            className="grid size-8 shrink-0 place-items-center rounded-lg text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)]">
+            <X size={16} />
           </button>
+        </header>
+        <div className="dcc-result-input mx-3 mt-2 flex h-10 shrink-0 items-center gap-2 rounded-lg border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-3">
+          <Search size={16} className="shrink-0 text-[var(--dcc-muted)]" />
+          <input
+            ref={input}
+            role="combobox"
+            aria-label={t('filePicker.searchPlaceholder')}
+            aria-haspopup="grid"
+            aria-autocomplete="list"
+            aria-expanded={files.length > 0}
+            {...nav.inputProps}
+            readOnly={busy}
+            value={query}
+            onChange={event => changeQuery(event.currentTarget.value)}
+            onKeyDown={event => { if (!busy) nav.handleKey(event, index => void attach(files[index])); }}
+            placeholder={t('filePicker.searchPlaceholder')}
+            className="min-w-0 flex-1 bg-transparent text-sm placeholder:text-[var(--dcc-muted)]"
+          />
         </div>
-
-        {/* Category Filter Strip */}
-        <div className="flex items-center gap-1.5 border-b border-[var(--dcc-divider)] bg-[var(--dcc-pane)] px-3.5 py-2 text-[11.5px]">
-          {(
-            [
-              ['all', t('filePicker.filterAll', { count: workspaceFiles.length })],
-              ['dcc', t('filePicker.filterDcc')],
-              ['code', t('filePicker.filterCode')],
-            ] as const
-          ).map(([id, label]) => (
-            <button
-              key={id}
-              type="button"
-              onClick={() => {
-                setFilter(id);
-                setSelectedIndex(0);
-              }}
-              className={`rounded-full px-2.5 py-0.5 transition-colors ${
-                filter === id
-                  ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
-                  : 'text-[var(--dcc-muted)] hover:text-[var(--dcc-secondary)]'
-              }`}
-            >
+        <div className="dcc-scroll-none flex shrink-0 items-center gap-1 overflow-x-auto border-b border-[var(--dcc-divider)] px-3 py-2">
+          {filters.map(([id, label]) => (
+            <button key={id} type="button" aria-pressed={filter === id} disabled={busy}
+              onClick={() => { setFilter(id); input.current?.focus(); }}
+              className={`h-8 shrink-0 whitespace-nowrap rounded-lg px-2 text-xs transition-colors ${
+                filter === id ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
+                  : 'text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)]'
+              }`}>
               {label}
             </button>
           ))}
         </div>
-
-        {/* File Results List */}
-        <div className="max-h-[340px] overflow-y-auto p-1.5">
-          {filtered.length === 0 ? (
-            <div className="py-10 text-center text-[12.5px] text-[var(--dcc-muted)]">
-              {t('filePicker.emptyFiles')}
-            </div>
-          ) : (
-            filtered.map((item, idx) => {
-              const selected = idx === selectedIndex;
-              const is3d = ['.obj', '.fbx', '.ma', '.mb', '.hip', '.blend'].includes(
-                item.ext.toLowerCase(),
-              );
+        {files.length === 0 ? (
+          <div role="status" className="min-h-0 overflow-y-auto px-4 py-8 text-center text-sm text-[var(--dcc-secondary)]">
+            {status === 'error' ? (
+              <>
+                <p>{t('filePicker.searchFailed')}</p>
+                <button type="button" className="mt-2 h-8 rounded-lg bg-[var(--dcc-active)] px-3 text-[var(--dcc-text)]"
+                  onClick={() => { retry(); input.current?.focus(); }}>{t('filePicker.retry')}</button>
+              </>
+            ) : t(status === 'loading' ? 'filePicker.searching' : 'filePicker.emptyFiles')}
+          </div>
+        ) : (
+          <div role="grid" id={nav.listId} aria-label={t('filePicker.title')} aria-busy={busy}
+            className="dcc-scroll-thin min-h-0 max-h-[360px] overflow-y-auto p-1.5">
+            {files.map((item, index) => {
+              const Icon = isArtifact(item) ? Box : FileCode2;
+              const selected = index === nav.activeIndex;
               return (
-                <div
-                  key={item.path}
-                  onMouseEnter={() => setSelectedIndex(idx)}
-                  onClick={() => void attachWorkspaceFile(item)}
-                  className={`group flex cursor-pointer items-center justify-between gap-3 rounded-[10px] px-3 py-2 transition-colors ${
-                    selected ? 'bg-[var(--dcc-active)]' : 'hover:bg-[var(--dcc-hover)]'
-                  }`}
-                >
-                  <div className="flex min-w-0 items-center gap-2.5">
-                    {is3d ? (
-                      <Box size={15} className="shrink-0 text-[var(--dcc-link)]" />
-                    ) : (
-                      <FileCode2 size={15} className="shrink-0 text-[var(--dcc-secondary)]" />
-                    )}
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <span className="truncate text-[12.5px] font-medium text-[var(--dcc-text)]">
-                          {item.name}
+                <div role="row" key={item.path} {...nav.rowProps(index)}
+                  className="dcc-result-row flex items-center gap-2 rounded-lg p-1.5 text-xs">
+                  <div role="gridcell" className="min-w-0 flex-1">
+                    <button type="button" disabled={busy} tabIndex={selected ? 0 : -1}
+                      {...actionLabel(t('filePicker.attachFile', { name: item.relativePath }))}
+                      onClick={() => void attach(item)}
+                      className="flex w-full min-w-0 items-center gap-2 rounded-md px-1 text-left">
+                      <Icon size={16} className="shrink-0 text-[var(--dcc-secondary)]" />
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-sm font-medium">{item.name}</span>
+                        <span className="block truncate text-[var(--dcc-secondary)]" title={item.relativePath}>
+                          {formatBytes(item.sizeBytes)} · {item.relativePath}
                         </span>
-                        <span className="shrink-0 font-mono-tabular text-[10.5px] text-[var(--dcc-muted)]">
-                          {formatBytes(item.sizeBytes)}
-                        </span>
-                      </div>
-                      <div className="truncate font-mono-tabular text-[11px] text-[var(--dcc-muted)]">
-                        {item.relativePath}
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="flex shrink-0 items-center gap-1 opacity-85 group-hover:opacity-100">
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        void openFileInRightPane(item.path, item.name);
-                        setFilePickerOpen(false);
-                      }}
-                      className="inline-flex h-[24px] items-center gap-1 rounded-md border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 text-[11px] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]"
-                    >
-                      <Eye size={11.5} />
-                      <span>{t('filePicker.previewAction')}</span>
+                      </span>
+                      <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md bg-[var(--dcc-ink-btn)] px-2 py-1.5 text-[var(--dcc-ink-btn-fg)]">
+                        <Plus size={14} />
+                        <span className="dcc-file-label">{t('filePicker.attachAction')}</span>
+                      </span>
                     </button>
-                    <span className="inline-flex h-[24px] items-center gap-1 rounded-md bg-[var(--dcc-ink-btn)] px-2 text-[11px] font-medium text-[var(--dcc-ink-btn-fg)]">
-                      <Plus size={11.5} />
-                      <span>{t('filePicker.attachAction')}</span>
-                    </span>
                   </div>
+                  {canPreview && (
+                    <div role="gridcell">
+                      <button type="button" disabled={busy} tabIndex={selected ? 0 : -1}
+                        {...actionLabel(t('filePicker.previewFile', { name: item.relativePath }))}
+                        onClick={() => {
+                          void openFileInRightPane(item.path, item.name);
+                          close();
+                          onPreview?.();
+                        }}
+                        className="inline-flex h-8 shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-md px-2 text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)]">
+                        <Eye size={15} />
+                        <span className="dcc-file-label">{t('filePicker.previewAction')}</span>
+                      </button>
+                    </div>
+                  )}
                 </div>
               );
-            })
-          )}
-        </div>
-
-        <footer className="flex items-center justify-between border-t border-[var(--dcc-divider)] bg-[var(--dcc-pane)] px-3.5 py-2 text-[11px] text-[var(--dcc-muted)]">
-          <span>{t('filePicker.title')}</span>
-          <span className="font-mono-tabular">{t('filePicker.escHint')}</span>
+            })}
+          </div>
+        )}
+        <footer role="status" className="shrink-0 truncate border-t border-[var(--dcc-divider)] bg-[var(--dcc-pane)] px-3 py-2 text-xs text-[var(--dcc-secondary)]">
+          {busy ? t('filePicker.attaching') : actionHint || t('filePicker.escHint')}
         </footer>
       </div>
-    </div>
+    </dialog>
   );
 }

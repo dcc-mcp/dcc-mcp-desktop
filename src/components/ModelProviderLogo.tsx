@@ -44,7 +44,12 @@ export function resolveModelBrand(modelIdOrBackend?: string | null): ModelBrandK
   ) {
     return 'openai';
   }
-  if (s.includes('gemini') || s.includes('google')) {
+  if (
+    s.includes('gemini') ||
+    s.includes('google') ||
+    s.includes('antigravity') ||
+    s.includes('反重力')
+  ) {
     return 'google';
   }
   if (s.includes('grok') || s.includes('xai')) {

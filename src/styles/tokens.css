@@ -1,4 +1,7 @@
 @import '@auroraview/agent-ui/styles.css';
+@import './dock.css';
+@import '../vendor/conversation/activity-dots.css';
+@import '../vendor/conversation/typography.css';
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
@@ -15,8 +18,10 @@ html.dcc-theme-switching *::after {
 
 :root {
   color-scheme: dark;
-  font-family: 'Instrument Sans', 'Atkinson Hyperlegible Next', system-ui, sans-serif;
+  font-family: var(--dcc-font-sans);
   font-synthesis: none;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
   text-rendering: optimizeLegibility;
   --dcc-sidebar: #171719;
   --dcc-inset: #0e0e10;
@@ -34,13 +39,26 @@ html.dcc-theme-switching *::after {
   --dcc-deferred: #f59e0b;
   --dcc-failed: #ef4444;
   --dcc-completed: #a1a1aa;
+  --dcc-ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --dcc-brand-navy: #0b1f45;
   --dcc-brand-blue: #0a74da;
   --dcc-viewport-bg: #111216;
   --dcc-viewport-panel: #181920;
   --dcc-brand-cyan: #16b9e6;
   --dcc-brand-teal: #149c9c;
+  /* Agent UI consumes these on the document root, including portal children. */
   --av-agent-canvas: var(--dcc-canvas);
+  --av-agent-pane: var(--dcc-pane, var(--dcc-sidebar));
+  --av-agent-sidebar: var(--dcc-sidebar);
+  --av-agent-input-bg: var(--dcc-inset);
+  --av-agent-surface-elevated: var(--dcc-popover, var(--dcc-elevated));
+  --av-agent-overlay-bg: var(--dcc-popover, var(--dcc-elevated));
+  --av-agent-overlay-shadow: var(--dcc-shadow-pop);
+  --av-agent-hover: var(--dcc-hover);
+  --av-agent-active: var(--dcc-active);
+  --av-agent-focus-border: var(--dcc-link);
+  --av-agent-font-mono: var(--dcc-font-mono);
+  --dcc-danger: var(--dcc-failed);
   --av-agent-card-bg: var(--dcc-card);
   --av-agent-composer-bg: var(--dcc-card);
   --av-agent-user-bg: var(--dcc-elevated);
@@ -49,12 +67,13 @@ html.dcc-theme-switching *::after {
   --av-agent-border-strong: var(--dcc-border-strong, var(--dcc-divider));
   --av-agent-text: var(--dcc-text);
   --av-agent-muted: var(--dcc-muted);
-  --av-agent-subtle: var(--dcc-subtle);
+  --av-agent-subtle: var(--dcc-muted);
   --av-agent-accent: var(--dcc-text);
   --av-agent-accent-text: var(--dcc-canvas);
   --av-agent-link: var(--dcc-link, #60a5fa);
   --av-agent-running: var(--dcc-running);
   --av-agent-error: var(--dcc-failed);
+  --av-agent-range-fill: var(--dcc-brand-cyan);
 }
 
 * {
@@ -296,7 +315,33 @@ select:focus-visible {
   animation: dcc-progress-glide 1.35s cubic-bezier(0.4, 0, 0.2, 1) infinite;
 }
 
+@keyframes dcc-pr-merge-burst {
+  0% {
+    background-color: rgba(16, 185, 129, 0.28);
+    border-color: rgba(16, 185, 129, 0.7);
+    color: #34d399;
+    box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.55);
+    transform: scale(1.06);
+  }
+  42% {
+    background-color: rgba(139, 92, 246, 0.34);
+    border-color: rgba(167, 139, 250, 0.85);
+    color: #ddd6fe;
+    box-shadow: 0 0 0 9px rgba(139, 92, 246, 0.2);
+    transform: scale(1.04);
+  }
+  100% {
+    box-shadow: 0 0 0 16px rgba(139, 92, 246, 0);
+    transform: scale(1);
+  }
+}
+
+.dcc-pr-merge-burst {
+  animation: dcc-pr-merge-burst 1.05s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
 @media (prefers-reduced-motion: reduce) {
+  .dcc-pr-merge-burst,
   .magpie-panel,
   .magpie-tab-view,
   .dcc-route-flow,
@@ -372,6 +417,46 @@ html[data-theme="dark"] {
   --dcc-feed-header-bg: rgba(24, 24, 27, 0.9);
   --dcc-feed-overlay-bg: rgba(20, 20, 23, 0.86);
   --dcc-feed-overlay-fg: #f4f4f6;
+  --dcc-pr-ready: #10b981;
+  --dcc-pr-ready-fg: #34d399;
+  --dcc-pr-ready-bg: rgba(16, 185, 129, 0.14);
+  --dcc-pr-ready-bg-hover: rgba(16, 185, 129, 0.22);
+  --dcc-pr-ready-border: rgba(16, 185, 129, 0.42);
+  --dcc-pr-merged: #8b5cf6;
+  --dcc-pr-merged-fg: #c4b5fd;
+  --dcc-pr-merged-bg: rgba(139, 92, 246, 0.16);
+  --dcc-pr-merged-bg-hover: rgba(139, 92, 246, 0.25);
+  --dcc-pr-merged-border: rgba(139, 92, 246, 0.46);
+  --dcc-pr-warn: #f59e0b;
+  --dcc-pr-warn-fg: #fbbf24;
+  --dcc-pr-warn-bg: rgba(245, 158, 11, 0.14);
+  --dcc-pr-warn-border: rgba(245, 158, 11, 0.40);
+  --dcc-pr-thread: #f97316;
+  --dcc-pr-thread-fg: #fb923c;
+  --dcc-pr-thread-bg: rgba(249, 115, 22, 0.14);
+  --dcc-pr-thread-border: rgba(249, 115, 22, 0.40);
+  --dcc-pr-error: #ef4444;
+  --dcc-pr-error-fg: #f87171;
+  --dcc-pr-error-bg: rgba(239, 68, 68, 0.14);
+  --dcc-pr-error-border: rgba(239, 68, 68, 0.40);
+  --dcc-assay-claude: #60a5fa;
+  --dcc-assay-codex: #34d399;
+  --dcc-assay-exec: rgba(16, 185, 129, 0.86);
+  --dcc-assay-exec-hover: #34d399;
+  --dcc-assay-ctrl: rgba(245, 158, 11, 0.86);
+  --dcc-assay-ctrl-hover: #fbbf24;
+  --dcc-assay-disabled: #71717a;
+  --dcc-heat-0: rgba(255, 255, 255, 0.045);
+  --dcc-heat-1: rgba(129, 140, 248, 0.24);
+  --dcc-heat-2: rgba(129, 140, 248, 0.45);
+  --dcc-heat-3: rgba(129, 140, 248, 0.70);
+  --dcc-heat-4: #a5b4fc;
+  --dcc-src-claude-fg: #fb923c;
+  --dcc-src-claude-bg: rgba(251, 146, 60, 0.14);
+  --dcc-src-codex-fg: #34d399;
+  --dcc-src-codex-bg: rgba(52, 211, 153, 0.14);
+  --dcc-src-agy-fg: #a5b4fc;
+  --dcc-src-agy-bg: rgba(165, 180, 252, 0.16);
 }
 
 html[data-theme="light"] {
@@ -385,6 +470,10 @@ html[data-theme="light"] {
   --dcc-sidebar: #f6f6f6;
   --dcc-canvas: #ffffff;
   --dcc-pane: #ebebeb;
+  --dcc-inset: var(--dcc-card);
+  --dcc-elevated: var(--dcc-user);
+  --dcc-viewport-bg: var(--dcc-sidebar);
+  --dcc-viewport-panel: var(--dcc-canvas);
   --dcc-card: #f3f3f3;
   --dcc-bubble: #f3f3f3;
   --dcc-user: #e8e8e8;
@@ -399,8 +488,15 @@ html[data-theme="light"] {
   --dcc-focus-border: rgba(13, 13, 13, 0.3);
   --dcc-text: #0d0d0d;
   --dcc-secondary: #414141;
-  --dcc-muted: #767676;
-  --dcc-subtle: #9f9f9f;
+  --dcc-muted: #59595e;
+  --dcc-subtle: #6e6e75;
+  --dcc-connected: #15803d;
+  --dcc-running: #1d4ed8;
+  --dcc-deferred: #b45309;
+  --dcc-failed: #b91c1c;
+  --dcc-completed: #52525b;
+  --dcc-brand-cyan: #0369a1;
+  --dcc-brand-teal: #0f766e;
   --dcc-ghost: rgba(13, 13, 13, 0.3);
   --dcc-popover: #ffffff;
   --dcc-shadow-pop: 0 14px 38px rgba(0, 0, 0, 0.12), 0 0 0 1px rgba(0, 0, 0, 0.1);
@@ -428,18 +524,69 @@ html[data-theme="light"] {
   --dcc-feed-header-bg: rgba(255, 255, 255, 0.92);
   --dcc-feed-overlay-bg: rgba(255, 255, 255, 0.92);
   --dcc-feed-overlay-fg: #141413;
+  --dcc-pr-ready: #059669;
+  --dcc-pr-ready-fg: #047857;
+  --dcc-pr-ready-bg: rgba(5, 150, 105, 0.12);
+  --dcc-pr-ready-bg-hover: rgba(5, 150, 105, 0.20);
+  --dcc-pr-ready-border: rgba(5, 150, 105, 0.36);
+  --dcc-pr-merged: #7c3aed;
+  --dcc-pr-merged-fg: #6d28d9;
+  --dcc-pr-merged-bg: rgba(124, 58, 237, 0.12);
+  --dcc-pr-merged-bg-hover: rgba(124, 58, 237, 0.20);
+  --dcc-pr-merged-border: rgba(124, 58, 237, 0.38);
+  --dcc-pr-warn: #d97706;
+  --dcc-pr-warn-fg: #b45309;
+  --dcc-pr-warn-bg: rgba(217, 119, 6, 0.12);
+  --dcc-pr-warn-border: rgba(217, 119, 6, 0.36);
+  --dcc-pr-thread: #ea580c;
+  --dcc-pr-thread-fg: #c2410c;
+  --dcc-pr-thread-bg: rgba(234, 88, 12, 0.12);
+  --dcc-pr-thread-border: rgba(234, 88, 12, 0.36);
+  --dcc-pr-error: #dc2626;
+  --dcc-pr-error-fg: #b91c1c;
+  --dcc-pr-error-bg: rgba(220, 38, 38, 0.12);
+  --dcc-pr-error-border: rgba(220, 38, 38, 0.36);
+  --dcc-assay-claude: #2563eb;
+  --dcc-assay-codex: #059669;
+  --dcc-assay-exec: rgba(5, 150, 105, 0.85);
+  --dcc-assay-exec-hover: #059669;
+  --dcc-assay-ctrl: rgba(217, 119, 6, 0.85);
+  --dcc-assay-ctrl-hover: #d97706;
+  --dcc-assay-disabled: #71717a;
+  --dcc-heat-0: rgba(15, 23, 42, 0.06);
+  --dcc-heat-1: rgba(79, 70, 229, 0.20);
+  --dcc-heat-2: rgba(79, 70, 229, 0.42);
+  --dcc-heat-3: rgba(79, 70, 229, 0.68);
+  --dcc-heat-4: #4f46e5;
+  --dcc-src-claude-fg: #c2410c;
+  --dcc-src-claude-bg: rgba(234, 88, 12, 0.12);
+  --dcc-src-codex-fg: #047857;
+  --dcc-src-codex-bg: rgba(5, 150, 105, 0.12);
+  --dcc-src-agy-fg: #4338ca;
+  --dcc-src-agy-bg: rgba(79, 70, 229, 0.12);
 }
 
 :root {
-  --dcc-font-sans: 'Inter', 'Segoe UI Variable Text', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', system-ui, sans-serif;
+  --dcc-font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI Variable Text', 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei UI', 'Microsoft YaHei', system-ui, sans-serif;
   --dcc-font-mono: 'JetBrains Mono', ui-monospace, 'Cascadia Code', 'SF Mono', Menlo, Consolas, monospace;
-  --dcc-chat-weight: 440;
+  --dcc-chat-weight: 400;
+  --dcc-type-xs: 11px;
+  --dcc-type-sm: 12px;
+  --dcc-type-ui: 13px;
+  --dcc-type-body: 14px;
+  --dcc-type-code: 13px;
+  --dcc-type-h3: 15px;
+  --dcc-type-h2: 16px;
+  --dcc-type-h1: 18px;
   --dcc-composer-radius: 20px;
   --dcc-reply-radius: 15px;
   --dcc-user-radius: 16px;
   font-family: var(--dcc-font-sans);
-  font-weight: 430;
-  font-synthesis: weight;
+  font-size: var(--dcc-type-body);
+  font-weight: 400;
+  font-synthesis: none;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
   text-rendering: optimizeLegibility;
   --dcc-connected: #22c55e;
   --dcc-running: #3b82f6;
@@ -449,12 +596,21 @@ html[data-theme="light"] {
   --dcc-bright: 1;
 }
 
-html[data-chat-font="antigravity-sans"] {
-  --dcc-font-sans: 'Google Sans', 'Plus Jakarta Sans', 'Inter', 'Segoe UI Variable Text', 'PingFang SC', 'Microsoft YaHei', sans-serif;
-  --dcc-chat-weight: 450;
+/* Unified Codex & Antigravity font preset overrides (loaded after vendored typography.css) */
+html[data-chat-font="codex-sans"],
+html[data-chat-font="crisp-medium"],
+.cm-conversation[data-chat-font="codex-sans"],
+.cm-conversation[data-chat-font="crisp-medium"] {
+  --dcc-font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI Variable Text', 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei UI', 'Microsoft YaHei', system-ui, sans-serif;
+  --dcc-chat-weight: 400;
 }
-
-html[data-chat-font="crisp-medium"] {
+html[data-chat-font="antigravity-sans"],
+.cm-conversation[data-chat-font="antigravity-sans"] {
+  --dcc-font-sans: 'Google Sans', 'Plus Jakarta Sans', 'Inter', 'Segoe UI Variable Text', 'Segoe UI', 'PingFang SC', 'Microsoft YaHei UI', 'Microsoft YaHei', sans-serif;
+  --dcc-chat-weight: 400;
+}
+html[data-chat-font="crisp-medium"],
+.cm-conversation[data-chat-font="crisp-medium"] {
   --dcc-chat-weight: 500;
 }
 
@@ -480,22 +636,6 @@ html[data-chat-skin="codex-minimal"] {
 html[data-maximized="true"] body {
   border-radius: 0;
 }
-
-/* Subtle Grok Bots bouncing activity dots */
-@keyframes dcc-bot-dot {
-  0%, 80%, 100% {
-    transform: translateY(0);
-    opacity: 0.4;
-  }
-  40% {
-    transform: translateY(-2.5px);
-    opacity: 1;
-  }
-}
-
-.dcc-bot-dot-1 { animation: dcc-bot-dot 1.1s ease-in-out infinite; }
-.dcc-bot-dot-2 { animation: dcc-bot-dot 1.1s ease-in-out 0.16s infinite; }
-.dcc-bot-dot-3 { animation: dcc-bot-dot 1.1s ease-in-out 0.32s infinite; }
 
 /* 2. Antigravity Studio (Asymmetric user speech-tail + tactile card + Cobalt send pill) */
 html[data-chat-skin="antigravity-studio"] {
@@ -615,17 +755,17 @@ button:focus-visible {
 
 .font-mono-tabular {
   font-family: var(--dcc-font-mono);
-  font-weight: 450;
+  font-weight: 400;
   font-variant-numeric: tabular-nums;
 }
 
-/* Editorial GFM Prose Typography System (Codex / Claude Desktop / Linear standard) */
+/* Unified Editorial GFM Prose Typography (Codex & Antigravity integer-px standard) */
 .dcc-prose {
   font-family: var(--dcc-font-sans);
-  font-weight: var(--dcc-chat-weight, 440);
-  font-size: clamp(14px, 0.35vw + 13.2px, 14.75px);
-  line-height: 1.72;
-  letter-spacing: 0.004em;
+  font-weight: var(--dcc-chat-weight, 400);
+  font-size: var(--dcc-type-body, 14px);
+  line-height: 1.68;
+  letter-spacing: 0;
   color: var(--dcc-text);
   overflow-wrap: anywhere;
   word-break: normal;
@@ -633,9 +773,9 @@ button:focus-visible {
 }
 
 .dcc-prose-user {
-  font-weight: var(--dcc-chat-weight, 440);
-  font-size: clamp(14px, 0.3vw + 13.2px, 14.5px);
-  line-height: 1.64;
+  font-weight: var(--dcc-chat-weight, 400);
+  font-size: var(--dcc-type-body, 14px);
+  line-height: 1.6;
 }
 
 .dcc-prose > *:first-child {
@@ -647,59 +787,114 @@ button:focus-visible {
 }
 
 .dcc-prose p {
-  margin: 0.62em 0;
+  margin: 0.56em 0;
 }
 
 .dcc-prose h1 {
-  font-size: clamp(16.5px, 1.1vw + 12px, 18.5px);
-  font-weight: 700;
+  font-size: var(--dcc-type-h1, 18px);
+  font-weight: 600;
   letter-spacing: -0.02em;
-  line-height: 1.36;
-  margin: 1.3em 0 0.58em;
-  padding-bottom: 0.36em;
-  border-bottom: 1px solid var(--dcc-divider);
-}
-
-.dcc-prose h2 {
-  font-size: clamp(15px, 1vw + 11.2px, 16.25px);
-  font-weight: 700;
-  letter-spacing: -0.015em;
-  line-height: 1.4;
-  margin: 1.28em 0 0.52em;
+  line-height: 1.35;
+  margin: 1.15em 0 0.5em;
   padding-bottom: 0.32em;
   border-bottom: 1px solid var(--dcc-divider);
 }
 
+.dcc-prose h2 {
+  font-size: var(--dcc-type-h2, 16px);
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  line-height: 1.38;
+  margin: 1.1em 0 0.44em;
+  padding-bottom: 0.28em;
+  border-bottom: 1px solid var(--dcc-divider);
+}
+
 .dcc-prose h3 {
-  font-size: clamp(14px, 0.92vw + 10.6px, 15px);
+  font-size: var(--dcc-type-h3, 15px);
   font-weight: 600;
   letter-spacing: -0.01em;
-  line-height: 1.45;
-  margin: 1.05em 0 0.38em;
+  line-height: 1.42;
+  margin: 0.92em 0 0.34em;
 }
 
 .dcc-prose h4 {
-  font-size: 13.75px;
+  font-size: var(--dcc-type-body, 14px);
   font-weight: 600;
-  margin: 0.85em 0 0.3em;
+  margin: 0.78em 0 0.28em;
   color: var(--dcc-secondary);
 }
 
 .dcc-prose ul {
   list-style-type: disc;
-  padding-left: 1.35rem;
-  margin: 0.58em 0;
+  padding-left: 1.28rem;
+  margin: 0.5em 0;
 }
 
 .dcc-prose ol {
   list-style-type: decimal;
-  padding-left: 1.45rem;
-  margin: 0.58em 0;
+  padding-left: 1.38rem;
+  margin: 0.5em 0;
 }
 
 .dcc-prose li {
-  margin: 0.3em 0;
-  padding-left: 0.15rem;
+  margin: 0.26em 0;
+  padding-left: 0.12rem;
+}
+
+@keyframes dcc-caret-blink {
+  0%, 45% { opacity: 0.9; }
+  55%, 100% { opacity: 0.22; }
+}
+
+.dcc-composer-toolbar {
+  container-type: inline-size;
+}
+
+@container (max-width: 520px) {
+  .dcc-toolbar-secondary-label {
+    display: none;
+  }
+}
+
+@container (max-width: 440px) {
+  .dcc-toolbar-model-label {
+    display: none;
+  }
+}
+
+.dcc-stream-caret {
+  display: inline-block;
+  width: 2px;
+  height: 13px;
+  margin-left: 4px;
+  vertical-align: -2px;
+  border-radius: 1px;
+  background: var(--dcc-secondary);
+  animation: dcc-caret-blink 1.05s ease-in-out infinite;
+}
+
+.dcc-prose[aria-busy="true"] > p:last-of-type::after,
+.dcc-prose[aria-busy="true"] > ul:last-of-type > li:last-child::after,
+.dcc-prose[aria-busy="true"] > ol:last-of-type > li:last-child::after {
+  content: '';
+  display: inline-block;
+  width: 2px;
+  height: 0.92em;
+  margin-left: 4px;
+  vertical-align: -0.14em;
+  border-radius: 1px;
+  background: var(--dcc-secondary);
+  animation: dcc-caret-blink 1.05s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dcc-prose[aria-busy="true"] > p:last-of-type::after,
+  .dcc-prose[aria-busy="true"] > ul:last-of-type > li:last-child::after,
+  .dcc-prose[aria-busy="true"] > ol:last-of-type > li:last-child::after {
+    animation: none;
+    opacity: 0.65;
+  }
 }
 
 .dcc-prose li::marker {
@@ -755,12 +950,12 @@ button:focus-visible {
 
 @keyframes dcc-voxy-bob {
   0%, 100% { transform: translateY(0); }
-  50% { transform: translateY(-0.032px); }
+  50% { transform: translateY(-1.6%); }
 }
 
 @keyframes dcc-voxy-active {
-  0%, 100% { transform: translateY(0.01px); }
-  50% { transform: translateY(-0.055px); }
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-3%); }
 }
 
 @keyframes dcc-voxy-blink {
@@ -826,6 +1021,151 @@ button:focus-visible {
   to { opacity: 1; transform: translateY(0); }
 }
 
+@keyframes dcc-persona-idle {
+  0%, 100% { transform: translateY(0) scale(1, 1); }
+  50% { transform: translateY(-2.2px) scale(1.015, 0.988); }
+}
+
+@keyframes dcc-persona-thinking {
+  0%, 100% { transform: translateY(0) rotate(0deg); }
+  30% { transform: translateY(-2.5px) rotate(-4deg); }
+  70% { transform: translateY(-1.5px) rotate(3.5deg); }
+}
+
+@keyframes dcc-persona-executing {
+  0%, 100% { transform: translateY(0) scale(1); }
+  25% { transform: translateY(-3px) scale(1.04) rotate(-2deg); }
+  50% { transform: translateY(0.5px) scale(0.97) rotate(0deg); }
+  75% { transform: translateY(-2.5px) scale(1.04) rotate(2deg); }
+}
+
+@keyframes dcc-persona-speaking {
+  0%, 100% { transform: translateY(0) scale(1, 1); }
+  25% { transform: translateY(-2px) scale(1.03, 0.97); }
+  50% { transform: translateY(0) scale(0.99, 1.02); }
+  75% { transform: translateY(-1.8px) scale(1.025, 0.98); }
+}
+
+@keyframes dcc-persona-waiting {
+  0%, 100% { transform: rotate(0deg) scale(1); }
+  50% { transform: rotate(3deg) scale(1.02); }
+}
+
+@keyframes dcc-persona-success {
+  0% { transform: translateY(0) scale(1); }
+  35% { transform: translateY(-5px) scale(1.08); }
+  65% { transform: translateY(0.5px) scale(0.96); }
+  100% { transform: translateY(0) scale(1); }
+}
+
+@keyframes dcc-persona-failed {
+  0%, 100% { transform: translateX(0); }
+  20% { transform: translateX(-3px) rotate(-3deg); }
+  45% { transform: translateX(3px) rotate(3deg); }
+  70% { transform: translateX(-2px) rotate(-2deg); }
+}
+
+.dc-persona.dcc-persona-css-motion[data-motion-preference="on"][data-state="idle"] .dc-persona-stage {
+  animation: dcc-persona-idle 2.8s ease-in-out infinite;
+}
+.dc-persona.dcc-persona-css-motion[data-motion-preference="on"][data-state="thinking"] .dc-persona-stage,
+.dc-persona.dcc-persona-css-motion[data-motion-preference="on"][data-state="searching"] .dc-persona-stage {
+  animation: dcc-persona-thinking 1.8s ease-in-out infinite;
+}
+.dc-persona.dcc-persona-css-motion[data-motion-preference="on"][data-state="executing"] .dc-persona-stage,
+.dc-persona.dcc-persona-css-motion[data-motion-preference="on"][data-state="mcp"] .dc-persona-stage,
+.dc-persona.dcc-persona-css-motion[data-motion-preference="on"][data-state="cua"] .dc-persona-stage {
+  animation: dcc-persona-executing 0.95s ease-in-out infinite;
+}
+.dc-persona.dcc-persona-css-motion[data-motion-preference="on"][data-state="speaking"] .dc-persona-stage {
+  animation: dcc-persona-speaking 1.1s ease-in-out infinite;
+}
+.dc-persona.dcc-persona-css-motion[data-motion-preference="on"][data-state="waiting"] .dc-persona-stage {
+  animation: dcc-persona-waiting 2.2s ease-in-out infinite;
+}
+.dc-persona.dcc-persona-css-motion[data-motion-preference="on"][data-state="success"] .dc-persona-stage {
+  animation: dcc-persona-success 0.72s var(--dcc-ease-out) 1;
+}
+.dc-persona.dcc-persona-css-motion[data-motion-preference="on"][data-state="failed"] .dc-persona-stage {
+  animation: dcc-persona-failed 0.45s ease-in-out 1;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .dc-persona.dcc-persona-css-motion[data-motion-preference="system"][data-state="idle"] .dc-persona-stage {
+    animation: dcc-persona-idle 2.8s ease-in-out infinite;
+  }
+  .dc-persona.dcc-persona-css-motion[data-motion-preference="system"][data-state="thinking"] .dc-persona-stage,
+  .dc-persona.dcc-persona-css-motion[data-motion-preference="system"][data-state="searching"] .dc-persona-stage {
+    animation: dcc-persona-thinking 1.8s ease-in-out infinite;
+  }
+  .dc-persona.dcc-persona-css-motion[data-motion-preference="system"][data-state="executing"] .dc-persona-stage,
+  .dc-persona.dcc-persona-css-motion[data-motion-preference="system"][data-state="mcp"] .dc-persona-stage,
+  .dc-persona.dcc-persona-css-motion[data-motion-preference="system"][data-state="cua"] .dc-persona-stage {
+    animation: dcc-persona-executing 0.95s ease-in-out infinite;
+  }
+  .dc-persona.dcc-persona-css-motion[data-motion-preference="system"][data-state="speaking"] .dc-persona-stage {
+    animation: dcc-persona-speaking 1.1s ease-in-out infinite;
+  }
+  .dc-persona.dcc-persona-css-motion[data-motion-preference="system"][data-state="waiting"] .dc-persona-stage {
+    animation: dcc-persona-waiting 2.2s ease-in-out infinite;
+  }
+  .dc-persona.dcc-persona-css-motion[data-motion-preference="system"][data-state="success"] .dc-persona-stage {
+    animation: dcc-persona-success 0.72s var(--dcc-ease-out) 1;
+  }
+  .dc-persona.dcc-persona-css-motion[data-motion-preference="system"][data-state="failed"] .dc-persona-stage {
+    animation: dcc-persona-failed 0.45s ease-in-out 1;
+  }
+}
+
+@keyframes dcc-buddy-patrol {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0) rotate(-2deg);
+  }
+  25% {
+    transform: translate3d(6px, -7px, 0) rotate(2.5deg);
+  }
+  50% {
+    transform: translate3d(-3px, -11px, 0) rotate(-1.5deg);
+  }
+  75% {
+    transform: translate3d(-7px, -4px, 0) rotate(2deg);
+  }
+}
+
+@keyframes dcc-buddy-ripple {
+  0% {
+    transform: scale(0.92);
+    opacity: 0.78;
+  }
+  100% {
+    transform: scale(1.75);
+    opacity: 0;
+  }
+}
+
+@keyframes dcc-buddy-eq {
+  0%,
+  100% {
+    height: 3px;
+  }
+  50% {
+    height: 10px;
+  }
+}
+
+.dcc-buddy-patrol {
+  animation: dcc-buddy-patrol 2.4s ease-in-out infinite;
+}
+
+.dcc-buddy-ripple {
+  animation: dcc-buddy-ripple 0.95s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.dcc-buddy-eq-bar {
+  animation: dcc-buddy-eq 0.75s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .magpie-panel,
   .magpie-tab-view,
@@ -836,7 +1176,129 @@ button:focus-visible {
   .dcc-voxy-bob-fast,
   .dcc-paw-hit,
   .dcc-paw-loop,
-  .dcc-paw-loop-alt {
+  .dcc-paw-loop-alt,
+  .dcc-buddy-patrol,
+  .dcc-buddy-ripple,
+  .dcc-buddy-eq-bar,
+  .dcc-stream-caret,
+  .dc-persona.dcc-persona-css-motion[data-motion-preference="system"] .dc-persona-stage {
     animation: none;
   }
+}
+
+/* When the toolbar narrows (e.g. the Live DCC Viewport pane opens), collapse
+   lower-priority secondary controls so the model pill never overlaps its peers. */
+@container (max-width: 400px) {
+  .dcc-composer-toolbar [data-testid="unified-execution-mode-toggle"],
+  .dcc-composer-toolbar [data-testid="composer-skin-btn"] {
+    display: none;
+  }
+}
+
+/* Narrow icon rails & horizontal pill strips: never render thick native Windows scrollbars. */
+.dcc-scroll-none {
+  overflow-x: hidden;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.dcc-scroll-none::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+.dcc-file-toolbar :is(h2, button):focus-visible,
+.dcc-search-surface .dcc-result-input:focus-within,
+.dcc-search-surface button:focus-visible {
+  outline: var(--dcc-focus-width, 2px) solid var(--dc-focus, var(--dcc-link));
+  outline-offset: var(--dcc-focus-offset, 2px);
+}
+
+.dcc-result-row[aria-selected="true"] {
+  background: var(--dcc-active);
+  color: var(--dcc-text);
+  box-shadow: inset 2px 0 var(--dc-focus, var(--dcc-link));
+}
+
+.dcc-search-surface button:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
+.dcc-file-picker {
+  /* Keep the search input still when loading or filtering changes the list height. */
+  --picker-top: clamp(16px, (100dvh - 560px) / 2, 18dvh);
+  margin-block-start: var(--picker-top);
+  max-width: calc(100vw - 24px);
+  max-height: calc(100dvh - var(--picker-top) - 16px);
+}
+
+.dcc-file-picker > div {
+  max-height: calc(100dvh - var(--picker-top) - 18px);
+}
+
+@media (max-width: 520px) {
+  .dcc-file-picker .dcc-file-label {
+    display: none;
+  }
+}
+
+@media (pointer: coarse) {
+  .dcc-file-toolbar button,
+  .dcc-search-surface button,
+  .dcc-result-input {
+    min-height: var(--dcc-target, 44px);
+    min-width: var(--dcc-target, 44px);
+  }
+}
+
+/* Picker lists & dialogs: slim matte scrollbar with zero horizontal leak. */
+.dcc-scroll-thin {
+  overflow-x: hidden;
+  scrollbar-width: thin;
+  scrollbar-color: var(--dcc-border-strong) transparent;
+}
+.dcc-scroll-thin::-webkit-scrollbar {
+  width: 4px;
+  height: 4px;
+}
+.dcc-scroll-thin::-webkit-scrollbar-track {
+  background: transparent;
+}
+.dcc-scroll-thin::-webkit-scrollbar-thumb {
+  background: var(--dcc-border-strong);
+  border-radius: 99px;
+}
+
+/* Responsive scroll rails that scroll horizontally on narrow layouts and vertically on wide layouts. */
+.dcc-scroll-thin-responsive {
+  scrollbar-width: thin;
+  scrollbar-color: var(--dcc-border-strong) transparent;
+}
+.dcc-scroll-thin-responsive::-webkit-scrollbar {
+  width: 4px;
+  height: 4px;
+}
+.dcc-scroll-thin-responsive::-webkit-scrollbar-track {
+  background: transparent;
+}
+.dcc-scroll-thin-responsive::-webkit-scrollbar-thumb {
+  background: var(--dcc-border-strong);
+  border-radius: 99px;
+}
+
+/* Subtle cool-slate top sheen for Create Bot / Worktree matte modals (zero neon glare). */
+.dcc-modal-sheen {
+  background-image: radial-gradient(
+    120% 52% at 50% -12%,
+    rgba(148, 163, 184, 0.11),
+    transparent 70%
+  );
+}
+html[data-theme="light"] .dcc-modal-sheen {
+  background-image: radial-gradient(
+    120% 52% at 50% -12%,
+    rgba(100, 116, 139, 0.06),
+    transparent 70%
+  );
 }

@@ -1,0 +1,41 @@
+/* The memory page can share its row with settings, chat navigation and a preview. */
+.dcc-memory-page {
+  container: memory / inline-size;
+  overflow-wrap: anywhere;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+
+.memory-content { padding: 16px 12px 32px; }
+.dcc-memory-page :is(.grid > *, .flex > *, input, textarea, select) { min-width: 0; }
+.dcc-memory-page :is(input, textarea, select, button) { max-width: 100%; }
+.dcc-memory-page button:not(.memory-topic-list button) { flex-shrink: 0; white-space: nowrap; }
+.dcc-memory-page :is(button, select, input, textarea):focus-visible {
+  outline: 2px solid var(--dcc-link);
+  outline-offset: -2px;
+}
+.dcc-memory-page .memory-log-list button { white-space: normal; }
+.memory-topic-list { max-height: min(50dvh, 32rem); }
+.memory-editor textarea { min-height: 9rem; max-height: 60dvh; }
+.memory-pick { display: none; }
+
+@container memory (min-width: 36rem) {
+  .memory-content { padding: 24px; }
+  .memory-pair { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .memory-form { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@container memory (min-width: 46rem) {
+  .memory-topics { grid-template-columns: minmax(13rem, 32%) minmax(0, 1fr); }
+  .memory-archive { grid-template-columns: minmax(0, 1fr) minmax(13rem, 32%); }
+  .memory-pick { display: block; }
+}
+@container memory (width < 46rem) {
+  .memory-topics[data-detail="true"] .memory-topic-list,
+  .memory-archive[data-detail="true"] .memory-log-list { display: none; }
+}
+@container settings-workspace (width < 44rem) {
+  [data-memory-active] > aside { display: none; }
+}
+@media (pointer: coarse) {
+  .dcc-memory-page :is(button, select, input) { min-height: 44px; }
+}

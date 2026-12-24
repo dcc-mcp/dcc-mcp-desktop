@@ -24,6 +24,7 @@ const allowed = new Set([
   'pyproject.toml',
   '.pre-commit-config.yaml',
   '.typos.toml',
+  'assay.toml',
   'clippy.toml',
   '.editorconfig',
   'renovate.json',

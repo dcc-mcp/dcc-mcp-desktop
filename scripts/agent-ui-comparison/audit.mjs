@@ -78,7 +78,7 @@ async function findDsh() {
 }
 
 async function findAuroraCore() {
-  const candidate = process.env.AURORAVIEW_CORE_DIR ?? resolve(repoRoot, "try-auroraview/auroraview-agent-ui");
+  const candidate = process.env.AURORAVIEW_CORE_DIR ?? resolve(repoRoot, "node_modules/@auroraview/agent-ui");
   try {
     const manifest = await readJson(join(candidate, "package.json"));
     return { available: true, directory: candidate, manifest, ...(await treeSize(candidate)) };

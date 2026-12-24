@@ -14,8 +14,7 @@
   "rebaseWhen": "conflicted",
   "dependencyDashboard": true,
   "ignorePaths": [
-    "vendor/**",
-    "try-auroraview/**"
+    "vendor/**"
   ],
   "customManagers": [
     {
@@ -27,6 +26,17 @@
       ],
       "matchStrings": [
         "\"repository\":\\s*\"(?<depName>[^\"]+)\"[\\s\\S]*?\"releaseTag\":\\s*\"(?<currentValue>v?[^\"]+)\""
+      ],
+      "datasourceTemplate": "github-releases"
+    },
+    {
+      "customType": "regex",
+      "description": "Track GitHub release tarballs for @auroraview/agent-ui in package.json",
+      "managerFilePatterns": [
+        "package.json"
+      ],
+      "matchStrings": [
+        "\"@auroraview/agent-ui\":\\s*\"https://github\\.com/(?<depName>try-auroraview/auroraview-agent-ui)/releases/download/(?<currentValue>v?[^/]+)/auroraview-agent-ui-[^\"]+\\.tgz\""
       ],
       "datasourceTemplate": "github-releases"
     },
@@ -45,10 +55,11 @@
   ],
   "packageRules": [
     {
-      "description": "Consolidate internal dcc-mcp, agent-buddy, dcc-cua, sidecarkit, ipckit, and AuroraView updates into an off-peak PR with a 2-hour stabilization window",
+      "description": "Consolidate internal dcc-mcp, cuemesh, agent-buddy, dcc-cua, sidecarkit, ipckit, and AuroraView updates into an off-peak PR with a 2-hour stabilization window",
       "matchPackageNames": [
         "dcc-mcp-core",
         "dcc-mcp-*",
+        "cuemesh*",
         "agent-buddy*",
         "dcc-cua*",
         "sidecarkit",

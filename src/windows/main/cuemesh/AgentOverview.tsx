@@ -17,6 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import CueMeshAvatar from './Avatar';
+import type { PersonaState } from '../../../vendor/conversation/Persona';
 import AgentIntegrations, { type AgentIntegrationsData } from './AgentIntegrations';
 import { supportsCueMeshConversation } from './chatRequests';
 import type { GatewayCallEvent } from '../../../types/gateway';
@@ -82,6 +83,7 @@ export interface AgentOverviewProps {
   errors?: AgentOverviewErrors;
   integrations?: AgentIntegrationsData;
   working?: boolean;
+  activity?: PersonaState;
   onChat: (agent: Agent) => void;
   onOpenSettings: (agent: Agent) => void;
   onOpenWork: (target: AgentOverviewWorkTarget) => void;
@@ -193,6 +195,7 @@ export default function AgentOverview({
   errors,
   integrations,
   working = false,
+  activity,
   onChat,
   onOpenSettings,
   onOpenWork,
@@ -519,7 +522,7 @@ export default function AgentOverview({
       <div className="ao-main-inner">
         <header className="ao-agent-header">
           <span className="ao-avatar" data-testid="agent-avatar">
-            <CueMeshAvatar avatar={agent.avatar} working={working} />
+            <CueMeshAvatar identity={agent} avatar={agent.avatar} working={working} state={activity} />
           </span>
           <div className="ao-agent-copy">
             <div className="ao-kicker"><UserRound size={13} aria-hidden="true" />Agent</div>
@@ -658,7 +661,7 @@ export default function AgentOverview({
                   ? `，${trimmed(child.label)}` : ''}`}
                 onClick={() => openWorkTarget({ kind: 'subagent', agentId: agent.id, parentSessionId, child })}>
                 <span className="ao-subagent-avatar">
-                  {identity ? <CueMeshAvatar avatar={identity.avatar} working={category === 'active'} />
+                  {identity ? <CueMeshAvatar identity={identity} avatar={identity.avatar} working={category === 'active'} />
                     : <CircleDashed size={16} aria-hidden="true" />}
                 </span>
                 <span className="ao-subagent-copy">

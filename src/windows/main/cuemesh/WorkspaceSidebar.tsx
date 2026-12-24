@@ -1,7 +1,9 @@
 import { MessageSquare, Pin, Plus, Search, Send } from 'lucide-react';
-import { useState, type ReactNode } from 'react';
+import { useRef, useState, type ReactNode } from 'react';
+import { useVirtualWindow } from '../../../hooks/useVirtualWindow';
 import { pinMainAgentFirst } from './agentOrdering';
 import AgentAvatar from './Avatar';
+import type { PersonaState } from '../../../vendor/conversation/Persona';
 import { hasRuntimeProvider, supportsCueMeshConversation } from './chatRequests';
 import type { Agent, AgentRuntime, Session } from './client';
 
@@ -23,6 +25,7 @@ export interface WorkspaceSidebarProps {
   navigationLocked?: boolean;
   connected: boolean;
   workingAgentIds: ReadonlySet<string>;
+  activity?: PersonaState;
   tools: ReactNode;
   onDesktopNavigate?: (route: DesktopRoute) => void;
   onSelectMainAgent?: (agent: Agent) => void;
@@ -38,7 +41,7 @@ export interface WorkspaceSidebarProps {
 }
 
 export default function WorkspaceSidebar({ agents, runtimes, mainAgentId, agentId, sessions, sessionId, query, locked, navigationLocked = locked,
-  subagentSessionIds, workbuddyLocalAgentIds, connected, workingAgentIds, tools, onDesktopNavigate, onSelectMainAgent,
+  subagentSessionIds, workbuddyLocalAgentIds, connected, workingAgentIds, activity, tools, onDesktopNavigate, onSelectMainAgent,
   onForkAgent, forkAgentAvailability = 'unknown', forkAgentPending = false, forkAgentDisabled = false,
   forkAgentDisabledReason, onSearch, onAgent, onSession, onNew }: WorkspaceSidebarProps) {
   const [searchOpen, setSearchOpen] = useState(false);
@@ -68,6 +71,17 @@ export default function WorkspaceSidebar({ agents, runtimes, mainAgentId, agentI
   const visibleSessions = sessions.filter((session) => (!mainAgent || session.agent_id === mainAgent.id)
     && !subagentSessionIds?.has(session.id)
     && (!term || [session.title, session.id].some((part) => part?.toLowerCase().includes(term))));
+  const sidebarScrollRef = useRef<HTMLDivElement>(null);
+  const selectedSessionIdx = visibleSessions.findIndex((s) => s.id === sessionId);
+  const sessionWindow = useVirtualWindow({
+    scrollRef: sidebarScrollRef,
+    itemCount: visibleSessions.length,
+    estimatedItemHeight: 46,
+    threshold: 30,
+    overscan: 6,
+    resetKey: mainAgent?.id ?? 'all',
+    alwaysIncludeIndex: selectedSessionIdx >= 0 ? selectedSessionIdx : null,
+  });
   return <aside className="cm-history" aria-label="Agent 侧栏">
     <header className="cm-sidebar-toolbar" aria-label="会话操作">
       <button type="button" className="cm-icon cm-sidebar-search-toggle" aria-label="搜索 Agent 或会话"
@@ -80,14 +94,15 @@ export default function WorkspaceSidebar({ agents, runtimes, mainAgentId, agentI
       <input autoFocus aria-label="搜索 Agent 或会话" placeholder="搜索 Agent 或会话" value={query}
         onChange={(event) => onSearch(event.target.value)} />
     </label>}
-    <div className="cm-sidebar-scroll">
+    <div ref={sidebarScrollRef} className="cm-sidebar-scroll">
       {mainAgent && <nav className="cm-primary-agent" aria-label="主 Agent">
         <button type="button" className="cm-main-agent" data-main-agent="true"
           data-local-connector={!hasRuntimeProvider(runtimes?.find((item) => item.agent_id === mainAgent.id))
             && workbuddyLocalAgentIds.has(mainAgent.id) ? 'true' : undefined}
           aria-current={mainAgent.id === agentId || undefined} disabled={navigationLocked} onClick={() => onAgent(mainAgent)}>
           <span className="cm-main-agent-avatar">
-            <AgentAvatar avatar={mainAgent.avatar} working={workingAgentIds.has(mainAgent.id)} />
+            <AgentAvatar animate identity={mainAgent} avatar={mainAgent.avatar} working={workingAgentIds.has(mainAgent.id)}
+              state={mainAgent.id === agentId ? activity : 'idle'} />
           </span>
           <span className="cm-main-agent-copy">
             <strong title={mainAgent.name || mainAgent.id}>{mainAgent.name || mainAgent.id}</strong>
@@ -136,7 +151,7 @@ export default function WorkspaceSidebar({ agents, runtimes, mainAgentId, agentI
             data-local-connector={isWorkBuddyLocal ? 'true' : undefined}
             aria-label={isWorkBuddyLocal ? `${agent.name || agent.id}，打开连接与文本提交面板` : undefined}
             aria-current={agent.id === agentId || undefined} disabled={locked} onClick={() => onAgent(agent)}>
-            <span className="cm-roster-avatar"><AgentAvatar avatar={agent.avatar} working={working} /></span>
+            <span className="cm-roster-avatar"><AgentAvatar identity={agent} avatar={agent.avatar} working={working} state={agent.id === agentId ? activity : 'idle'} /></span>
             <span className="cm-roster-identity">
               <strong title={agent.name || agent.id}>{agent.name || agent.id}</strong>
               <small className="cm-roster-meta">
@@ -171,13 +186,19 @@ export default function WorkspaceSidebar({ agents, runtimes, mainAgentId, agentI
       <nav className="cm-history-list" aria-label="主 Agent 会话">
         <h2 className="cm-history-heading" title="后端未提供父子关系的记录按当前主 Agent 归属显示">主 Agent 会话</h2>
         {!visibleSessions.length && <p>{term ? '没有匹配的会话' : mainAgent ? '此主 Agent 暂无会话' : '暂无主 Agent'}</p>}
-        {visibleSessions.map((item) => <button type="button" key={item.id} disabled={navigationLocked}
+        {sessionWindow.virtualized && sessionWindow.topSpacerPx > 0 && (
+          <div style={{ height: sessionWindow.topSpacerPx }} aria-hidden="true" />
+        )}
+        {visibleSessions.slice(sessionWindow.startIndex, sessionWindow.endIndex).map((item) => <button type="button" key={item.id} disabled={navigationLocked}
           title="仅排除后端已确认的子会话；后端未提供该会话的独立父子字段"
           aria-current={sessionId === item.id ? 'page' : undefined} onClick={() => onSession(item.id)}>
           <MessageSquare size={14} aria-hidden />
           <span><strong title={item.title || item.id}>{item.title || '会话 ' + item.id.slice(-8)}</strong>
             <small>{[agents.find(({ id }) => id === item.agent_id)?.name || item.agent_id, timestamp.format(new Date(item.updated_at))].join(' · ')}</small></span>
         </button>)}
+        {sessionWindow.virtualized && sessionWindow.bottomSpacerPx > 0 && (
+          <div style={{ height: sessionWindow.bottomSpacerPx }} aria-hidden="true" />
+        )}
       </nav>
     </div>
     {tools}

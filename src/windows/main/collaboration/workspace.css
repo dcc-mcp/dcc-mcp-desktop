@@ -1,0 +1,16 @@
+/* Desktop navigation owns the view controls. Embedded hosts retain the shared tabs. */
+.dcc-collaboration-tracker {
+  --av-agent-sidebar: var(--dcc-sidebar);
+  --av-agent-input-bg: var(--dcc-card);
+  --av-agent-hover: var(--dcc-hover);
+  --av-agent-focus-border: var(--dcc-link);
+  --av-agent-connected: var(--dcc-connected);
+  --av-agent-warning: var(--dcc-warning);
+}
+.dcc-collaboration-tracker .av-agent-wt-tabs {
+  display: none;
+}
+.dcc-collaboration-tracker .av-agent-wt-tools {
+  min-width: 0;
+  flex: 1;
+}

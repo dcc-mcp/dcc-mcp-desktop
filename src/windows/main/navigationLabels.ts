@@ -1,0 +1,78 @@
+import { useTranslation } from 'react-i18next';
+
+function navigationLabels(index: 0 | 1 | 2) {
+  const pick = (zh: string, en: string, ja: string) => [zh, en, ja][index];
+  return {
+    board: pick('任务看板', 'Task board', 'タスクボード'),
+    list: pick('任务列表', 'Task list', 'タスク一覧'),
+    needs_you: pick('待我处理', 'Needs you', '対応待ち'),
+    prs: pick('关联 PR', 'Linked PRs', '関連 PR'),
+    sources: pick('协作来源', 'Collaboration source', '連携元'),
+    allSources: pick('全部来源', 'All sources', 'すべての連携元'),
+    personal: pick('个人空间', 'Personal', '個人スペース'),
+    allProjects: pick('全部项目', 'All projects', 'すべてのプロジェクト'),
+    returnHome: pick('回到个人对话', 'Return to chat', 'チャットに戻る'),
+    openWork: pick('展开协作导航', 'Open collaboration navigation', '共同作業のナビゲーションを開く'),
+    closeWork: pick('收起协作导航', 'Close collaboration navigation', '共同作業のナビゲーションを閉じる'),
+    connect: pick('连接工作平台', 'Connect a tracker', 'タスク管理サービスに接続'),
+    retry: pick('重试', 'Retry', '再試行'),
+    failed: pick('任务刷新失败，请检查服务连接。', 'Could not refresh tasks. Check the connection.', 'タスクを更新できません。接続を確認してください。'),
+    expand: pick('展开侧栏', 'Show sidebar', 'サイドバーを開く'),
+    collapse: pick('收起侧栏', 'Hide sidebar', 'サイドバーを閉じる'),
+    minimal: pick('极简模式', 'Minimal mode', 'シンプルモード'),
+    utilities: pick('底部工具', 'Footer tools', 'フッターツール'),
+    home: pick('对话', 'Chats', 'チャット'),
+    mainChat: pick('主对话', 'Main chat', 'メインチャット'),
+    newChat: pick('新对话', 'New chat', '新しいチャット'),
+    work: pick('协作', 'Collaboration', '共同作業'),
+    feed: pick('灵感发现', 'Inspiration', 'インスピレーション'),
+    memory: pick('记忆', 'Memory', 'メモリ'),
+    automations: pick('自动化', 'Automations', '自動化'),
+    assay: pick('代码审查', 'Code review', 'コードレビュー'),
+    plugins: pick('插件', 'Plugins', 'プラグイン'),
+    files: pick('资料空间', 'Library', '資料スペース'),
+    viewport: pick('实时视口', 'Live viewport', 'ライブビュー'),
+    light: pick('切换浅色', 'Use light theme', 'ライトモードに切り替え'),
+    dark: pick('切换深色', 'Use dark theme', 'ダークモードに切り替え'),
+    settings: pick('设置', 'Settings', '設定'),
+    profile: pick('助手档案', 'Assistant profile', 'アシスタント情報'),
+    assistant: pick('助手', 'Assistant', 'アシスタント'),
+    search: pick('搜索对话', 'Search chats', 'チャットを検索'),
+    closeSearch: pick('关闭搜索', 'Close search', '検索を閉じる'),
+    more: pick('更多', 'More', 'その他'),
+    customize: pick('自定义侧栏', 'Customize sidebar', 'サイドバーを編集'),
+    external: pick('跨端对话', 'External chats', '外部チャット'),
+    externalSettings: pick('跨端对话设置', 'External chat settings', '外部チャットの設定'),
+    spaces: pick('空间', 'Spaces', 'スペース'),
+    devices: pick('设备', 'Devices', 'デバイス'),
+    chats: pick('支线对话', 'Side chats', 'サブチャット'),
+    statusBar: pick('底部状态', 'Status bar', 'ステータスバー'),
+    goals: pick('目标', 'Goals', '目標'),
+    help: pick('帮助', 'Help', 'ヘルプ'),
+    artifacts: pick('浏览作品', 'View artifacts', '成果物を見る'),
+    loading: pick('加载中…', 'Loading…', '読み込み中…'),
+    connected: pick('已连接', 'Connected', '接続中'),
+    local: pick('本地运行', 'Running locally', 'ローカルで実行中'),
+    offline: pick('未连接', 'Disconnected', '未接続'),
+    untitledScene: pick('未命名场景', 'Untitled scene', '無題のシーン'),
+    untitled: pick('未命名对话', 'Untitled chat', '無題のチャット'),
+    noChats: pick('暂无对话', 'No chats yet', 'チャットはありません'),
+    pinned: pick('置顶', 'Pinned', 'ピン留め'),
+    pin: pick('置顶对话', 'Pin chat', 'チャットを固定'),
+    unpin: pick('取消置顶', 'Unpin chat', '固定を解除'),
+    branch: pick('分支', 'Branch', 'ブランチ'),
+    live: pick('通话中', 'In call', '通話中'),
+    voice: pick('语音对话', 'Voice chat', '音声チャット'),
+    waiting: pick('待确认', 'Needs approval', '承認待ち'),
+    studio: pick('工作台', 'Studio', 'スタジオ'),
+    changes: pick('代码变更', 'Changes', '変更内容'),
+    projects: pick('项目', 'Projects', 'プロジェクト'),
+  };
+}
+
+const labels = [navigationLabels(0), navigationLabels(1), navigationLabels(2)];
+export function useNavigationLabels() {
+  const { i18n } = useTranslation();
+  const language = i18n?.language ?? 'zh-CN';
+  return labels[language.startsWith('zh') ? 0 : language.startsWith('ja') ? 2 : 1];
+}

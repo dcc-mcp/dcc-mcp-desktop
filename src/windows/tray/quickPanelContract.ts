@@ -1,3 +1,7 @@
+import { isPersonaState } from '../../lib/assistantExecution.ts';
+import { isVoxySkin, type VoxySkin } from '../../types/workbench.ts';
+import type { PersonaState } from '../../vendor/conversation/Persona';
+
 export const QUICK_PANEL_SNAPSHOT_EVENT = 'cuemesh://quick-panel-snapshot';
 export const QUICK_PANEL_SNAPSHOT_REQUEST_EVENT = 'cuemesh://quick-panel-snapshot-request';
 export const CUEMESH_OPEN_LOCATION_EVENT = 'cuemesh://open-location';
@@ -18,6 +22,8 @@ export interface QuickPanelMainAgent {
   id: string;
   name: string;
   avatar?: string | null;
+  skin?: VoxySkin;
+  activity?: PersonaState;
   state: QuickPanelAgentState;
   active_session_id?: string;
 }
@@ -88,6 +94,8 @@ function parseMainAgent(value: unknown): QuickPanelMainAgent | null | undefined 
     || !text(value.id, 256)
     || !text(value.name, 160)
     || !optionalText(value.avatar, 4096)
+    || (value.skin !== undefined && !isVoxySkin(value.skin))
+    || (value.activity !== undefined && !isPersonaState(value.activity))
     || typeof value.state !== 'string'
     || !agentStates.has(value.state as QuickPanelAgentState)
     || !optionalText(value.active_session_id, 256)) return undefined;
@@ -95,6 +103,8 @@ function parseMainAgent(value: unknown): QuickPanelMainAgent | null | undefined 
     id: value.id,
     name: value.name,
     avatar: value.avatar as string | null | undefined,
+    skin: value.skin as VoxySkin | undefined,
+    activity: value.activity as PersonaState | undefined,
     state: value.state as QuickPanelAgentState,
     ...(value.active_session_id ? { active_session_id: value.active_session_id } : {}),
   };

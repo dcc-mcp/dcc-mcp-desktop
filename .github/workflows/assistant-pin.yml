@@ -1,0 +1,219 @@
+name: Assistant build pin sync
+
+on:
+  repository_dispatch:
+    types: [assistant-build-published]
+  workflow_dispatch:
+    inputs:
+      upstream_commit:
+        description: Protected dcc-assistant main commit
+        required: true
+        type: string
+      ci_run_id:
+        description: Successful Verify shared assistant push run ID for that commit
+        required: true
+        type: string
+      archive_sha256:
+        description: Verified SHA-256 of dcc-assistant-web-<version>.zip
+        required: true
+        type: string
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: assistant-build-pin-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: Propose an exact verified Assistant build pin
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - uses: vx-org/vx@b642d13c7df30fba2f90bb4b3a71b880553e9dab
+        with:
+          version: "0.9.40"
+          cache-key-prefix: "vx-tools-v0.9.40"
+          setup: "true"
+
+      - name: Validate exact upstream input and download the trusted CI artifact
+        id: pin
+        env:
+          GH_TOKEN: ${{ secrets.PERSONAL_ACCESS_TOKEN }}
+          INPUT_COMMIT: ${{ github.event.inputs.upstream_commit || github.event.client_payload.upstream_commit }}
+          INPUT_RUN_ID: ${{ github.event.inputs.ci_run_id || github.event.client_payload.ci_run_id }}
+          INPUT_SHA256: ${{ github.event.inputs.archive_sha256 || github.event.client_payload.archive_sha256 }}
+        run: |
+          set -euo pipefail
+          : "$INPUT_COMMIT" "$INPUT_RUN_ID" "$INPUT_SHA256"
+          [[ "$INPUT_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$INPUT_RUN_ID" =~ ^[0-9]+$ ]]
+          [[ "$INPUT_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          test -n "${GH_TOKEN:-}"
+          # GitHub exposes branch protection only as current state, not historical
+          # state at the push; fail closed if main is unprotected at dispatch time.
+          gh api "repos/dcc-mcp/dcc-assistant/branches/main" | jq -e '.protected == true' >/dev/null
+          gh api "repos/dcc-mcp/dcc-assistant/actions/runs/$INPUT_RUN_ID" > run.json
+          jq -e --arg sha "$INPUT_COMMIT" '
+            .conclusion == "success" and .event == "push" and .head_branch == "main" and
+            .path == ".github/workflows/verify.yml" and
+            .head_repository.full_name == "dcc-mcp/dcc-assistant" and .head_sha == $sha' run.json >/dev/null
+          gh api "repos/dcc-mcp/dcc-assistant/contents/package.json?ref=$INPUT_COMMIT" --jq '.content' | base64 -d > upstream-package.json
+          gh api "repos/dcc-mcp/dcc-assistant/contents/package-lock.json?ref=$INPUT_COMMIT" --jq '.content' | base64 -d > upstream-package-lock.json
+          version=$(jq -er '.version' upstream-package.json)
+          [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]
+          archive="dcc-assistant-web-$version.zip"
+          gh run download "$INPUT_RUN_ID" -R dcc-mcp/dcc-assistant -n "dcc-assistant-web-$INPUT_COMMIT" -D release-input
+          test "$(wc -l < "release-input/$archive.sha256")" -eq 1
+          test "$(cut -c67- "release-input/$archive.sha256")" = "$archive"
+          test "$(cut -c1-64 "release-input/$archive.sha256")" = "$INPUT_SHA256"
+          (cd release-input && echo "$INPUT_SHA256  $archive" | sha256sum --check --status)
+          python3 -B scripts/packaging/stage_assistant_web.py "release-input/$archive" "$INPUT_SHA256" staged-web --preview-pin "$RUNNER_TEMP/assistant-preview.json"
+          test -f staged-web/index.html
+          test -f staged-web/host.js
+          {
+            echo "version=$version"
+            echo "archive=$archive"
+            echo "sha256=$INPUT_SHA256"
+            echo "upstream_commit=$INPUT_COMMIT"
+            echo "ci_run_id=$INPUT_RUN_ID"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Read conversation sources at the verified archive revision
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: dcc-mcp/dcc-assistant
+          ref: ${{ steps.pin.outputs.upstream_commit }}
+          path: assistant-source
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /package.json
+            /LICENSE
+            /src/conversation/
+
+      - name: Select and validate the exact base commit
+        id: base
+        env:
+          GH_TOKEN: ${{ secrets.PERSONAL_ACCESS_TOKEN }}
+        run: |
+          set -euo pipefail
+          git fetch origin main
+          base_sha="$(git rev-parse FETCH_HEAD)"
+          git checkout --detach "$base_sha"
+          echo "sha=$base_sha" >> "$GITHUB_OUTPUT"
+          vx node -e '
+            const fs = require("fs");
+            const url = "https://github.com/try-auroraview/auroraview-agent-ui/releases/download/v0.7.0/auroraview-agent-ui-0.7.0.tgz";
+            const integrity = "sha512-E9m4Zwe6QlHtCfNMNFGNi/MbC6c8zldiJyBBGhoqsJch2JPbFtkkxnH/Q2SVP8TA/desmL+uxm7yjUKjW8oUag==";
+            const manifests = [
+              ["package.json", "dependencies"],
+              ["upstream-package.json", "dependencies"],
+            ];
+            const locks = ["package-lock.json", "upstream-package-lock.json"];
+            for (const [file, section] of manifests) {
+              const data = JSON.parse(fs.readFileSync(file, "utf8"));
+              if (data[section]?.["@auroraview/agent-ui"] !== url) {
+                throw new Error(`Component URL changed in ${file}`);
+              }
+            }
+            for (const file of locks) {
+              const lock = JSON.parse(fs.readFileSync(file, "utf8"));
+              const entry = lock.packages?.["node_modules/@auroraview/agent-ui"];
+              if (!entry || entry.version !== "0.7.0" || entry.resolved !== url || entry.integrity !== integrity) {
+                throw new Error(`Pinned component does not match the verified lock entry in ${file}`);
+              }
+            }
+          '
+          vx node scripts/ci/npm-install.mjs
+          vx node scripts/ci/node-env.mjs node node_modules/esbuild/install.js
+
+      - name: Write exact pin and open a sync PR
+        env:
+          GH_TOKEN: ${{ secrets.PERSONAL_ACCESS_TOKEN }}
+          VERSION: ${{ steps.pin.outputs.version }}
+          ARCHIVE: ${{ steps.pin.outputs.archive }}
+          SHA256: ${{ steps.pin.outputs.sha256 }}
+          UPSTREAM_COMMIT: ${{ steps.pin.outputs.upstream_commit }}
+          CI_RUN_ID: ${{ steps.pin.outputs.ci_run_id }}
+          BASE_SHA: ${{ steps.base.outputs.sha }}
+        run: |
+          set -euo pipefail
+          # Scope the proposal branch to the verified upstream commit so distinct
+          # builds never compete for the same branch name.
+          branch="task/assistant-pin-$VERSION-${UPSTREAM_COMMIT:0:12}"
+          state=$(gh pr list --head "$branch" --base main --state open --json isCrossRepository --jq 'map(select(.isCrossRepository == false)) | length')
+          if [[ "$state" -gt 0 ]]; then
+            echo "An open sync PR already exists for $VERSION at $UPSTREAM_COMMIT; refusing to mutate it."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          gh auth setup-git
+          # Refuse an existing branch before pushing; it may back a PR opened
+          # after the PR lookup above.
+          expected_sha="$(git ls-remote --heads origin "refs/heads/$branch" | awk '{print $1}')"
+          if [[ -n "$expected_sha" ]]; then
+            echo "Proposal branch $branch already exists; refusing to overwrite it."
+            exit 0
+          fi
+          git checkout -b "$branch" "$BASE_SHA"
+          test "$(git rev-parse HEAD)" = "$BASE_SHA"
+          test "$(git -C assistant-source rev-parse HEAD)" = "$UPSTREAM_COMMIT"
+          git -C assistant-source ls-files -s -- LICENSE package.json src/conversation | awk '$1 != "100644" {exit 1}'
+          vx node scripts/vendor-conversation.mjs assistant-source
+          vx node scripts/vendor-conversation.mjs assistant-source --check
+          cat > docs/assistant-build-pin.json <<JSON
+          {
+            "schema": "dcc-mcp/assistant-build-pin/v1",
+            "upstream_repository": "dcc-mcp/dcc-assistant",
+            "upstream_commit": "$UPSTREAM_COMMIT",
+            "upstream_ci_run": "$CI_RUN_ID",
+            "version": "$VERSION",
+            "archive": "$ARCHIVE",
+            "sha256": "$SHA256",
+            "shared_component": {
+              "name": "@auroraview/agent-ui",
+              "version": "0.7.0",
+              "resolved": "https://github.com/try-auroraview/auroraview-agent-ui/releases/download/v0.7.0/auroraview-agent-ui-0.7.0.tgz"
+            },
+            "policy": "exact-pin-only; never resolve latest; pull request only; no auto-merge"
+          }
+          JSON
+          cp "$RUNNER_TEMP/assistant-preview.json" src-tauri/src/embedded_assistant/preview-current.json
+          git add docs/assistant-build-pin.json src-tauri/src/embedded_assistant/preview-current.json src/vendor/conversation
+          if git diff --cached --quiet; then
+            echo "Pinned build $VERSION is already on $BASE_SHA; nothing to propose."
+            exit 0
+          fi
+          git commit -m "chore: pin verified shared assistant build $VERSION"
+          # Create-only lease: a concurrent branch creation makes the push fail
+          # without replacing another writer's commits or an open PR's head.
+          if ! git push --force-with-lease="refs/heads/$branch:" "origin" "refs/heads/$branch:refs/heads/$branch"; then
+            echo "Proposal branch $branch was created concurrently; refusing to overwrite it."
+            exit 1
+          fi
+          gh api "repos/{owner}/{repo}/pulls?state=open&head={owner}:$branch&base=main" > sync-prs.json
+          pr_author="$(jq -r '.[0].user.login // empty' sync-prs.json)"
+          if [[ -n "$pr_author" && "$pr_author" != "github-actions[bot]" ]]; then
+            echo "Open sync PR on $branch is owned by $pr_author; refusing to claim it."
+            exit 0
+          fi
+          if [[ -n "$pr_author" ]]; then
+            pr_head="$(jq -r '.[0].head.sha // empty' sync-prs.json)"
+            if [[ "$pr_head" != "$(git rev-parse HEAD)" ]]; then
+              echo "Open sync PR head on $branch does not match the verified pin; refusing to claim it."
+              exit 0
+            fi
+          else
+            gh pr create --base main --head "$branch" \
+              --title "chore: pin verified shared assistant build $VERSION" \
+              --body "Pin the exact verified dcc-assistant static build from upstream commit \`$UPSTREAM_COMMIT\` (CI run \`$CI_RUN_ID\`, SHA-256 \`$SHA256\`). Shared component \`@auroraview/agent-ui\` 0.7.0 stays pinned to the same verified tarball and lock integrity in both repositories. Clean install and strict ZIP staging were validated. This is an exact-pin proposal only: no latest resolution, no default UI cutover, and no auto-merge." \
+              --label chore
+          fi

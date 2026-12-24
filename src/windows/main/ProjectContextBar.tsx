@@ -57,7 +57,15 @@ function shortFolderName(path: string): string {
  * Refined Codex / Antigravity-style Workspace & Git Context strip docked above the composer.
  * Uses borderless ghost triggers that stay quiet until hovered or bound to a workspace.
  */
-export function ProjectContextBar() {
+export function ProjectContextBar({
+  mode = 'full',
+  onRequestExpand,
+  onDismiss,
+}: {
+  mode?: 'full' | 'bound-pill';
+  onRequestExpand?: () => void;
+  onDismiss?: () => void;
+} = {}) {
   const { t } = useTranslation();
   const {
     threads,
@@ -247,9 +255,45 @@ export function ProjectContextBar() {
     }
   };
 
+  if (mode === 'bound-pill' && currentProjectDir) {
+    return (
+      <div
+        ref={barRef}
+        data-testid="personal-bound-workspace-pill"
+        className="mb-1.5 flex items-center gap-1.5 px-1 text-[11px] text-[var(--dcc-muted)]"
+      >
+        <button
+          type="button"
+          onClick={() => onRequestExpand?.()}
+          title={`${currentProjectDir} · 点击展开工作区与分支切换`}
+          className="inline-flex h-[24px] max-w-[260px] items-center gap-1.5 rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 text-[11px] text-[var(--dcc-secondary)] transition-colors hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]"
+        >
+          <FolderOpen size={11.5} className="shrink-0 text-[var(--dcc-link)]" />
+          <span className="truncate font-medium">{shortFolderName(currentProjectDir)}</span>
+          {currentBranch && (
+            <span className="inline-flex shrink-0 items-center gap-0.5 font-mono-tabular text-[10px] text-[var(--dcc-muted)]">
+              <GitBranch size={10} />
+              <span>{currentBranch}</span>
+            </span>
+          )}
+        </button>
+        <button
+          type="button"
+          onClick={() => void selectProjectDirectory('')}
+          aria-label="解绑当前代码项目目录"
+          title="解绑代码目录，回到纯净个人助理对话"
+          className="grid h-[20px] w-[20px] shrink-0 place-items-center rounded-full text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+        >
+          <X size={11} />
+        </button>
+      </div>
+    );
+  }
+
   return (
     <div
       ref={barRef}
+      data-testid="project-context-bar"
       className="relative mb-1.5 flex items-center gap-0.5 px-1 text-[11.5px] text-[var(--dcc-muted)]"
     >
       {/* Work Location Switcher (`This Computer` / `Cloud` / `Remote Hosts`) */}
@@ -348,7 +392,7 @@ export function ProjectContextBar() {
       </div>
 
       {/* Project Workspace Dropdown */}
-      <div className="relative min-w-0">
+      <div className="relative min-w-0 max-w-[180px] shrink">
         <button
           type="button"
           onClick={() => {
@@ -357,7 +401,7 @@ export function ProjectContextBar() {
             setProjectMenuOpen((v) => !v);
           }}
           title={currentProjectDir || t('projectBar.selectProject', 'Select workspace')}
-          className={`inline-flex h-[24px] max-w-[240px] items-center gap-1.5 rounded-md px-2 text-[11px] transition-colors ${
+          className={`flex h-[24px] max-w-full min-w-0 items-center gap-1.5 overflow-hidden rounded-md px-2 text-[11px] transition-colors ${
             projectMenuOpen
               ? 'bg-[var(--dcc-active)] text-[var(--dcc-text)]'
               : currentProjectDir
@@ -479,7 +523,7 @@ export function ProjectContextBar() {
 
       {/* Git Branch & Worktree Selector Pill (auto-populated from Git repo) */}
       {(currentBranch || (gitInfo && gitInfo.isGit)) && (
-        <div className="relative min-w-0">
+        <div className="relative min-w-0 max-w-[155px] shrink">
           <button
             type="button"
             onClick={() => {
@@ -488,7 +532,7 @@ export function ProjectContextBar() {
               setBranchMenuOpen((v) => !v);
             }}
             title={currentWorktree ? `Worktree: ${currentWorktree}` : currentBranch}
-            className={`inline-flex h-[24px] max-w-[190px] items-center gap-1 rounded-md px-2 font-mono-tabular text-[11px] transition-colors ${
+            className={`flex h-[24px] max-w-full min-w-0 items-center gap-1 overflow-hidden rounded-md px-2 font-mono-tabular text-[11px] transition-colors ${
               branchMenuOpen
                 ? 'bg-[var(--dcc-active)] text-[var(--dcc-text)]'
                 : 'text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
@@ -604,6 +648,17 @@ export function ProjectContextBar() {
         <Download size={11.5} className="shrink-0 opacity-80" />
         <span>{t('importer.buttonLabel', 'Import')}</span>
       </button>
+      {onDismiss && (
+        <button
+          type="button"
+          onClick={onDismiss}
+          aria-label="收起代码工作区条"
+          title="收起代码工作区条"
+          className="grid h-[22px] w-[22px] shrink-0 place-items-center rounded-md text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+        >
+          <X size={11.5} />
+        </button>
+      )}
     </div>
   );
 }

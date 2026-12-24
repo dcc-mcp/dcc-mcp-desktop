@@ -45,7 +45,7 @@ test('browser speech requires an explicit second action before audio may leave t
   let renderer;
   try {
     const output = await build({ entryPoints: ['src/windows/main/cuemesh/VoiceInput.tsx'], bundle: true,
-      platform: 'node', format: 'esm', write: false, plugins: [plugin], logLevel: 'silent' });
+      platform: 'node', format: 'esm', jsx: 'automatic', write: false, plugins: [plugin], logLevel: 'silent' });
     const component = (await import(`data:text/javascript;base64,${Buffer.from(output.outputFiles[0].text).toString('base64')}`)).default;
     await act(async () => { renderer = create(React.createElement(component, { disabled: false })); });
     await act(async () => renderer.root.findByProps({ 'data-voice-primary': true }).props.onClick());
@@ -98,7 +98,7 @@ test('voice input appends live finals and rejects stale finals across disable an
   let renderer;
   try {
     const output = await build({ entryPoints: ['src/windows/main/cuemesh/VoiceInput.tsx'], bundle: true,
-      platform: 'node', format: 'esm', write: false, plugins: [plugin], logLevel: 'silent' });
+      platform: 'node', format: 'esm', jsx: 'automatic', write: false, plugins: [plugin], logLevel: 'silent' });
     const component = (await import(`data:text/javascript;base64,${Buffer.from(output.outputFiles[0].text).toString('base64')}`)).default;
     await act(async () => { renderer = create(React.createElement(component, { disabled: false })); });
     await startWebSpeech(renderer);
@@ -172,7 +172,7 @@ test('user-initiated web stop accepts one same-session final before end', async 
   let renderer;
   try {
     const output = await build({ entryPoints: ['src/windows/main/cuemesh/VoiceInput.tsx'], bundle: true,
-      platform: 'node', format: 'esm', write: false, plugins: [plugin], logLevel: 'silent' });
+      platform: 'node', format: 'esm', jsx: 'automatic', write: false, plugins: [plugin], logLevel: 'silent' });
     const component = (await import(`data:text/javascript;base64,${Buffer.from(output.outputFiles[0].text).toString('base64')}`)).default;
     await act(async () => { renderer = create(React.createElement(component, { disabled: false })); });
     await startWebSpeech(renderer);
@@ -229,7 +229,7 @@ test('Windows native cancel rejects stale events and user finish keeps the same-
   let renderer;
   try {
     const output = await build({ entryPoints: ['src/windows/main/cuemesh/VoiceInput.tsx'], bundle: true,
-      platform: 'node', format: 'esm', write: false, plugins: [plugin], logLevel: 'silent' });
+      platform: 'node', format: 'esm', jsx: 'automatic', write: false, plugins: [plugin], logLevel: 'silent' });
     const component = (await import(`data:text/javascript;base64,${Buffer.from(output.outputFiles[0].text).toString('base64')}`)).default;
     await act(async () => { renderer = create(React.createElement(component, { disabled: false })); });
     assert.equal(renderer.root.findByProps({ 'data-voice-primary': true }).props.disabled, false);
@@ -300,7 +300,7 @@ test('native ready allows stop and teardown while the start IPC response is dela
   let renderer;
   try {
     const output = await build({ entryPoints: ['src/windows/main/cuemesh/VoiceInput.tsx'], bundle: true,
-      platform: 'node', format: 'esm', write: false, plugins: [plugin], logLevel: 'silent' });
+      platform: 'node', format: 'esm', jsx: 'automatic', write: false, plugins: [plugin], logLevel: 'silent' });
     const component = (await import(`data:text/javascript;base64,${Buffer.from(output.outputFiles[0].text).toString('base64')}`)).default;
     await act(async () => { renderer = create(React.createElement(component, { disabled: false })); });
     await act(async () => renderer.root.findByProps({ 'data-voice-primary': true }).props.onClick());
@@ -366,7 +366,7 @@ test('native startup timeout covers a delayed event listener and discards its la
   let renderer;
   try {
     const output = await build({ entryPoints: ['src/windows/main/cuemesh/VoiceInput.tsx'], bundle: true,
-      platform: 'node', format: 'esm', write: false, plugins: [plugin], logLevel: 'silent' });
+      platform: 'node', format: 'esm', jsx: 'automatic', write: false, plugins: [plugin], logLevel: 'silent' });
     const component = (await import(`data:text/javascript;base64,${Buffer.from(output.outputFiles[0].text).toString('base64')}`)).default;
     await act(async () => { renderer = create(React.createElement(component, { disabled: false })); });
     await act(async () => renderer.root.findByProps({ 'data-voice-primary': true }).props.onClick());
@@ -429,7 +429,7 @@ test('native startup timeout cancels the matching session and waits for confirme
   let renderer;
   try {
     const output = await build({ entryPoints: ['src/windows/main/cuemesh/VoiceInput.tsx'], bundle: true,
-      platform: 'node', format: 'esm', write: false, plugins: [plugin], logLevel: 'silent' });
+      platform: 'node', format: 'esm', jsx: 'automatic', write: false, plugins: [plugin], logLevel: 'silent' });
     const component = (await import(`data:text/javascript;base64,${Buffer.from(output.outputFiles[0].text).toString('base64')}`)).default;
     await act(async () => { renderer = create(React.createElement(component, { disabled: false })); });
     await act(async () => { renderer.root.findByProps({ 'data-voice-primary': true }).props.onClick(); });
@@ -505,7 +505,7 @@ test('a timed-out unresolved native start does not allow overlap or claim a fail
   let renderer;
   try {
     const output = await build({ entryPoints: ['src/windows/main/cuemesh/VoiceInput.tsx'], bundle: true,
-      platform: 'node', format: 'esm', write: false, plugins: [plugin], logLevel: 'silent' });
+      platform: 'node', format: 'esm', jsx: 'automatic', write: false, plugins: [plugin], logLevel: 'silent' });
     const component = (await import(`data:text/javascript;base64,${Buffer.from(output.outputFiles[0].text).toString('base64')}`)).default;
     await act(async () => { renderer = create(React.createElement(component, { disabled: false })); });
     await act(async () => renderer.root.findByProps({ 'data-voice-primary': true }).props.onClick());
@@ -567,7 +567,7 @@ test('native finish timeout preserves prior finals, then rejects late events and
   let renderer;
   try {
     const output = await build({ entryPoints: ['src/windows/main/cuemesh/VoiceInput.tsx'], bundle: true,
-      platform: 'node', format: 'esm', write: false, plugins: [plugin], logLevel: 'silent' });
+      platform: 'node', format: 'esm', jsx: 'automatic', write: false, plugins: [plugin], logLevel: 'silent' });
     const component = (await import(`data:text/javascript;base64,${Buffer.from(output.outputFiles[0].text).toString('base64')}`)).default;
     await act(async () => { renderer = create(React.createElement(component, { disabled: false })); });
     await act(async () => { renderer.root.findByProps({ 'data-voice-primary': true }).props.onClick(); });
@@ -624,7 +624,7 @@ test('native error keeps the original message and blocks restart until delayed c
   let renderer;
   try {
     const output = await build({ entryPoints: ['src/windows/main/cuemesh/VoiceInput.tsx'], bundle: true,
-      platform: 'node', format: 'esm', write: false, plugins: [plugin], logLevel: 'silent' });
+      platform: 'node', format: 'esm', jsx: 'automatic', write: false, plugins: [plugin], logLevel: 'silent' });
     const component = (await import(`data:text/javascript;base64,${Buffer.from(output.outputFiles[0].text).toString('base64')}`)).default;
     await act(async () => { renderer = create(React.createElement(component, { disabled: false })); });
     await act(async () => { renderer.root.findByProps({ 'data-voice-primary': true }).props.onClick(); });
@@ -695,7 +695,7 @@ test('failed finish and failed cancel IPC do not claim the process stopped', asy
   let renderer;
   try {
     const output = await build({ entryPoints: ['src/windows/main/cuemesh/VoiceInput.tsx'], bundle: true,
-      platform: 'node', format: 'esm', write: false, plugins: [plugin], logLevel: 'silent' });
+      platform: 'node', format: 'esm', jsx: 'automatic', write: false, plugins: [plugin], logLevel: 'silent' });
     const component = (await import(`data:text/javascript;base64,${Buffer.from(output.outputFiles[0].text).toString('base64')}`)).default;
     await act(async () => { renderer = create(React.createElement(component, { disabled: false })); });
     await act(async () => { renderer.root.findByProps({ 'data-voice-primary': true }).props.onClick(); });
@@ -740,7 +740,7 @@ test('prefers Windows native dictation and returns to it after an opted-in brows
   let renderer;
   try {
     const output = await build({ entryPoints: ['src/windows/main/cuemesh/VoiceInput.tsx'], bundle: true,
-      platform: 'node', format: 'esm', write: false, plugins: [plugin], logLevel: 'silent' });
+      platform: 'node', format: 'esm', jsx: 'automatic', write: false, plugins: [plugin], logLevel: 'silent' });
     const component = (await import(`data:text/javascript;base64,${Buffer.from(output.outputFiles[0].text).toString('base64')}`)).default;
     await act(async () => { renderer = create(React.createElement(component, { disabled: false })); });
     await act(async () => renderer.root.findByProps({ 'data-voice-primary': true }).props.onClick());
@@ -797,7 +797,7 @@ test('native provider errors leave a restartable provider choice without a contr
   let renderer;
   try {
     const output = await build({ entryPoints: ['src/windows/main/cuemesh/VoiceInput.tsx'], bundle: true,
-      platform: 'node', format: 'esm', write: false, plugins: [plugin], logLevel: 'silent' });
+      platform: 'node', format: 'esm', jsx: 'automatic', write: false, plugins: [plugin], logLevel: 'silent' });
     const component = (await import(`data:text/javascript;base64,${Buffer.from(output.outputFiles[0].text).toString('base64')}`)).default;
     await act(async () => { renderer = create(React.createElement(component, { disabled: false })); });
     await act(async () => renderer.root.findByProps({ 'data-voice-primary': true }).props.onClick());
@@ -846,7 +846,7 @@ test('switching conversations waits for the previous native voice session to sto
   let renderer;
   try {
     const output = await build({ entryPoints: ['src/windows/main/cuemesh/VoiceInput.tsx'], bundle: true,
-      platform: 'node', format: 'esm', write: false, plugins: [plugin], logLevel: 'silent' });
+      platform: 'node', format: 'esm', jsx: 'automatic', write: false, plugins: [plugin], logLevel: 'silent' });
     const component = (await import(`data:text/javascript;base64,${Buffer.from(output.outputFiles[0].text).toString('base64')}`)).default;
     await act(async () => { renderer = create(React.createElement(component, { disabled: false })); });
     await act(async () => renderer.root.findByProps({ 'data-voice-primary': true }).props.onClick());
@@ -894,7 +894,7 @@ test('web recognition errors abort the failed session and detach every callback'
   let renderer;
   try {
     const output = await build({ entryPoints: ['src/windows/main/cuemesh/VoiceInput.tsx'], bundle: true,
-      platform: 'node', format: 'esm', write: false, plugins: [plugin], logLevel: 'silent' });
+      platform: 'node', format: 'esm', jsx: 'automatic', write: false, plugins: [plugin], logLevel: 'silent' });
     const component = (await import(`data:text/javascript;base64,${Buffer.from(output.outputFiles[0].text).toString('base64')}`)).default;
     await act(async () => { renderer = create(React.createElement(component, { disabled: false })); });
     await startWebSpeech(renderer);
@@ -937,7 +937,7 @@ test('a failed web stop aborts recognition and returns to a restartable idle sta
   let renderer;
   try {
     const output = await build({ entryPoints: ['src/windows/main/cuemesh/VoiceInput.tsx'], bundle: true,
-      platform: 'node', format: 'esm', write: false, plugins: [plugin], logLevel: 'silent' });
+      platform: 'node', format: 'esm', jsx: 'automatic', write: false, plugins: [plugin], logLevel: 'silent' });
     const component = (await import(`data:text/javascript;base64,${Buffer.from(output.outputFiles[0].text).toString('base64')}`)).default;
     await act(async () => { renderer = create(React.createElement(component, { disabled: false })); });
     await startWebSpeech(renderer);
@@ -996,7 +996,7 @@ test('a recognition session that never ends is aborted by the stop watchdog', as
   let renderer;
   try {
     const output = await build({ entryPoints: ['src/windows/main/cuemesh/VoiceInput.tsx'], bundle: true,
-      platform: 'node', format: 'esm', write: false, plugins: [plugin], logLevel: 'silent' });
+      platform: 'node', format: 'esm', jsx: 'automatic', write: false, plugins: [plugin], logLevel: 'silent' });
     const component = (await import(`data:text/javascript;base64,${Buffer.from(output.outputFiles[0].text).toString('base64')}`)).default;
     await act(async () => { renderer = create(React.createElement(component, { disabled: false })); });
     await startWebSpeech(renderer);
@@ -1042,7 +1042,7 @@ test('native teardown terminates the process even if event unsubscription throws
   let renderer;
   try {
     const output = await build({ entryPoints: ['src/windows/main/cuemesh/VoiceInput.tsx'], bundle: true,
-      platform: 'node', format: 'esm', write: false, plugins: [plugin], logLevel: 'silent' });
+      platform: 'node', format: 'esm', jsx: 'automatic', write: false, plugins: [plugin], logLevel: 'silent' });
     const component = (await import(`data:text/javascript;base64,${Buffer.from(output.outputFiles[0].text).toString('base64')}`)).default;
     await act(async () => { renderer = create(React.createElement(component, { disabled: false })); });
     await act(async () => { renderer.root.findByProps({ 'data-voice-primary': true }).props.onClick(); });
@@ -1082,7 +1082,7 @@ test('native permission failures stop the session and expose an actionable retry
   let renderer;
   try {
     const output = await build({ entryPoints: ['src/windows/main/cuemesh/VoiceInput.tsx'], bundle: true,
-      platform: 'node', format: 'esm', write: false, plugins: [plugin], logLevel: 'silent' });
+      platform: 'node', format: 'esm', jsx: 'automatic', write: false, plugins: [plugin], logLevel: 'silent' });
     const component = (await import(`data:text/javascript;base64,${Buffer.from(output.outputFiles[0].text).toString('base64')}`)).default;
     await act(async () => { renderer = create(React.createElement(component, { disabled: false })); });
     await act(async () => { renderer.root.findByProps({ 'data-voice-primary': true }).props.onClick(); });
@@ -1127,7 +1127,7 @@ test('unexpected native termination is never presented as a successful idle stop
   let renderer;
   try {
     const output = await build({ entryPoints: ['src/windows/main/cuemesh/VoiceInput.tsx'], bundle: true,
-      platform: 'node', format: 'esm', write: false, plugins: [plugin], logLevel: 'silent' });
+      platform: 'node', format: 'esm', jsx: 'automatic', write: false, plugins: [plugin], logLevel: 'silent' });
     const component = (await import(`data:text/javascript;base64,${Buffer.from(output.outputFiles[0].text).toString('base64')}`)).default;
     await act(async () => { renderer = create(React.createElement(component, { disabled: false })); });
     await act(async () => renderer.root.findByProps({ 'data-voice-primary': true }).props.onClick());
@@ -1177,7 +1177,7 @@ test('a failed native cancellation during start reports an uncertain backend sta
   let renderer;
   try {
     const output = await build({ entryPoints: ['src/windows/main/cuemesh/VoiceInput.tsx'], bundle: true,
-      platform: 'node', format: 'esm', write: false, plugins: [plugin], logLevel: 'silent' });
+      platform: 'node', format: 'esm', jsx: 'automatic', write: false, plugins: [plugin], logLevel: 'silent' });
     const component = (await import(`data:text/javascript;base64,${Buffer.from(output.outputFiles[0].text).toString('base64')}`)).default;
     await act(async () => { renderer = create(React.createElement(component, { disabled: false })); });
     await act(async () => renderer.root.findByProps({ 'data-voice-primary': true }).props.onClick());
@@ -1228,7 +1228,7 @@ test('conversation remount retries an unconfirmed native cancellation before sta
   let renderer;
   try {
     const output = await build({ entryPoints: ['src/windows/main/cuemesh/VoiceInput.tsx'], bundle: true,
-      platform: 'node', format: 'esm', write: false, plugins: [plugin], logLevel: 'silent' });
+      platform: 'node', format: 'esm', jsx: 'automatic', write: false, plugins: [plugin], logLevel: 'silent' });
     const component = (await import(`data:text/javascript;base64,${Buffer.from(output.outputFiles[0].text).toString('base64')}`)).default;
     await act(async () => { renderer = create(React.createElement(component, { disabled: false })); });
     await act(async () => renderer.root.findByProps({ 'data-voice-primary': true }).props.onClick());
@@ -1289,7 +1289,7 @@ test('native startup rejection requests matching backend cancellation and never 
   let renderer;
   try {
     const output = await build({ entryPoints: ['src/windows/main/cuemesh/VoiceInput.tsx'], bundle: true,
-      platform: 'node', format: 'esm', write: false, plugins: [plugin], logLevel: 'silent' });
+      platform: 'node', format: 'esm', jsx: 'automatic', write: false, plugins: [plugin], logLevel: 'silent' });
     const component = (await import(`data:text/javascript;base64,${Buffer.from(output.outputFiles[0].text).toString('base64')}`)).default;
     await act(async () => { renderer = create(React.createElement(component, { disabled: false })); });
     await act(async () => {
@@ -1338,7 +1338,7 @@ test('Web Speech start permission failures are actionable, cancel callbacks, and
   let renderer;
   try {
     const output = await build({ entryPoints: ['src/windows/main/cuemesh/VoiceInput.tsx'], bundle: true,
-      platform: 'node', format: 'esm', write: false, plugins: [plugin], logLevel: 'silent' });
+      platform: 'node', format: 'esm', jsx: 'automatic', write: false, plugins: [plugin], logLevel: 'silent' });
     const component = (await import(`data:text/javascript;base64,${Buffer.from(output.outputFiles[0].text).toString('base64')}`)).default;
     await act(async () => { renderer = create(React.createElement(component, { disabled: false })); });
     await startWebSpeech(renderer);
@@ -1378,7 +1378,7 @@ test('live dictation uses the latest user-edited draft and never auto-submits', 
   let renderer;
   try {
     const output = await build({ entryPoints: ['src/windows/main/cuemesh/VoiceInput.tsx'], bundle: true,
-      platform: 'node', format: 'esm', write: false, plugins: [plugin], logLevel: 'silent' });
+      platform: 'node', format: 'esm', jsx: 'automatic', write: false, plugins: [plugin], logLevel: 'silent' });
     const component = (await import(`data:text/javascript;base64,${Buffer.from(output.outputFiles[0].text).toString('base64')}`)).default;
     await act(async () => { renderer = create(React.createElement(component, { disabled: false })); });
     await startWebSpeech(renderer);

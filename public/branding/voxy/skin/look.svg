@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" role="img">
+<title>笔尖团 / look</title>
+<g transform="rotate(-10 64 66)"><g data-part="tab.L"><path fill="#58B599" d="M59 13Q63 6 68 13C80 31 110 49 110 72C110 98 91 113 64 113C37 113 18 98 18 72C18 49 47 31 59 13Z"/></g>
+<g data-part="body"><path fill="#AFDFBF" d="M59 13Q63 6 68 13C76 25 85 39 90 54C102 91 69 117 32 103Q18 92 18 72C18 49 47 31 59 13Z"/></g>
+<g data-part="face"><g transform="translate(49 64) scale(1)"><ellipse cx="-13" cy="0" rx="4.25" ry="6.5" fill="#102544"/><ellipse cx="13" cy="0" rx="4.25" ry="6.5" fill="#102544"/></g></g>
+</g>
+</svg>

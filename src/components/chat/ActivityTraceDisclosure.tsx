@@ -1,6 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { isBusyActivity } from '../../lib/assistantExecution';
+import type { PersonaState } from '../../vendor/conversation/Persona';
+import { ActivityDots } from '../../vendor/conversation/ActivityDots';
+import { useActivityClock } from '../../vendor/conversation/useActivityClock';
+import { useMemo, useState } from 'react';
 import {
   AlertCircle,
+  Check,
   ChevronRight,
   Globe,
   Loader2,
@@ -97,7 +102,7 @@ function buildCollapsedHeadline({
   hasReplyText: boolean;
   visibleSteps: ExecutionStep[];
   thoughtSegmentsCount: number;
-}): { icon: 'search' | 'command' | 'spinner' | 'sparkles'; text: string } {
+}): { icon: 'search' | 'command' | 'activity' | 'sparkles'; text: string } {
   const runningStep = [...visibleSteps].reverse().find((s) => s.status === 'running');
   if (streaming) {
     if (runningStep) {
@@ -119,8 +124,8 @@ function buildCollapsedHeadline({
       };
     }
     return {
-      icon: 'spinner',
-      text: hasReplyText ? '正在整理回复…' : '思考中…',
+      icon: 'activity',
+      text: hasReplyText ? '正在整理回复' : '思考中',
     };
   }
 
@@ -166,7 +171,10 @@ export function ActivityTraceDisclosure({
   thoughtText,
   thoughtDurationSec,
   steps,
-  streaming,
+  streaming: streamOpen,
+  sessionId,
+  runKey = '',
+  activity,
   hasReplyText,
   displayMode = 'minimal',
   onOpenFile,
@@ -176,30 +184,20 @@ export function ActivityTraceDisclosure({
   thoughtDurationSec: string;
   steps: ExecutionStep[];
   streaming: boolean;
+  sessionId?: string;
+  runKey?: string;
+  activity?: PersonaState;
   hasReplyText: boolean;
   displayMode?: ReasoningDisplayMode;
   onOpenFile?: (path: string, name?: string) => void;
   onOpenWebLink?: (url: string, label?: string) => void;
 }) {
+  const active = streamOpen && (activity ? isBusyActivity(activity) : steps.at(-1)?.status !== 'failed');
   const [userExpanded, setUserExpanded] = useState<boolean | null>(null);
   const [notesExpanded, setNotesExpanded] = useState(false);
-  const [liveSec, setLiveSec] = useState<number>(() =>
-    Math.max(0, Number.parseFloat(thoughtDurationSec || '0') || 0),
-  );
-  const startedWallMsRef = useRef<number>(performance.now());
-
-  useEffect(() => {
-    const parsed = Number.parseFloat(thoughtDurationSec || '0') || 0;
-    if (!streaming) {
-      setLiveSec(parsed);
-      return;
-    }
-    startedWallMsRef.current = performance.now() - parsed * 1000;
-    const timer = window.setInterval(() => {
-      setLiveSec(Math.max(0, (performance.now() - startedWallMsRef.current) / 1000));
-    }, 200);
-    return () => window.clearInterval(timer);
-  }, [streaming, thoughtDurationSec]);
+  const {busy: streaming, elapsedSec: liveSec} = useActivityClock({
+    active, sessionId, runKey, durationSec: thoughtDurationSec,
+  });
 
   const thoughtSegments = useMemo(() => {
     if (!thoughtText.trim()) return [];
@@ -244,15 +242,17 @@ export function ActivityTraceDisclosure({
       ? userExpanded
       : displayMode === 'expanded' && hasExpandableBody;
 
-  const durationNum = streaming ? liveSec : Number.parseFloat(thoughtDurationSec || '0') || 0;
+  const durationNum = liveSec;
   const formattedDuration =
     durationNum >= 60
-      ? `${Math.floor(durationNum / 60)}m ${Math.round(durationNum % 60)}s`
+      ? `${Math.floor(Math.round(durationNum) / 60)}m ${Math.round(durationNum) % 60}s`
       : durationNum > 0.2
         ? `${durationNum.toFixed(1)}s`
         : '';
 
-  const headline = buildCollapsedHeadline({
+  const interrupted = activity === 'waiting' || activity === 'failed' ||
+    (!streaming && visibleSteps.some(step => step.status !== 'done'));
+  const headline = interrupted ? { icon: 'command', text: '操作记录' } : buildCollapsedHeadline({
     streaming,
     hasReplyText,
     visibleSteps,
@@ -260,10 +260,31 @@ export function ActivityTraceDisclosure({
   });
 
   const hasFailedStep = visibleSteps.some((s) => s.status === 'failed');
+  const completedStepsCount = visibleSteps.filter((s) => s.status === 'done').length;
+  const activeStepCountBadge =
+    visibleSteps.length > 0 ? `${completedStepsCount}/${visibleSteps.length}` : '';
 
   return (
-    <div className="py-0.5 select-none">
-      {/* Single-Line Borderless Minimalist Header (Codex / Multica Style) */}
+    <div
+      data-testid="activity-trace-disclosure"
+      data-streaming={streaming ? 'true' : 'false'}
+      className={`select-none ${
+        streaming
+          ? 'relative my-1 overflow-hidden rounded-[10px] border border-[var(--dcc-card-border)] bg-[var(--dcc-pane)] px-3 py-2'
+          : 'py-0.5'
+      }`}
+    >
+      {/* Subtle matte indeterminate progress accent along top edge while streaming */}
+      {streaming && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-0 top-0 h-[1.5px] overflow-hidden bg-[var(--dcc-divider)]"
+        >
+          <div className="dcc-progress-glide h-full w-1/3 rounded-full bg-[var(--dcc-running)] opacity-75" />
+        </div>
+      )}
+
+      {/* Compact Activity Header: live matte capsule while streaming, quiet borderless disclosure once settled */}
       <button
         type="button"
         disabled={!hasExpandableBody}
@@ -272,45 +293,67 @@ export function ActivityTraceDisclosure({
             setUserExpanded((prev) => (prev === null ? !isExpanded : !prev));
           }
         }}
-        className={`group/act inline-flex max-w-full items-center gap-2 rounded-md px-1 py-0.5 text-left text-[12.5px] transition-colors ${
+        className={`group/act flex w-full min-w-0 items-center justify-between gap-2 rounded-md text-left text-[12.5px] transition-colors ${
+          streaming ? 'py-0' : 'w-auto max-w-full px-1 py-0.5'
+        } ${
           hasExpandableBody
-            ? 'cursor-pointer text-[var(--dcc-muted)] hover:text-[var(--dcc-text)]'
+            ? 'cursor-pointer text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]'
             : 'cursor-default text-[var(--dcc-muted)]'
         }`}
       >
-        {streaming || headline.icon === 'spinner' ? (
-          <Loader2 size={13} className="shrink-0 animate-spin text-[var(--dcc-secondary)]" />
-        ) : hasFailedStep ? (
-          <AlertCircle size={13} className="shrink-0 text-[#f59e0b]" />
-        ) : headline.icon === 'search' ? (
-          <Search size={13} className="shrink-0 opacity-75" />
-        ) : headline.icon === 'sparkles' ? (
-          <Sparkles size={13} className="shrink-0 opacity-75" />
-        ) : (
-          <TerminalSquare size={13.5} className="shrink-0 opacity-80" />
-        )}
+        <span className="flex min-w-0 items-center gap-2">
+          {streaming ? (
+            <ActivityDots size="compact" />
+          ) : hasFailedStep ? (
+            <AlertCircle size={13} className="shrink-0 text-[#f59e0b]" />
+          ) : headline.icon === 'search' ? (
+            <Search size={13} className="shrink-0 opacity-75" />
+          ) : headline.icon === 'sparkles' ? (
+            <Sparkles size={13} className="shrink-0 opacity-75" />
+          ) : (
+            <TerminalSquare size={13.5} className="shrink-0 opacity-80" />
+          )}
 
-        <span className="truncate font-normal tracking-[-0.005em]">{headline.text}</span>
-
-        {formattedDuration && (displayMode === 'expanded' || isExpanded) && (
-          <span className="shrink-0 font-mono-tabular text-[11px] text-[var(--dcc-subtle)]">
-            {formattedDuration}
-          </span>
-        )}
-
-        {hasExpandableBody && (
-          <ChevronRight
-            size={13}
-            className={`shrink-0 opacity-65 transition-transform duration-150 group-hover/act:opacity-100 ${
-              isExpanded ? 'rotate-90' : ''
+          <span
+            className={`truncate tracking-[-0.005em] ${
+              streaming ? 'font-medium text-[var(--dcc-text)]' : 'font-normal text-[var(--dcc-muted)] group-hover/act:text-[var(--dcc-text)]'
             }`}
-          />
-        )}
+          >
+            {headline.text}
+          </span>
+        </span>
+
+        <span className="flex shrink-0 items-center gap-1.5">
+          {streaming && activeStepCountBadge && (
+            <span className="rounded-full border border-[var(--dcc-divider)] bg-[var(--dcc-card)] px-1.5 py-[1px] font-mono-tabular text-[10px] text-[var(--dcc-secondary)]">
+              {activeStepCountBadge}
+            </span>
+          )}
+
+          {formattedDuration && (streaming || displayMode === 'expanded' || isExpanded) && (
+            <span className="shrink-0 font-mono-tabular text-[10.5px] text-[var(--dcc-muted)]">
+              {formattedDuration}
+            </span>
+          )}
+
+          {hasExpandableBody && (
+            <ChevronRight
+              size={13}
+              className={`shrink-0 opacity-65 transition-transform duration-150 group-hover/act:opacity-100 ${
+                isExpanded ? 'rotate-90' : ''
+              }`}
+            />
+          )}
+        </span>
       </button>
 
-      {/* Borderless Indented Step Rows (Exact Image 3 & Image 8 Aesthetic — Zero Heavy Outer Card Box!) */}
+      {/* Indented Step Timeline */}
       {isExpanded && hasExpandableBody && (
-        <div className="mt-1 ml-[7px] space-y-1 border-l border-[var(--dcc-divider)] pl-3.5 text-[12px]">
+        <div
+          className={`space-y-1.5 border-l border-[var(--dcc-divider)] pl-3 text-[12px] ${
+            streaming ? 'mt-2 ml-[5px] border-t-0 pt-0.5' : 'mt-1.5 ml-[7px]'
+          }`}
+        >
           {visibleSteps.map((st) => {
             const cleaned = cleanStepLine(st.text);
             const kind = classifyStepKind(cleaned);
@@ -320,6 +363,7 @@ export function ActivityTraceDisclosure({
                 ? cleaned.replace(/https?:\/\/[^\s)>"'`]+/gi, '').replace(/\s+/g, ' ').trim() ||
                   cleaned
                 : cleaned;
+            const isStepRunning = streaming && !interrupted && st.status === 'running';
             return (
               <div key={st.id} className="space-y-1.5 py-[1px]">
                 <div
@@ -327,16 +371,22 @@ export function ActivityTraceDisclosure({
                   className="flex items-center justify-between gap-3 text-[var(--dcc-muted)]"
                 >
                   <div className="flex min-w-0 items-center gap-2">
-                    {st.status === 'running' ? (
-                      <Loader2 size={12} className="shrink-0 animate-spin text-[var(--dcc-secondary)]" />
+                    {isStepRunning ? (
+                      <Loader2 size={12} className="shrink-0 motion-safe:animate-spin text-[var(--dcc-running)]" />
                     ) : st.status === 'failed' ? (
                       <AlertCircle size={12} className="shrink-0 text-[#ef4444]" />
+                    ) : st.status === 'done' ? (
+                      <Check size={11.5} className="shrink-0 text-[var(--dcc-connected)] opacity-85" />
                     ) : kind === 'search' ? (
                       <Search size={12} className="shrink-0 opacity-65" />
                     ) : (
                       <TerminalSquare size={12.5} className="shrink-0 opacity-70" />
                     )}
-                    <span className="truncate font-mono-tabular text-[11.8px] text-[var(--dcc-secondary)]">
+                    <span
+                      className={`truncate font-mono-tabular text-[11.6px] ${
+                        isStepRunning ? 'font-medium text-[var(--dcc-text)]' : 'text-[var(--dcc-secondary)]'
+                      }`}
+                    >
                       {headlineOnly}
                     </span>
                   </div>
@@ -352,7 +402,7 @@ export function ActivityTraceDisclosure({
                       </button>
                     )}
                     {st.durationMs && (
-                      <span className="font-mono-tabular text-[10.5px] text-[var(--dcc-subtle)]">
+                      <span className="font-mono-tabular text-[10.5px] text-[var(--dcc-muted)]">
                         {st.durationMs}
                       </span>
                     )}
@@ -386,7 +436,7 @@ export function ActivityTraceDisclosure({
                 <button
                   type="button"
                   onClick={() => setNotesExpanded((v) => !v)}
-                  className="inline-flex items-center gap-1 py-0.5 text-[11.5px] text-[var(--dcc-subtle)] hover:text-[var(--dcc-secondary)]"
+                  className="inline-flex items-center gap-1 py-0.5 text-[11.5px] text-[var(--dcc-muted)] hover:text-[var(--dcc-secondary)]"
                 >
                   <span>
                     {notesExpanded
