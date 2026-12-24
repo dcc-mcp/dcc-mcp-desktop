@@ -4,6 +4,32 @@
  * and Start Fresh keyboard shortcut matching.
  */
 
+import type { ChatTurn, WorkbenchThread } from '../types/workbench';
+import {
+  classifyAcpTimeoutStage,
+  DEFAULT_ACP_APPROVAL_WAIT_MS,
+  DEFAULT_ACP_IDLE_TIMEOUT_MS,
+  type AcpTimeoutStage,
+} from './acpTurnTiming';
+
+/** Retiring one lane must leave any other streaming turn active. */
+export function updateThreadTurns(thread: WorkbenchThread, turns: ChatTurn[]): WorkbenchThread {
+  const remaining = turns.find((turn) => turn.streaming && turn.runId === thread.activeRunId)
+    ?? turns.find((turn) => turn.streaming);
+  return { ...thread, turns, running: !!remaining, activeRunId: remaining?.runId };
+}
+
+export interface TimeoutStageContext {
+  startedAtMs?: number | null;
+  lastProgressAtMs?: number | null;
+  approvalRequestedAtMs?: number | null;
+  approvalExpiresAtMs?: number | null;
+  idleTimeoutMs?: number;
+  approvalTimeoutMs?: number;
+  nowMs?: number;
+  cancelled?: boolean;
+}
+
 export const DRAFT_THREAD_PREFIX = 'draft:';
 export const STOP_REPEAT_GUARD_MS = 1_000;
 
@@ -55,12 +81,15 @@ export function isOrphanEmptySideThread(
 }
 
 export type TurnFailureKind =
+  | 'input_rejected'
   | 'reconciliation'
+  | 'cancelled'
   | 'predecessor_blocked'
   | 'rate_limit'
   | 'auth'
   | 'model_rejected'
   | 'timeout'
+  | 'dcc_cua'
   | 'generic';
 
 export interface ClassifiedTurnFailure {
@@ -74,15 +103,97 @@ export interface ClassifiedTurnFailure {
   suggestFreshStart: boolean;
 }
 
-export function classifyTurnFailure(rawError: string): ClassifiedTurnFailure {
+function classifyFailureStage(stageContext?: TimeoutStageContext): AcpTimeoutStage | null {
+  if (!stageContext) return null;
+  return classifyAcpTimeoutStage({
+    idleTimeoutMs: stageContext.idleTimeoutMs ?? DEFAULT_ACP_IDLE_TIMEOUT_MS,
+    approvalTimeoutMs: stageContext.approvalTimeoutMs ?? DEFAULT_ACP_APPROVAL_WAIT_MS,
+    startedAtMs: stageContext.startedAtMs,
+    lastProgressAtMs: stageContext.lastProgressAtMs,
+    approvalRequestedAtMs: stageContext.approvalRequestedAtMs,
+    approvalExpiresAtMs: stageContext.approvalExpiresAtMs,
+    nowMs: stageContext.nowMs ?? Date.now(),
+    cancelled: stageContext.cancelled,
+  });
+}
+
+export function classifyTurnFailure(
+  rawError: string,
+  stageContext?: TimeoutStageContext,
+): ClassifiedTurnFailure {
   const detail = (rawError || '').trim();
   const low = detail.toLowerCase();
+
+  if (/^(?:CueMesh HTTP 422|Invalid run input)\b/.test(detail)) {
+    return {
+      kind: 'input_rejected',
+      titleKey: 'chat.failure.inputRejectedTitle',
+      defaultTitle: 'Message not accepted',
+      hintKey: 'chat.failure.inputRejectedHint',
+      defaultHint: 'Check the model and attachments before sending again. See technical details for the rejected field.',
+      rawDetail: detail,
+      canRetry: false,
+      suggestFreshStart: false,
+    };
+  }
+
+  if (
+    low.includes('window_already_held') ||
+    low.includes('queue_unavailable') ||
+    low.includes('target_minimized') ||
+    low.includes('foreground_activation_refused') ||
+    low.includes('dcc-cua') ||
+    low.includes('dcc_cua') ||
+    low.includes('ui-control')
+  ) {
+    return {
+      kind: 'dcc_cua',
+      titleKey: 'chat.failure.dccCuaTitle',
+      defaultTitle: 'DCC control route could not reach the bound window',
+      hintKey: 'chat.failure.dccCuaHint',
+      defaultHint:
+        'Verify the exact DCC PID/HWND and release any stale DCC-CUA task lease, then retry. The desktop client will keep the failed receipt for review.',
+      rawDetail: detail,
+      canRetry: true,
+      suggestFreshStart: false,
+    };
+  }
 
   if (
     low.includes('needs_reconciliation') ||
     low.includes('unconfirmed prompt outcome') ||
     (low.includes('409') && low.includes('reconcile'))
   ) {
+    const timeoutStage = classifyFailureStage(stageContext);
+    if (timeoutStage === 'cancelled') {
+      return {
+        kind: 'cancelled',
+        titleKey: 'chat.failure.cancelledTitle',
+        defaultTitle: 'Agent run was cancelled',
+        hintKey: 'chat.failure.cancelledHint',
+        defaultHint: 'The turn was stopped before a tool could be replayed. Nothing was retried automatically.',
+        rawDetail: detail,
+        canRetry: true,
+        suggestFreshStart: false,
+      };
+    }
+    if (timeoutStage === 'idle' || timeoutStage === 'pending_approval') {
+      const isApproval = timeoutStage === 'pending_approval';
+      return {
+        kind: 'timeout',
+        titleKey: isApproval ? 'chat.failure.approvalTimeoutTitle' : 'chat.failure.idleTimeoutTitle',
+        defaultTitle: isApproval
+          ? 'Turn timed out while waiting for approval'
+          : 'Turn timed out after a period of inactivity',
+        hintKey: isApproval ? 'chat.failure.approvalTimeoutHint' : 'chat.failure.idleTimeoutHint',
+        defaultHint: isApproval
+          ? 'The approval card expired before a decision arrived. Inspect the last action before retrying; no tool was replayed automatically.'
+          : 'The agent stopped reporting progress. Inspect the last tool result before retrying; no tool was replayed automatically.',
+        rawDetail: detail,
+        canRetry: true,
+        suggestFreshStart: true,
+      };
+    }
     return {
       kind: 'reconciliation',
       titleKey: 'chat.failure.reconciliationTitle',
@@ -166,12 +277,43 @@ export function classifyTurnFailure(rawError: string): ClassifiedTurnFailure {
   }
 
   if (low.includes('timed out') || low.includes('timeout') || low.includes('no output for')) {
+    const timeoutStage = classifyFailureStage(stageContext);
+    if (timeoutStage === 'cancelled') {
+      return {
+        kind: 'cancelled',
+        titleKey: 'chat.failure.cancelledTitle',
+        defaultTitle: 'Agent run was cancelled',
+        hintKey: 'chat.failure.cancelledHint',
+        defaultHint: 'The turn was stopped before a tool could be replayed. Nothing was retried automatically.',
+        rawDetail: detail,
+        canRetry: true,
+        suggestFreshStart: false,
+      };
+    }
+    const isApproval = timeoutStage === 'pending_approval';
+    const isIdle = timeoutStage === 'idle';
     return {
       kind: 'timeout',
-      titleKey: 'chat.failure.timeoutTitle',
-      defaultTitle: 'Agent run timed out before replying',
-      hintKey: 'chat.failure.timeoutHint',
-      defaultHint: 'Retry the message or Start Fresh to restart the underlying session.',
+      titleKey: isApproval
+        ? 'chat.failure.approvalTimeoutTitle'
+        : isIdle
+          ? 'chat.failure.idleTimeoutTitle'
+          : 'chat.failure.timeoutTitle',
+      defaultTitle: isApproval
+        ? 'Turn timed out while waiting for approval'
+        : isIdle
+          ? 'Turn timed out after a period of inactivity'
+          : 'Agent run timed out before replying',
+      hintKey: isApproval
+        ? 'chat.failure.approvalTimeoutHint'
+        : isIdle
+          ? 'chat.failure.idleTimeoutHint'
+          : 'chat.failure.timeoutHint',
+      defaultHint: isApproval
+        ? 'The approval card expired before a decision arrived. Inspect the last action before retrying; no tool was replayed automatically.'
+        : isIdle
+          ? 'The agent stopped reporting progress. Inspect the last tool result before retrying; no tool was replayed automatically.'
+          : 'Retry the message or Start Fresh to restart the underlying session.',
       rawDetail: detail,
       canRetry: true,
       suggestFreshStart: true,
@@ -190,15 +332,15 @@ export function classifyTurnFailure(rawError: string): ClassifiedTurnFailure {
   };
 }
 
-/** Per-thread Stop debouncer (1000ms double-click guard). */
-const lastStopByThread = new Map<string, number>();
+/** A double-click targets one run. A new run in the same thread is independent. */
+const lastStopByThread = new Map<string, { runId: string; at: number }>();
 
-export function shouldSuppressRepeatStop(threadId: string, nowMs = Date.now()): boolean {
+export function shouldSuppressRepeatStop(threadId: string, nowMs = Date.now(), runId = threadId): boolean {
   const prev = lastStopByThread.get(threadId);
-  if (prev !== undefined && nowMs - prev < STOP_REPEAT_GUARD_MS) {
+  if (prev?.runId === runId && nowMs - prev.at < STOP_REPEAT_GUARD_MS) {
     return true;
   }
-  lastStopByThread.set(threadId, nowMs);
+  lastStopByThread.set(threadId, { runId, at: nowMs });
   return false;
 }
 

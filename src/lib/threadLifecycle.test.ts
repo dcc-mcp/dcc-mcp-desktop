@@ -71,6 +71,75 @@ describe('threadLifecycle', () => {
     ).toBe('generic');
     expect(classifyTurnFailure('Codex turn did not complete').kind).toBe('model_rejected');
     expect(classifyTurnFailure('Codex turn produced no output for 120s').kind).toBe('timeout');
+    const dccFailure = classifyTurnFailure('window_already_held_on_connection: queue_unavailable');
+    expect(dccFailure.kind).toBe('dcc_cua');
+    expect(dccFailure.canRetry).toBe(true);
+    expect(dccFailure.suggestFreshStart).toBe(false);
+  });
+
+  it('reports the actual timeout stage for uncertain ACP outcomes', () => {
+    const reconciliation = 'needs_reconciliation: external prompt outcome unconfirmed; inspect before continuing';
+    const idle = classifyTurnFailure(reconciliation, {
+      lastProgressAtMs: 0,
+      idleTimeoutMs: 300_000,
+      nowMs: 300_000,
+    });
+    expect(idle.kind).toBe('timeout');
+    expect(idle.titleKey).toBe('chat.failure.idleTimeoutTitle');
+    expect(idle.suggestFreshStart).toBe(true);
+
+    const approval = classifyTurnFailure(reconciliation, {
+      lastProgressAtMs: 215_000,
+      approvalRequestedAtMs: 215_000,
+      approvalExpiresAtMs: 515_000,
+      idleTimeoutMs: 300_000,
+      nowMs: 300_000,
+    });
+    expect(approval.kind).toBe('timeout');
+    expect(approval.titleKey).toBe('chat.failure.approvalTimeoutTitle');
+    expect(approval.suggestFreshStart).toBe(true);
+
+    const active = classifyTurnFailure(reconciliation, {
+      lastProgressAtMs: 290_000,
+      idleTimeoutMs: 300_000,
+      nowMs: 300_004,
+    });
+    expect(active.kind).toBe('reconciliation');
+
+    const cancelled = classifyTurnFailure(reconciliation, {
+      lastProgressAtMs: 290_000,
+      nowMs: 300_000,
+      cancelled: true,
+    });
+    expect(cancelled.kind).toBe('cancelled');
+    expect(cancelled.suggestFreshStart).toBe(false);
+  });
+
+  it('classifies epoch-based turn timestamps from the store with a real failure time', () => {
+    const reconciliation = 'needs_reconciliation: external prompt outcome unconfirmed; inspect before continuing';
+    const startedAtMs = Date.parse('2026-12-24T10:00:00.000Z');
+    const approvalRequestedAtMs = startedAtMs + 215_000;
+    const failedAtMs = startedAtMs + 300_000;
+
+    expect(classifyTurnFailure(reconciliation, {
+      startedAtMs,
+      lastProgressAtMs: approvalRequestedAtMs,
+      approvalRequestedAtMs,
+      approvalExpiresAtMs: approvalRequestedAtMs + 300_000,
+      nowMs: failedAtMs,
+    }).titleKey).toBe('chat.failure.approvalTimeoutTitle');
+
+    expect(classifyTurnFailure(reconciliation, {
+      startedAtMs,
+      lastProgressAtMs: startedAtMs + 10_000,
+      nowMs: startedAtMs + 310_000,
+    }).titleKey).toBe('chat.failure.idleTimeoutTitle');
+
+    expect(classifyTurnFailure(reconciliation, {
+      startedAtMs,
+      lastProgressAtMs: startedAtMs + 299_000,
+      nowMs: failedAtMs + 4_000,
+    }).kind).toBe('reconciliation');
   });
 
   it('debounces rapid duplicate Stop clicks per thread without blocking separate threads', () => {
@@ -79,6 +148,8 @@ describe('threadLifecycle', () => {
     expect(shouldSuppressRepeatStop('ses_1', 1400)).toBe(true);
     expect(shouldSuppressRepeatStop('ses_2', 1400)).toBe(false);
     expect(shouldSuppressRepeatStop('ses_1', 2100)).toBe(false);
+    expect(shouldSuppressRepeatStop('ses_1', 2101, 'next')).toBe(false);
+    expect(shouldSuppressRepeatStop('ses_1', 2102, 'next')).toBe(true);
   });
 
   it('matches Ctrl+Shift+K and Cmd+Shift+K for Start Fresh', () => {

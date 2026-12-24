@@ -1,0 +1,13 @@
+import type { ChatTurn } from '../types/workbench';
+
+export const firstUseTopics = ['assistant', 'dcc', 'browser', 'magpie', 'composer'] as const;
+export type FirstUseTopic = typeof firstUseTopics[number];
+
+export function completedReply(turn: Pick<ChatTurn, 'kind' | 'userText' | 'streaming' | 'errorText' | 'replyMarkdown' | 'replyPictures'>) {
+  return turn.kind !== 'fresh-start' && !turn.streaming && !turn.errorText &&
+    !!turn.userText?.trim() && (!!turn.replyMarkdown?.trim() || !!turn.replyPictures?.length);
+}
+
+export function wizardProgress(step: unknown) {
+  return typeof step === 'number' && Number.isInteger(step) && step >= 1 && step <= 4 ? step : 1;
+}

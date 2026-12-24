@@ -1,10 +1,13 @@
+import type { CueMeshAgentAdmission } from '../../../types/workbench';
+import type { ToolEventData } from '../../../lib/assistantExecution';
 import { invoke } from '@tauri-apps/api/core';
 import { resolveRuntimeProvider } from './runtimeContract.ts';
 
 export { resolveRuntimeProvider };
 
-export interface Agent {
+export interface Agent extends CueMeshAgentAdmission {
   id: string;
+  profile?: string;
   type?: string;
   name: string | null;
   provider: string | null;
@@ -195,6 +198,8 @@ export interface SubagentPendingApproval {
 }
 export interface SubagentChild {
   proposal_id: string; agent_id: string; session_id: string; run_id: string; label: string; status: string | null;
+  /** Local rail projection only. Never use a roster status alone as a stop target. */
+  stopDisabled?: boolean;
   mode?: string; can_continue?: boolean; effective_skill_ids?: string[] | null;
   dcc_read_scope?: DccReadScope | null;
   pending_approvals?: SubagentPendingApproval[] | null;
@@ -219,6 +224,7 @@ export interface SubagentState {
 
 export interface Message {
   id: string;
+  images?: readonly import('../../../vendor/conversation/images').PublishedImage[];
   role: string;
   content: string;
   run_id?: string;
@@ -450,6 +456,7 @@ export interface Run {
   id: string;
   status: string;
   kind?: string;
+  source?: string;
   session_id?: string | null;
   agent_id?: string | null;
   output?: string;
@@ -477,7 +484,7 @@ export interface TeamRun {
 export interface PromptEvent {
   seq: number;
   event_type: string;
-  data: { run_id?: string; session_id?: string; delta?: string; message_id?: string; role?: string; approval_id?: string; title?: string; detail?: string; expires_at?: string;
+  data: ToolEventData & { message_id?: string; role?: string; title?: string; detail?: string; expires_at?: string;
     options?: Array<{ id: string; label: string; kind: string }>; ui?: unknown };
 }
 

@@ -5,6 +5,7 @@ $desktop = Join-Path $PSScriptRoot 'dcc-mcp-desktop.exe'
 $cueMesh = Join-Path $PSScriptRoot 'cuemesh.exe'
 $launcherLock = [Threading.Mutex]::new($false, 'Local\DccMcpDesktopPreviewLauncher')
 $ownsLock = $false
+$profileReservations = [Collections.Generic.List[IO.FileStream]]::new()
 $service = $null
 $application = $null
 $failed = $false
@@ -190,7 +191,7 @@ function Stop-OwnedProcessTree {
 try {
     try { $ownsLock = $launcherLock.WaitOne(0) }
     catch [Threading.AbandonedMutexException] { $ownsLock = $true }
-    if (!$ownsLock) { throw 'DCC-MCP Desktop Preview is already running. Open its existing window.' }
+    if (!$ownsLock) { throw 'DCC Buddy Preview is already running. Open its existing window.' }
 
     # Only the private CueMesh process may receive cloud-task configuration.
     # Remove it before preparation launches `cuemesh check` or any other child.
@@ -201,11 +202,39 @@ try {
     }
 
     $previewRoot = [IO.Path]::GetFullPath($DataDirectory)
+    $env:DCC_BUDDY_HOME = $previewRoot
     $env:CUEMESH_HOME = Join-Path $previewRoot 'CueMesh'
     $env:CUEMESH_DIR = Join-Path $env:CUEMESH_HOME 'manifests'
     $env:CUEMESH_WORKSPACE = Join-Path $env:CUEMESH_HOME 'workspace'
     $env:CUEMESH_DATABASE_URL = Join-Path $env:CUEMESH_HOME 'cue.db'
+    # Deny write opens on both lock files across the gate, preparation and
+    # child handoff. Only the gate and child open read handles for their locks.
+    foreach ($homePath in @($previewRoot, $env:CUEMESH_HOME)) {
+        [IO.Directory]::CreateDirectory($homePath) | Out-Null
+        $lockPath = Join-Path $homePath '.dcc-buddy-profile.lock'
+        $profileReservations.Add([IO.File]::Open($lockPath, [IO.FileMode]::OpenOrCreate,
+            [IO.FileAccess]::Read, [IO.FileShare]::Read))
+    }
+    $env:DCC_BUDDY_PORTABLE_RESERVATION = $previewRoot
+    $recoveryPath = Join-Path $env:DCC_BUDDY_HOME 'startup-recovery.txt'
+    Remove-Item -LiteralPath $recoveryPath -Force -ErrorAction SilentlyContinue
+    try {
+        $gate = Start-Process -FilePath $desktop -ArgumentList '--prepare-portable-profile' `
+            -WorkingDirectory $PSScriptRoot -WindowStyle Hidden -Wait -PassThru
+    } finally {
+        Remove-Item Env:DCC_BUDDY_PORTABLE_RESERVATION -ErrorAction SilentlyContinue
+    }
+    if ($gate.ExitCode -ne 0) {
+        if (Test-Path -LiteralPath $recoveryPath -PathType Leaf) {
+            $recovery = (Get-Content -LiteralPath $recoveryPath -Raw).Trim()
+            if ($recovery) { throw $recovery }
+        }
+        throw 'DCC Buddy could not prepare this profile. Keep your data, use the latest build, and check free space and access permissions.'
+    }
     $env:CUEMESH_AUTO_UPGRADE = 'off'
+    if (!$env:CUEMESH_CLAUDE_TIMEOUT_MS) {
+        $env:CUEMESH_CLAUDE_TIMEOUT_MS = '7200000'
+    }
     if (!$env:CUEMESH_WEB_DIR) {
         foreach ($candidateWeb in @(
             (Join-Path $PSScriptRoot 'web'),
@@ -283,10 +312,12 @@ try {
     if (!$ready) { throw "CueMesh did not become ready. See cuemesh.stderr.log in $previewRoot." }
 
     $env:DCC_MCP_DESKTOP_CUEMESH_TOKEN = $token
+    $env:DCC_BUDDY_PORTABLE_RESERVATION = $previewRoot
     try {
         $application = Start-Process -FilePath $desktop -WorkingDirectory $PSScriptRoot -PassThru
     } finally {
         Remove-Item Env:DCC_MCP_DESKTOP_CUEMESH_TOKEN
+        Remove-Item Env:DCC_BUDDY_PORTABLE_RESERVATION -ErrorAction SilentlyContinue
     }
     if ($cueMeshJob -ne [IntPtr]::Zero) {
         [DccMcpPreview.OwnedJob]::Assign($cueMeshJob, $application.Id) | Out-Null
@@ -308,6 +339,7 @@ try {
         }
         Remove-CloudEnvironmentVariables
         $privateCloudEnvironment.Clear()
+        foreach ($reservation in $profileReservations) { $reservation.Dispose() }
         if ($ownsLock) { $launcherLock.ReleaseMutex() }
         $launcherLock.Dispose()
     }
@@ -316,7 +348,7 @@ if ($failed) {
     # Release the launcher lock and stop its service before waiting on a dialog.
     try {
         Add-Type -AssemblyName System.Windows.Forms
-        [System.Windows.Forms.MessageBox]::Show($errorMessage, 'DCC-MCP Desktop', 'OK', 'Error') | Out-Null
+        [System.Windows.Forms.MessageBox]::Show($errorMessage, 'DCC Buddy', 'OK', 'Error') | Out-Null
     } catch {
         # Console output remains available when the graphical error dialog cannot open.
     }

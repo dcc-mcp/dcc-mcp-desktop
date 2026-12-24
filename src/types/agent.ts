@@ -12,6 +12,8 @@ export interface DetectedAgent {
   supported_ingress: IngressMode[];
   supported_transports?: AgentTransport[];
   executable?: string | null;
+  preferred_executable?: string | null;
+  managed_executable?: string | null;
   default_args?: string[];
   detected_from?: string[];
   provider_count?: number | null;
@@ -50,8 +52,30 @@ export interface AgentSkill {
   source: string;
 }
 
+export const ACP_PERMISSION_REQUEST_EVENT = 'acp-permission-request';
+
+export type AcpPermissionDecision =
+  | { outcome: 'selected'; optionId: string }
+  | { outcome: 'cancelled' };
+
+export interface AcpPermissionOption {
+  optionId: string;
+  name?: string;
+  kind?: string;
+  [key: string]: unknown;
+}
+
+export interface AcpPermissionRequestEvent {
+  request_id: string;
+  profile_id: string;
+  session_id: string;
+  tool_call: Record<string, unknown> | null;
+  options: AcpPermissionOption[];
+}
+
 export interface AgentChatResponse {
   text: string;
   session_id: string | null;
   transport: AgentTransport;
+  stop_reason?: string | null;
 }
