@@ -916,7 +916,10 @@
     "allowOnce": "仅本次允许",
     "allowSession": "本次会话允许",
     "decline": "拒绝",
-    "pendingBadge": "待授权"
+    "pendingBadge": "待授权",
+    "unidentifiedTitle": "无法识别的操作",
+    "unidentifiedDetail": "运行时未提供本次请求的操作、目标或参数。",
+    "unidentifiedHint": "运行时未识别请求的操作或参数，批准前请检查运行时追踪。"
   },
   "voiceSettings": {
     "modelsTitle": "语音模型与执行模型独立配置",

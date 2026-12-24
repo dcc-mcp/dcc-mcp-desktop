@@ -27,6 +27,8 @@ import { useTurnSkills } from './cuemesh/useTurnSkills';
 import { ForkRetries } from './cuemesh/forkRetries';
 import CueMeshThread, { type PendingTurn } from './cuemesh/Thread';
 import { applyApprovalEvents } from './cuemesh/approvalEvents';
+import i18n from '../../i18n';
+import { createApprovalToolContext } from '../../lib/approvalDescription';
 import { uncertainAssignmentOutcome } from './cuemesh/assignmentOutcome';
 import { watchRun } from './cuemesh/watchRun';
 import { eventPageLimit, isEventCursorError } from './cuemesh/eventCursor';
@@ -898,7 +900,9 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
         if (!active || hasCurrentSend()) return;
         const prepared = await prepareSessionReplayPage(replay, id, page,
           (runId) => read<Run>(request, { kind: 'run', id: runId }),
-          () => read<MessageHistory>(request, { kind: 'messages', session_id: id }));
+          () => read<MessageHistory>(request, { kind: 'messages', session_id: id }),
+          undefined,
+          (key, fallback) => i18n.t(key, fallback));
         if (!active || currentConnection.current !== request || hasCurrentSend()) return;
         replay = prepared.state;
         setReplayCursorError((current) => current?.connection === request && current.sessionId === id ? undefined : current);
@@ -916,7 +920,8 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
         if (prepared.restoreComplete) setRunApproval(replay.approval);
         if (prepared.approvalEvents.length) {
           setRunApproval((current) => prepared.approvalEvents.reduce((value, event) =>
-            applyApprovalEvents(value, [event], event.data.run_id!), current));
+            applyApprovalEvents(value, [event], event.data.run_id!, undefined, replay.toolContext,
+              (key, fallback) => i18n.t(key, fallback)), current));
           if (prepared.approvalEvents.some(({ event_type }) => event_type === 'prompt.approval.resolved')) setApprovalPending(false);
         }
         if (page.events.length >= eventPageLimit) delay = 0;
@@ -1447,6 +1452,7 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
     };
     let ownMonitor: AbortController | undefined;
     let acceptedRunId: string | undefined;
+    const liveToolContext = createApprovalToolContext();
     let terminalRunObserved = false;
     setError('');
     setRunApproval(undefined);
@@ -1545,7 +1551,8 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
         onReconnect: () => { if (inConversation()) { setReconnectingRun(false); setError(''); } },
         onEvents: (events) => {
           if (!inConversation()) return;
-          if (events.length) setRunApproval((current) => applyApprovalEvents(current, events, queued.id));
+          if (events.length) setRunApproval((current) => applyApprovalEvents(current, events, queued.id, undefined,
+            liveToolContext, (key, fallback) => i18n.t(key, fallback)));
           if (events.some(({ event_type }) => event_type === 'prompt.approval.resolved')) setApprovalPending(false);
           if (events.length) setPending((current) => {
             if (!current || current.key !== key) return current;
@@ -1607,6 +1614,7 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
       }
       setActiveRun((current) => current === acceptedRunId ? undefined : current);
       setPending((current) => current?.key === key ? undefined : current);
+      if (acceptedRunId) liveToolContext.forgetRun(acceptedRunId);
       if (ownMonitor) runControllers.current.delete(ownMonitor);
       if (runMonitor.current === ownMonitor) runMonitor.current = null;
       if (cancellingRun.current === acceptedRunId) cancellingRun.current = undefined;

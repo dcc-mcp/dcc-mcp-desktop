@@ -916,7 +916,10 @@
     "allowOnce": "Allow once",
     "allowSession": "Allow for session",
     "decline": "Decline",
-    "pendingBadge": "Needs approval"
+    "pendingBadge": "Needs approval",
+    "unidentifiedTitle": "Unidentified runtime action",
+    "unidentifiedDetail": "The runtime did not identify the requested operation, target, or arguments.",
+    "unidentifiedHint": "The runtime did not identify the requested operation or arguments. Review the runtime trace before allowing."
   },
   "voiceSettings": {
     "modelsTitle": "Voice & Execution Models",

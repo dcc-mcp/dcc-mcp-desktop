@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { prepareSessionReplayPage } from '../src/windows/main/cuemesh/sessionReplay.ts';
+import { applyApprovalEvents } from '../src/windows/main/cuemesh/approvalEvents.ts';
 
 const event = (event_type, data, seq) => ({ event_type, data, seq });
 const structuredUi = {
@@ -62,4 +63,63 @@ test('does not replay a non-advancing or regressing event page', async () => {
     assert.equal(reads, 0, 'invalid pages must not trigger dependent reads');
     assert.deepEqual(before, state(), 'invalid pages must not alter the saved cursor or stream text');
   }
+});
+
+test('correlates a generic approval with a preceding tool update across replay pages', async () => {
+  const toolUpdate = event('prompt.tool.started', {
+    run_id: 'run', call_id: 'call-maya', tool_name: 'mcp__dcc-mcp-gateway__call',
+    title: 'maya.scene-01.maya_scene__list_objects',
+    arguments: { tool_slug: 'maya.scene-01.maya_scene__list_objects',
+      arguments: { object_type: 'transform', api_key: 'secret-value' } },
+  }, 8);
+  const first = await prepareSessionReplayPage(
+    { cursor: 7, initialized: true, restoring: false },
+    'session',
+    { next_after: 8, events: [toolUpdate] },
+    activeRun,
+    history,
+  );
+  assert.equal(first.state.approval, undefined);
+  const generic = event('prompt.approval.requested', {
+    run_id: 'run', approval_id: 'a', title: 'Approve runtime action', detail: '',
+    call_id: 'call-maya', expires_at: '2999-01-01T00:00:00Z',
+    options: [{ id: 'allow', label: 'Allow once', kind: 'allow_once' }], ui: undefined,
+  }, 9);
+  const second = await prepareSessionReplayPage(
+    first.state, 'session', { next_after: 9, events: [generic] }, activeRun, history,
+  );
+  assert.equal(second.approvalEvents.length, 1);
+  const approval = applyApprovalEvents(undefined, second.approvalEvents, 'run', Date.now(), second.state.toolContext);
+  assert.equal(approval?.title, 'mcp__dcc-mcp-gateway__call');
+  assert.match(approval?.detail ?? '', /maya\.scene-01\.maya_scene__list_objects/);
+  assert.match(approval?.detail ?? '', /object_type=transform/);
+  assert.doesNotMatch(approval?.detail ?? '', /secret-value/);
+});
+
+test('preserves tool context for non-restoring replay pages', async () => {
+  const toolUpdate = event('prompt.tool.started', {
+    run_id: 'run', call_id: 'call-maya', tool_name: 'mcp__dcc-mcp-gateway__call',
+    title: 'maya.scene-01.maya_scene__list_objects',
+    arguments: { tool_slug: 'maya.scene-01.maya_scene__list_objects',
+      arguments: { object_type: 'transform' } },
+  }, 8);
+  const first = await prepareSessionReplayPage(
+    { cursor: 7, initialized: true, restoring: false },
+    'session',
+    { next_after: 8, events: [toolUpdate] },
+    activeRun,
+    history,
+  );
+  const generic = event('prompt.approval.requested', {
+    run_id: 'run', approval_id: 'a', title: 'Approve runtime action', detail: '',
+    call_id: 'call-maya', expires_at: '2999-01-01T00:00:00Z',
+    options: [{ id: 'allow', label: 'Allow once', kind: 'allow_once' }], ui: undefined,
+  }, 9);
+  const second = await prepareSessionReplayPage(
+    first.state, 'session', { next_after: 9, events: [generic] }, activeRun, history,
+  );
+  assert.equal(second.approvalEvents.length, 1);
+  const approval = applyApprovalEvents(undefined, second.approvalEvents, 'run', Date.now(), second.state.toolContext);
+  assert.equal(approval?.title, 'mcp__dcc-mcp-gateway__call');
+  assert.match(approval?.detail ?? '', /object_type=transform/);
 });

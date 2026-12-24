@@ -49,6 +49,7 @@ import {
   resolveExecutionBackend,
 } from '../lib/modelCompatibility';
 import { buildRunOptions, resolveDispatchCatalog } from '../lib/runOptions';
+import { createApprovalToolContext, isGenericApprovalTitle, resolveApprovalDescription } from '../lib/approvalDescription';
 import { deferToIdle, runStages } from '../lib/stagedRefresh';
 import { endSpan, logTelemetry, startSpan } from '../lib/telemetryLogger';
 import { normalizeWorkspaceFileRequest } from '../lib/fileUri';
@@ -1822,6 +1823,8 @@ function applyLiveCueMeshEventsToTurn(
   };
 }
 const approvalSessionEpochs = new Map<string, number>();
+const approvalToolContexts = new Map<string, ReturnType<typeof createApprovalToolContext>>();
+const MAX_APPROVAL_TOOL_CONTEXTS = 16;
 
 function getApprovalSessionEpoch(sessionId: string): number {
   return approvalSessionEpochs.get(sessionId) ?? 0;
@@ -1833,12 +1836,26 @@ function bumpApprovalSessionEpoch(sessionId: string): number {
   return next;
 }
 
+function getApprovalToolContext(sessionId: string) {
+  let context = approvalToolContexts.get(sessionId);
+  if (!context) {
+    if (approvalToolContexts.size >= MAX_APPROVAL_TOOL_CONTEXTS) {
+      const oldest = approvalToolContexts.keys().next().value;
+      if (oldest !== undefined) approvalToolContexts.delete(oldest);
+    }
+    context = createApprovalToolContext();
+    approvalToolContexts.set(sessionId, context);
+  }
+  return context;
+}
+
 function applyApprovalEventsToMap(
   current: Record<string, CueMeshPendingApproval[]>,
   sessionId: string,
   events: CueMeshPromptEvent[],
 ): Record<string, CueMeshPendingApproval[]> {
   let nextMap: Record<string, CueMeshPendingApproval[]> | null = null;
+  const toolContext = getApprovalToolContext(sessionId);
   const ensureList = () => {
     if (!nextMap) {
       nextMap = { ...current };
@@ -1847,6 +1864,7 @@ function applyApprovalEventsToMap(
   };
 
   for (const ev of events) {
+    toolContext.remember(ev);
     if (ev.event_type === 'prompt.approval.requested') {
       const approvalId = ev.data.approval_id?.trim();
       const runId = ev.data.run_id?.trim();
@@ -1857,14 +1875,23 @@ function applyApprovalEventsToMap(
               Boolean(opt && typeof opt.id === 'string' && typeof opt.label === 'string'),
           )
         : [];
+      const description = resolveApprovalDescription({
+        title: ev.data.title,
+        detail: ev.data.detail,
+        callId: ev.data.call_id ?? ev.data.tool_call_id,
+        events: toolContext.snapshot(),
+        runId,
+        t: (key, fallback) => i18n.t(key, fallback),
+      }, options);
       const item: CueMeshPendingApproval = {
         approval_id: approvalId,
         session_id: ev.data.session_id?.trim() || sessionId,
         run_id: runId,
-        title: ev.data.title?.trim() || 'Permission required',
-        detail: ev.data.detail?.trim() || '',
+        title: description.title,
+        detail: description.detail,
         expires_at: ev.data.expires_at,
         options,
+        ...(ev.data.call_id ? { call_id: ev.data.call_id } : {}),
       };
       const list = ensureList().filter((a) => a.approval_id !== approvalId);
       list.push(item);
@@ -1876,6 +1903,10 @@ function applyApprovalEventsToMap(
       if (existing && existing.some((a) => a.approval_id === approvalId)) {
         const filtered = ensureList().filter((a) => a.approval_id !== approvalId);
         nextMap![sessionId] = filtered;
+        const resolved = existing.find((a) => a.approval_id === approvalId);
+        if (resolved) toolContext.forgetRun(resolved.run_id);
+      } else if (ev.data.run_id) {
+        toolContext.forgetRun(ev.data.run_id);
       }
     }
   }
@@ -1891,6 +1922,7 @@ function clearApprovalsForRun(
   sessionId: string,
   runId: string,
 ): Record<string, CueMeshPendingApproval[]> {
+  getApprovalToolContext(sessionId).forgetRun(runId);
   const existing = current[sessionId];
   if (!existing || !existing.some((a) => a.run_id === runId)) {
     return current;
@@ -3864,14 +3896,30 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     // Track per-session epoch so stale GET snapshots never overwrite newer live events or decisions.
     const requestEpoch = bumpApprovalSessionEpoch(clean);
     try {
-      const approvals = await cuemeshClient.listSessionApprovals(clean);
+      const approvals = await cuemeshClient.listSessionApprovals(clean, getApprovalToolContext(clean));
       if (getApprovalSessionEpoch(clean) !== requestEpoch) return;
-      set((s) => ({
-        pendingApprovalsBySession: {
-          ...s.pendingApprovalsBySession,
-          [clean]: approvals.filter(approval => !isSuppressed(approval.run_id)),
-        },
-      }));
+      set((s) => {
+        const current = (s.pendingApprovalsBySession[clean] ?? []).filter(
+          (approval) => !isSuppressed(approval.run_id),
+        );
+        // Preserve locally correlated descriptions when the server snapshot lacks call_id.
+        const merged = approvals.filter((approval) => !isSuppressed(approval.run_id)).map((approval) => {
+          const local = current.find((item) => item.approval_id === approval.approval_id);
+          if (!local) return approval;
+          return {
+            ...approval,
+            title: approval.title === local.title || isGenericApprovalTitle(approval.title) ? local.title : approval.title,
+            detail: approval.detail === local.detail || !approval.detail ? local.detail : approval.detail,
+            ...(approval.call_id ? {} : local.call_id ? { call_id: local.call_id } : {}),
+          };
+        });
+        return {
+          pendingApprovalsBySession: {
+            ...s.pendingApprovalsBySession,
+            [clean]: merged,
+          },
+        };
+      });
     } catch {
       // Non-fatal: server might be offline or an older CueMesh build without /approvals.
     }

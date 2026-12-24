@@ -485,6 +485,7 @@ export interface PromptEvent {
   seq: number;
   event_type: string;
   data: ToolEventData & { message_id?: string; role?: string; title?: string; detail?: string; expires_at?: string;
+    call_id?: string; tool_call_id?: string;
     options?: Array<{ id: string; label: string; kind: string }>; ui?: unknown };
 }
 
@@ -496,6 +497,7 @@ export interface RunApproval {
   expires_at: string;
   options: Array<{ id: string; label: string; kind: string }>;
   ui?: unknown;
+  call_id?: string;
 }
 
 export interface SessionEventPage {

@@ -2,6 +2,7 @@ import { applyApprovalEvents } from './approvalEvents.ts';
 import { applyRecoveredRunEvents, type RecoveredRun } from './recoverRun.ts';
 import type { MessageHistory, PromptEvent, Run, RunApproval, SessionEventPage } from './client';
 import { assertEventCursor, eventPageLimit } from './eventCursor.ts';
+import { createApprovalToolContext, type ApprovalDescriptionTranslate } from '../../../lib/approvalDescription.ts';
 
 export interface ReplayState {
   cursor: number;
@@ -9,6 +10,7 @@ export interface ReplayState {
   restoring: boolean;
   recovered?: RecoveredRun;
   approval?: RunApproval;
+  toolContext?: ReturnType<typeof createApprovalToolContext>;
 }
 
 // Prepare the entire page before publishing any of it. A failed dependent
@@ -20,13 +22,16 @@ export async function prepareSessionReplayPage(
   readRun: (id: string) => Promise<Run>,
   readHistory: () => Promise<MessageHistory>,
   now = Date.now(),
+  t?: ApprovalDescriptionTranslate,
 ) {
   assertEventCursor(state.cursor, page);
   const recovered = state.recovered && page.events.length
     ? applyRecoveredRunEvents(state.recovered, page.events) : state.recovered;
   let approval = state.approval;
+  const toolContext = state.toolContext ?? createApprovalToolContext();
   const approvalEvents: PromptEvent[] = [];
   for (const event of page.events) {
+    toolContext.remember(event);
     const runId = event.data.run_id;
     if (!runId || !event.event_type.startsWith('prompt.approval.')) continue;
     if (event.event_type === 'prompt.approval.requested') {
@@ -35,7 +40,7 @@ export async function prepareSessionReplayPage(
       const run = await readRun(runId);
       if (run.session_id !== sessionId || run.status !== 'running') continue;
     }
-    if (state.restoring) approval = applyApprovalEvents(approval, [event], runId, now);
+    if (state.restoring) approval = applyApprovalEvents(approval, [event], runId, now, toolContext, t);
     else approvalEvents.push(event);
   }
   const changed = !state.initialized || page.events.some(({ event_type }) =>
@@ -43,6 +48,7 @@ export async function prepareSessionReplayPage(
   const history = changed ? await readHistory() : undefined;
   const restoreComplete = state.restoring && page.events.length < eventPageLimit;
   if (restoreComplete && approval) {
+    if (approval.run_id && approval.approval_id) toolContext.forgetRun(approval.run_id);
     const run = await readRun(approval.run_id);
     if (run.session_id !== sessionId || run.status !== 'running' || Date.parse(approval.expires_at) <= Date.now()) {
       approval = undefined;
@@ -50,7 +56,7 @@ export async function prepareSessionReplayPage(
   }
   return {
     state: { cursor: page.next_after, initialized: state.initialized || changed,
-      restoring: state.restoring && !restoreComplete, recovered, approval },
+      restoring: state.restoring && !restoreComplete, recovered, approval, toolContext },
     history, approvalEvents, restoreComplete,
   };
 }
