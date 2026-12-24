@@ -4,6 +4,7 @@ import { openExternalUrl } from '../api/workbenchCommands';
 import { quitApp } from '../api/tauriCommands';
 import { version as CURRENT_APP_VERSION } from '../../package.json';
 import {
+  compareRecoveryVersions,
   probeCompatibleRelease,
   RECOVERY_ACTIONS,
   recoveryActionUrl,
@@ -67,15 +68,10 @@ export function StartupRecoveryScreen({
   useEffect(() => {
     if (probe) return;
     let cancelled = false;
-    const targetPlatform = platformKey ?? probePlatformKey();
-    if (!targetPlatform) {
-      setState({ checked: true, loading: false, release: null, manifestReady: false, offline: false });
-      return;
-    }
     setState((prev) => ({ ...prev, checked: false, loading: true }));
     void probeCompatibleRelease({
       currentVersion: CURRENT_APP_VERSION,
-      platformKey: targetPlatform,
+      platformKey: platformKey ?? probePlatformKey(),
       requiredVersion,
     })
       .then((result) => {
@@ -106,13 +102,16 @@ export function StartupRecoveryScreen({
       else await quitApp();
       return;
     }
-    await openExternalUrl(recoveryActionUrl(action, state.release));
+    await openExternalUrl(recoveryActionUrl(action, release));
   };
 
   const titleKey = reason === 'newerProfile' ? 'newerProfileTitle' : 'storageFailureTitle';
   const detailKey = reason === 'newerProfile' ? 'newerProfileDetail' : 'storageFailureDetail';
   // The known data floor wins over a probe result that may still be too old.
   const minVersion = requiredVersion ?? state.release?.version ?? null;
+  const release = state.release && compareRecoveryVersions(state.release.version, minVersion) >= 0
+    ? state.release
+    : null;
 
   return (
     <div
@@ -138,7 +137,7 @@ export function StartupRecoveryScreen({
         {t('lifecycle.currentVersion', { version: CURRENT_APP_VERSION })}
         {minVersion ? ` · ${t('lifecycle.minCompatibleVersion', { version: minVersion })}` : ''}
       </p>
-      {state.checked && !state.release && (
+      {state.checked && !release && (
         <p className="dcc-startup-recovery-note" role="status">
           {t(state.offline ? 'lifecycle.recoveryOffline' : 'lifecycle.recoveryUnavailable')}
           {' '}
@@ -160,11 +159,11 @@ export function StartupRecoveryScreen({
           data-testid="startup-recovery-primary"
           disabled={state.loading}
           onClick={() => void handleAction(
-            state.release ? RECOVERY_ACTIONS.download : RECOVERY_ACTIONS.releaseNotes,
+            release ? RECOVERY_ACTIONS.download : RECOVERY_ACTIONS.releaseNotes,
           )}
           className="dcc-startup-recovery-button dcc-startup-recovery-button-primary"
         >
-          {t(state.release ? 'lifecycle.checkAndDownloadCompatible' : 'lifecycle.checkReleaseNotes')}
+          {t(release ? 'lifecycle.checkAndDownloadCompatible' : 'lifecycle.checkReleaseNotes')}
         </button>
         <button
           type="button"

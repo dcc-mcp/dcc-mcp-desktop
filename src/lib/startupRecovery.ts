@@ -23,6 +23,14 @@ export interface CompatibleRelease {
 const SEMVER = /^(\d+)\.(\d+)\.(\d+)$/;
 const RELEASE_TAG_PREFIX = 'https://github.com/dcc-mcp/dcc-mcp-desktop/releases/tag/';
 
+/** Compare two Stable semver strings; invalid inputs never outrank a valid one. */
+export function compareRecoveryVersions(left: string, right: string | null): number {
+  const a = SEMVER.exec(left.trim().replace(/^v/, ''));
+  const b = right ? SEMVER.exec(right.trim().replace(/^v/, '')) : null;
+  if (!a || !b) return a ? 1 : b ? -1 : 0;
+  return compareSemver(left, right!);
+}
+
 interface TauriUpdaterPlatform {
   signature?: string;
   url?: string;

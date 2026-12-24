@@ -54,6 +54,7 @@ fn restrict_invoke(
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, OnceLock};
+use std::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, RunEvent, WindowEvent, Wry};
 
@@ -82,21 +83,21 @@ struct NativeCompatibleRelease {
 
 /// Fetch the signed Stable manifest in the native HTTP client so the recovery
 /// WebView never depends on CORS or the update feed's redirect headers.
-#[tauri::command]
-fn probe_compatible_release(required_version: Option<String>) -> NativeRecoveryProbe {
+#[tauri::command(async)]
+async fn probe_compatible_release(required_version: Option<String>) -> NativeRecoveryProbe {
     let running = env!("CARGO_PKG_VERSION");
     let compatibility = dcc_mcp_desktop::app_migration::inspect_profile_compatibility(
         &migration_paths(),
         running,
         None,
     );
-    let floor = required_version
-        .or(compatibility.required_version)
-        .filter(|version| !version.trim().is_empty());
-    match probe_native_compatible_release(running, floor.as_deref()) {
+    let floor = max_compatible_version(
+        required_version.as_deref(),
+        compatibility.required_version.as_deref(),
+    );
+    match probe_native_compatible_release(running, floor.as_deref()).await {
         NativeProbeOutcome::Verified(_, url) => {
-            let version = stable_version_from_release_url(&url)
-                .unwrap_or_else(|| url.rsplit('/').next().unwrap_or_default().to_string());
+            let version = stable_version_from_release_url(&url).unwrap_or_default();
             let release = NativeCompatibleRelease {
                 version: version.clone(),
                 download_url: url.clone(),
@@ -497,7 +498,10 @@ fn startup_blocked(error: &str) {
         running,
         Some(error),
     );
-    let probe = probe_native_compatible_release(running, compatibility.required_version.as_deref());
+    let probe = block_on_probe(probe_native_compatible_release(
+        running,
+        compatibility.required_version.as_deref(),
+    ));
     let (missing_manifest, verified_version, download_url) = match probe {
         NativeProbeOutcome::Verified(version, url) => (false, Some(version), Some(url)),
         NativeProbeOutcome::NoCompatiblePackage => (true, None, None),
@@ -506,7 +510,7 @@ fn startup_blocked(error: &str) {
     let preserved_notice = if compatibility.downgrade_detected {
         "Your existing data is untouched."
     } else {
-        "No profile files or settings were modified by this blocked startup."
+        "Keep this profile and avoid launching an older build. A storage migration may have partially written data before failing."
     };
     let message = format_native_recovery_message(
         running,
@@ -525,10 +529,53 @@ fn recovery_message_path() -> std::path::PathBuf {
     dcc_mcp_desktop::resolve_dcc_buddy_home().join("startup-recovery.txt")
 }
 
+/// Drive the single-shot async manifest probe during launcher startup, where no
+/// Tokio runtime exists yet (the Tauri command itself awaits it on the async runtime).
+fn block_on_probe<F: std::future::Future>(future: F) -> F::Output {
+    fn noop(_: *const ()) {}
+    fn clone(ptr: *const ()) -> RawWaker {
+        RawWaker::new(ptr, &VTABLE)
+    }
+    static VTABLE: RawWakerVTable = RawWakerVTable::new(clone, noop, noop, noop);
+    let waker = unsafe { Waker::from_raw(RawWaker::new(std::ptr::null(), &VTABLE)) };
+    let mut context = Context::from_waker(&waker);
+    let mut future = std::pin::pin!(future);
+    loop {
+        match future.as_mut().poll(&mut context) {
+            Poll::Ready(output) => return output,
+            Poll::Pending => std::thread::sleep(Duration::from_millis(5)),
+        }
+    }
+}
+
 #[derive(serde::Deserialize)]
 struct NativeStableManifest {
     version: Option<String>,
-    platforms: Option<std::collections::BTreeMap<String, serde_json::Value>>,
+    platforms: Option<std::collections::BTreeMap<String, NativeUpdaterPlatform>>,
+}
+
+#[derive(serde::Deserialize)]
+struct NativeUpdaterPlatform {
+    signature: Option<String>,
+    url: Option<String>,
+}
+
+/// Never let a lower floor from the WebView override the native ledger floor.
+fn max_compatible_version(left: Option<&str>, right: Option<&str>) -> Option<String> {
+    use dcc_mcp_desktop::app_migration::SimpleSemver;
+    match (left.map(str::trim), right.map(str::trim)) {
+        (Some(a), Some(b)) if !a.is_empty() && !b.is_empty() => {
+            match (SimpleSemver::parse(a), SimpleSemver::parse(b)) {
+                (Some(a_ver), Some(b_ver)) => Some(if a_ver >= b_ver { a } else { b }.to_string()),
+                (Some(_), None) => Some(a.to_string()),
+                (None, Some(_)) => Some(b.to_string()),
+                _ => None,
+            }
+        }
+        (Some(a), _) if !a.is_empty() => Some(a.to_string()),
+        (_, Some(b)) if !b.is_empty() => Some(b.to_string()),
+        _ => None,
+    }
 }
 
 fn stable_platform_key() -> Option<&'static str> {
@@ -578,20 +625,29 @@ fn select_native_compatible_release(
     {
         return NativeProbeOutcome::NoCompatiblePackage;
     }
-    let signed = manifest
+    let platform_entry = manifest
         .platforms
         .as_ref()
-        .and_then(|platforms| platforms.get(platform))
-        .and_then(|entry| entry.get("signature"))
-        .and_then(|value| value.as_str())
+        .and_then(|platforms| platforms.get(platform));
+    let signed = platform_entry
+        .and_then(|entry| entry.signature.as_deref())
         .is_some_and(|signature| !signature.trim().is_empty());
     if !signed {
         return NativeProbeOutcome::NoCompatiblePackage;
     }
-    let tag = stable_tag_from_version(clean);
+    // GitHub release tags may omit the `v` prefix; use the tag from the signed asset URL.
+    let asset_url = platform_entry
+        .and_then(|entry| entry.url.as_deref())
+        .unwrap_or_default();
+    let Some(tag) = release_tag_from_asset_url(asset_url) else {
+        return NativeProbeOutcome::NoCompatiblePackage;
+    };
+    let version = tag.trim_start_matches(['v', 'V']);
+    if version != clean {
+        return NativeProbeOutcome::NoCompatiblePackage;
+    }
     let url = format!("https://github.com/dcc-mcp/dcc-mcp-desktop/releases/tag/{tag}");
-    let parsed_url = tauri::Url::parse(&url);
-    match parsed_url {
+    match tauri::Url::parse(&url) {
         Ok(parsed_url)
             if parsed_url.scheme() == "https" && parsed_url.host_str() == Some("github.com") =>
         {
@@ -601,53 +657,46 @@ fn select_native_compatible_release(
     }
 }
 
-/// GitHub release tags may omit the `v` prefix; keep the tag found in the
-/// signed asset URL instead of rebuilding it from the version alone.
-fn stable_tag_from_version(version: &str) -> String {
-    if manifest_has_unprefixed_tag(version) {
-        version.to_string()
-    } else {
-        format!("v{version}")
+/// Derive the exact release tag from a signed Stable platform asset URL.
+fn release_tag_from_asset_url(url: &str) -> Option<&str> {
+    let rest = url.strip_prefix("https://github.com/dcc-mcp/dcc-mcp-desktop/releases/")?;
+    let (kind, tag) = rest.split_once('/')?;
+    if kind != "tag" && kind != "download" {
+        return None;
     }
-}
-
-fn manifest_has_unprefixed_tag(version: &str) -> bool {
-    let Ok(client) = reqwest::blocking::Client::builder()
-        .https_only(true)
-        .user_agent("dcc-buddy-startup-recovery")
-        .timeout(Duration::from_secs(8))
-        .build()
-    else {
-        return false;
-    };
-    let Ok(response) = client
-        .get(format!(
-            "https://github.com/dcc-mcp/dcc-mcp-desktop/releases/tag/{version}"
-        ))
-        .send()
-    else {
-        return false;
-    };
-    response.status().is_success()
-}
-
-fn stable_version_from_release_url(url: &str) -> Option<String> {
-    const PREFIX: &str = "https://github.com/dcc-mcp/dcc-mcp-desktop/releases/tag/";
-    let tag = url.strip_prefix(PREFIX)?;
+    let tag = tag.split('/').next()?;
+    if tag.is_empty()
+        || tag.len() > 64
+        || !tag.bytes().all(|c| {
+            c.is_ascii_alphanumeric()
+                || c == b'.'
+                || c == b'-'
+                || c == b'_'
+                || c == b'v'
+                || c == b'V'
+        })
+    {
+        return None;
+    }
     let clean = tag.trim_start_matches(['v', 'V']);
     dcc_mcp_desktop::app_migration::SimpleSemver::parse(clean)
         .filter(|parsed| parsed.pre.is_none())
-        .map(|_| clean.to_string())
+        .map(|_| tag)
 }
 
-fn probe_native_compatible_release(
+fn stable_version_from_release_url(url: &str) -> Option<String> {
+    let tag = release_tag_from_asset_url(url)?;
+    Some(tag.trim_start_matches(['v', 'V']).to_string())
+}
+
+async fn probe_native_compatible_release(
     running: &str,
     required_version: Option<&str>,
 ) -> NativeProbeOutcome {
     let Some(platform) = stable_platform_key() else {
         return NativeProbeOutcome::Unavailable;
     };
-    let Ok(client) = reqwest::blocking::Client::builder()
+    let Ok(client) = reqwest::Client::builder()
         .https_only(true)
         .user_agent("dcc-buddy-startup-recovery")
         .timeout(Duration::from_secs(8))
@@ -655,13 +704,16 @@ fn probe_native_compatible_release(
     else {
         return NativeProbeOutcome::Unavailable;
     };
-    let Ok(response) = client.get(STABLE_MANIFEST_URL).send() else {
+    let Ok(response) = client.get(STABLE_MANIFEST_URL).send().await else {
         return NativeProbeOutcome::Unavailable;
     };
+    if response.status() == reqwest::StatusCode::NOT_FOUND {
+        return NativeProbeOutcome::NoCompatiblePackage;
+    }
     let Ok(response) = response.error_for_status() else {
         return NativeProbeOutcome::Unavailable;
     };
-    let Ok(manifest) = response.json::<NativeStableManifest>() else {
+    let Ok(manifest) = response.json::<NativeStableManifest>().await else {
         return NativeProbeOutcome::Unavailable;
     };
     select_native_compatible_release(&manifest, platform, running, required_version)
@@ -2290,10 +2342,11 @@ mod startup_lifecycle_tests {
     }
 
     #[test]
-    fn native_release_selection_enforces_stable_floor_and_signature() {
+    fn native_release_selection_enforces_stable_floor_signature_and_asset_tag() {
+        let asset = "https://github.com/dcc-mcp/dcc-mcp-desktop/releases/download/v0.1.18/dcc-buddy_0.1.18_x64.msi.zip";
         let signed = serde_json::json!({
             "version": "0.1.18",
-            "platforms": { "windows-x86_64": { "signature": "c2ln" } }
+            "platforms": { "windows-x86_64": { "signature": "c2ln", "url": asset } }
         });
         let manifest: NativeStableManifest = serde_json::from_value(signed).unwrap();
         assert_eq!(
@@ -2316,15 +2369,63 @@ mod startup_lifecycle_tests {
             NativeProbeOutcome::NoCompatiblePackage,
         );
 
+        // A release tag without the `v` prefix is preserved from the asset URL.
+        let unprefixed: NativeStableManifest = serde_json::from_value(serde_json::json!({
+            "version": "0.1.18",
+            "platforms": {
+                "windows-x86_64": {
+                    "signature": "c2ln",
+                    "url": "https://github.com/dcc-mcp/dcc-mcp-desktop/releases/download/0.1.18/app.zip"
+                }
+            }
+        }))
+        .unwrap();
+        assert_eq!(
+            select_native_compatible_release(&unprefixed, "windows-x86_64", "0.1.17", None),
+            NativeProbeOutcome::Verified(
+                "0.1.18".into(),
+                "https://github.com/dcc-mcp/dcc-mcp-desktop/releases/tag/0.1.18".into(),
+            ),
+        );
+
+        // A mismatched or unsigned asset cannot produce a download target.
+        let mismatched: NativeStableManifest = serde_json::from_value(serde_json::json!({
+            "version": "0.1.18",
+            "platforms": { "windows-x86_64": { "signature": "c2ln", "url": asset.replace("v0.1.18", "v0.1.16") } }
+        }))
+        .unwrap();
+        assert_eq!(
+            select_native_compatible_release(&mismatched, "windows-x86_64", "0.1.17", None),
+            NativeProbeOutcome::NoCompatiblePackage,
+        );
+        let unsigned: NativeStableManifest = serde_json::from_value(serde_json::json!({
+            "version": "0.1.18",
+            "platforms": { "windows-x86_64": { "url": asset } }
+        }))
+        .unwrap();
+        assert_eq!(
+            select_native_compatible_release(&unsigned, "windows-x86_64", "0.1.17", None),
+            NativeProbeOutcome::NoCompatiblePackage,
+        );
+
         let prerelease: NativeStableManifest = serde_json::from_value(serde_json::json!({
             "version": "0.1.18-nightly.1",
-            "platforms": { "windows-x86_64": { "signature": "c2ln" } }
+            "platforms": { "windows-x86_64": { "signature": "c2ln", "url": asset } }
         }))
         .unwrap();
         assert_eq!(
             select_native_compatible_release(&prerelease, "windows-x86_64", "0.1.17", None),
             NativeProbeOutcome::NoCompatiblePackage,
         );
+        assert_eq!(
+            max_compatible_version(Some("0.1.17"), Some("0.1.19")),
+            Some("0.1.19".into()),
+        );
+        assert_eq!(
+            max_compatible_version(Some("0.1.19"), None),
+            Some("0.1.19".into()),
+        );
+        assert_eq!(max_compatible_version(None, None), None);
     }
 
     #[test]

@@ -145,24 +145,22 @@ function prepareStorage(): boolean {
     requiredVersion?: string | null;
     detail?: string | null;
     preWriteFailure?: boolean;
-  } = { preWriteFailure: true };
+  } = { preWriteFailure: false };
   try {
     const storage = window.localStorage;
     const report = runFrontendStorageMigrations(storage, appVersion);
-    if (report.stepsApplied.length > 0 || report.backupKey !== null) {
-      recoveryOptions = { preWriteFailure: false };
-    }
     if (!storage || report.downgradeDetected) {
       if (report.downgradeDetected) {
         reason = 'newerProfile';
         recoveryOptions = {
-          requiredVersion: storage
-            ? requiredVersionFromLedger(storage)
-            : nativeRecoveryHints(report.warnings.join(' ')).requiredVersion,
+          preWriteFailure: true,
+          requiredVersion: requiredVersionFromLedger(storage)
+            ?? nativeRecoveryHints(report.warnings.join(' ')).requiredVersion,
         };
       }
       throw new Error(report.warnings.join(' '));
     }
+    recoveryOptions = { preWriteFailure: false };
     return true;
   } catch (error) {
     if (new URLSearchParams(window.location.search).get('window') === 'pet') {

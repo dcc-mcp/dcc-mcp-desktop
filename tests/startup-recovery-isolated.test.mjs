@@ -53,7 +53,7 @@ const waitFor = async (cdp, expression, timeoutMs = 15000) => {
   throw new Error(`Timed out waiting for ${expression}`);
 };
 
-const recoveryProbeScript = (probe) => `
+const recoveryProbeScript = `
   window.__TAURI_INTERNALS__ = {
     invoke: async (command) => {
       if (command === 'probe_compatible_release') return window.__DCC_RECOVERY_PROBE__;
@@ -99,20 +99,26 @@ test('isolated frontend startup recovery keeps ledger intact, renders localized 
         localStorage.setItem('dcc_desktop_storage_ledger', ${JSON.stringify(newerLedger)});
         localStorage.setItem('dcc_buddy_locale_v1', 'zh-CN');
         localStorage.setItem('dcc_desktop_workbench_mode', 'gateway');
-        ${recoveryProbeScript({ compatibleRelease: null, available: false, offline: true })}
+        window.__DCC_RECOVERY_PROBE__ = JSON.parse(new URLSearchParams(location.search).get('probe') || 'null');
+        ${recoveryProbeScript}
       `,
     });
 
-    const load = async (probe) => {
-      await cdp.send('Page.addScriptToEvaluateOnNewDocument', {
-        source: `window.__DCC_RECOVERY_PROBE__ = ${JSON.stringify(probe)};`,
-      });
-      await cdp.send('Page.navigate', { url: origin });
-      await waitFor(cdp, 'document.querySelector(\'[data-testid="startup-recovery"]\')');
+    const load = async (probe, expectedText) => {
+      const target = `${origin}/?probe=${encodeURIComponent(JSON.stringify(probe))}`;
+      await cdp.send('Page.navigate', { url: target });
+      await waitFor(cdp, [
+        'document.querySelector(\'[data-testid="startup-recovery"]\')',
+        'document.querySelector(\'[data-testid="startup-recovery-primary"]\')?.disabled === false',
+        `document.querySelector('[data-testid="startup-recovery"]').textContent.includes(${JSON.stringify(expectedText)})`,
+      ].join(' && '));
       return cdp.evalJs(`document.querySelector('[data-testid="startup-recovery"]').textContent`);
     };
 
-    const offlineText = await load({ compatibleRelease: null, available: false, offline: true });
+    const offlineText = await load(
+      { compatibleRelease: null, available: false, offline: true },
+      '无法连接官方更新源',
+    );
     assert.match(offlineText, /请使用较新版本的 DCC Buddy 打开当前用户数据/);
     assert.match(offlineText, /检查兼容版本/);
     assert.match(offlineText, /无法连接官方更新源/);
@@ -126,7 +132,10 @@ test('isolated frontend startup recovery keeps ledger intact, renders localized 
       'gateway',
     );
 
-    const unavailableText = await load({ compatibleRelease: null, available: true, offline: false });
+    const unavailableText = await load(
+      { compatibleRelease: null, available: true, offline: false },
+      '官方尚未发布已验证的兼容安装包',
+    );
     assert.match(unavailableText, /官方尚未发布已验证的兼容安装包/);
 
     const verifiedText = await load({
@@ -137,11 +146,21 @@ test('isolated frontend startup recovery keeps ledger intact, renders localized 
       },
       available: true,
       offline: false,
-    });
+    }, '检查并下载兼容版本');
     assert.match(verifiedText, /检查并下载兼容版本/);
     assert.match(verifiedText, /最低兼容版本：v0\.1\.18 或更高/);
 
-    const belowFloorText = await load({ compatibleRelease: null, available: true, offline: false });
+    // A probe result below the known ledger floor must not offer a stale download.
+    const belowFloorText = await load({
+      compatibleRelease: {
+        version: '0.1.17',
+        downloadUrl: 'https://github.com/dcc-mcp/dcc-mcp-desktop/releases/tag/v0.1.17',
+        notesUrl: 'https://github.com/dcc-mcp/dcc-mcp-desktop/releases/tag/v0.1.17',
+      },
+      available: true,
+      offline: false,
+    }, '最低兼容版本：v0.1.18 或更高');
+    assert.doesNotMatch(belowFloorText, /检查并下载兼容版本/);
     assert.match(belowFloorText, /检查兼容版本/);
 
     await cdp.send('Emulation.setDeviceMetricsOverride', {

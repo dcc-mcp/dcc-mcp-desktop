@@ -91,7 +91,7 @@ it.each([
     const element = recoveryRender.mock.calls[0][0];
     expect(element.props.reason).toBe(expected === 'newer version' ? 'newerProfile' : 'storageFailure');
     expect(element.props.requiredVersion).toBe(expected === 'newer version' ? '1.0.0' : null);
-    expect(element.props.preWriteFailure).toBe(true);
+    expect(element.props.preWriteFailure).toBe(expected === 'newer version');
     expect(typeof element.props.onRetry).toBe('function');
     expect(invoke).toHaveBeenCalledExactlyOnceWith('complete_startup', { failed: true });
     expect([...saved.entries()]).toEqual([[STORAGE_LEDGER_KEY, value]]);
@@ -131,6 +131,20 @@ it('shows recovery steps in the saved language when storage is full', async () =
   expect(recoveryRender).toHaveBeenCalledOnce();
   expect(saved.get('dcc_desktop_workbench_mode')).toBe('gateway');
   expect(loadWorkbench).not.toHaveBeenCalled();
+});
+
+it('marks migration-write failures as possibly partial for recovery guidance', async () => {
+  const { saved } = stubDesktop('', 'zh-CN');
+  stubRecoveryRenderer();
+  saved.set('dcc_desktop_workbench_mode', 'gateway');
+  vi.spyOn(window.localStorage, 'setItem').mockImplementation(() => { throw new Error('quota'); });
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  invoke.mockResolvedValue(undefined);
+  await import('./main');
+  await vi.dynamicImportSettled();
+  expect(recoveryRender).toHaveBeenCalledOnce();
+  expect(recoveryRender.mock.calls[0][0].props.preWriteFailure).toBe(false);
+  expect(saved.get('dcc_desktop_workbench_mode')).toBe('gateway');
 });
 
 it('does not signal the main window when storage fails in the pet entry', async () => {
