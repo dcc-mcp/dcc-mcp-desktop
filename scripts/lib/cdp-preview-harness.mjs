@@ -25,6 +25,19 @@ const MIME_TYPES = {
   '.woff2': 'font/woff2',
 };
 
+/**
+ * Requests eligible for deterministic fault injection in the preview fixture.
+ * Keep boot/discovery health endpoints and event streams reliable so one
+ * injected failure cannot prevent the explorer from ever reaching the UI.
+ */
+export function isFaultEligiblePreviewRequest(method, pathname) {
+  if (method === 'OPTIONS') return false;
+  if (!pathname.startsWith('/api/')) return false;
+  if (pathname === '/api/health' || pathname === '/api/v1/runtime') return false;
+  if (pathname.endsWith('/events') || pathname.endsWith('/stream')) return false;
+  return true;
+}
+
 export function findBrowserBinary() {
   const envBin = process.env.CHROME_BIN || process.env.CHROMIUM_BIN || process.env.EDGE_BIN;
   if (envBin && fs.existsSync(envBin)) return envBin;
@@ -88,6 +101,7 @@ export async function startDistPreviewServer(
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
   let injectedFaults = 0;
+  const faultsByRoute = new Map();
 
   const nowIso = new Date().toISOString();
   const sessions = [
@@ -124,6 +138,17 @@ export async function startDistPreviewServer(
 
     const u = new URL(req.url || '/', 'http://127.0.0.1');
     const p = u.pathname;
+
+    if (faultRate > 0 && isFaultEligiblePreviewRequest(req.method || 'GET', p) && nextFaultRoll() < faultRate) {
+      injectedFaults += 1;
+      faultsByRoute.set(p, (faultsByRoute.get(p) ?? 0) + 1);
+      // Alternate between malformed partial payloads and transient 503 errors
+      // across real API routes, not only the generic fallback response.
+      if (injectedFaults % 2 === 1) {
+        return sendJson(req, res, { ok: true, partial: true });
+      }
+      return sendJson(req, res, { ok: false, error: 'Injected chaos fault' }, 503);
+    }
 
     if (p === '/health' || p === '/api/health') return sendJson(req, res, { status: 'ok', service: 'cuemesh', version: '0.4.2' });
     if (p === '/api/v1/runtime') return sendJson(req, res, { product: 'cuemesh', status: 'ok', api_version: '1', version: '0.4.2' });
@@ -205,14 +230,6 @@ export async function startDistPreviewServer(
       return;
     }
     if (p.startsWith('/api/')) {
-      if (faultRate > 0 && nextFaultRoll() < faultRate) {
-        injectedFaults += 1;
-        // Alternate between malformed partial payloads and transient 503 errors to catch missing null guards.
-        if (injectedFaults % 2 === 1) {
-          return sendJson(req, res, { ok: true, partial: true });
-        }
-        return sendJson(req, res, { ok: false, error: 'Injected chaos fault' }, 503);
-      }
       return sendJson(req, res, { ok: true, items: [], instances: [], artifacts: [], tasks: [], schedules: [], approvals: [], events: [], messages: [] });
     }
 
@@ -236,6 +253,7 @@ export async function startDistPreviewServer(
     origin,
     url: `${origin}/?cuemesh=${encodeURIComponent(origin)}`,
     getInjectedFaultCount: () => injectedFaults,
+    getInjectedFaultRoutes: () => Object.fromEntries([...faultsByRoute].sort(([a], [b]) => a.localeCompare(b))),
     close: () =>
       new Promise((resolve) => {
         const timer = setTimeout(resolve, 1500);

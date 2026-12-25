@@ -25,6 +25,20 @@ export default defineConfig({
   test: {
     include: ['src/**/*.test.ts', 'packages/**/*.test.ts'],
     environment: 'node',
+    coverage: {
+      provider: 'v8',
+      reportsDirectory: 'coverage',
+      reporter: ['text-summary', 'json-summary'],
+      include: ['src/**/*.{ts,tsx}', 'packages/live-call/src/**/*.ts'],
+      exclude: [
+        'src/**/*.test.{ts,tsx}',
+        'src/**/*.d.ts',
+        'src/vendor/**',
+        'src/types/**',
+        'packages/**/*.test.ts',
+        'packages/**/*.d.ts',
+      ],
+    },
   },
   server: {
     host: '127.0.0.1',

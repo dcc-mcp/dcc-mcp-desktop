@@ -3,6 +3,7 @@ import test from 'node:test';
 import {
   buildControlKey,
   createPrng,
+  evaluateChaosCoverage,
   isDangerousControl,
   isFatalConsoleError,
   selectNextChaosTarget,
@@ -57,4 +58,27 @@ test('isFatalConsoleError catches React hooks/ErrorBoundary crashes while ignori
   assert.equal(isFatalConsoleError('[RootErrorBoundary] Unhandled render exception'), true);
   assert.equal(isFatalConsoleError('TypeError: Cannot read properties of undefined (reading "mode")'), true);
   assert.equal(isFatalConsoleError('Failed to load resource: net::ERR_CONNECTION_REFUSED'), false);
+});
+
+test('chaos coverage evidence rejects a shallow run and accepts the measured exploration baseline', () => {
+  const shallow = evaluateChaosCoverage({
+    railViews: ['home'], workspaceModes: ['muse'], viewports: ['desktop-1440'],
+    uniqueControlsClicked: 2, uniqueInputsFuzzed: 0, rangesDragged: 0,
+    shortcutsDispatched: 0, modalsEncountered: 0,
+  }, { steps: 30, resize: true, checkedStates: 31 });
+  assert.equal(shallow.adequate, false);
+  assert.ok(shallow.gaps.some((gap) => gap.startsWith('uniqueControlsClicked')));
+  assert.ok(shallow.gaps.includes('uniqueInputsFuzzed 0/1'));
+  assert.ok(shallow.gaps.includes('viewports 1/2'));
+
+  const baseline = evaluateChaosCoverage({
+    railViews: ['home', 'plugins', 'settings'], workspaceModes: ['muse'],
+    viewports: ['desktop-1440', 'laptop-1280', 'compact-1080'],
+    uniqueControlsClicked: 20, uniqueInputsFuzzed: 1, rangesDragged: 0,
+    shortcutsDispatched: 8, modalsEncountered: 6,
+  }, { steps: 30, resize: true, checkedStates: 31 });
+  assert.equal(baseline.adequate, true);
+  assert.deepEqual(baseline.gaps, []);
+  assert.ok(baseline.advisories.includes('no range control was dragged'));
+  assert.ok(baseline.advisories.includes('only one workspace mode was visited'));
 });

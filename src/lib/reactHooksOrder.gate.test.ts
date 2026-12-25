@@ -204,6 +204,9 @@ describe('React Rules-of-Hooks static AST gate', () => {
     expect(found.map((v) => v.hook)).toEqual(['useState', 'useEffect']);
   });
 
+  // Full-suite worker contention measured this synchronous AST scan at 5.8s
+  // while an isolated run took 1.8s. Keep the assertion and give the scan a
+  // budget that covers a saturated runner instead of timing out on load.
   it('guarantees zero hook-ordering violations across all components and custom hooks in src/', () => {
     const allViolations: HookOrderViolation[] = [];
     for (const file of listSourceFiles(sourceDirectory)) {
@@ -212,5 +215,5 @@ describe('React Rules-of-Hooks static AST gate', () => {
       allViolations.push(...findHookOrderViolations(relative, text));
     }
     expect(allViolations).toEqual([]);
-  });
+  }, 30_000);
 });
