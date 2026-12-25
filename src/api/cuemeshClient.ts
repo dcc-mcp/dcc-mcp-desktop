@@ -5,6 +5,8 @@ import { publicBotBindings } from '../lib/botBindingView.mjs';
 import type { SessionImage } from '../lib/conversationMedia';
 import type { PublishedImage } from '../vendor/conversation/images';
 import { assertEventCursor, eventPageLimit } from '../lib/cueMeshCursor';
+import { resolveApprovalDescription, type ApprovalToolContext } from '../lib/approvalDescription';
+import i18n from '../i18n';
 import { assertRunOwner, belongsToRun, withLiveExecution, type LiveRunOptions, type ToolEventData } from '../lib/assistantExecution';
 import { AcpIdleWatchdog } from '../lib/acpTurnTiming';
 import {
@@ -245,6 +247,7 @@ export interface CueMeshPendingApproval {
   detail: string;
   expires_at?: string;
   options: CueMeshApprovalOption[];
+  call_id?: string;
 }
 
 export interface CueMeshRunRecord {
@@ -283,6 +286,8 @@ export interface CueMeshPromptEvent {
     layers?: Record<string, unknown>;
     option_id?: string;
     expires_at?: string;
+    call_id?: string;
+    tool_call_id?: string;
     options?: CueMeshApprovalOption[];
   };
 }
@@ -1450,11 +1455,29 @@ export class CueMeshClient {
     };
   }
 
-  async listSessionApprovals(sessionId: string): Promise<CueMeshPendingApproval[]> {
+  async listSessionApprovals(
+    sessionId: string,
+    toolContext?: Pick<ApprovalToolContext, 'snapshot'>,
+  ): Promise<CueMeshPendingApproval[]> {
     const { data } = await this.requestJson<{ approvals?: CueMeshPendingApproval[] }>(
       `/api/v1/sessions/${encodeURIComponent(sessionId)}/approvals`,
     );
-    return Array.isArray(data?.approvals) ? data.approvals : [];
+    const approvals = Array.isArray(data?.approvals) ? data.approvals : [];
+    return approvals.map((approval) => {
+      const description = resolveApprovalDescription({
+        title: approval.title,
+        detail: approval.detail,
+        callId: approval.call_id,
+        events: toolContext?.snapshot(),
+        runId: approval.run_id,
+        t: (key, fallback) => i18n.t(key, fallback),
+      }, approval.options);
+      return {
+        ...approval,
+        title: description.title,
+        detail: description.detail,
+      };
+    });
   }
 
   async decideRunApproval(

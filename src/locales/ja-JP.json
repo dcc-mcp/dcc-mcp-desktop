@@ -941,7 +941,10 @@
     "allowOnce": "今回のみ許可",
     "allowSession": "このセッションで許可",
     "decline": "拒否",
-    "pendingBadge": "承認待ち"
+    "pendingBadge": "承認待ち",
+    "unidentifiedTitle": "特定できない操作",
+    "unidentifiedDetail": "ランタイムは要求された操作、対象、引数を特定できませんでした。",
+    "unidentifiedHint": "ランタイムは要求された操作または引数を特定できません。許可する前に実行トレースを確認してください。"
   },
   "voiceSettings": {
     "modelsTitle": "音声モデルと実行モデルの個別設定",

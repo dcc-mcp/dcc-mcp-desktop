@@ -2,6 +2,7 @@ import { applyApprovalEvents } from './approvalEvents.ts';
 import { applyRecoveredRunEvents, type RecoveredRun } from './recoverRun.ts';
 import type { MessageHistory, PromptEvent, Run, RunApproval, SessionEventPage } from './client';
 import { assertEventCursor, eventPageLimit } from './eventCursor.ts';
+import { createApprovalToolContext, type ApprovalDescriptionTranslate } from '../../../lib/approvalDescription.ts';
 
 export interface ReplayState {
   cursor: number;
@@ -9,6 +10,7 @@ export interface ReplayState {
   restoring: boolean;
   recovered?: RecoveredRun;
   approval?: RunApproval;
+  toolContext?: ReturnType<typeof createApprovalToolContext>;
 }
 
 // Prepare the entire page before publishing any of it. A failed dependent
@@ -20,13 +22,19 @@ export async function prepareSessionReplayPage(
   readRun: (id: string) => Promise<Run>,
   readHistory: () => Promise<MessageHistory>,
   now = Date.now(),
+  t?: ApprovalDescriptionTranslate,
 ) {
   assertEventCursor(state.cursor, page);
   const recovered = state.recovered && page.events.length
     ? applyRecoveredRunEvents(state.recovered, page.events) : state.recovered;
   let approval = state.approval;
-  const approvalEvents: PromptEvent[] = [];
-  for (const event of page.events) {
+  // Stage context on a copy so a failed dependent read never mutates the caller's state.
+  const toolContext = createApprovalToolContext();
+  for (const entry of state.toolContext?.snapshot() ?? []) toolContext.remember(entry);
+  const approvalEvents: { event: PromptEvent; approval: RunApproval | undefined }[] = [];
+  for (let i = 0; i < page.events.length; i += 1) {
+    const event = page.events[i];
+    toolContext.remember(event);
     const runId = event.data.run_id;
     if (!runId || !event.event_type.startsWith('prompt.approval.')) continue;
     if (event.event_type === 'prompt.approval.requested') {
@@ -35,22 +43,33 @@ export async function prepareSessionReplayPage(
       const run = await readRun(runId);
       if (run.session_id !== sessionId || run.status !== 'running') continue;
     }
-    if (state.restoring) approval = applyApprovalEvents(approval, [event], runId, now);
-    else approvalEvents.push(event);
+    // Include later events on this page so same-page tool updates can complete
+    // the correlation, while serializing approval transitions in event order.
+    const context = {
+      ...toolContext,
+      snapshot: () => [...toolContext.snapshot(), ...page.events.slice(i + 1)],
+    };
+    approval = applyApprovalEvents(approval, [event], runId, now, context, t, sessionId);
+    if (!state.restoring) approvalEvents.push({ event, approval });
   }
   const changed = !state.initialized || page.events.some(({ event_type }) =>
     event_type === 'message.created' || event_type === 'session.imported');
   const history = changed ? await readHistory() : undefined;
   const restoreComplete = state.restoring && page.events.length < eventPageLimit;
   if (restoreComplete && approval) {
-    const run = await readRun(approval.run_id);
+    const verifiedRunId = approval.run_id;
+    const verifiedApprovalId = approval.approval_id;
+    const run = await readRun(verifiedRunId);
     if (run.session_id !== sessionId || run.status !== 'running' || Date.parse(approval.expires_at) <= Date.now()) {
       approval = undefined;
+    }
+    if (run.session_id !== sessionId || run.status !== 'running') {
+      toolContext.forgetRun(verifiedRunId);
     }
   }
   return {
     state: { cursor: page.next_after, initialized: state.initialized || changed,
-      restoring: state.restoring && !restoreComplete, recovered, approval },
+      restoring: state.restoring && !restoreComplete, recovered, approval, toolContext },
     history, approvalEvents, restoreComplete,
   };
 }

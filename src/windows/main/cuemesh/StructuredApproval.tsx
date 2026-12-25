@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { isPersistentGrantOption, resolveApprovalDescription } from '../../../lib/approvalDescription';
+import { useTranslation } from 'react-i18next';
 import type { RunApproval } from './client';
 import {
   buildTextualApprovalFallback,
@@ -47,11 +49,13 @@ export default function StructuredApproval({
   now,
   onDecision,
 }: StructuredApprovalProps) {
+  const { t } = useTranslation();
   const validation = useMemo(
     () => validateStructuredApprovalUi(ui, { sessionId, approval }),
     [approval, sessionId, ui],
   );
   const textualFallback = useMemo(() => buildTextualApprovalFallback(approval), [approval]);
+  const unidentifiedTitle = t('approval.unidentifiedTitle', 'Unidentified runtime action');
   const expiresAt = validation.ok && validation.kind === 'runtime_approval'
     ? validation.expires_at
     : typeof approval.expires_at === 'string' ? approval.expires_at : '';
@@ -71,9 +75,38 @@ export default function StructuredApproval({
   const textual = !validation.ok;
   const viewState = validation.ok ? validation.kind : 'textual-fallback';
   const scope: StructuredApprovalScope | undefined = validation.ok ? validation.scope : undefined;
-  const options = structured
+  // A validated structured projection carries the authoritative title/detail;
+  // the legacy approval event may only hold a generic fallback label.
+  const description = useMemo(() => resolveApprovalDescription({
+    title: approval.title,
+    detail: approval.detail,
+    callId: approval.call_id,
+    runId: approval.run_id,
+    t: (key, fallback) => t(key, fallback),
+  }, approval.options), [approval, t]);
+  const rawOptionsById = useMemo(() => {
+    const map = new Map<string, RunApproval['options'][number]>();
+    if (Array.isArray(approval.options)) {
+      for (const rawOption of approval.options) {
+        if (rawOption && typeof rawOption.id === 'string' && !map.has(rawOption.id)) {
+          map.set(rawOption.id, rawOption);
+        }
+      }
+    }
+    return map;
+  }, [approval.options]);
+  const advertisedOptions = structured
     ? structured.options
     : textual ? textualFallback.options : [];
+  // Filter persistent grants whenever the operation is unidentified, checking both
+  // the structured projection option and the original advertised approval option.
+  const options = description.identified
+    ? advertisedOptions
+    : advertisedOptions.filter((option) => {
+      if (isPersistentGrantOption(option)) return false;
+      const rawOption = rawOptionsById.get(option.id);
+      return !(rawOption && isPersistentGrantOption(rawOption));
+    });
   const canDispatch = !!textualFallback.decisionScope && mode === 'live' && !expired && !pending
     && !submittedOptionId && !dispatchLocked.current;
   const busy = pending || !!submittedOptionId;
@@ -110,15 +143,17 @@ export default function StructuredApproval({
           ? '原始请求'
           : '单次确认';
   const title = structured
-    ? structured.title
+    ? description.identified ? description.title : unidentifiedTitle
     : validation.ok && validation.kind === 'text'
-      ? 'Agent 请求执行操作'
-      : textualFallback.title;
+      ? description.identified ? description.title : unidentifiedTitle
+      : description.title;
   const detail = structured
-    ? structured.detail
+    ? description.identified && description.detail !== t('approval.unidentifiedDetail', 'The runtime did not identify the requested operation, target, or arguments.')
+      ? description.detail
+      : structured.detail
     : validation.ok && validation.kind === 'text'
       ? validation.text
-      : textualFallback.detail;
+      : description.detail;
 
   return (
     <section
@@ -134,6 +169,11 @@ export default function StructuredApproval({
       <div className="cm-structured-approval__copy">
         <h3>{title}</h3>
         {detail && <p>{detail}</p>}
+        {!description.identified && (
+          <p data-testid="approval-unidentified-hint" className="cm-structured-approval__notice">
+            {t('approval.unidentifiedHint', 'The runtime did not identify the requested operation or arguments. Review the runtime trace before allowing.')}
+          </p>
+        )}
         {textual && <p className="cm-structured-approval__notice">结构化审批不可用，已安全回退到原始审批。</p>}
         {validation.ok && validation.kind === 'text' && (
           <p className="cm-structured-approval__notice">此请求仅提供文本信息，不包含可执行选项。</p>
