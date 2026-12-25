@@ -1,7 +1,22 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { version as CURRENT_APP_VERSION } from '../../package.json';
 import type { StartupRecoveryScreenProps } from './StartupRecoveryScreen';
+
+function shiftPatch(version: string, delta: number): string {
+  const [major = 0, minor = 0, patch = 0] = version
+    .split(/[-+]/, 1)[0]
+    .split('.')
+    .map((part) => Number.parseInt(part, 10) || 0);
+  if (delta < 0 && patch + delta < 0) {
+    return minor > 0 ? `${major}.${minor - 1}.0` : '0.0.0';
+  }
+  return `${major}.${minor}.${Math.max(0, patch + delta)}`;
+}
+
+const PREVIOUS_VERSION = shiftPatch(CURRENT_APP_VERSION, -1);
+const NEXT_VERSION = shiftPatch(CURRENT_APP_VERSION, 1);
 
 const { openExternalUrl, quitApp, t } = vi.hoisted(() => ({
   openExternalUrl: vi.fn(),
@@ -42,7 +57,7 @@ describe('StartupRecoveryScreen', () => {
     });
     expect(html).toContain('data-recovery-reason="newerProfile"');
     expect(html).toContain('检查兼容版本');
-    expect(html).toContain('当前版本：v0.1.17');
+    expect(html).toContain(`当前版本：v${CURRENT_APP_VERSION}`);
     expect(html).toContain('最低兼容版本：未知（切勿使用旧版本打开）');
     expect(html).toContain('官方尚未发布已验证的兼容安装包');
     expect(html).toContain('data-testid="startup-recovery-releases-link"');
@@ -60,19 +75,19 @@ describe('StartupRecoveryScreen', () => {
   it('keeps the known required version even when the probe is below that floor', async () => {
     const html = await renderRecovery({
       reason: 'newerProfile',
-      requiredVersion: '0.1.18',
+      requiredVersion: NEXT_VERSION,
       probe: {
         compatibleRelease: {
-          version: '0.1.16',
-          downloadUrl: 'https://github.com/dcc-mcp/dcc-mcp-desktop/releases/tag/v0.1.16',
-          notesUrl: 'https://github.com/dcc-mcp/dcc-mcp-desktop/releases/tag/v0.1.16',
+          version: PREVIOUS_VERSION,
+          downloadUrl: `https://github.com/dcc-mcp/dcc-mcp-desktop/releases/tag/v${PREVIOUS_VERSION}`,
+          notesUrl: `https://github.com/dcc-mcp/dcc-mcp-desktop/releases/tag/v${PREVIOUS_VERSION}`,
         },
         manifestReady: true,
         offline: false,
       },
     });
     expect(html).toContain('data-testid="startup-recovery-primary"');
-    expect(html).toContain('最低兼容版本：v0.1.18 或更高');
+    expect(html).toContain(`最低兼容版本：v${NEXT_VERSION} 或更高`);
     expect(html).not.toContain('检查并下载兼容版本');
     expect(html).toContain('检查兼容版本');
     expect(openExternalUrl).not.toHaveBeenCalled();
@@ -83,17 +98,17 @@ describe('StartupRecoveryScreen', () => {
       reason: 'newerProfile',
       probe: {
         compatibleRelease: {
-          version: '0.1.18',
-          downloadUrl: 'https://github.com/dcc-mcp/dcc-mcp-desktop/releases/tag/v0.1.18',
-          notesUrl: 'https://github.com/dcc-mcp/dcc-mcp-desktop/releases/tag/v0.1.18',
+          version: NEXT_VERSION,
+          downloadUrl: `https://github.com/dcc-mcp/dcc-mcp-desktop/releases/tag/v${NEXT_VERSION}`,
+          notesUrl: `https://github.com/dcc-mcp/dcc-mcp-desktop/releases/tag/v${NEXT_VERSION}`,
         },
         manifestReady: true,
         offline: false,
       },
     });
     expect(html).toContain('最低兼容版本：未知（切勿使用旧版本打开）');
-    expect(html).not.toContain('最低兼容版本：v0.1.18');
-    expect(html).toContain('已验证兼容版本：v0.1.18');
+    expect(html).not.toContain(`最低兼容版本：v${NEXT_VERSION}`);
+    expect(html).toContain(`已验证兼容版本：v${NEXT_VERSION}`);
     expect(html).toContain('检查并下载兼容版本');
   });
 
@@ -136,10 +151,10 @@ describe('StartupRecoveryScreen', () => {
   it('uses the required version from the native gate when known', async () => {
     const html = await renderRecovery({
       reason: 'newerProfile',
-      requiredVersion: '0.1.18',
+      requiredVersion: NEXT_VERSION,
       probe: { compatibleRelease: null, manifestReady: false, offline: false },
     });
-    expect(html).toContain('最低兼容版本：v0.1.18 或更高');
+    expect(html).toContain(`最低兼容版本：v${NEXT_VERSION} 或更高`);
     expect(html).toContain('检查兼容版本');
   });
 
