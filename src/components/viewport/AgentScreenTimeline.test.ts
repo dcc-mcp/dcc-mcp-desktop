@@ -93,17 +93,55 @@ describe('AgentScreenTimeline', () => {
     await act(async () => {
       slider.props.onInput({ currentTarget: { value: '0' } });
       slider.props.onChange({ currentTarget: { value: '1' } });
+      slider.props.onInput({ currentTarget: { value: 'not-a-number' } });
+      slider.props.onChange({ currentTarget: { value: '99' } });
     });
     expect(onScrub).toHaveBeenNthCalledWith(1, 0);
     expect(onScrub).toHaveBeenNthCalledWith(2, 1);
+    expect(onScrub).toHaveBeenNthCalledWith(3, 2);
 
     const track = ui!.root.findByProps({ 'data-testid': 'agent-screen-timeline-track' });
     await act(async () => {
+      track.props.onPointerDown({ button: 2, pointerId: 1, clientX: 200, currentTarget: trackNode });
+      track.props.onPointerMove({ buttons: 0, clientX: 150, currentTarget: trackNode });
       track.props.onPointerDown({ button: 0, pointerId: 1, clientX: 200, currentTarget: trackNode });
       track.props.onPointerMove({ buttons: 1, clientX: 100, currentTarget: trackNode });
+      track.props.onPointerUp();
+      track.props.onPointerCancel();
     });
-    expect(onScrub).toHaveBeenNthCalledWith(3, 1);
-    expect(onScrub).toHaveBeenNthCalledWith(4, 0);
+    expect(onScrub).toHaveBeenNthCalledWith(4, 1);
+    expect(onScrub).toHaveBeenNthCalledWith(5, 0);
+  });
+
+  it('clamps out-of-range replay index and handles zero-width track bounds', async () => {
+    const onScrub = vi.fn();
+    const zeroTrack = { getBoundingClientRect: () => ({ left: 0, width: 0 }), setPointerCapture: vi.fn() };
+    await act(async () => {
+      ui = create(
+        h(AgentScreenTimeline, {
+          entries: ENTRIES,
+          replayIndex: 99,
+          isReplaying: true,
+          onScrub,
+          onJumpToLive: vi.fn(),
+          stageLabel: (s) => s,
+        }),
+        {
+          createNodeMock: (el) => {
+            if (el.props['data-testid'] === 'agent-screen-timeline-track') return zeroTrack;
+            return {};
+          },
+        },
+      );
+    });
+    const fill = ui!.root.findByProps({ 'data-testid': 'agent-screen-timeline-fill' });
+    expect(fill.props.style.width).toBe('100%');
+    const track = ui!.root.findByProps({ 'data-testid': 'agent-screen-timeline-track' });
+    await act(async () => {
+      track.props.onPointerDown({ button: 0, pointerId: 1, clientX: 50, currentTarget: zeroTrack });
+      track.props.onPointerUp();
+    });
+    expect(onScrub).toHaveBeenCalledWith(0);
   });
 
   it('shows the jump-to-live button only while replaying', async () => {
