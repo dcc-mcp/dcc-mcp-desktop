@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { createRequire } from 'node:module';
-import { pathToFileURL } from 'node:url';
+import path from 'node:path';
+import { pathToFileURL, fileURLToPath } from 'node:url';
 import test from 'node:test';
 import React, { act } from 'react';
 import { create } from 'react-test-renderer';
 import { build } from 'esbuild';
 
 const require = createRequire(import.meta.url);
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 async function loadKitBundle() {
   const stubPlugin = {
@@ -21,6 +23,17 @@ async function loadKitBundle() {
         path: pathToFileURL(require.resolve(args.path)).href,
         external: true,
       }));
+      builder.onResolve({ filter: /^@dcc-mcp\/agent-screen$/ }, () => ({
+        path: path.join(repoRoot, 'packages/agent-screen/src/index.ts'),
+      }));
+      builder.onResolve({ filter: /^@dcc-mcp\/agent-screen\// }, (args) => {
+        const sub = args.path.slice('@dcc-mcp/agent-screen/'.length);
+        return { path: path.join(repoRoot, 'packages/agent-screen/src', `${sub}.ts`) };
+      });
+      builder.onResolve({ filter: /^react-i18next$/ }, () => ({
+        path: 'react-i18next',
+        namespace: 'stub',
+      }));
       builder.onResolve({ filter: /^@tauri-apps\/api\/core$/ }, () => ({
         path: 'tauri-core',
         namespace: 'stub',
@@ -30,6 +43,13 @@ async function loadKitBundle() {
         namespace: 'stub',
       }));
       builder.onLoad({ filter: /.*/, namespace: 'stub' }, ({ path }) => {
+        if (path === 'react-i18next') {
+          return {
+            loader: 'js',
+            contents:
+              'export const useTranslation = () => ({ t: (k, o) => o?.defaultValue ?? k });',
+          };
+        }
         if (path === 'tauri-core') {
           return {
             loader: 'js',
@@ -48,13 +68,13 @@ async function loadKitBundle() {
               Icon as Camera, Icon as Check, Icon as CheckCircle2, Icon as ChevronDown,
               Icon as ChevronRight, Icon as Clock, Icon as Command, Icon as Copy,
               Icon as Database, Icon as Download, Icon as FileBox, Icon as FileText,
-              Icon as GitCommitHorizontal, Icon as HardDriveDownload, Icon as ImagePlus,
+              Icon as GitCommitHorizontal, Icon as Hand, Icon as HardDriveDownload, Icon as ImagePlus,
               Icon as Inbox, Icon as Kanban, Icon as KeyRound, Icon as Layers, Icon as Lock,
               Icon as Maximize2, Icon as MessageSquare, Icon as Minimize2, Icon as Monitor,
-              Icon as Moon, Icon as PanelLeft, Icon as PanelRight, Icon as PauseCircle,
+              Icon as Moon, Icon as PanelLeft, Icon as PanelRight, Icon as Pause, Icon as PauseCircle,
               Icon as Pencil, Icon as Pin, Icon as Play, Icon as Plus, Icon as Radio,
-              Icon as RefreshCw, Icon as RotateCcw, Icon as Search, Icon as Send,
-              Icon as Server, Icon as ShieldAlert, Icon as Sparkles, Icon as Square,
+              Icon as RefreshCw, Icon as Rotate3D, Icon as RotateCcw, Icon as Scan, Icon as Search, Icon as Send,
+              Icon as Server, Icon as ShieldAlert, Icon as ShieldCheck, Icon as Sparkles, Icon as Square,
               Icon as Terminal, Icon as Trash2, Icon as Upload, Icon as Users,
               Icon as Webhook, Icon as Workflow, Icon as X, Icon as Zap
             };
