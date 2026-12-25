@@ -25,6 +25,7 @@ import { privateDisplay, type DisplayScope } from '../../api/privateDisplay';
 import { AgentScreenTimeline } from './AgentScreenTimeline';
 
 const ACTIVE_DISPLAY_POLL_MS = 25;
+const SNAPSHOT_COMMIT_INTERVAL_MS = 200;
 // Bound transient network/auth failures before failing closed. A binding/epoch
 // change is reported by advanceScreenFrame on the next successful response, so
 // a short tolerance here only absorbs jitter, not a genuinely stale channel.
@@ -80,6 +81,57 @@ export interface PrivateDisplayMonitorProps {
   transport?: ScreenTransport;
   expanded?: boolean;
   onToggleExpand?: () => void;
+}
+
+function sameActions(a: readonly ScreenCommand[], b: readonly ScreenCommand[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function metadataChanged(prev: ScreenFrame | null, next: ScreenFrame | null): boolean {
+  if (!prev || !next) return prev !== next;
+  return (
+    prev.epoch !== next.epoch ||
+    prev.stage !== next.stage ||
+    prev.progress !== next.progress ||
+    prev.owner !== next.owner ||
+    prev.ack !== next.ack ||
+    prev.controls !== next.controls ||
+    prev.recording !== next.recording ||
+    prev.application !== next.application
+  );
+}
+
+function shouldCommitSnapshot(
+  prev: AgentScreenSnapshot | null,
+  next: AgentScreenSnapshot,
+  committedAtMs: number,
+  nowMs: number,
+): boolean {
+  if (!prev || !prev.displayedFrame || !next.displayedFrame) return true;
+  if (
+    prev.scope !== next.scope ||
+    prev.channels !== next.channels ||
+    prev.pinnedInstance !== next.pinnedInstance ||
+    prev.selectedChannel !== next.selectedChannel ||
+    prev.connectionStatus !== next.connectionStatus ||
+    prev.listFailed !== next.listFailed ||
+    prev.needsHumanAttention !== next.needsHumanAttention ||
+    prev.isReplaying !== next.isReplaying ||
+    prev.replayIndex !== next.replayIndex ||
+    prev.windows !== next.windows ||
+    prev.handoff !== next.handoff ||
+    (prev.replayFrames.length >= 2) !== (next.replayFrames.length >= 2) ||
+    !sameActions(prev.availableActions, next.availableActions) ||
+    metadataChanged(prev.liveFrame, next.liveFrame) ||
+    metadataChanged(prev.displayedFrame, next.displayedFrame)
+  ) {
+    return true;
+  }
+  return nowMs - committedAtMs >= SNAPSHOT_COMMIT_INTERVAL_MS;
 }
 
 function createDynamicDefaultTransport(): ScreenTransport {
@@ -149,13 +201,28 @@ export function PrivateDisplayMonitor({
     });
     controllerRef.current = instance;
     setController(instance);
+    let committed: AgentScreenSnapshot | null = null;
+    let committedAtMs = 0;
+    const commitIfNeeded = (next: AgentScreenSnapshot) => {
+      if (!next.displayedFrame) {
+        committed = next;
+        committedAtMs = 0;
+        setSnapshot(next);
+        return;
+      }
+      const nowMs = performance.now();
+      if (!shouldCommitSnapshot(committed, next, committedAtMs, nowMs)) return;
+      committed = next;
+      committedAtMs = nowMs;
+      setSnapshot(next);
+    };
     const initial = instance.getSnapshot();
     syncFrame(initial);
-    setSnapshot(initial);
+    commitIfNeeded(initial);
     const unsubscribe = instance.subscribe(() => {
       const next = instance.getSnapshot();
       syncFrame(next);
-      setSnapshot(next);
+      commitIfNeeded(next);
     });
     instance.start();
     return () => {

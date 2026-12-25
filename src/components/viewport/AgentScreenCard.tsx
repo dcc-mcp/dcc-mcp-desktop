@@ -85,12 +85,14 @@ export function AgentScreenCard({
     PRIMARY_ACTION_PRIORITY.find((cmd) => snapshot.availableActions.includes(cmd)) ??
     snapshot.availableActions[0];
   const busy = snapshot.handoff.status !== 'idle' && snapshot.handoff.status !== 'rejected';
+  const liveOwner = (snapshot.liveFrame ?? frame)?.owner;
+  const canSendControl = Boolean(controller || onSendControl);
   const triggerControl = (action: ScreenCommand) => {
-    if (onSendControl) {
-      void onSendControl(action);
+    if (controller) {
+      void controller.sendControl(action);
       return;
     }
-    void controller?.sendControl(action);
+    void onSendControl?.(action);
   };
 
   return (
@@ -169,9 +171,9 @@ export function AgentScreenCard({
             className={`shrink-0 ${attention ? 'text-[var(--dcc-warning)]' : 'text-[var(--dcc-connected)]'}`}
           />
           <span className="min-w-0 flex-1 truncate text-[var(--dcc-secondary)]">
-            {t(`displayMonitor.owners.${frame.owner}`, { defaultValue: frame.owner })}
+            {t(`displayMonitor.owners.${liveOwner ?? frame.owner}`, { defaultValue: liveOwner ?? frame.owner })}
           </span>
-          {primaryAction && (() => {
+          {primaryAction && canSendControl && (() => {
             const Icon = COMMAND_ICON[primaryAction];
             return (
               <button

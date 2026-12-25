@@ -491,4 +491,188 @@ describe('createAgentScreenController', () => {
 
     controller.dispose();
   });
+
+  it('preserves pending control lock across transient list outages and resets on binding change', async () => {
+    let listMode: 'ok' | 'empty' | 'throw' | 'new-pid' = 'ok';
+    let currentFrame = makeFrame({ seq: 1, ack: null });
+    let resolveControl: ((id: string) => void) | undefined;
+    const control = vi.fn(
+      () =>
+        new Promise<string>((resolve) => {
+          resolveControl = resolve;
+        }),
+    );
+
+    const transport: ScreenTransport = {
+      list: vi.fn(async () => {
+        if (listMode === 'throw') throw new Error('temporary outage');
+        if (listMode === 'empty') return [];
+        if (listMode === 'new-pid') return [makeInfo({ pid: 999, sentMs: Date.now() })];
+        return [makeInfo({ sentMs: Date.now() })];
+      }),
+      frame: vi.fn(async () => ({
+        ...currentFrame,
+        pid: listMode === 'new-pid' ? 999 : 123,
+        sentMs: Date.now(),
+      })),
+      control,
+    };
+
+    const controller = createAgentScreenController({ transport, scope: SCOPE_A });
+    controller.start();
+    await flush();
+
+    // Start control, then hit a transient list failure before control resolves.
+    const sendPromise = controller.sendControl('pause');
+    expect(controller.getSnapshot().handoff.status).toBe('sending');
+
+    listMode = 'throw';
+    vi.advanceTimersByTime(1000);
+    await flush();
+    expect(controller.getSnapshot().connectionStatus).toBe('unavailable');
+    expect(controller.getSnapshot().handoff.status).toBe('sending');
+
+    // Control resolves during outage; pending lock must survive.
+    resolveControl?.('req-outage-1');
+    expect(await sendPromise).toBe('req-outage-1');
+    expect(controller.getSnapshot().handoff).toMatchObject({
+      status: 'pending',
+      requestId: 'req-outage-1',
+    });
+
+    // Empty list response must also keep the lock intact.
+    listMode = 'empty';
+    vi.advanceTimersByTime(1000);
+    await flush();
+    expect(controller.getSnapshot().connectionStatus).toBe('disconnected');
+    expect(controller.getSnapshot().handoff).toMatchObject({
+      status: 'pending',
+      requestId: 'req-outage-1',
+    });
+
+    // When the same binding returns, duplicate control must remain blocked until ack arrives.
+    listMode = 'ok';
+    vi.advanceTimersByTime(1000);
+    await flush();
+    expect(controller.getSnapshot().connectionStatus).toBe('live');
+    expect(await controller.sendControl('pause')).toBeNull();
+    expect(control).toHaveBeenCalledTimes(1);
+
+    // A matching ack unlocks normally.
+    currentFrame = makeFrame({ seq: 2, owner: 'paused', ack: 'req-outage-1' });
+    vi.advanceTimersByTime(60);
+    await flush();
+    expect(controller.getSnapshot().handoff.status).toBe('idle');
+
+    // A confirmed binding change (different PID) must reset any pending lock from the old PID.
+    const secondSend = controller.sendControl('take');
+    resolveControl?.('req-old-pid');
+    await secondSend;
+    expect(controller.getSnapshot().handoff.status).toBe('pending');
+
+    listMode = 'new-pid';
+    currentFrame = makeFrame({ seq: 1, owner: 'agent', ack: null });
+    vi.advanceTimersByTime(1000);
+    await flush();
+    expect(controller.getSnapshot().handoff.status).toBe('idle');
+
+    controller.dispose();
+  });
+
+  it('does not throw or invoke transport.control if a subscriber synchronously disposes or switches scope during sending emit', async () => {
+    const control = vi.fn(async () => 'req-should-not-send');
+    const transport: ScreenTransport = {
+      list: vi.fn(async () => [makeInfo({ sentMs: Date.now() })]),
+      frame: vi.fn(async () => makeFrame({ seq: 1, sentMs: Date.now() })),
+      control,
+    };
+
+    // Case 1: subscriber calls setScope synchronously when handoff becomes 'sending'.
+    const controllerScopeSwitch = createAgentScreenController({ transport, scope: SCOPE_A });
+    controllerScopeSwitch.subscribe(() => {
+      if (controllerScopeSwitch.getSnapshot().handoff.status === 'sending') {
+        controllerScopeSwitch.setScope(SCOPE_B);
+      }
+    });
+    controllerScopeSwitch.start();
+    await flush();
+    expect(await controllerScopeSwitch.sendControl('pause')).toBeNull();
+    expect(control).not.toHaveBeenCalled();
+    controllerScopeSwitch.dispose();
+
+    // Case 2: subscriber calls dispose synchronously when handoff becomes 'sending'.
+    const controllerDispose = createAgentScreenController({ transport, scope: SCOPE_A });
+    controllerDispose.subscribe(() => {
+      if (controllerDispose.getSnapshot().handoff.status === 'sending') {
+        controllerDispose.dispose();
+      }
+    });
+    controllerDispose.start();
+    await flush();
+    expect(await controllerDispose.sendControl('pause')).toBeNull();
+    expect(control).not.toHaveBeenCalled();
+  });
+
+  it('ignores out-of-order listWindows responses and does not roll back windows from same-seq cached frames', async () => {
+    let resolveStaleWindows: ((w: Array<{ id: string; title: string; application: string; lent?: boolean }>) => void) | undefined;
+    let listWinCall = 0;
+    let returnInlineWindows = true;
+
+    const listWindows = vi.fn(async () => {
+      listWinCall += 1;
+      if (listWinCall === 1) {
+        return new Promise<Array<{ id: string; title: string; application: string; lent?: boolean }>>((resolve) => {
+          resolveStaleWindows = resolve;
+        });
+      }
+      return [];
+    });
+    const takeBackWindow = vi.fn(async () => {
+      returnInlineWindows = false;
+    });
+
+    const transport: ScreenTransport = {
+      list: vi.fn(async () => [makeInfo({ sentMs: Date.now() })]),
+      frame: vi.fn(async () =>
+        makeFrame({
+          seq: 1,
+          sentMs: Date.now(),
+          windows: returnInlineWindows
+            ? [{ id: 'w-1', title: 'Chrome', application: 'Chrome', lent: true }]
+            : undefined,
+        }),
+      ),
+      control: vi.fn(async () => 'req-1'),
+      listWindows,
+      takeBackWindow,
+    };
+
+    const controller = createAgentScreenController({ transport, scope: SCOPE_A });
+    controller.start();
+    await flush();
+    expect(controller.getSnapshot().windows).toHaveLength(1);
+
+    // Next frame poll drops inline windows, kicking off an in-flight listWindows call (#1).
+    returnInlineWindows = false;
+    vi.advanceTimersByTime(60);
+    await flush();
+    expect(resolveStaleWindows).toBeDefined();
+
+    // takeBackWindow completes and refreshes windows (#2 -> []).
+    expect(await controller.takeBackWindow('w-1')).toBe(true);
+    expect(controller.getSnapshot().windows).toEqual([]);
+
+    // Stale listWindows (#1) resolving late must NOT overwrite [].
+    resolveStaleWindows?.([{ id: 'w-1', title: 'Chrome', application: 'Chrome', lent: true }]);
+    await flush();
+    expect(controller.getSnapshot().windows).toEqual([]);
+
+    // Same-seq frame without inline windows must NOT restore cached prior.windows from advanceScreenFrame.
+    vi.advanceTimersByTime(60);
+    await flush();
+    expect(controller.getSnapshot().windows).toEqual([]);
+    expect(listWinCall).toBeGreaterThanOrEqual(2);
+
+    controller.dispose();
+  });
 });

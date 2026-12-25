@@ -156,4 +156,66 @@ describe('AgentScreenCard', () => {
     expect(actionBtn().props.disabled).toBe(true);
     expect(control).toHaveBeenCalledTimes(1);
   });
+
+  it('routes actions through the owned controller ack lock even when onSendControl is also provided', async () => {
+    const control = vi.fn(async () => 'req-owned-1');
+    const onSendControl = vi.fn();
+    const transport: ScreenTransport = {
+      list: vi.fn(async () => [makeInfo({ sentMs: Date.now() })]),
+      frame: vi.fn(async () => makeFrame({ sentMs: Date.now() })),
+      control,
+    };
+
+    await act(async () => {
+      ui = create(h(AgentScreenCard, { scope: SCOPE, transport, onSendControl }));
+    });
+    await flush();
+
+    const actionBtn = () => ui!.root.findByProps({ 'data-testid': 'agent-screen-card-action' });
+    await act(async () => {
+      actionBtn().props.onClick();
+    });
+    await flush();
+
+    expect(control).toHaveBeenCalledTimes(1);
+    expect(onSendControl).not.toHaveBeenCalled();
+    expect(actionBtn().props.disabled).toBe(true);
+  });
+
+  it('shows live owner during replay and hides action button for read-only external snapshots', async () => {
+    const liveFrame = makeFrame({ owner: 'agent', stage: 'building', seq: 2, sentMs: Date.now() });
+    const replayedFrame = makeFrame({ owner: 'human', stage: 'planning', seq: 1, sentMs: Date.now() });
+
+    await act(async () => {
+      ui = create(
+        h(AgentScreenCard, {
+          snapshot: {
+            scope: SCOPE,
+            channels: [makeInfo({ sentMs: Date.now() })],
+            pinnedInstance: INSTANCE,
+            selectedChannel: makeInfo({ sentMs: Date.now() }),
+            liveFrame,
+            displayedFrame: replayedFrame,
+            replayFrames: [],
+            replayIndex: 0,
+            isReplaying: true,
+            availableActions: ['pause'],
+            handoff: { status: 'idle' },
+            windows: [],
+            connectionStatus: 'live',
+            needsHumanAttention: false,
+            listFailed: false,
+          },
+        }),
+      );
+    });
+
+    // Must display the live owner ('agent'), not the replayed frame's owner ('human').
+    const rendered = ui!.root.findAllByType('span').map((n) => n.children.join(''));
+    expect(rendered).toContain('agent');
+    expect(rendered).not.toContain('human');
+
+    // No controller and no onSendControl -> action button must not be rendered as a dead no-op.
+    expect(ui!.root.findAllByProps({ 'data-testid': 'agent-screen-card-action' })).toHaveLength(0);
+  });
 });

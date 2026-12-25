@@ -122,9 +122,11 @@ export function createAgentScreenController(
   let frameInFlightGen: number | null = null;
   let listGeneration = 0;
   let frameGeneration = 0;
+  let windowsGeneration = 0;
   // Tracks the (scope, channel binding) lifetime independently of page visibility
-  // so in-flight control requests and pending acknowledgements survive hide/restore.
+  // and transient list outages so in-flight control requests and pending acks survive.
   let sessionGeneration = 0;
+  let activeBinding: ScreenChannelInfo | null = null;
   let nextFrameDueMs = 0;
   let consecutivePollFailures = 0;
   let lastWindowsPollMs = 0;
@@ -213,13 +215,17 @@ export function createAgentScreenController(
     }
   }
 
-  function resetChannelSession(): void {
-    sessionGeneration += 1;
+  function resetChannelSession(resetControl: boolean): void {
+    if (resetControl) {
+      sessionGeneration += 1;
+      activeBinding = null;
+      resetHandoff();
+    }
     frameGeneration += 1;
+    windowsGeneration += 1;
     nextFrameDueMs = 0;
     clearFrameTimer();
     discardLiveFrame(false);
-    resetHandoff();
     windows = [];
     lastWindowsPollMs = 0;
   }
@@ -241,9 +247,16 @@ export function createAgentScreenController(
     const ts = now();
     if (lastWindowsPollMs > 0 && ts - lastWindowsPollMs < listPollMs) return;
     lastWindowsPollMs = ts;
+    const requestWindowsGen = ++windowsGeneration;
     try {
       const nextWindows = await transport.listWindows(activeScope, binding.instance);
-      if (disposed || requestFrameGen !== frameGeneration) return;
+      if (
+        disposed ||
+        requestFrameGen !== frameGeneration ||
+        requestWindowsGen !== windowsGeneration
+      ) {
+        return;
+      }
       windows = nextWindows;
       emit();
     } catch {
@@ -262,11 +275,16 @@ export function createAgentScreenController(
     try {
       const next = await transport.frame(activeScope, binding.instance, liveFrame?.seq ?? 0);
       if (disposed || !started || !isVisible() || requestGen !== frameGeneration) return;
-      const accepted = advanceScreenFrame(binding, liveFrame, next, now());
+      const previousLiveFrame = liveFrame;
+      const handoffBefore = handoff;
+      const failuresBefore = consecutivePollFailures;
+      const accepted = advanceScreenFrame(binding, previousLiveFrame, next, now());
+      const hasInlineWindows = next.windows !== undefined;
       consecutivePollFailures = 0;
       liveFrame = accepted;
-      if (accepted.windows !== undefined) {
-        windows = accepted.windows;
+      if (hasInlineWindows) {
+        windowsGeneration += 1;
+        windows = next.windows!;
       }
       const replay = appendReplayFrame(replayFrames, accepted, maxReplayFrames);
       replayFrames = replay.history;
@@ -280,8 +298,15 @@ export function createAgentScreenController(
         discardLiveFrame(false);
         emit();
       }, Math.max(0, accepted.sentMs + DISPLAY_TTL_MS - now()));
-      emit();
-      if (transport.listWindows && accepted.windows === undefined) {
+      const unchanged =
+        accepted === previousLiveFrame &&
+        !hasInlineWindows &&
+        handoff === handoffBefore &&
+        failuresBefore === 0;
+      if (!unchanged) {
+        emit();
+      }
+      if (transport.listWindows && !hasInlineWindows) {
         void refreshWindows(activeScope, binding, requestGen);
       }
     } catch {
@@ -335,22 +360,35 @@ export function createAgentScreenController(
       }
       const nextSelected = getSelectedChannel();
       if (previousSelected && !nextSelected) {
-        resetChannelSession();
-      } else if (
-        (!previousSelected && nextSelected) ||
-        (previousSelected && nextSelected && !sameScreenBinding(previousSelected, nextSelected))
-      ) {
-        resetChannelSession();
-        emit();
-        void pollFrame();
-        return;
+        // Transient disappearance of the selected channel drops frames and windows
+        // but keeps the pending control lock until binding change or explicit switch.
+        resetChannelSession(false);
+      } else if (nextSelected) {
+        const bindingChanged =
+          activeBinding !== null && !sameScreenBinding(activeBinding, nextSelected);
+        if (bindingChanged) {
+          resetChannelSession(true);
+          activeBinding = nextSelected;
+          emit();
+          void pollFrame();
+          return;
+        }
+        if (!previousSelected) {
+          resetChannelSession(false);
+          activeBinding = nextSelected;
+          emit();
+          void pollFrame();
+          return;
+        }
+        activeBinding = nextSelected;
       }
       emit();
     } catch {
       if (!disposed && requestGen === listGeneration) {
         channels = [];
         listFailed = true;
-        resetChannelSession();
+        // Preserve pending control lock across transient list outages.
+        resetChannelSession(false);
         emit();
       }
     } finally {
@@ -402,6 +440,8 @@ export function createAgentScreenController(
       listGeneration += 1;
       sessionGeneration += 1;
       frameGeneration += 1;
+      windowsGeneration += 1;
+      activeBinding = null;
       nextFrameDueMs = 0;
       clearListTimer();
       clearFrameTimer();
@@ -419,7 +459,7 @@ export function createAgentScreenController(
       channels = [];
       pinnedInstance = undefined;
       listFailed = false;
-      resetChannelSession();
+      resetChannelSession(true);
       emit();
       if (started && !disposed && scope && isVisible()) {
         void pollList();
@@ -428,7 +468,7 @@ export function createAgentScreenController(
     selectChannel(instance: string | undefined): void {
       if (pinnedInstance === instance) return;
       pinnedInstance = instance;
-      resetChannelSession();
+      resetChannelSession(true);
       emit();
       if (started && !disposed && isVisible() && getSelectedChannel()) {
         void pollFrame();
@@ -438,14 +478,16 @@ export function createAgentScreenController(
       if (disposed || busy || !isVisible() || !scope || !liveFrame) return null;
       if (!availableScreenActions(liveFrame, now()).includes(action)) return null;
 
-      busy = true;
-      handoff = { status: 'sending', action, requestedAtMs: now() };
-      emit();
-
       const activeScope = scope;
       const targetInstance = liveFrame.instance;
       const targetEpoch = liveFrame.epoch;
       const requestSessionGen = sessionGeneration;
+
+      busy = true;
+      handoff = { status: 'sending', action, requestedAtMs: now() };
+      emit();
+
+      if (disposed || requestSessionGen !== sessionGeneration) return null;
       try {
         const requestId = await transport.control(activeScope, targetInstance, targetEpoch, action);
         if (disposed || requestSessionGen !== sessionGeneration) return null;
@@ -505,6 +547,7 @@ export function createAgentScreenController(
         if (disposed || requestSessionGen !== sessionGeneration || requestFrameGen !== frameGeneration) {
           return true;
         }
+        windowsGeneration += 1;
         lastWindowsPollMs = 0;
         if (transport.listWindows) {
           await refreshWindows(activeScope, binding, requestFrameGen);

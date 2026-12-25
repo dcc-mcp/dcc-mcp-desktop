@@ -25,7 +25,7 @@ Build compiled ESM output and `.d.ts` declarations (`packages/agent-screen/dist`
 
 ```bash
 vx node node_modules/typescript/bin/tsc -p packages/agent-screen/tsconfig.build.json
-npm --prefix packages/agent-screen pack
+vx npm pack ./packages/agent-screen
 ```
 
 All `exports` entries resolve to `./dist/*.js` with matching `./dist/*.d.ts` types, while repository dev/test configs (`tsconfig.json`, `vite.config.ts`) continue to alias directly to `./src/*.ts`. Keep `"private": true` until registry publication is approved.

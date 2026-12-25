@@ -388,4 +388,48 @@ describe('PrivateDisplayMonitor fail-closed frame lifecycle', () => {
     await advancePoll();
     expect(ui!.root.findAllByType('img').length).toBe(0);
   });
+
+  it('paints frames immediately at 25ms cadence while throttling metadata-unchanged React commits to 200ms', async () => {
+    const info = makeInfo();
+    let seq = 0;
+    listMock.mockResolvedValue([info]);
+    frameMock.mockImplementation(async () => {
+      seq += 1;
+      return makeFrame({
+        seq,
+        stage: 'building',
+        progress: 50,
+        jpeg: `/9j/frame-${seq}`,
+        sentMs: Date.now(),
+      });
+    });
+
+    const preview = { src: '', removeAttribute() { this.src = ''; } } as unknown as HTMLImageElement;
+    await act(async () => {
+      ui = create(h(PrivateDisplayMonitor, { scope: SCOPE }), {
+        createNodeMock: (element) => (element.type === 'img' ? preview : null),
+      });
+    });
+    await flush();
+    expect(preview.src).toBe('data:image/jpeg;base64,/9j/frame-1');
+
+    // Frame 2 crosses the replay timeline visibility threshold (1 -> 2), so it commits immediately.
+    await advancePoll(25);
+    expect(preview.src).toBe('data:image/jpeg;base64,/9j/frame-2');
+    const fillAfter2 = ui!.root.findByProps({ 'data-testid': 'agent-screen-timeline-fill' });
+    expect(ui!.root.findByType('input').props.max).toBe(1);
+    expect(fillAfter2.props.style.width).toBe('100%');
+
+    // Frames 3..5 arrive within the 200ms window with identical metadata:
+    // direct <img> src MUST update immediately, while React snapshot max stays throttled at 1.
+    await advancePoll(25);
+    await advancePoll(25);
+    await advancePoll(25);
+    expect(preview.src).toBe('data:image/jpeg;base64,/9j/frame-5');
+    expect(ui!.root.findByType('input').props.max).toBe(1);
+
+    // Once 200ms elapses from the last commit, the next frame commits the updated snapshot.
+    await advancePoll(125);
+    expect(ui!.root.findByType('input').props.max).toBeGreaterThanOrEqual(4);
+  });
 });
