@@ -656,7 +656,8 @@ impl Runtime {
             "dcc_lock": scope.instance.instance_id
         });
         let mut content = text.to_owned();
-        let named = super::skill_reads::directive(text, &scope.instance.dcc_type)?;
+        let host = &scope.instance.dcc_type;
+        let named = super::skill_reads::directive(text, host)?;
         if turn.is_none() && named.is_none() {
             return Ok((content, attrs));
         }
@@ -664,11 +665,13 @@ impl Runtime {
         let turn = turn.unwrap_or(&empty);
         turn.validate(&scope.instance)?;
         let picked = turn.skill_ids.first().map(String::as_str);
+        let inspection_directive = super::skill_reads::is_inspection(host, named)
+            || super::skill_reads::is_inspection(host, picked);
         if named.is_some()
             && (picked.is_some() && picked != named
                 || turn.handoff_id.is_some()
                 || turn.handoff_target_id.is_some()
-                || turn.inspection.is_some())
+                || (turn.inspection.is_some() && !inspection_directive))
         {
             return Err(Failure::SkillUnavailable);
         }
@@ -753,7 +756,7 @@ impl Runtime {
                  Do not substitute another Skill or repeat the read.\n{report}",
                 read.skill
             ));
-        } else if inspection.is_none() && chosen.is_some() {
+        } else if inspection.is_none() && !inspection_directive && chosen.is_some() {
             if let Some(profile) = super::host_profile::scene_summary(&scope.instance.dcc_type) {
                 let summary = scope.read_scene_summary(&profile).await?;
                 attrs["scene"] = summary["name"].clone();
@@ -785,7 +788,7 @@ impl Runtime {
                 }
             }
         }
-        if inspection.is_none() && read.is_none() {
+        if inspection.is_none() && read.is_none() && !inspection_directive {
             if let Some(skill) = chosen {
                 content.push_str(&format!("\n\nRequested DCC skill: {skill}."));
                 if attrs.get("scene_summary").is_none() {
