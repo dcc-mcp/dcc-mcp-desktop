@@ -20,6 +20,11 @@ export default defineConfig({
       { find: /^@dcc-mcp\/live-call\/shortcuts$/, replacement: resolve(projectDir, 'packages/live-call/src/shortcuts.ts') },
       { find: /^@dcc-mcp\/live-call\/ringback$/, replacement: resolve(projectDir, 'packages/live-call/src/ringback.ts') },
       { find: /^@dcc-mcp\/live-call\/types$/, replacement: resolve(projectDir, 'packages/live-call/src/types.ts') },
+      { find: /^@dcc-mcp\/agent-screen$/, replacement: resolve(projectDir, 'packages/agent-screen/src/index.ts') },
+      { find: /^@dcc-mcp\/agent-screen\/types$/, replacement: resolve(projectDir, 'packages/agent-screen/src/types.ts') },
+      { find: /^@dcc-mcp\/agent-screen\/protocol$/, replacement: resolve(projectDir, 'packages/agent-screen/src/protocol.ts') },
+      { find: /^@dcc-mcp\/agent-screen\/replay$/, replacement: resolve(projectDir, 'packages/agent-screen/src/replay.ts') },
+      { find: /^@dcc-mcp\/agent-screen\/machine$/, replacement: resolve(projectDir, 'packages/agent-screen/src/machine.ts') },
     ],
   },
   test: {
