@@ -17,6 +17,17 @@ const mockPlugin = {
       path: pathToFileURL(require.resolve(args.path)).href, external: true,
     }));
     builder.onResolve({ filter: /\.css$/ }, () => ({ path: 'css', namespace: 'mock' }));
+    builder.onLoad({ filter: /src[\\/]i18n[\\/]index\.ts$/ }, () => ({
+      loader: 'js',
+      contents: `import i18n from 'i18next';
+i18n.init({ lng: 'en-US', fallbackLng: ['en-US'] });
+export const DEFAULT_LOCALE = 'en-US';
+export const FALLBACK_LOCALE = 'en-US';
+export const normalizeLocaleCode = (code) => code || 'en-US';
+export const getLocaleMeta = (code) => ({ code, nativeName: 'English', shortLabel: 'EN', bcp47: code });
+export const setAppLocale = (code) => i18n.changeLanguage(code);
+export default i18n;`,
+    }));
     builder.onResolve({ filter: /^@tauri-apps\/api\/core$/ }, () => ({ path: 'tauri', namespace: 'mock' }));
     builder.onResolve({ filter: /^@assistant-ui\/react$/ }, (args) => ({
       path: pathToFileURL(require.resolve(args.path)).href, external: true,

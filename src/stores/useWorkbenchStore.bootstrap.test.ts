@@ -78,7 +78,7 @@ describe('bootstrap with a different active assistant', () => {
     });
     expect(cuemeshClient.getSessionMessages).toHaveBeenCalledWith(session.id);
     expect(cuemeshClient.discoverModelCatalog).toHaveBeenCalledWith('other', session.id);
-    expect(cuemeshClient.listSessionApprovals).toHaveBeenCalledExactlyOnceWith(session.id);
+    expect(cuemeshClient.listSessionApprovals).toHaveBeenCalledExactlyOnceWith(session.id, expect.anything());
   });
 
   it('keeps the preferred personal session active when no saved session exists', async () => {
@@ -105,7 +105,7 @@ describe('bootstrap with a different active assistant', () => {
     await useWorkbenchStore.getState().bootstrapEcosystem();
     expect(useWorkbenchStore.getState().threads.find(thread => thread.id === session.id)).toMatchObject({ historyLoaded: false, turns: [] });
     expect(useWorkbenchStore.getState().modelCatalog).toBe(catalog);
-    expect(cuemeshClient.listSessionApprovals).toHaveBeenCalledWith(session.id);
+    expect(cuemeshClient.listSessionApprovals).toHaveBeenCalledWith(session.id, expect.anything());
   });
 
   it('refreshes the saved conversation catalog after the configured backend is restored', async () => {
