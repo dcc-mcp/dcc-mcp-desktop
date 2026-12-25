@@ -510,7 +510,7 @@ async fn scoped_catalog(
     Ok((
         StatusCode::OK,
         Json(json!({
-            "instances":[{"instance_id":id, "dcc_type":app,"total":total}],
+            "instances":[{"instance_id":id, "dcc_type":app,"total":total,"skill_count":total}],
             "offset":0,"total":total,"truncated":false,"skills":rows
         })),
     ))

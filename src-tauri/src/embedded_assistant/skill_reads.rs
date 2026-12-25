@@ -153,17 +153,24 @@ pub(super) fn directive<'a>(text: &'a str, host: &str) -> Result<Option<&'a str>
         }
         rest
     };
-    let id = rest
+    let raw_id = rest
         .split(|c: char| c.is_whitespace() || matches!(c, '，' | ',' | '：' | ':' | '。' | '、'))
         .next()
         .unwrap_or_default();
+    let id = raw_id.strip_suffix('.').unwrap_or(raw_id);
+    let inspection = host == "maya" && matches!(id, "maya-scene-context" | "maya-model-views");
     if !valid_id(id)
         || (selected(host, id).is_none()
-            && !host_profile::for_host(host).is_some_and(|p| p.skill == id))
+            && !host_profile::for_host(host).is_some_and(|p| p.skill == id)
+            && !inspection)
     {
         return Err(Failure::SkillUnavailable);
     }
     Ok(Some(id))
+}
+
+pub(super) fn is_inspection(host: &str, id: Option<&str>) -> bool {
+    host == "maya" && matches!(id, Some("maya-scene-context" | "maya-model-views"))
 }
 
 pub(super) fn advertise(catalog: &Catalog, instance: &Instance, composer: &mut Value) {
@@ -193,4 +200,47 @@ pub(super) fn advertise(catalog: &Catalog, instance: &Instance, composer: &mut V
     }
     composer["skills"] = Value::Array(choices);
     composer["dccSkills"] = Value::Array(inventory);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::directive;
+    use crate::embedded_assistant::Failure;
+
+    #[test]
+    fn directive_accepts_inspection_skills_and_sentence_punctuation() {
+        assert_eq!(
+            directive("Use maya-scene-context. Read the selection", "maya"),
+            Ok(Some("maya-scene-context"))
+        );
+        assert_eq!(
+            directive("请使用 maya-model-views，查看模型", "maya"),
+            Ok(Some("maya-model-views"))
+        );
+        assert_eq!(
+            directive("Use blender-camera. List the cameras.", "blender"),
+            Ok(Some("blender-camera"))
+        );
+        assert_eq!(
+            directive("$dcc:blender-materials. List materials", "blender"),
+            Ok(Some("blender-materials"))
+        );
+        assert_eq!(
+            directive("Use blender-camera", "maya"),
+            Err(Failure::SkillUnavailable)
+        );
+        assert_eq!(
+            directive("Use blender-unknown. List", "blender"),
+            Err(Failure::SkillUnavailable)
+        );
+        assert_eq!(
+            directive("Use blender-camera.v2. List", "blender"),
+            Err(Failure::SkillUnavailable)
+        );
+        assert_eq!(
+            directive("Use blender-camera.. List", "blender"),
+            Err(Failure::SkillUnavailable)
+        );
+        assert_eq!(directive("Talk about blender-camera.", "blender"), Ok(None));
+    }
 }

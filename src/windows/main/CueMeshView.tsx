@@ -73,6 +73,7 @@ interface UncertainSend {
   agentId: string;
   draft: ChatDraft;
   hadReference: boolean;
+  dccSkill?: DccChoice;
 }
 
 interface SendFlight {
@@ -92,6 +93,7 @@ interface QueuedDraft {
   connectionScope?: string;
   draft: ChatDraft;
   hadReference?: boolean;
+  dccSkill?: DccChoice;
 }
 
 interface DraftRestoreWarning {
@@ -306,7 +308,8 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
   const [instances, setInstances] = useState<DccInstance[]>([]);
   const [instanceId, setInstanceId] = useState<string>();
   const [selectedDccSkill, setSelectedDccSkill] = useState<DccChoice>();
-  useEffect(() => { setSelectedDccSkill(undefined); }, [connection, agentId, sessionId]);
+  const restoredDraftKey = useRef<string | undefined>(undefined);
+  useEffect(() => { setSelectedDccSkill(undefined); }, [connection, agentId]);
   const [externalDccSelection, setExternalDccSelection] = useState<string>();
   const [referenceFile, setReferenceFile] = useState<File>();
   const [subagentSnapshot, setSubagentSnapshot] = useState<{ connection: Connection; sessionId: string; data?: SubagentState; error?: string }>();
@@ -999,7 +1002,12 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
   }, []);
 
   function queueDraft(entry: Omit<QueuedDraft, 'key'> & { key?: string }) {
-    const queued: QueuedDraft = { ...entry, key: entry.key ?? crypto.randomUUID() };
+    const sameScope = (!entry.connectionScope || entry.connectionScope === scopeKey)
+      && (!entry.agentId || entry.agentId === agentId)
+      && (entry.sessionId === undefined || entry.sessionId === sessionId);
+    const queued: QueuedDraft = { ...entry,
+      dccSkill: 'dccSkill' in entry ? entry.dccSkill : (sameScope ? selectedDccSkill : undefined),
+      key: entry.key ?? crypto.randomUUID() };
     setQueuedDrafts((current) => current.some((item) => item.key === queued.key) ? current : [...current, queued]);
     if (queued.hadReference) {
       const warning: DraftRestoreWarning = queued;
@@ -1138,6 +1146,7 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
 
   function startConversation(id = agentId) {
     conversationEpoch.current += 1;
+    setSelectedDccSkill(undefined);
     runMonitor.current = null;
     updateReferenceFile(undefined);
     setPanel('conversation');
@@ -1371,6 +1380,7 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
       return;
     }
     const previousSessionId = sessionId;
+    if (id !== previousSessionId) setSelectedDccSkill(undefined);
     setActivity('idle');
     const epoch = ++conversationEpoch.current;
     const isCurrent = () => epoch === conversationEpoch.current && currentConnection.current === request;
@@ -1477,13 +1487,14 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
         cueMeshId: requestInstanceId ?? '', baseUrl: request.baseUrl, connectionScope: requestScope,
         agentId: requestAgentId,
         ...(id ? { sessionId: id } : {}), draft: { prompt: content }, hadReference: !!reference,
+        dccSkill: requestedDccSkill,
       });
     };
     const rememberUncertainSend = () => {
       if (!id || uncertainRemembered) return;
       uncertainRemembered = true;
       const uncertain: UncertainSend = { key, scope: requestScope, sessionId: id, agentId: requestAgentId,
-        draft: { prompt: content }, hadReference: !!reference };
+        draft: { prompt: content }, hadReference: !!reference, dccSkill: requestedDccSkill };
       setUncertainSends((current) => current.some((item) => item.key === key) ? current : [...current, uncertain]);
     };
     try {
@@ -2219,6 +2230,15 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
   const visibleQueuedDraft = matchingQueuedDrafts.reduce<QueuedDraft | undefined>((best, draft) =>
     !best || queuedDraftScore(draft) > queuedDraftScore(best) ? draft : best, undefined);
   const composerDraft = visibleQueuedDraft?.draft;
+  useEffect(() => {
+    if (!visibleQueuedDraft) {
+      restoredDraftKey.current = undefined;
+      return;
+    }
+    if (restoredDraftKey.current === visibleQueuedDraft.key) return;
+    restoredDraftKey.current = visibleQueuedDraft.key;
+    if (visibleQueuedDraft.dccSkill) setSelectedDccSkill(visibleQueuedDraft.dccSkill);
+  }, [visibleQueuedDraft]);
   const visibleDraftRestoreWarnings = draftRestoreWarnings.filter((warning) =>
     warning.cueMeshId === activeInstance?.id
     && (!warning.connectionScope || warning.connectionScope === scopeKey)
@@ -2420,7 +2440,7 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
             if (activeInstance && connection) queueDraft({ key: `uncertain:${item.key}`,
               cueMeshId: activeInstance.id, baseUrl: connection.baseUrl,
               connectionScope: item.scope, agentId: item.agentId, sessionId: item.sessionId,
-              draft: item.draft, hadReference: item.hadReference });
+              draft: item.draft, hadReference: item.hadReference, dccSkill: item.dccSkill });
           }}>恢复到输入框</button>
       </section>)}
       {runStatusError && sessionId && <p className="cm-chat-error cm-error" role="status">

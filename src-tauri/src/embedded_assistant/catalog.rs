@@ -85,7 +85,7 @@ impl Catalog {
         let total = usize::try_from(page["total"].as_u64().ok_or(())?).map_err(|_| ())?;
         if owner["instance_id"] != id
             || owner["dcc_type"] != dcc
-            || owner["total"] != page["total"]
+            || owner["skill_count"] != page["total"]
             || total > MAX_ENTRIES
             || self.total.is_some_and(|n| n != total)
             || page["offset"].as_u64() != Some(self.rows.len() as u64)
