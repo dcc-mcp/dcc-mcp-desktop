@@ -153,12 +153,11 @@ pub(super) fn directive<'a>(text: &'a str, host: &str) -> Result<Option<&'a str>
         }
         rest
     };
-    let id = rest
-        .split(|c: char| {
-            c.is_whitespace() || matches!(c, '，' | ',' | '：' | ':' | '。' | '、' | '.')
-        })
+    let raw_id = rest
+        .split(|c: char| c.is_whitespace() || matches!(c, '，' | ',' | '：' | ':' | '。' | '、'))
         .next()
         .unwrap_or_default();
+    let id = raw_id.strip_suffix('.').unwrap_or(raw_id);
     let inspection = host == "maya" && matches!(id, "maya-scene-context" | "maya-model-views");
     if !valid_id(id)
         || (selected(host, id).is_none()
@@ -232,6 +231,14 @@ mod tests {
         );
         assert_eq!(
             directive("Use blender-unknown. List", "blender"),
+            Err(Failure::SkillUnavailable)
+        );
+        assert_eq!(
+            directive("Use blender-camera.v2. List", "blender"),
+            Err(Failure::SkillUnavailable)
+        );
+        assert_eq!(
+            directive("Use blender-camera.. List", "blender"),
             Err(Failure::SkillUnavailable)
         );
         assert_eq!(directive("Talk about blender-camera.", "blender"), Ok(None));

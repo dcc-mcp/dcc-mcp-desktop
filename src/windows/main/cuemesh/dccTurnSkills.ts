@@ -1,7 +1,7 @@
 import { mapDccInventory, read, type Connection, type DccInstance } from './client';
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
-const identifier = /^[a-z0-9][a-z0-9._-]{0,95}$/;
+const identifier = /^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/;
 const hosts = new Set(['blender', 'maya', 'houdini', '3dsmax', 'unreal']);
 
 export interface SkillTarget {
@@ -56,7 +56,7 @@ export function normalizeCatalog(value: unknown, target: SkillTarget): BackendSk
 }
 
 export function namedDccSkill(text: string) {
-  const match = text.trimStart().match(/^(?:\$dcc:|\$|(?:请)?(?:使用|用|指定)(?:技能)?[\s：:]*|use (?:skill )?)((?:maya|blender|houdini|3dsmax|unreal)-[a-z0-9._-]+)(?=[\s，,:：。]|$)/i);
+  const match = text.trimStart().match(/^(?:\$dcc:|\$|(?:请)?(?:使用|用|指定)(?:技能)?[\s：:]*|use (?:skill )?)((?:maya|blender|houdini|3dsmax|unreal)-[a-z0-9._-]+?)(?=\.(?:[\s，,:：。]|$)|[\s，,:：。]|$)/i);
   if (match) return match[1].toLowerCase();
   if (/^\$dcc:/i.test(text.trimStart())) throw new Error('请在 DCC 技能中选择完整的技能名称。');
   return undefined;

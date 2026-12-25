@@ -49,6 +49,9 @@ test('ordinary text preserves automatic selection and references cannot switch h
   assert.equal(api.resolveDccChoice('Talk about blender-camera', undefined, [a,b]), undefined);
   assert.equal(api.resolveDccChoice('Title costs $10', undefined, [a]), undefined);
   assert.equal(api.resolveDccChoice('Use blender-camera now', undefined, [a,b], a.id).target, a);
+  assert.equal(api.resolveDccChoice('Use blender-camera. List the cameras.', undefined, [a,b], a.id).name, name);
+  assert.equal(api.namedDccSkill('Use blender-camera.v2. List'), 'blender-camera.v2');
+  assert.equal(api.namedDccSkill('Use blender-camera.. List'), 'blender-camera.');
   assert.equal(api.resolveDccChoice('使用技能 blender-camera，读取焦距', undefined, [a]).name, name);
   assert.throws(() => api.resolveDccChoice('$dcc:blender-camera inspect', undefined, [a,b]), /多个/);
   assert.throws(() => api.resolveDccChoice('$dcc:maya-camera inspect', choice, [a,b], a.id), /不一致/);
@@ -64,6 +67,11 @@ test('short, duplicated and unbound identities cannot be selected', () => {
   assert.throws(() => api.normalizeCatalog({instance_id:a.id,skills:[{name},{name}]}, a));
   const [legacy] = api.normalizeCatalog({instance_id:a.id,skills:[{name,loaded:true}]}, a);
   assert.equal(legacy.available, false);
+  const [mixedCase] = api.normalizeCatalog({
+    instance_id:a.id, skills:[{name:'Blender-CameraCheck',status:'loaded',loaded:true,available:true}],
+  }, a);
+  assert.equal(mixedCase.name, 'Blender-CameraCheck');
+  assert.equal(mixedCase.available, true);
 });
 
 test('opening a catalog is read-only and selecting an unloaded skill loads exactly once', async () => {

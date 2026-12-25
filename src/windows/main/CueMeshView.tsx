@@ -308,8 +308,7 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
   const [instances, setInstances] = useState<DccInstance[]>([]);
   const [instanceId, setInstanceId] = useState<string>();
   const [selectedDccSkill, setSelectedDccSkill] = useState<DccChoice>();
-  const conversationScope = useRef({ connection: undefined as Connection | undefined, agentId: '', sessionId: '' });
-  conversationScope.current = { connection, agentId, sessionId };
+  const restoredDraftKey = useRef<string | undefined>(undefined);
   useEffect(() => { setSelectedDccSkill(undefined); }, [connection, agentId]);
   const [externalDccSelection, setExternalDccSelection] = useState<string>();
   const [referenceFile, setReferenceFile] = useState<File>();
@@ -1003,9 +1002,11 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
   }, []);
 
   function queueDraft(entry: Omit<QueuedDraft, 'key'> & { key?: string }) {
+    const sameScope = (!entry.connectionScope || entry.connectionScope === scopeKey)
+      && (!entry.agentId || entry.agentId === agentId)
+      && (entry.sessionId === undefined || entry.sessionId === sessionId);
     const queued: QueuedDraft = { ...entry,
-      dccSkill: entry.dccSkill ?? (sessionId === conversationScope.current.sessionId
-        ? selectedDccSkill : undefined),
+      dccSkill: 'dccSkill' in entry ? entry.dccSkill : (sameScope ? selectedDccSkill : undefined),
       key: entry.key ?? crypto.randomUUID() };
     setQueuedDrafts((current) => current.some((item) => item.key === queued.key) ? current : [...current, queued]);
     if (queued.hadReference) {
@@ -1486,6 +1487,7 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
         cueMeshId: requestInstanceId ?? '', baseUrl: request.baseUrl, connectionScope: requestScope,
         agentId: requestAgentId,
         ...(id ? { sessionId: id } : {}), draft: { prompt: content }, hadReference: !!reference,
+        dccSkill: requestedDccSkill,
       });
     };
     const rememberUncertainSend = () => {
@@ -2228,8 +2230,15 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
   const visibleQueuedDraft = matchingQueuedDrafts.reduce<QueuedDraft | undefined>((best, draft) =>
     !best || queuedDraftScore(draft) > queuedDraftScore(best) ? draft : best, undefined);
   const composerDraft = visibleQueuedDraft?.draft;
-  const restoredDccSkill = visibleQueuedDraft?.dccSkill;
-  if (restoredDccSkill && restoredDccSkill !== selectedDccSkill) setSelectedDccSkill(restoredDccSkill);
+  useEffect(() => {
+    if (!visibleQueuedDraft) {
+      restoredDraftKey.current = undefined;
+      return;
+    }
+    if (restoredDraftKey.current === visibleQueuedDraft.key) return;
+    restoredDraftKey.current = visibleQueuedDraft.key;
+    if (visibleQueuedDraft.dccSkill) setSelectedDccSkill(visibleQueuedDraft.dccSkill);
+  }, [visibleQueuedDraft]);
   const visibleDraftRestoreWarnings = draftRestoreWarnings.filter((warning) =>
     warning.cueMeshId === activeInstance?.id
     && (!warning.connectionScope || warning.connectionScope === scopeKey)
