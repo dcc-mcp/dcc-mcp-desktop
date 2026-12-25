@@ -6,6 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import esbuild from 'esbuild';
+import { releasePlan } from '../scripts/ci/release-draft.mjs';
 import { normalizeStagedAssetName } from '../scripts/ci/stage-platform-artifacts.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -71,7 +72,8 @@ test('release-please config keeps package.json, Cargo.toml, and tauri.conf.json 
     );
   }
   assert.ok(releaseWorkflow.includes('release-please-action'));
-  assert.ok(releaseWorkflow.includes('latest-nightly.json'));
+  assert.ok(releaseWorkflow.includes('release-draft.mjs plan'));
+  assert.equal(releasePlan({ GITHUB_EVENT_NAME: 'schedule' }, '0.1.0').manifest_name, 'latest-nightly.json');
 });
 
 test('version check rejects drift in either workspace crate and ignores external namesakes', (t) => {
