@@ -50,6 +50,47 @@ import {
   resolveExecutionBackend,
 } from '../lib/modelCompatibility';
 import { buildRunOptions, resolveDispatchCatalog } from '../lib/runOptions';
+import {
+  supportsNativePermissionMode,
+  type ApprovalPermissionMode,
+} from '../windows/main/cuemesh/permissionModes';
+import type { Agent, AgentRuntime } from '../windows/main/cuemesh/client';
+import { permissionModeSyncBlocksDispatch, syncPermissionMode } from '../windows/main/cuemesh/permissionModeSync';
+import { notifyWorkbenchPermissionMode } from './workbenchPermissionMode';
+
+/**
+ * Negotiate the native ACP permission mode before the desktop workbench
+ * dispatches a CodeBuddy turn. Approval requests still go through the existing
+ * approval UI; an unverified or unsupported Auto mode is reported by a toast
+ * rather than silently widening permissions.
+ */
+async function syncWorkbenchPermissionMode(params: {
+  sessionId: string;
+  agentId: string;
+  desired: ApprovalPermissionMode;
+  state: {
+    cuemeshAgents: CueMeshAgentProfile[];
+    cuemeshRuntimes: CueMeshRuntimeEntry[];
+  };
+}): Promise<boolean> {
+  const agent = params.state.cuemeshAgents.find((item) => item.id === params.agentId) as Agent | undefined;
+  const runtime = params.state.cuemeshRuntimes.find(
+    (item) => item.agent_id === params.agentId,
+  ) as AgentRuntime | undefined;
+  if (!supportsNativePermissionMode(agent, runtime)) return true;
+  const result = await syncPermissionMode({
+    connection: { baseUrl: cuemeshClient.getBaseUrl(), token: '' },
+    sessionId: params.sessionId,
+    desired: params.desired,
+    readOptions: (connection, operation) =>
+      cuemeshClient.requestAcpOptions(operation, connection.baseUrl),
+  });
+  if (result.negotiation.fallback) {
+    useWorkbenchStore.getState().showToast(result.negotiation.notice ?? '当前权限模式无法确认，权限请求仍会进入审批流程。');
+  }
+  return !permissionModeSyncBlocksDispatch(result, params.desired);
+}
+
 import { deferToIdle, runStages } from '../lib/stagedRefresh';
 import { endSpan, logTelemetry, startSpan } from '../lib/telemetryLogger';
 import { normalizeWorkspaceFileRequest } from '../lib/fileUri';
@@ -2790,6 +2831,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   setPermissionMode: (permissionMode) => {
     savePrefs({ permissionMode });
     set({ permissionMode });
+    notifyWorkbenchPermissionMode(permissionMode);
   },
 
   setPersistentMode: (persistentMode) => {
@@ -5144,6 +5186,21 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       if (cuemeshClient.getConnectionRevision() !== connection) {
         throw new Error(i18n.t('conversationNav.connectionChanged'));
       }
+      const permissionAllowed = await syncWorkbenchPermissionMode({
+        sessionId, agentId, desired: get().permissionMode, state: get(),
+      }).catch(() => {
+        get().showToast('当前权限模式无法确认，权限请求仍会进入审批流程。');
+        return false;
+      });
+      if (admission.stopped) return;
+      if (cuemeshClient.getConnectionRevision() !== connection) {
+        throw new Error(i18n.t('conversationNav.connectionChanged'));
+      }
+      if (!permissionAllowed) {
+        withdrawTurn(admission.threadId, turnId);
+        endSpan(turnSpan.spanId, { status: 'error', meta: { permissionModeUnconfirmed: true } });
+        return;
+      }
       admission.submitted = true;
       const startCursor = thread.eventCursor;
       const isCanonicalPersonal = sessionId === 'personal_voxy-lead';
@@ -5635,6 +5692,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       timestamp: formatClock(),
     };
 
+    const settledTurnIds = new Set<string>();
     set((s) => ({
       threads: s.threads.map((t) => {
         if (t.id !== personalId) return t;
@@ -5642,11 +5700,13 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         // personal steer keeps background runs alive in place.
         const settledTurns =
           effectiveMode === 'preempt'
-            ? t.turns.map((tr) =>
-                tr.streaming && (!targetRunId || !tr.runId || tr.runId === targetRunId)
-                  ? { ...tr, streaming: false }
-                  : tr,
-              )
+            ? t.turns.map((tr) => {
+                if (tr.streaming && (!targetRunId || !tr.runId || tr.runId === targetRunId)) {
+                  settledTurnIds.add(tr.id);
+                  return { ...tr, streaming: false };
+                }
+                return tr;
+              })
             : t.turns;
         return updateThreadTurns(t, [...settledTurns, optimisticTurn]);
       }),
@@ -5655,6 +5715,34 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     let accepted = false;
     try {
       const currentCatalog = get().modelCatalog;
+      const steerSessionId = get().threads.find((t) => t.id === personalId)?.cuemeshSessionId
+        || resolvePersonalSessionId(get().threads, get().leadAgentId);
+      const steerAgentId = get().threads.find((t) => t.id === personalId)?.agentId
+        || get().activeAgentId || get().leadAgentId;
+      const steerAllowed = await syncWorkbenchPermissionMode({
+        sessionId: steerSessionId, agentId: steerAgentId, desired: get().permissionMode, state: get(),
+      }).catch(() => {
+        get().showToast('当前权限模式无法确认，权限请求仍会进入审批流程。');
+        return false;
+      });
+      if (!steerAllowed) {
+        if (effectiveMode === 'preempt') pendingStops.delete(targetRunId);
+        set((s) => ({
+          threads: s.threads.map((t) =>
+            t.id !== personalId
+              ? t
+              : updateThreadTurns(
+                  t,
+                  t.turns
+                    .filter((turn) => turn !== optimisticTurn)
+                    .map((turn) => settledTurnIds.has(turn.id) ? { ...turn, streaming: true } : turn),
+                ),
+          ),
+        }));
+        restoreOriginatingDraft();
+        settleOraPhase();
+        return;
+      }
       const runOptions = buildRunOptions({
         modelCatalog: currentCatalog,
         permissionMode: get().permissionMode,
