@@ -63,16 +63,27 @@
         font: 500 12px/18px ui-monospace, monospace;
         opacity: 0.85;
       }
-      .dcc-startup-recovery-note a {
+      .dcc-startup-recovery-note a,
+      .dcc-startup-recovery-inline-link {
+        background: none;
+        border: 0;
+        padding: 0;
         color: var(--dcc-text, #ececef);
+        font: inherit;
         text-decoration: underline;
+        cursor: pointer;
+      }
+      .dcc-startup-recovery-inline-link:focus-visible {
+        outline: 2px solid var(--dcc-accent, #16b9e6);
+        outline-offset: 2px;
+        border-radius: 4px;
       }
       .dcc-startup-recovery-actions {
         display: flex;
         flex-wrap: wrap;
         justify-content: center;
         gap: 10px;
-        max-width: 560px;
+        max-width: 680px;
         margin-top: 4px;
       }
       .dcc-startup-recovery-button {
@@ -83,6 +94,8 @@
         background: var(--dcc-card, #242428);
         color: var(--dcc-text, #ececef);
         font: 600 13px/20px system-ui, sans-serif;
+        white-space: nowrap;
+        flex-shrink: 0;
         cursor: pointer;
       }
       .dcc-startup-recovery-button:disabled { opacity: 0.6; cursor: progress; }
@@ -97,7 +110,7 @@
       }
       @media (max-width: 420px) {
         .dcc-startup-recovery-actions { flex-direction: column; width: 100%; }
-        .dcc-startup-recovery-button { width: 100%; }
+        .dcc-startup-recovery-button { width: 100%; white-space: normal; }
       }
     </style>
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />

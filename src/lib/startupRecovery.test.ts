@@ -8,16 +8,21 @@ import {
   selectCompatibleRelease,
 } from './startupRecovery';
 
+const defaultAssetUrl = (version: string) =>
+  `https://github.com/dcc-mcp/dcc-mcp-desktop/releases/download/v${version}/DCC.Buddy_${version}_x64-setup.exe`;
+
 const signedManifest = (
   version: string,
   signature = 'dW50cnVzdGVkIGNvbW1lbnQ=',
-  url?: string,
+  url: string | null = defaultAssetUrl(version),
 ) => ({
   version,
   platforms: {
-    'windows-x86_64': { signature, ...(url ? { url } : {}) },
-    'darwin-aarch64': { signature },
-    'linux-x86_64': { signature },
+    'windows-x86_64': { signature, ...(url !== null ? { url } : {}) },
+    'windows-aarch64': { signature, ...(url !== null ? { url } : {}) },
+    'darwin-aarch64': { signature, ...(url !== null ? { url } : {}) },
+    'linux-x86_64': { signature, ...(url !== null ? { url } : {}) },
+    'linux-aarch64': { signature, ...(url !== null ? { url } : {}) },
   },
 });
 
@@ -29,16 +34,28 @@ describe('startup recovery release selection', () => {
       downloadUrl: 'https://github.com/dcc-mcp/dcc-mcp-desktop/releases/tag/v0.1.16',
       notesUrl: 'https://github.com/dcc-mcp/dcc-mcp-desktop/releases/tag/v0.1.16',
     });
+    expect(selectCompatibleRelease(signedManifest('0.1.16'), '0.1.5', 'windows-aarch64')?.version)
+      .toBe('0.1.16');
+    expect(selectCompatibleRelease(signedManifest('0.1.16'), '0.1.5', 'linux-aarch64')?.version)
+      .toBe('0.1.16');
   });
 
-  it('rejects older, equal, unsigned, or wrong-platform releases', () => {
+  it('rejects older, equal, unsigned, missing-url, mismatched-tag, or wrong-platform releases', () => {
     expect(selectCompatibleRelease(signedManifest('0.1.4'), '0.1.5', 'windows-x86_64')).toBeNull();
     expect(selectCompatibleRelease(signedManifest('0.1.5'), '0.1.5', 'windows-x86_64')).toBeNull();
     expect(selectCompatibleRelease(signedManifest('0.1.16', ''), '0.1.5', 'windows-x86_64')).toBeNull();
-    expect(selectCompatibleRelease(signedManifest('0.1.16'), '0.1.5', 'windows-aarch64')).toBeNull();
+    expect(selectCompatibleRelease(signedManifest('0.1.16', 'sig', null), '0.1.5', 'windows-x86_64')).toBeNull();
+    expect(
+      selectCompatibleRelease(
+        signedManifest('0.1.18', 'sig', defaultAssetUrl('0.1.16')),
+        '0.1.17',
+        'windows-x86_64',
+      ),
+    ).toBeNull();
+    expect(selectCompatibleRelease(signedManifest('0.1.16'), '0.1.5', 'darwin-x86_64')).toBeNull();
   });
 
-  it('requires the candidate to meet the known minimum compatible version', () => {
+  it('requires the candidate to meet the known minimum compatible version and fails closed on invalid floors', () => {
     expect(selectCompatibleRelease(signedManifest('0.1.18'), '0.1.17', 'windows-x86_64', '0.1.18'))
       .toEqual({
         version: '0.1.18',
@@ -48,6 +65,10 @@ describe('startup recovery release selection', () => {
     expect(selectCompatibleRelease(signedManifest('0.1.16'), '0.1.17', 'windows-x86_64', '0.1.18'))
       .toBeNull();
     expect(selectCompatibleRelease(signedManifest('0.1.18'), '0.1.17', 'windows-x86_64', '0.1.19'))
+      .toBeNull();
+    expect(selectCompatibleRelease(signedManifest('0.1.18'), '0.1.17', 'windows-x86_64', '0.1.19-rc.1'))
+      .toBeNull();
+    expect(selectCompatibleRelease(signedManifest('0.1.18'), '0.1.17', 'windows-x86_64', 'invalid-floor'))
       .toBeNull();
   });
 

@@ -93,6 +93,7 @@ it.each([
     expect(element.props.requiredVersion).toBe(expected === 'newer version' ? '1.0.0' : null);
     expect(element.props.preWriteFailure).toBe(expected === 'newer version');
     expect(typeof element.props.onRetry).toBe('function');
+    expect(typeof element.props.onExit).toBe('function');
     expect(invoke).toHaveBeenCalledExactlyOnceWith('complete_startup', { failed: true });
     expect([...saved.entries()]).toEqual([[STORAGE_LEDGER_KEY, value]]);
   },

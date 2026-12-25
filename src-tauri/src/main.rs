@@ -110,7 +110,7 @@ async fn probe_compatible_release(required_version: Option<String>) -> NativeRec
         }
         NativeProbeOutcome::NoCompatiblePackage => NativeRecoveryProbe {
             compatible_release: None,
-            available: true,
+            available: false,
             offline: false,
         },
         NativeProbeOutcome::Unavailable => NativeRecoveryProbe {
@@ -487,51 +487,175 @@ fn start_portable_launcher() -> Result<bool, String> {
 const OFFICIAL_RELEASES_URL: &str = "https://github.com/dcc-mcp/dcc-mcp-desktop/releases";
 const STABLE_MANIFEST_URL: &str =
     "https://github.com/dcc-mcp/dcc-mcp-desktop/releases/latest/download/latest.json";
+const GITHUB_RELEASES_API_URL: &str =
+    "https://api.github.com/repos/dcc-mcp/dcc-mcp-desktop/releases?per_page=20";
 
-/// Guide a profile-open failure to a verified compatible Stable release,
-/// without downloading, installing, or touching the existing profile.
-fn startup_blocked(error: &str) {
-    let running = env!("CARGO_PKG_VERSION");
-    let compatibility = dcc_mcp_desktop::app_migration::inspect_profile_compatibility(
-        &migration_paths(),
-        running,
-        Some(error),
-    );
-    let required_version = compatibility.required_version.clone();
-    let probe = block_on_startup_probe(move || async move {
-        probe_native_compatible_release(running, required_version.clone()).await
-    });
-    let (missing_manifest, verified_version, download_url) = match probe {
-        NativeProbeOutcome::Verified(version, url) => (false, Some(version), Some(url)),
-        NativeProbeOutcome::NoCompatiblePackage => (true, None, None),
-        // Offline guidance and the official Releases link still apply when the
-        // native probe cannot run before the Tauri runtime is available.
-        NativeProbeOutcome::Unavailable => (true, None, None),
-    };
-    let preserved_notice = preserved_profile_notice(compatibility.downgrade_detected);
-    let message = format_native_recovery_message(
-        running,
-        error,
-        compatibility.required_version.as_deref(),
-        verified_version.as_deref(),
-        download_url.as_deref(),
-        missing_manifest,
-        preserved_notice,
-    );
-    let _ = std::fs::write(recovery_message_path(), &message);
-    report_startup_error(&message);
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NativeRecoveryLocale {
+    EnUs,
+    ZhCn,
+    JaJp,
 }
 
-fn preserved_profile_notice(downgrade_detected: bool) -> &'static str {
-    if downgrade_detected {
-        "Your existing data is untouched."
-    } else {
-        "Keep this profile and avoid launching an older build. A storage migration may have partially written data before failing."
+impl NativeRecoveryLocale {
+    fn from_tag(raw: &str) -> Option<Self> {
+        let normalized = raw
+            .trim()
+            .split(['.', '@'])
+            .next()
+            .unwrap_or_default()
+            .trim();
+        let lower = normalized.to_ascii_lowercase();
+        if lower.starts_with("zh") {
+            Some(Self::ZhCn)
+        } else if lower.starts_with("ja") {
+            Some(Self::JaJp)
+        } else if lower.starts_with("en") {
+            Some(Self::EnUs)
+        } else {
+            None
+        }
     }
 }
 
-fn recovery_message_path() -> std::path::PathBuf {
-    dcc_mcp_desktop::resolve_dcc_buddy_home().join("startup-recovery.txt")
+fn detect_native_recovery_locale(
+    paths: &dcc_mcp_desktop::app_migration::MigrationRuntimePaths,
+) -> NativeRecoveryLocale {
+    if let Ok(explicit) = std::env::var("DCC_BUDDY_LOCALE") {
+        if let Some(locale) = NativeRecoveryLocale::from_tag(&explicit) {
+            return locale;
+        }
+    }
+    for file_name in ["settings.json", "preferences.json"] {
+        if let Ok(raw) = std::fs::read_to_string(paths.dcc_buddy_home.join(file_name)) {
+            if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&raw) {
+                for key in ["locale", "language"] {
+                    if let Some(tag) = parsed.get(key).and_then(|v| v.as_str()) {
+                        if let Some(locale) = NativeRecoveryLocale::from_tag(tag) {
+                            return locale;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for env_key in ["LC_ALL", "LC_MESSAGES", "LANG"] {
+        if let Ok(val) = std::env::var(env_key) {
+            if let Some(locale) = NativeRecoveryLocale::from_tag(&val) {
+                return locale;
+            }
+        }
+    }
+    #[cfg(windows)]
+    {
+        use winreg::{enums::HKEY_CURRENT_USER, RegKey};
+        if let Ok(intl) =
+            RegKey::predef(HKEY_CURRENT_USER).open_subkey(r"Control Panel\International")
+        {
+            if let Ok(name) = intl.get_value::<String, _>("LocaleName") {
+                if let Some(locale) = NativeRecoveryLocale::from_tag(&name) {
+                    return locale;
+                }
+            }
+        }
+    }
+    NativeRecoveryLocale::EnUs
+}
+
+fn native_locale_catalog(locale: NativeRecoveryLocale) -> &'static serde_json::Value {
+    static EN_US: OnceLock<serde_json::Value> = OnceLock::new();
+    static ZH_CN: OnceLock<serde_json::Value> = OnceLock::new();
+    static JA_JP: OnceLock<serde_json::Value> = OnceLock::new();
+    match locale {
+        NativeRecoveryLocale::EnUs => EN_US.get_or_init(|| {
+            serde_json::from_str(include_str!("../../src/locales/en-US.json"))
+                .unwrap_or(serde_json::Value::Null)
+        }),
+        NativeRecoveryLocale::ZhCn => ZH_CN.get_or_init(|| {
+            serde_json::from_str(include_str!("../../src/locales/zh-CN.json"))
+                .unwrap_or(serde_json::Value::Null)
+        }),
+        NativeRecoveryLocale::JaJp => JA_JP.get_or_init(|| {
+            serde_json::from_str(include_str!("../../src/locales/ja-JP.json"))
+                .unwrap_or(serde_json::Value::Null)
+        }),
+    }
+}
+
+fn native_lifecycle_text(locale: NativeRecoveryLocale, key: &str, vars: &[(&str, &str)]) -> String {
+    let raw = native_locale_catalog(locale)
+        .get("lifecycle")
+        .and_then(|ns| ns.get(key))
+        .and_then(|v| v.as_str())
+        .or_else(|| {
+            native_locale_catalog(NativeRecoveryLocale::EnUs)
+                .get("lifecycle")
+                .and_then(|ns| ns.get(key))
+                .and_then(|v| v.as_str())
+        })
+        .unwrap_or(key);
+    let mut rendered = raw.to_string();
+    for (name, value) in vars {
+        rendered = rendered.replace(&format!("{{{{{name}}}}}"), value);
+    }
+    rendered
+}
+
+fn build_blocked_startup_recovery_message(
+    paths: &dcc_mcp_desktop::app_migration::MigrationRuntimePaths,
+    running: &'static str,
+    error: &str,
+) -> String {
+    let compatibility =
+        dcc_mcp_desktop::app_migration::inspect_profile_compatibility(paths, running, Some(error));
+    let locale = detect_native_recovery_locale(paths);
+    let required_version = compatibility.required_version.clone();
+    let probe = block_on_startup_probe(move || async move {
+        probe_native_compatible_release(running, required_version).await
+    });
+    format_native_recovery_message_for_locale(
+        running,
+        error,
+        compatibility.required_version.as_deref(),
+        &probe,
+        compatibility.downgrade_detected,
+        locale,
+    )
+}
+
+/// Guide a profile-open failure to a verified compatible Stable release,
+/// without downloading, installing, or writing any file into the profile directory.
+fn startup_blocked(error: &str) {
+    let paths = migration_paths();
+    let message = build_blocked_startup_recovery_message(&paths, env!("CARGO_PKG_VERSION"), error);
+    report_startup_error(&message);
+}
+
+/// Persist portable launcher recovery output only to an explicit scratch file
+/// outside `dcc_buddy_home` and `cuemesh_home`, keeping blocked profiles untouched.
+#[cfg(any(windows, test))]
+fn write_external_portable_recovery_file(
+    paths: &dcc_mcp_desktop::app_migration::MigrationRuntimePaths,
+    target: &std::path::Path,
+    message: &str,
+) -> bool {
+    let check_inside = |candidate: &std::path::Path, root: &std::path::Path| -> bool {
+        if candidate.starts_with(root) {
+            return true;
+        }
+        if let (Some(parent), Ok(canon_root)) = (candidate.parent(), root.canonicalize()) {
+            if let Ok(canon_parent) = parent.canonicalize() {
+                if canon_parent.starts_with(&canon_root) {
+                    return true;
+                }
+            }
+        }
+        false
+    };
+    if check_inside(target, &paths.dcc_buddy_home) || check_inside(target, &paths.cuemesh_home) {
+        return false;
+    }
+    std::fs::write(target, message).is_ok()
 }
 
 /// Drive the single-shot async manifest probe during launcher startup, where no
@@ -575,16 +699,159 @@ struct NativeUpdaterPlatform {
     url: Option<String>,
 }
 
-/// Never let a lower floor from the WebView override the native ledger floor.
+#[derive(Debug, Clone, serde::Deserialize)]
+struct NativeGitHubRelease {
+    tag_name: String,
+    draft: bool,
+    prerelease: bool,
+    assets: Vec<NativeGitHubAsset>,
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+struct NativeGitHubAsset {
+    name: String,
+    state: String,
+    size: u64,
+}
+
+impl NativeGitHubRelease {
+    fn version_text(&self) -> &str {
+        self.tag_name
+            .strip_prefix('v')
+            .or_else(|| self.tag_name.strip_prefix('V'))
+            .unwrap_or(&self.tag_name)
+    }
+
+    fn canonical_semver(&self) -> Option<dcc_mcp_desktop::app_migration::SimpleSemver> {
+        let parsed = dcc_mcp_desktop::app_migration::SimpleSemver::parse(self.version_text())?;
+        let canonical = format!("{}.{}.{}", parsed.major, parsed.minor, parsed.patch);
+        (!self.draft
+            && !self.prerelease
+            && parsed.pre.is_none()
+            && self.version_text() == canonical)
+            .then_some(parsed)
+    }
+
+    fn has_uploaded_asset(&self, name: &str) -> bool {
+        self.assets
+            .iter()
+            .any(|asset| asset.name == name && asset.state == "uploaded" && asset.size > 0)
+    }
+
+    fn asset_base(&self) -> String {
+        format!(
+            "https://github.com/dcc-mcp/dcc-mcp-desktop/releases/download/{}/",
+            self.tag_name
+        )
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct FallbackStableRelease<'a> {
+    release: &'a NativeGitHubRelease,
+    skipped_newer_tag: bool,
+}
+
+fn has_explicit_parseable_floor(required_version: Option<&str>) -> bool {
+    required_version
+        .map(str::trim)
+        .filter(|floor| !floor.is_empty())
+        .and_then(dcc_mcp_desktop::app_migration::SimpleSemver::parse)
+        .is_some()
+}
+
+fn select_fallback_stable_release<'a>(
+    releases: &'a [NativeGitHubRelease],
+    required_version: Option<&str>,
+) -> Option<FallbackStableRelease<'a>> {
+    let mut stable: Vec<_> = releases
+        .iter()
+        .filter_map(|release| Some((release.canonical_semver()?, release)))
+        .collect();
+    stable.sort_by(|(a, _), (b, _)| b.cmp(a));
+    let (_, newest) = stable.first()?;
+    if newest
+        .assets
+        .iter()
+        .any(|asset| asset.name == "latest.json")
+    {
+        return newest
+            .has_uploaded_asset("latest.json")
+            .then_some(FallbackStableRelease {
+                release: newest,
+                skipped_newer_tag: false,
+            });
+    }
+    // Never fall back past an unready newer Stable tag unless the profile
+    // explicitly declares a parseable minimum compatible version.
+    if !has_explicit_parseable_floor(required_version) {
+        return None;
+    }
+    stable
+        .into_iter()
+        .skip(1)
+        .map(|(_, release)| release)
+        .find(|release| release.has_uploaded_asset("latest.json"))
+        .map(|release| FallbackStableRelease {
+            release,
+            skipped_newer_tag: true,
+        })
+}
+
+fn verify_fallback_release_manifest(
+    fallback: FallbackStableRelease<'_>,
+    manifest: &NativeStableManifest,
+    platform: &str,
+    running: &str,
+    required_version: Option<&str>,
+) -> NativeProbeOutcome {
+    if fallback.skipped_newer_tag && !has_explicit_parseable_floor(required_version) {
+        return NativeProbeOutcome::NoCompatiblePackage;
+    }
+    let release = fallback.release;
+    let manifest_ver = manifest
+        .version
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or_default()
+        .trim_start_matches(['v', 'V']);
+    if manifest_ver != release.version_text() {
+        return NativeProbeOutcome::NoCompatiblePackage;
+    }
+    let outcome = select_native_compatible_release(manifest, platform, running, required_version);
+    if !matches!(outcome, NativeProbeOutcome::Verified(_, _)) {
+        return outcome;
+    }
+    let asset_url = manifest
+        .platforms
+        .as_ref()
+        .and_then(|platforms| platforms.get(platform))
+        .and_then(|entry| entry.url.as_deref())
+        .unwrap_or_default();
+    let Some(asset_name) = asset_url
+        .strip_prefix(&release.asset_base())
+        .filter(|name| !name.is_empty() && !name.contains(['/', '?', '#', '%']))
+    else {
+        return NativeProbeOutcome::NoCompatiblePackage;
+    };
+    if !release.has_uploaded_asset(asset_name)
+        || !release.has_uploaded_asset(&format!("{asset_name}.sig"))
+    {
+        return NativeProbeOutcome::NoCompatiblePackage;
+    }
+    outcome
+}
+
+/// Never let a lower floor from the WebView override the native ledger floor,
+/// and preserve any unparseable non-empty floor so downstream checks fail closed.
 fn max_compatible_version(left: Option<&str>, right: Option<&str>) -> Option<String> {
     use dcc_mcp_desktop::app_migration::SimpleSemver;
     match (left.map(str::trim), right.map(str::trim)) {
         (Some(a), Some(b)) if !a.is_empty() && !b.is_empty() => {
             match (SimpleSemver::parse(a), SimpleSemver::parse(b)) {
                 (Some(a_ver), Some(b_ver)) => Some(if a_ver >= b_ver { a } else { b }.to_string()),
-                (Some(_), None) => Some(a.to_string()),
-                (None, Some(_)) => Some(b.to_string()),
-                _ => None,
+                (None, _) => Some(a.to_string()),
+                (_, None) => Some(b.to_string()),
             }
         }
         (Some(a), _) if !a.is_empty() => Some(a.to_string()),
@@ -593,20 +860,20 @@ fn max_compatible_version(left: Option<&str>, right: Option<&str>) -> Option<Str
     }
 }
 
-fn stable_platform_key() -> Option<&'static str> {
-    if cfg!(windows) {
-        Some("windows-x86_64")
-    } else if cfg!(target_os = "macos") {
-        if cfg!(target_arch = "aarch64") {
-            Some("darwin-aarch64")
-        } else {
-            Some("darwin-x86_64")
-        }
-    } else if cfg!(target_os = "linux") {
-        Some("linux-x86_64")
-    } else {
-        None
+fn stable_platform_key_for(os: &str, arch: &str) -> Option<&'static str> {
+    match (os, arch) {
+        ("windows", "x86_64") => Some("windows-x86_64"),
+        ("windows", "aarch64") => Some("windows-aarch64"),
+        ("macos", "aarch64") => Some("darwin-aarch64"),
+        ("macos", "x86_64") => Some("darwin-x86_64"),
+        ("linux", "x86_64") => Some("linux-x86_64"),
+        ("linux", "aarch64") => Some("linux-aarch64"),
+        _ => None,
     }
+}
+
+fn stable_platform_key() -> Option<&'static str> {
+    stable_platform_key_for(std::env::consts::OS, std::env::consts::ARCH)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -740,7 +1007,40 @@ async fn probe_native_compatible_release(
         return NativeProbeOutcome::Unavailable;
     };
     if response.status() == reqwest::StatusCode::NOT_FOUND {
-        return NativeProbeOutcome::NoCompatiblePackage;
+        // Release Please can cut a Stable Latest tag before `latest.json` finishes uploading.
+        // Fall back only to a complete, signed Stable tag that still meets the required floor.
+        let Ok(releases_resp) = client.get(GITHUB_RELEASES_API_URL).send().await else {
+            return NativeProbeOutcome::NoCompatiblePackage;
+        };
+        let Ok(releases_resp) = releases_resp.error_for_status() else {
+            return NativeProbeOutcome::NoCompatiblePackage;
+        };
+        let Ok(releases) = releases_resp.json::<Vec<NativeGitHubRelease>>().await else {
+            return NativeProbeOutcome::NoCompatiblePackage;
+        };
+        let Some(fallback) = select_fallback_stable_release(&releases, required_version) else {
+            return NativeProbeOutcome::NoCompatiblePackage;
+        };
+        let Ok(manifest_resp) = client
+            .get(format!("{}latest.json", fallback.release.asset_base()))
+            .send()
+            .await
+        else {
+            return NativeProbeOutcome::NoCompatiblePackage;
+        };
+        let Ok(manifest_resp) = manifest_resp.error_for_status() else {
+            return NativeProbeOutcome::NoCompatiblePackage;
+        };
+        let Ok(manifest) = manifest_resp.json::<NativeStableManifest>().await else {
+            return NativeProbeOutcome::NoCompatiblePackage;
+        };
+        return verify_fallback_release_manifest(
+            fallback,
+            &manifest,
+            platform,
+            running,
+            required_version,
+        );
     }
     let Ok(response) = response.error_for_status() else {
         return NativeProbeOutcome::Unavailable;
@@ -751,37 +1051,56 @@ async fn probe_native_compatible_release(
     select_native_compatible_release(&manifest, platform, running, required_version)
 }
 
-fn format_native_recovery_message(
+fn format_native_recovery_message_for_locale(
     running: &str,
     error: &str,
     required_version: Option<&str>,
-    verified_version: Option<&str>,
-    download_url: Option<&str>,
-    missing_manifest: bool,
-    preserved_notice: &str,
+    probe: &NativeProbeOutcome,
+    downgrade_detected: bool,
+    locale: NativeRecoveryLocale,
 ) -> String {
-    let mut message = format!(
-        "DCC Buddy (v{running}) could not open this profile.\n\n{error}\n\n{preserved_notice}"
+    let title = native_lifecycle_text(locale, "nativeRecoveryTitle", &[]);
+    let current = native_lifecycle_text(locale, "currentVersion", &[("version", running)]);
+    let preserved = native_lifecycle_text(
+        locale,
+        if downgrade_detected {
+            "preserveData"
+        } else {
+            "preserveDataMigration"
+        },
+        &[],
     );
-    if let Some(version) = required_version {
-        message.push_str(&format!(
-            "\nMinimum compatible version: v{version} or newer."
-        ));
+    let mut message = format!("{title}\n{current}\n\n{error}\n\n{preserved}");
+    if let Some(version) = required_version.map(str::trim).filter(|v| !v.is_empty()) {
+        let clean = version.trim_start_matches(['v', 'V']);
+        let min_line = native_lifecycle_text(locale, "minCompatibleVersion", &[("version", clean)]);
+        message.push_str(&format!("\n{min_line}"));
+    } else {
+        let unknown_line = native_lifecycle_text(locale, "minCompatibleVersionUnknown", &[]);
+        message.push_str(&format!("\n{unknown_line}"));
     }
-    if let Some(version) = verified_version {
-        message.push_str(&format!("\n\nVerified compatible release: v{version}"));
-        if let Some(url) = download_url {
-            message.push_str(&format!("\nDownload: {url}"));
+    match probe {
+        NativeProbeOutcome::Verified(version, url) => {
+            let verified_line =
+                native_lifecycle_text(locale, "verifiedCompatibleVersion", &[("version", version)]);
+            let download_line =
+                native_lifecycle_text(locale, "downloadReleaseUrl", &[("url", url)]);
+            message.push_str(&format!("\n\n{verified_line}\n{download_line}"));
         }
-    }
-    if missing_manifest {
-        message.push_str(
-            &format!("\n\nA verified compatible package is not available yet.\nOfficial releases: {OFFICIAL_RELEASES_URL}"),
-        );
-    }
-    if required_version.is_none() && verified_version.is_none() {
-        message
-            .push_str("\n\nMinimum compatible version: unknown; do not install an older release.");
+        NativeProbeOutcome::NoCompatiblePackage => {
+            let unavail = native_lifecycle_text(locale, "recoveryUnavailable", &[]);
+            let rel_label = native_lifecycle_text(locale, "releasesPage", &[]);
+            message.push_str(&format!(
+                "\n\n{unavail}\n{rel_label}: {OFFICIAL_RELEASES_URL}"
+            ));
+        }
+        NativeProbeOutcome::Unavailable => {
+            let offline = native_lifecycle_text(locale, "recoveryOffline", &[]);
+            let rel_label = native_lifecycle_text(locale, "releasesPage", &[]);
+            message.push_str(&format!(
+                "\n\n{offline}\n{rel_label}: {OFFICIAL_RELEASES_URL}"
+            ));
+        }
     }
     message
 }
@@ -830,30 +1149,22 @@ fn is_virtual_monitor_launch(args: impl IntoIterator<Item = std::ffi::OsString>)
     args.into_iter().nth(1).as_deref() == Some(std::ffi::OsStr::new("--virtual-monitor"))
 }
 
-/// Write recovery guidance for a failed portable profile gate without a Tauri
-/// runtime or dialogs; the launcher surfaces the diagnostic on failure.
+/// Emit recovery guidance for a failed portable profile gate without a Tauri
+/// runtime, dialogs, or writes into the blocked user profile directory.
 #[cfg(windows)]
 fn portable_gate_blocked(error: &str) {
     startup_diagnostic(error);
-    eprintln!("{error}");
-    let running = env!("CARGO_PKG_VERSION");
-    let compatibility = dcc_mcp_desktop::app_migration::inspect_profile_compatibility(
-        &migration_paths(),
-        running,
-        Some(error),
-    );
-    let preserved_notice = preserved_profile_notice(compatibility.downgrade_detected);
-    let message = format_native_recovery_message(
-        running,
-        error,
-        compatibility.required_version.as_deref(),
-        None,
-        None,
-        true,
-        preserved_notice,
-    );
+    let paths = migration_paths();
+    let message = build_blocked_startup_recovery_message(&paths, env!("CARGO_PKG_VERSION"), error);
     startup_diagnostic(&message);
-    let _ = std::fs::write(recovery_message_path(), &message);
+    eprintln!("{message}");
+    if let Some(out_path) = std::env::var_os("DCC_BUDDY_PORTABLE_RECOVERY_FILE") {
+        let _ = write_external_portable_recovery_file(
+            &paths,
+            std::path::Path::new(&out_path),
+            &message,
+        );
+    }
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -2350,62 +2661,246 @@ mod startup_lifecycle_tests {
     }
 
     #[test]
-    fn native_recovery_message_guides_without_guessing_a_release() {
-        let missing = format_native_recovery_message(
+    fn native_recovery_message_distinguishes_missing_offline_locales_and_unknown_floor() {
+        let missing = format_native_recovery_message_for_locale(
             "0.1.17",
             "Newer DCC Buddy data detected. Startup stopped.",
             None,
-            None,
-            None,
+            &NativeProbeOutcome::NoCompatiblePackage,
             true,
-            "No profile files or settings were modified by this blocked startup.",
+            NativeRecoveryLocale::EnUs,
         );
         assert!(missing.contains("v0.1.17"));
-        assert!(missing.contains("A verified compatible package is not available yet."));
+        assert!(missing.contains("A verified compatible package is not published yet."));
+        assert!(missing.contains("Required version: unknown"));
         assert!(missing.contains(OFFICIAL_RELEASES_URL));
-        assert!(missing.contains("No profile files or settings were modified"));
+        assert!(missing.contains("Your existing data is untouched."));
 
-        let verified = format_native_recovery_message(
+        let offline_zh = format_native_recovery_message_for_locale(
             "0.1.17",
             "Newer DCC Buddy data detected. Startup stopped.",
-            Some("0.1.18"),
-            Some("0.1.16"),
-            Some("https://github.com/dcc-mcp/dcc-mcp-desktop/releases/tag/v0.1.16"),
+            Some("0.1.19"),
+            &NativeProbeOutcome::Unavailable,
+            true,
+            NativeRecoveryLocale::ZhCn,
+        );
+        assert!(offline_zh.contains("v0.1.17"));
+        assert!(offline_zh.contains("0.1.19"));
+        assert!(offline_zh.contains(OFFICIAL_RELEASES_URL));
+        assert_ne!(offline_zh, missing);
+        let expected_zh_offline =
+            native_lifecycle_text(NativeRecoveryLocale::ZhCn, "recoveryOffline", &[]);
+        let expected_zh_unavail =
+            native_lifecycle_text(NativeRecoveryLocale::ZhCn, "recoveryUnavailable", &[]);
+        assert!(offline_zh.contains(&expected_zh_offline));
+        assert!(!offline_zh.contains(&expected_zh_unavail));
+
+        let verified_unknown_floor = format_native_recovery_message_for_locale(
+            "0.1.17",
+            "Newer DCC Buddy data detected. Startup stopped.",
+            None,
+            &NativeProbeOutcome::Verified(
+                "0.1.18".into(),
+                "https://github.com/dcc-mcp/dcc-mcp-desktop/releases/tag/v0.1.18".into(),
+            ),
+            true,
+            NativeRecoveryLocale::EnUs,
+        );
+        assert!(verified_unknown_floor.contains("Required version: unknown"));
+        assert!(verified_unknown_floor.contains("Verified release: v0.1.18"));
+        assert!(verified_unknown_floor.contains("releases/tag/v0.1.18"));
+        assert!(!verified_unknown_floor.contains("not published yet"));
+
+        let partial_migration_ja = format_native_recovery_message_for_locale(
+            "0.1.17",
+            "Migration interrupted.",
+            None,
+            &NativeProbeOutcome::NoCompatiblePackage,
             false,
-            "Your existing data is untouched.",
+            NativeRecoveryLocale::JaJp,
         );
-        assert!(verified.contains("Verified compatible release: v0.1.16"));
-        assert!(verified.contains("Minimum compatible version: v0.1.18 or newer."));
-        assert!(verified.contains("releases/tag/v0.1.16"));
-        assert!(verified.contains("Your existing data is untouched."));
-        assert!(!verified.contains("is not available yet"));
-        assert!(!verified.contains("Official releases:"));
+        assert!(partial_migration_ja.contains(&native_lifecycle_text(
+            NativeRecoveryLocale::JaJp,
+            "preserveDataMigration",
+            &[],
+        )));
+    }
 
-        let unavailable_with_floor = format_native_recovery_message(
-            "0.1.17",
-            "Newer DCC Buddy data detected. Startup stopped.",
-            Some("0.1.18"),
-            None,
-            None,
-            true,
-            "Your existing data is untouched.",
+    #[test]
+    fn platform_keys_and_404_fallback_cover_all_architectures_and_prevent_profile_writes() {
+        assert_eq!(
+            stable_platform_key_for("windows", "x86_64"),
+            Some("windows-x86_64")
         );
-        assert!(unavailable_with_floor.contains("Minimum compatible version: v0.1.18 or newer."));
-        assert!(unavailable_with_floor.contains(OFFICIAL_RELEASES_URL));
+        assert_eq!(
+            stable_platform_key_for("windows", "aarch64"),
+            Some("windows-aarch64")
+        );
+        assert_eq!(
+            stable_platform_key_for("macos", "aarch64"),
+            Some("darwin-aarch64")
+        );
+        assert_eq!(
+            stable_platform_key_for("macos", "x86_64"),
+            Some("darwin-x86_64")
+        );
+        assert_eq!(
+            stable_platform_key_for("linux", "x86_64"),
+            Some("linux-x86_64")
+        );
+        assert_eq!(
+            stable_platform_key_for("linux", "aarch64"),
+            Some("linux-aarch64")
+        );
 
-        let unknown_floor = format_native_recovery_message(
-            "0.1.17",
-            "Newer DCC Buddy data detected. Startup stopped.",
-            None,
-            None,
-            None,
-            true,
-            preserved_profile_notice(false),
+        // When v0.1.19 Latest has no latest.json yet, fallback inspects v0.1.18 if complete,
+        // and rejects v0.1.18 if the profile requires v0.1.19 or if .sig is missing.
+        let releases = vec![
+            NativeGitHubRelease {
+                tag_name: "v0.1.19".into(),
+                draft: false,
+                prerelease: false,
+                assets: vec![],
+            },
+            NativeGitHubRelease {
+                tag_name: "v0.1.18".into(),
+                draft: false,
+                prerelease: false,
+                assets: vec![
+                    NativeGitHubAsset {
+                        name: "latest.json".into(),
+                        state: "uploaded".into(),
+                        size: 512,
+                    },
+                    NativeGitHubAsset {
+                        name: "DCC.Buddy_0.1.18_x64-setup.exe".into(),
+                        state: "uploaded".into(),
+                        size: 4096,
+                    },
+                    NativeGitHubAsset {
+                        name: "DCC.Buddy_0.1.18_x64-setup.exe.sig".into(),
+                        state: "uploaded".into(),
+                        size: 128,
+                    },
+                ],
+            },
+        ];
+        let manifest: NativeStableManifest = serde_json::from_value(serde_json::json!({
+            "version": "0.1.18",
+            "platforms": {
+                "windows-x86_64": {
+                    "signature": "c2ln",
+                    "url": "https://github.com/dcc-mcp/dcc-mcp-desktop/releases/download/v0.1.18/DCC.Buddy_0.1.18_x64-setup.exe"
+                }
+            }
+        }))
+        .unwrap();
+        // When the required floor is unknown or unparseable, skipping an unready newer
+        // Stable tag (v0.1.19) must not recommend an older tag (v0.1.18).
+        for unknown_or_invalid in [None, Some(""), Some("   "), Some("not-a-version")] {
+            assert!(
+                select_fallback_stable_release(&releases, unknown_or_invalid).is_none(),
+                "must not fall back to older tag for floor: {unknown_or_invalid:?}",
+            );
+            assert_eq!(
+                verify_fallback_release_manifest(
+                    FallbackStableRelease {
+                        release: &releases[1],
+                        skipped_newer_tag: true,
+                    },
+                    &manifest,
+                    "windows-x86_64",
+                    "0.1.17",
+                    unknown_or_invalid,
+                ),
+                NativeProbeOutcome::NoCompatiblePackage,
+                "verify must fail closed when newer tag was skipped for floor: {unknown_or_invalid:?}",
+            );
+        }
+
+        let picked = select_fallback_stable_release(&releases, Some("0.1.18")).unwrap();
+        assert_eq!(picked.release.tag_name, "v0.1.18");
+        assert!(picked.skipped_newer_tag);
+        assert_eq!(
+            verify_fallback_release_manifest(
+                picked,
+                &manifest,
+                "windows-x86_64",
+                "0.1.17",
+                Some("0.1.18"),
+            ),
+            NativeProbeOutcome::Verified(
+                "0.1.18".into(),
+                "https://github.com/dcc-mcp/dcc-mcp-desktop/releases/tag/v0.1.18".into(),
+            ),
         );
-        assert!(unknown_floor
-            .contains("Minimum compatible version: unknown; do not install an older release."));
-        assert!(unknown_floor.contains(preserved_profile_notice(false)));
-        assert!(!unknown_floor.contains("No profile files or settings were modified"));
+        let picked_higher = select_fallback_stable_release(&releases, Some("0.1.19")).unwrap();
+        assert_eq!(
+            verify_fallback_release_manifest(
+                picked_higher,
+                &manifest,
+                "windows-x86_64",
+                "0.1.17",
+                Some("0.1.19"),
+            ),
+            NativeProbeOutcome::NoCompatiblePackage,
+        );
+
+        // When the newest Stable tag itself has uploaded assets (no newer tag skipped),
+        // an unknown floor still verifies that newest tag.
+        let newest_ready = vec![releases[1].clone()];
+        let picked_newest = select_fallback_stable_release(&newest_ready, None).unwrap();
+        assert_eq!(picked_newest.release.tag_name, "v0.1.18");
+        assert!(!picked_newest.skipped_newer_tag);
+        assert_eq!(
+            verify_fallback_release_manifest(
+                picked_newest,
+                &manifest,
+                "windows-x86_64",
+                "0.1.17",
+                None,
+            ),
+            NativeProbeOutcome::Verified(
+                "0.1.18".into(),
+                "https://github.com/dcc-mcp/dcc-mcp-desktop/releases/tag/v0.1.18".into(),
+            ),
+        );
+
+        // External recovery helper refuses paths inside dcc_buddy_home or cuemesh_home.
+        let tmp = tempfile::tempdir().unwrap();
+        let dcc_home = tmp.path().join("dcc-home");
+        let cuemesh_home = tmp.path().join("cuemesh-home");
+        let out_dir = tmp.path().join("scratch");
+        std::fs::create_dir_all(&dcc_home).unwrap();
+        std::fs::create_dir_all(&cuemesh_home).unwrap();
+        std::fs::create_dir_all(&out_dir).unwrap();
+        let paths = dcc_mcp_desktop::app_migration::MigrationRuntimePaths {
+            dcc_buddy_home: dcc_home.clone(),
+            cuemesh_home: cuemesh_home.clone(),
+            legacy_cuemesh_home: None,
+            user_bin_dir: None,
+            bundled_bin_dir: None,
+            sidecar_pins_json: None,
+        };
+        assert!(!write_external_portable_recovery_file(
+            &paths,
+            &dcc_home.join("startup-recovery.txt"),
+            "blocked"
+        ));
+        assert!(!write_external_portable_recovery_file(
+            &paths,
+            &cuemesh_home.join("startup-recovery.txt"),
+            "blocked"
+        ));
+        assert!(!dcc_home.join("startup-recovery.txt").exists());
+        assert!(!cuemesh_home.join("startup-recovery.txt").exists());
+        let external_file = out_dir.join("recovery.txt");
+        assert!(write_external_portable_recovery_file(
+            &paths,
+            &external_file,
+            "blocked"
+        ));
+        assert_eq!(std::fs::read_to_string(&external_file).unwrap(), "blocked");
     }
 
     #[test]
@@ -2548,6 +3043,24 @@ mod startup_lifecycle_tests {
             Some("0.1.19".into()),
         );
         assert_eq!(max_compatible_version(None, None), None);
+        for (left, right, expected_invalid) in [
+            (Some("not-a-version"), Some("0.1.18"), "not-a-version"),
+            (Some("0.1.18"), Some("not-a-version"), "not-a-version"),
+            (Some("bad-left"), Some("bad-right"), "bad-left"),
+        ] {
+            let combined = max_compatible_version(left, right);
+            assert_eq!(combined.as_deref(), Some(expected_invalid));
+            assert_eq!(
+                select_native_compatible_release(
+                    &manifest,
+                    "windows-x86_64",
+                    "0.1.17",
+                    combined.as_deref(),
+                ),
+                NativeProbeOutcome::NoCompatiblePackage,
+                "dual-floor invalid value must fail closed: ({left:?}, {right:?})",
+            );
+        }
     }
 
     #[test]
