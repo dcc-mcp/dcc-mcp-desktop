@@ -216,21 +216,27 @@ try {
             [IO.FileAccess]::Read, [IO.FileShare]::Read))
     }
     $env:DCC_BUDDY_PORTABLE_RESERVATION = $previewRoot
-    $recoveryPath = Join-Path $env:DCC_BUDDY_HOME 'startup-recovery.txt'
-    Remove-Item -LiteralPath $recoveryPath -Force -ErrorAction SilentlyContinue
+    $recoveryPath = Join-Path ([IO.Path]::GetTempPath()) ("dcc-buddy-portable-recovery-$PID-$([Guid]::NewGuid().ToString('N')).txt")
+    $env:DCC_BUDDY_PORTABLE_RECOVERY_FILE = $recoveryPath
     try {
         $gate = Start-Process -FilePath $desktop -ArgumentList '--prepare-portable-profile' `
             -WorkingDirectory $PSScriptRoot -WindowStyle Hidden -Wait -PassThru
     } finally {
         Remove-Item Env:DCC_BUDDY_PORTABLE_RESERVATION -ErrorAction SilentlyContinue
+        Remove-Item Env:DCC_BUDDY_PORTABLE_RECOVERY_FILE -ErrorAction SilentlyContinue
     }
     if ($gate.ExitCode -ne 0) {
-        if (Test-Path -LiteralPath $recoveryPath -PathType Leaf) {
-            $recovery = (Get-Content -LiteralPath $recoveryPath -Raw).Trim()
-            if ($recovery) { throw $recovery }
+        try {
+            if (Test-Path -LiteralPath $recoveryPath -PathType Leaf) {
+                $recovery = (Get-Content -LiteralPath $recoveryPath -Raw).Trim()
+                if ($recovery) { throw $recovery }
+            }
+        } finally {
+            Remove-Item -LiteralPath $recoveryPath -Force -ErrorAction SilentlyContinue
         }
         throw 'DCC Buddy could not prepare this profile. Keep your data, use the latest build, and check free space and access permissions.'
     }
+    Remove-Item -LiteralPath $recoveryPath -Force -ErrorAction SilentlyContinue
     $env:CUEMESH_AUTO_UPGRADE = 'off'
     if (!$env:CUEMESH_CLAUDE_TIMEOUT_MS) {
         $env:CUEMESH_CLAUDE_TIMEOUT_MS = '7200000'

@@ -910,7 +910,7 @@ pub struct ProfileCompatibility {
 
 /// Inspect on-disk compatibility hints without opening or mutating the profile.
 /// The minimum compatible version is reported only when a ledger, guard, or
-/// explicit native error states it; an unknown floor is never guessed.
+/// explicit DCC Buddy compatibility error states it; an unknown floor is never guessed.
 pub fn inspect_profile_compatibility(
     paths: &MigrationRuntimePaths,
     running_version: &str,
@@ -928,19 +928,18 @@ pub fn inspect_profile_compatibility(
                 "lastAppVersion",
                 "pending_app_version",
                 "pendingAppVersion",
+                "min_compatible_app_version",
+                "minCompatibleAppVersion",
             ] {
-                if let (Some(text), Some(running)) =
-                    (value.get(key).and_then(|v| v.as_str()), &running)
-                {
-                    if SimpleSemver::parse(text).is_some_and(|v| v > *running)
-                        && required.as_ref().is_none_or(|current: &String| {
-                            SimpleSemver::parse(current)
-                                .is_none_or(|c| SimpleSemver::parse(text).is_some_and(|v| v > c))
-                        })
-                    {
-                        required = Some(text.trim_start_matches(['v', 'V']).to_string());
-                        source = Some("desktop-ledger".into());
-                    }
+                if let Some(text) = value.get(key).and_then(|v| v.as_str()) {
+                    consider_profile_version_floor(
+                        &running,
+                        &mut required,
+                        &mut source,
+                        &mut downgrade_detected,
+                        text,
+                        "desktop-ledger",
+                    );
                 }
             }
             if value
@@ -957,21 +956,21 @@ pub fn inspect_profile_compatibility(
     let guard_path = paths.cuemesh_home.join(CUEMESH_GUARD_FILE);
     if let Ok(raw) = fs::read_to_string(&guard_path) {
         if let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) {
-            if let (Some(text), Some(running)) = (
-                value
-                    .get("app_version")
-                    .or_else(|| value.get("appVersion"))
-                    .and_then(|v| v.as_str()),
-                &running,
-            ) {
-                if SimpleSemver::parse(text).is_some_and(|v| v > *running)
-                    && required.as_ref().is_none_or(|current: &String| {
-                        SimpleSemver::parse(current)
-                            .is_none_or(|c| SimpleSemver::parse(text).is_some_and(|v| v > c))
-                    })
-                {
-                    required = Some(text.trim_start_matches(['v', 'V']).to_string());
-                    source = Some("cuemesh-guard".into());
+            for key in [
+                "app_version",
+                "appVersion",
+                "min_compatible_app_version",
+                "minCompatibleAppVersion",
+            ] {
+                if let Some(text) = value.get(key).and_then(|v| v.as_str()) {
+                    consider_profile_version_floor(
+                        &running,
+                        &mut required,
+                        &mut source,
+                        &mut downgrade_detected,
+                        text,
+                        "cuemesh-guard",
+                    );
                 }
             }
             if value
@@ -990,21 +989,20 @@ pub fn inspect_profile_compatibility(
         if lower.contains("newer")
             || lower.contains("downgrade")
             || lower.contains("cannot open this profile")
+            || lower.contains("cannot open the existing dcc buddy data")
+            || lower.contains("unsupported schema")
         {
             downgrade_detected = true;
         }
-        for token in message.split_whitespace() {
-            let candidate = token.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '.');
-            if let (Some(parsed), Some(running)) = (SimpleSemver::parse(candidate), &running) {
-                if parsed > *running
-                    && required.as_ref().is_none_or(|current: &String| {
-                        SimpleSemver::parse(current).is_none_or(|c| parsed > c)
-                    })
-                {
-                    required = Some(candidate.trim_start_matches(['v', 'V']).to_string());
-                    source = Some("native-error".into());
-                }
-            }
+        for hint in extract_explicit_dcc_buddy_versions(message) {
+            consider_profile_version_floor(
+                &running,
+                &mut required,
+                &mut source,
+                &mut downgrade_detected,
+                &hint,
+                "native-error",
+            );
         }
     }
 
@@ -1013,6 +1011,80 @@ pub fn inspect_profile_compatibility(
         required_version: required,
         source,
     }
+}
+
+fn consider_profile_version_floor(
+    running: &Option<SimpleSemver>,
+    required: &mut Option<String>,
+    source: &mut Option<String>,
+    downgrade_detected: &mut bool,
+    raw_version: &str,
+    candidate_source: &str,
+) {
+    let Some(running) = running else { return };
+    let Some(parsed) = SimpleSemver::parse(raw_version) else {
+        return;
+    };
+    if parsed > *running {
+        *downgrade_detected = true;
+        let outranks_current = required.as_ref().is_none_or(|current| {
+            SimpleSemver::parse(current).is_none_or(|current_ver| parsed > current_ver)
+        });
+        if outranks_current {
+            *required = Some(
+                raw_version
+                    .trim()
+                    .trim_start_matches(['v', 'V'])
+                    .to_string(),
+            );
+            *source = Some(candidate_source.into());
+        }
+    }
+}
+
+/// Extract only explicit DCC Buddy version floors from an error string so
+/// unrelated SQLite, WebView, or OS versions are never misreported as required.
+fn extract_explicit_dcc_buddy_versions(message: &str) -> Vec<String> {
+    let mut versions = Vec::new();
+    for line in message.lines() {
+        let trimmed = line.trim();
+        if !trimmed.is_empty()
+            && !trimmed.contains(char::is_whitespace)
+            && SimpleSemver::parse(trimmed).is_some()
+        {
+            versions.push(trimmed.trim_start_matches(['v', 'V']).to_string());
+            continue;
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        for prefix in [
+            "dcc buddy v",
+            "dcc buddy ",
+            "minimum compatible version:",
+            "required version:",
+            "requires version ",
+            "created by version ",
+        ] {
+            let mut search = lower.as_str();
+            let mut offset = 0usize;
+            while let Some(pos) = search.find(prefix) {
+                let start = offset + pos + prefix.len();
+                let tail = trimmed[start..].trim_start();
+                let token = tail
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or_default()
+                    .trim_matches(|c: char| {
+                        !c.is_ascii_alphanumeric() && c != '.' && c != '-' && c != '+'
+                    });
+                if !token.is_empty() && SimpleSemver::parse(token).is_some() {
+                    versions.push(token.trim_start_matches(['v', 'V']).to_string());
+                }
+                offset = start;
+                search = &lower[offset..];
+            }
+        }
+    }
+    versions
 }
 
 impl MigrationRunReport {
@@ -2297,6 +2369,97 @@ mod tests {
         assert!(!remaining.iter().any(|n| n.ends_with("-1002")));
         assert!(!remaining.iter().any(|n| n.ends_with("-1003")));
         assert!(remaining.iter().any(|n| n.ends_with("-1008")));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn inspect_profile_compatibility_preserves_fixture_bytes_and_ignores_unrelated_versions() {
+        let root = temp_root("inspect-compatibility-zero-write");
+        let dcc_home = root.join("dcc-buddy");
+        let cuemesh_home = dcc_home.join("cuemesh");
+        fs::create_dir_all(dcc_home.join(LEDGER_REL_DIR)).unwrap();
+        fs::create_dir_all(cuemesh_home.join("data")).unwrap();
+
+        let db_path = cuemesh_home.join("data").join("cuemesh.db");
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute("CREATE TABLE sessions (id TEXT PRIMARY KEY)", [])
+            .unwrap();
+        conn.execute("INSERT INTO sessions (id) VALUES ('s-newer-1')", [])
+            .unwrap();
+        drop(conn);
+
+        let ledger_file = ledger_path(&dcc_home);
+        let newer_ledger = StateLedger {
+            schema_version: CURRENT_DISK_SCHEMA_VERSION,
+            last_app_version: "0.1.19".to_string(),
+            first_installed_version: "0.1.0".to_string(),
+            last_migrated_at_ms: 99999,
+            last_backup_dir: None,
+            pending_app_version: None,
+            pending_cuemesh_home: None,
+            pending_backup_digest: None,
+            pending_sidecars: false,
+            migration_id: None,
+            applied_migrations: Vec::new(),
+        };
+        write_json_atomic(&ledger_file, &newer_ledger).unwrap();
+        let settings_file = dcc_home.join("settings.json");
+        fs::write(&settings_file, r#"{"locale":"zh-CN","theme":"dark"}"#).unwrap();
+
+        let ledger_before = fs::read(&ledger_file).unwrap();
+        let db_before = fs::read(&db_path).unwrap();
+        let settings_before = fs::read(&settings_file).unwrap();
+
+        let paths = MigrationRuntimePaths {
+            dcc_buddy_home: dcc_home.clone(),
+            cuemesh_home: cuemesh_home.clone(),
+            legacy_cuemesh_home: None,
+            user_bin_dir: None,
+            bundled_bin_dir: None,
+            sidecar_pins_json: None,
+        };
+
+        let err = match open_profile(&paths, "0.1.17") {
+            Ok(_) => panic!("expected newer profile to block older open_profile"),
+            Err(error) => error,
+        };
+        let compat = inspect_profile_compatibility(&paths, "0.1.17", Some(&err));
+        assert!(compat.downgrade_detected);
+        assert_eq!(compat.required_version.as_deref(), Some("0.1.19"));
+        assert_eq!(compat.source.as_deref(), Some("desktop-ledger"));
+
+        assert_eq!(fs::read(&ledger_file).unwrap(), ledger_before);
+        assert_eq!(fs::read(&db_path).unwrap(), db_before);
+        assert_eq!(fs::read(&settings_file).unwrap(), settings_before);
+        assert!(!cuemesh_home.join("data").join("cuemesh.db-wal").exists());
+        assert!(!dcc_home.join("startup-recovery.txt").exists());
+
+        // Unrelated SQLite, OS, or WebView versions in error text must never be guessed as floor.
+        let empty_paths = MigrationRuntimePaths {
+            dcc_buddy_home: root.join("empty-dcc"),
+            cuemesh_home: root.join("empty-cuemesh"),
+            legacy_cuemesh_home: None,
+            user_bin_dir: None,
+            bundled_bin_dir: None,
+            sidecar_pins_json: None,
+        };
+        let noisy = inspect_profile_compatibility(
+            &empty_paths,
+            "0.1.17",
+            Some("SQLite 3.45.1 failed on Windows 10.0.22631 with WebView2 124.0.2478"),
+        );
+        assert!(!noisy.downgrade_detected);
+        assert_eq!(noisy.required_version, None);
+
+        let explicit = inspect_profile_compatibility(
+            &empty_paths,
+            "0.1.17",
+            Some("Profile created by version v0.1.20; cannot open this profile."),
+        );
+        assert!(explicit.downgrade_detected);
+        assert_eq!(explicit.required_version.as_deref(), Some("0.1.20"));
+        assert_eq!(explicit.source.as_deref(), Some("native-error"));
 
         let _ = fs::remove_dir_all(&root);
     }

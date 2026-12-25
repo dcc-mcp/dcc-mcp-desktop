@@ -7,6 +7,7 @@
  */
 
 import { invoke } from '@tauri-apps/api/core';
+import { compareSimpleSemver, parseSimpleSemver } from './storageMigration';
 
 export const OFFICIAL_RELEASES_URL = 'https://github.com/dcc-mcp/dcc-mcp-desktop/releases';
 export const STABLE_UPDATER_MANIFEST_URL =
@@ -23,12 +24,35 @@ export interface CompatibleRelease {
 const SEMVER = /^(\d+)\.(\d+)\.(\d+)$/;
 const RELEASE_TAG_PREFIX = 'https://github.com/dcc-mcp/dcc-mcp-desktop/releases/tag/';
 
-/** Compare two Stable semver strings; invalid inputs never outrank a valid one. */
-export function compareRecoveryVersions(left: string, right: string | null): number {
-  const a = SEMVER.exec(left.trim().replace(/^v/, ''));
-  const b = right ? SEMVER.exec(right.trim().replace(/^v/, '')) : null;
-  if (!a || !b) return a ? 1 : b ? -1 : 0;
-  return compareSemver(left, right!);
+function normalizeStableVersion(raw: string | null | undefined): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.includes('-') || trimmed.includes('+')) return null;
+  const clean = trimmed.replace(/^[vV]/, '');
+  return SEMVER.test(clean) ? clean : null;
+}
+
+function isOfficialReleaseUrl(url: string | null | undefined): url is string {
+  if (typeof url !== 'string' || !url.trim()) return false;
+  if (url === OFFICIAL_RELEASES_URL) return true;
+  return releaseTagFromAssetUrl(url) !== null;
+}
+
+/**
+ * Compare a Stable candidate version against an optional compatibility floor.
+ * Fails closed (-1) if the candidate is not a valid Stable SemVer or if a
+ * non-empty floor string cannot be parsed.
+ */
+export function compareRecoveryVersions(
+  candidateVersion: string,
+  requiredFloor?: string | null,
+): number {
+  const candidate = normalizeStableVersion(candidateVersion);
+  if (!candidate) return -1;
+  const trimmedFloor = requiredFloor?.trim() ?? '';
+  if (!trimmedFloor) return 1;
+  if (!parseSimpleSemver(trimmedFloor)) return -1;
+  return compareSimpleSemver(candidate, trimmedFloor);
 }
 
 interface TauriUpdaterPlatform {
@@ -41,20 +65,10 @@ interface StableManifest {
   platforms?: Record<string, TauriUpdaterPlatform>;
 }
 
-function compareSemver(left: string, right: string): number {
-  const a = SEMVER.exec(left.trim().replace(/^v/, ''));
-  const b = SEMVER.exec(right.trim().replace(/^v/, ''));
-  if (!a || !b) return 0;
-  for (let i = 1; i <= 3; i += 1) {
-    const diff = Number(a[i]) - Number(b[i]);
-    if (diff !== 0) return diff;
-  }
-  return 0;
-}
-
 /**
  * A compatible release must be Stable, newer than the running version, at
- * least the version required by the user data, and signed for this platform.
+ * least the version required by the user data, signed for this platform, and
+ * backed by an official GitHub release asset URL matching the manifest version.
  */
 export function selectCompatibleRelease(
   manifest: unknown,
@@ -64,20 +78,23 @@ export function selectCompatibleRelease(
 ): CompatibleRelease | null {
   if (!manifest || typeof manifest !== 'object') return null;
   const parsed = manifest as StableManifest;
-  const candidate = typeof parsed.version === 'string'
-    ? parsed.version.trim().replace(/^v/, '')
-    : '';
-  if (!SEMVER.test(candidate) || compareSemver(candidate, currentVersion) <= 0) {
+  const candidate = normalizeStableVersion(parsed.version);
+  if (!candidate) return null;
+  if (!parseSimpleSemver(currentVersion) || compareSimpleSemver(candidate, currentVersion) <= 0) {
     return null;
   }
-  if (requiredVersion && compareSemver(requiredVersion, candidate) > 0) {
+  const floor = requiredVersion?.trim() ?? '';
+  if (floor && (!parseSimpleSemver(floor) || compareSimpleSemver(candidate, floor) < 0)) {
     return null;
   }
   const platform = parsed.platforms?.[platformKey];
   if (!platform || typeof platform.signature !== 'string' || !platform.signature.trim()) {
     return null;
   }
-  const tag = releaseTagFromAssetUrl(platform.url ?? '') ?? `v${candidate}`;
+  const tag = releaseTagFromAssetUrl(platform.url ?? '');
+  if (!tag || tag.replace(/^[vV]/, '') !== candidate) {
+    return null;
+  }
   return {
     version: candidate,
     downloadUrl: `${RELEASE_TAG_PREFIX}${tag}`,
@@ -95,7 +112,8 @@ export function releaseTagFromAssetUrl(url: string): string | null {
       return null;
     }
     const tag = segments[3] === 'tag' ? segments[4] : segments[3] === 'download' ? segments[4] : null;
-    return tag && SEMVER.test(tag.replace(/^v/, '')) ? tag : null;
+    if (!tag || tag.includes('+') || tag.replace(/^[vV]/, '').includes('-')) return null;
+    return SEMVER.test(tag.replace(/^[vV]/, '')) ? tag : null;
   } catch {
     return null;
   }
@@ -109,7 +127,9 @@ export function nativeRecoveryHints(error: unknown): {
   const requiredVersion = /^\s*v?(\d+\.\d+\.\d+)\s*$/m.exec(raw)?.[1] ?? null;
   const lower = raw.toLowerCase();
   const newerProfile = lower.includes('newer') || lower.includes('downgrade')
-    || lower.includes('cannot open this profile') || lower.includes('schema');
+    || lower.includes('cannot open this profile')
+    || lower.includes('cannot open the existing dcc buddy data')
+    || lower.includes('schema');
   return { reason: newerProfile ? 'newerProfile' : 'storageFailure', requiredVersion };
 }
 
@@ -125,6 +145,31 @@ interface NativeRecoveryProbe {
   compatibleRelease?: CompatibleRelease | null;
   available?: boolean;
   offline?: boolean;
+}
+
+function sanitizeProbedRelease(
+  candidate: CompatibleRelease | null | undefined,
+  currentVersion: string,
+  requiredVersion?: string | null,
+): CompatibleRelease | null {
+  if (!candidate) return null;
+  const clean = normalizeStableVersion(candidate.version);
+  if (!clean) return null;
+  if (
+    compareRecoveryVersions(clean, currentVersion) <= 0
+    || compareSimpleSemver(clean, currentVersion) <= 0
+    || compareRecoveryVersions(clean, requiredVersion) < 0
+  ) {
+    return null;
+  }
+  if (!isOfficialReleaseUrl(candidate.downloadUrl) || !isOfficialReleaseUrl(candidate.notesUrl)) {
+    return null;
+  }
+  return {
+    version: clean,
+    downloadUrl: candidate.downloadUrl,
+    notesUrl: candidate.notesUrl,
+  };
 }
 
 /**
@@ -150,7 +195,11 @@ export async function probeCompatibleRelease(
     });
     const probe = result as NativeRecoveryProbe | null | undefined;
     return {
-      compatibleRelease: probe?.compatibleRelease ?? null,
+      compatibleRelease: sanitizeProbedRelease(
+        probe?.compatibleRelease,
+        options.currentVersion,
+        options.requiredVersion,
+      ),
       manifestReady: probe?.available === true,
       offline: probe?.offline === true,
     };
@@ -162,6 +211,7 @@ export async function probeCompatibleRelease(
 export const RECOVERY_ACTIONS = {
   download: 'download',
   releaseNotes: 'releaseNotes',
+  refresh: 'refresh',
   retry: 'retry',
   exit: 'exit',
 } as const;
@@ -169,6 +219,11 @@ export const RECOVERY_ACTIONS = {
 export type RecoveryAction = (typeof RECOVERY_ACTIONS)[keyof typeof RECOVERY_ACTIONS];
 
 export function recoveryActionUrl(action: RecoveryAction, release: CompatibleRelease | null): string {
-  if (action === 'download' && release) return release.downloadUrl;
+  if (action === 'download' && release && isOfficialReleaseUrl(release.downloadUrl)) {
+    return release.downloadUrl;
+  }
+  if (action === 'releaseNotes' && release && isOfficialReleaseUrl(release.notesUrl)) {
+    return release.notesUrl;
+  }
   return OFFICIAL_RELEASES_URL;
 }
