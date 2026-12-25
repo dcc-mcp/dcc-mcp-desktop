@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -46,6 +46,13 @@ test('release-please config keeps package.json, Cargo.toml, and tauri.conf.json 
 
   const extraPaths = (rpConfig.packages['.']['extra-files'] || []).map((e) => e.path);
   assert.ok(extraPaths.includes('src-tauri/Cargo.toml'));
+  const lock = rpConfig.packages['.']['extra-files'].find((entry) => entry.path === 'src-tauri/Cargo.lock');
+  assert.equal(lock?.type, 'toml');
+  // Release Please's TOML updater wraps scalar values with source positions.
+  assert.equal(
+    lock.jsonpath,
+    "$.package[?(!@.source && (@.name.value == 'dcc-mcp-desktop' || @.name.value == 'dcc-voice-bridge'))].version",
+  );
   assert.ok(extraPaths.includes('src-tauri/tauri.conf.json'));
 
   const releaseWorkflow = fs.readFileSync(
@@ -65,6 +72,49 @@ test('release-please config keeps package.json, Cargo.toml, and tauri.conf.json 
   }
   assert.ok(releaseWorkflow.includes('release-please-action'));
   assert.ok(releaseWorkflow.includes('latest-nightly.json'));
+});
+
+test('version check rejects drift in either workspace crate and ignores external namesakes', (t) => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'desktop-versions-'));
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  const write = (file, data) => {
+    const dest = path.join(cwd, file);
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.writeFileSync(dest, data);
+  };
+  const run = (tag) => spawnSync(process.execPath, [
+    path.join(rootDir, 'scripts/ci/check-version.mjs'), tag,
+  ], { cwd, encoding: 'utf8' });
+  const desktop = 'dcc-mcp-desktop';
+  const voice = 'dcc-voice-bridge';
+  const voiceManifest = 'src-tauri/crates/dcc-voice-bridge/Cargo.toml';
+  const fields = (name, version) => `name = "${name}"\nversion = "${version}"\n`;
+  const entry = (name, version = '1.2.3') => '[[package]]\n' + fields(name, version);
+  const external = entry(desktop, '9.0.0') + 'source = "registry+https://example.invalid"\n'
+    + entry(voice, '8.0.0') + 'source = "git+https://example.invalid"\n';
+  write('package.json', '{"version":"1.2.3"}');
+  write('src-tauri/tauri.conf.json', '{"version":"1.2.3"}');
+  write('src-tauri/Cargo.toml', '[package]\n' + fields(desktop, '1.2.3'));
+  write(voiceManifest, '[package]\n' + fields(voice, '1.2.3'));
+  const lock = (rows) => write('src-tauri/Cargo.lock', 'version = 4\n' + external + rows);
+  for (const [name, other] of [[desktop, voice], [voice, desktop]]) {
+    lock(entry(name, '1.2.2') + entry(other));
+    const drifted = run('v1.2.3');
+    assert.equal(drifted.status, 1);
+    assert.equal(JSON.parse(drifted.stderr).versions[`src-tauri/Cargo.lock (${name})`], '1.2.2');
+    lock(entry(other));
+    assert.equal(run('v1.2.3').status, 1);
+    lock(entry(name) + entry(other) + entry(name));
+    assert.equal(run('v1.2.3').status, 1);
+  }
+  lock(entry(desktop) + entry(voice));
+  assert.equal(run('v1.2.3').status, 0);
+  assert.equal(run('v1.2.4').status, 1);
+  write(voiceManifest, '[package]\n' + fields(voice, '1.2.2'));
+  assert.equal(run('v1.2.3').status, 1);
+  write(voiceManifest, '[package]\n' + fields(voice, '1.2.3'));
+  write('src-tauri/Cargo.toml', '[package]\n' + fields(desktop, '1.2.2'));
+  assert.equal(run('v1.2.3').status, 1);
 });
 
 test('stage-platform-artifacts disambiguates Apple Silicon vs Intel macOS .app.tar.gz names', () => {
