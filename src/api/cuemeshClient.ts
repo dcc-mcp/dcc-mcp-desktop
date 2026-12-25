@@ -318,6 +318,77 @@ interface RawAcpOption {
   >;
 }
 
+const CUEMESH_MODEL_CATALOG_TIMEOUT_MS = 2500;
+
+interface CueMeshModelCatalogPayload {
+  agent?: string;
+  default_model?: string | null;
+  models?: Array<{
+    value?: unknown;
+    label?: unknown;
+    provider?: unknown;
+    source?: unknown;
+    vision?: unknown;
+    default?: unknown;
+  }>;
+  efforts?: Array<{ value?: unknown; label?: unknown } | string>;
+  tiers?: unknown[];
+}
+
+/** Map a CueMesh `/api/v1/models/catalog` agent entry to the picker catalog shape. */
+export function mapCueMeshModelCatalog(
+  payload: CueMeshModelCatalogPayload | null | undefined,
+): SessionModelCatalog | null {
+  if (!payload || !Array.isArray(payload.models)) return null;
+  const seen = new Set<string>();
+  const defaults: string[] = [];
+  const models: ModelOptionItem[] = [];
+  for (const entry of payload.models) {
+    const value = typeof entry?.value === 'string' ? entry.value.trim() : '';
+    if (!value || seen.has(value)) continue;
+    seen.add(value);
+    const item: ModelOptionItem = {
+      value,
+      label: typeof entry.label === 'string' && entry.label.trim() ? entry.label : value,
+    };
+    if (typeof entry.provider === 'string' && entry.provider) item.provider = entry.provider;
+    if (typeof entry.source === 'string' && entry.source) item.origin = entry.source;
+    if (typeof entry.vision === 'boolean') item.vision = entry.vision;
+    if (entry.default === true) defaults.push(value);
+    models.push(item);
+  }
+  if (!models.length) return null;
+  const efforts = (Array.isArray(payload.efforts) ? payload.efforts : [])
+    .map((entry) => {
+      if (typeof entry === 'string') return { value: entry, label: entry };
+      const value = typeof entry?.value === 'string' ? entry.value : '';
+      return { value, label: typeof entry?.label === 'string' && entry.label ? entry.label : value };
+    })
+    .filter((item) => Boolean(item.value));
+  const effortList = efforts.length ? efforts : [
+    { value: 'low', label: 'Low' },
+    { value: 'medium', label: 'Medium' },
+    { value: 'high', label: 'High' },
+  ];
+  const tiers = (Array.isArray(payload.tiers) ? payload.tiers : [])
+    .filter((tier): tier is string => typeof tier === 'string' && Boolean(tier));
+  const tierList = tiers.length ? tiers : ['standard'];
+  const defaultModel = typeof payload.default_model === 'string' ? payload.default_model : '';
+  const currentModel =
+    (defaultModel && seen.has(defaultModel) ? defaultModel : undefined) ??
+    defaults[0] ??
+    models[0].value;
+  return {
+    source: 'cuemesh_catalog',
+    models,
+    currentModel,
+    efforts: effortList,
+    currentEffort: effortList.find((e) => e.value === 'medium')?.value || effortList[0].value,
+    tiers: tierList,
+    currentTier: tierList.includes('standard') ? 'standard' : tierList[0],
+  };
+}
+
 function flattenAcpChoices(raw: RawAcpOption['options']): ModelOptionItem[] {
   if (!Array.isArray(raw)) return [];
   const items: ModelOptionItem[] = [];
@@ -1006,6 +1077,38 @@ export class CueMeshClient {
     }
   }
 
+  /**
+   * Read `/api/v1/models/catalog?agent=…` and map it to the session catalog
+   * shape. Returns null when the endpoint is missing, slow, or lists no models.
+   */
+  private async readCueMeshModelCatalog(
+    parent: AbortSignal,
+    agentId: string,
+    timeoutMs = CUEMESH_MODEL_CATALOG_TIMEOUT_MS,
+  ): Promise<SessionModelCatalog | null> {
+    const controller = new AbortController();
+    const abort = () => controller.abort();
+    if (parent.aborted) return null;
+    parent.addEventListener('abort', abort, { once: true });
+    const timer = setTimeout(abort, timeoutMs);
+    try {
+      const { data } = await this.requestJson<CueMeshModelCatalogPayload & {
+        agents?: CueMeshModelCatalogPayload[];
+      }>(`/api/v1/models/catalog?agent=${encodeURIComponent(agentId)}`, {
+        signal: controller.signal,
+      });
+      const payload = Array.isArray(data?.agents)
+        ? data.agents.find((entry) => entry?.agent === agentId)
+        : data;
+      return mapCueMeshModelCatalog(payload);
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+      parent.removeEventListener('abort', abort);
+    }
+  }
+
   private async readModelCatalog(
     signal: AbortSignal,
     agentId: string,
@@ -1118,6 +1221,16 @@ export class CueMeshClient {
         tiers, currentTier: tiers[0],
       });
     };
+
+    // 0a. CueMesh unified model catalog: the single source of truth for the
+    //     model picker. Older CueMesh builds answer 404 here; any failure, an
+    //     empty list, or a slow answer (bounded to ~2.5 s) falls through to the
+    //     legacy discovery chain below unchanged.
+    if (agentId) {
+      const unified = await this.readCueMeshModelCatalog(signal, agentId).catch(() => null);
+      assertCurrent();
+      if (unified) return remember(unified);
+    }
 
     // 0. The server validates personal runs against the agent's ACP-advertised
     //    run-options, independent of the desktop's remembered runtime backend.

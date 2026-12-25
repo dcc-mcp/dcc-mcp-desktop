@@ -4,6 +4,8 @@ import type {
   CueAgentTemplate,
   CueBackupSnapshot,
   CueMessage,
+  CueModelCatalog,
+  CueModelCatalogIndex,
   CueOutboxItem,
   CuePromptContext,
   CueSession,
@@ -147,6 +149,24 @@ export class CueMeshSdkClient {
     fast_models: string[];
   }> {
     return this.request(`/api/v1/agents/${encodeURIComponent(agentId)}/run-options`);
+  }
+
+  /**
+   * Unified model catalog: the single source of truth for model pickers.
+   * With an agent id, returns that agent's catalog; without, every agent's.
+   */
+  async getModelCatalog(agentId: string, refresh?: boolean, signal?: AbortSignal): Promise<CueModelCatalog>;
+  async getModelCatalog(agentId?: undefined, refresh?: boolean, signal?: AbortSignal): Promise<CueModelCatalogIndex>;
+  async getModelCatalog(
+    agentId?: string,
+    refresh = false,
+    signal?: AbortSignal,
+  ): Promise<CueModelCatalog | CueModelCatalogIndex> {
+    const params = new URLSearchParams();
+    if (agentId) params.set('agent', agentId);
+    if (refresh) params.set('refresh', 'true');
+    const qs = params.toString();
+    return this.request(`/api/v1/models/catalog${qs ? `?${qs}` : ''}`, signal ? { signal } : {});
   }
 
   // ---------------------------------------------------------------------------

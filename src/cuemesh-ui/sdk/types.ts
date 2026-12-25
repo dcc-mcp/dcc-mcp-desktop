@@ -372,3 +372,32 @@ export interface OutboxPolicyConfig {
     bound_agent_id: string;
   }>;
 }
+
+/** Where CueMesh discovered a catalog model. */
+export type CueModelSource = 'run_options' | 'host_config' | 'proxy' | 'local_service' | 'acp';
+
+export interface CueModelCatalogEntry {
+  value: string;
+  label: string;
+  provider: string;
+  source: CueModelSource;
+  vision: boolean;
+  default: boolean;
+}
+
+/** `GET /api/v1/models/catalog?agent=<id>` response. */
+export interface CueModelCatalog {
+  agent: string;
+  default_model: string | null;
+  models: CueModelCatalogEntry[];
+  efforts: Array<{ value: string; label: string }>;
+  tiers: string[];
+  sources: string[];
+  generated_at: string;
+}
+
+/** `GET /api/v1/models/catalog` response (all agents). */
+export interface CueModelCatalogIndex {
+  agents: CueModelCatalog[];
+  generated_at: string;
+}

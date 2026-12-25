@@ -186,11 +186,17 @@ export interface RuntimeDiscoveryEntry {
 export interface ModelOptionItem {
   value: string;
   label: string;
+  /** Upstream provider reported by the CueMesh model catalog, when known. */
+  provider?: string;
+  /** Where CueMesh discovered the model (run_options, host_config, proxy, ...). */
+  origin?: string;
+  /** True when the model accepts image input. */
+  vision?: boolean;
 }
 
 export interface SessionModelCatalog {
   preferenceScope?: ModelPreferenceScope;
-  source: 'acp_options' | 'run_options' | 'default';
+  source: 'cuemesh_catalog' | 'acp_options' | 'run_options' | 'default';
   models: ModelOptionItem[];
   currentModel: string;
   efforts: ModelOptionItem[];
