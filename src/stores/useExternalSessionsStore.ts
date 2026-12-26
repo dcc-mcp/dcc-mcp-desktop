@@ -8,10 +8,12 @@ import {
 import { normalizeExternalSourceId } from '../components/ExternalSourceIcon';
 import type {
   ExternalProviderDescriptor,
+  ExternalResumeReceipt,
   LiveExternalMessage,
   LiveExternalSessionSummary,
   LiveExternalSource,
   PendingExternalSessionRef,
+  UncertainContinuationAttempt,
 } from '../types/externalSessions';
 
 export type TimelineSourceFilter = 'all' | LiveExternalSource;
@@ -23,6 +25,11 @@ export interface LocalContinuationTurn {
   timestamp: string;
   mode: 'resume' | 'fork';
   targetBackend: string;
+  cuemeshSessionId?: string;
+  runId?: string;
+  replayed?: boolean;
+  status?: 'streaming' | 'completed' | 'failed' | 'cancelled' | 'uncertain';
+  receipt?: ExternalResumeReceipt;
 }
 
 export const DEFAULT_EXTERNAL_REF_DRAFT_KEY = '__new__';
@@ -60,6 +67,7 @@ interface ExternalSessionsState {
   detailRefreshing: boolean;
   detailError: string | null;
   localContinuations: Record<string, LocalContinuationTurn[]>;
+  uncertainContinuationsBySession: Record<string, UncertainContinuationAttempt | undefined>;
   customSpaces: Record<string, { spaceName: string; projectDir: string; gitBranch?: string }>;
   pendingExternalRefsByDraft: Record<string, PendingExternalSessionRef[]>;
   draftKeyAliases: Record<string, string>;
@@ -71,6 +79,15 @@ interface ExternalSessionsState {
   refreshActiveSession: () => Promise<void>;
   closeExternalSession: () => void;
   appendLocalContinuation: (sessionId: string, turn: LocalContinuationTurn) => void;
+  updateLocalContinuation: (
+    sessionId: string,
+    turnId: string,
+    updater: (turn: LocalContinuationTurn) => LocalContinuationTurn,
+  ) => void;
+  setUncertainContinuation: (
+    sessionId: string,
+    attempt: UncertainContinuationAttempt | undefined,
+  ) => void;
   updateSessionSpace: (
     sessionId: string,
     patch: { spaceName: string; projectDir: string; gitBranch?: string },
@@ -102,6 +119,7 @@ export const useExternalSessionsStore = create<ExternalSessionsState>((set, get)
   detailRefreshing: false,
   detailError: null,
   localContinuations: {},
+  uncertainContinuationsBySession: {},
   customSpaces: {},
   pendingExternalRefsByDraft: {},
   draftKeyAliases: {},
@@ -219,6 +237,26 @@ export const useExternalSessionsStore = create<ExternalSessionsState>((set, get)
         [sessionId]: [...(state.localContinuations[sessionId] ?? []), turn],
       },
     })),
+
+  updateLocalContinuation: (sessionId, turnId, updater) =>
+    set((state) => {
+      const list = state.localContinuations[sessionId];
+      if (!list?.length) return state;
+      return {
+        localContinuations: {
+          ...state.localContinuations,
+          [sessionId]: list.map((turn) => (turn.id === turnId ? updater(turn) : turn)),
+        },
+      };
+    }),
+
+  setUncertainContinuation: (sessionId, attempt) =>
+    set((state) => {
+      const next = { ...state.uncertainContinuationsBySession };
+      if (attempt) next[sessionId] = attempt;
+      else delete next[sessionId];
+      return { uncertainContinuationsBySession: next };
+    }),
 
   updateSessionSpace: (sessionId, patch) =>
     set((state) => ({

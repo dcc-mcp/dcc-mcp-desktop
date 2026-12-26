@@ -7,6 +7,8 @@ import {
   buildExternalSessionInspectorData,
   extractGithubPrLinks,
   formatExternalTurnDuration,
+  formatResumeReceiptBadges,
+  isValidImageDataUrl,
   normalizeExternalImagePictures,
 } from './ExternalSessionLiveView';
 import type {
@@ -76,6 +78,39 @@ describe('ExternalSession rich rendering & project/sub-agent tree', () => {
     expect(pics[0]?.alt).toBe('Viewport render');
     expect(pics[1]?.src).toBe('data:image/png;base64,iVBORw0KGgo=');
     expect(pics[2]?.src).toBe('https://example.com/shot.webp');
+  });
+
+  it('rejects malformed or spoofed data URL image bytes and formats accepted receipts', () => {
+    expect(isValidImageDataUrl('data:image/png;base64,iVBORw0KGgo=')).toBe(true);
+    expect(isValidImageDataUrl('data:image/jpeg;base64,/9j/4AAQ')).toBe(true);
+    expect(isValidImageDataUrl('data:image/webp;base64,UklGRAAA')).toBe(true);
+    expect(isValidImageDataUrl('data:image/png;base64,AAAA')).toBe(false);
+    expect(isValidImageDataUrl('data:image/svg+xml;base64,PHN2Zz4=')).toBe(false);
+
+    const filtered = normalizeExternalImagePictures([
+      { src: 'data:image/png;base64,AAAA', alt: 'Corrupt PNG' },
+      { src: 'data:image/png;base64,iVBORw0KGgo=', alt: 'Valid PNG' },
+    ]);
+    expect(filtered).toHaveLength(1);
+    expect(filtered[0]?.alt).toBe('Valid PNG');
+
+    expect(
+      formatResumeReceiptBadges({
+        provider: 'claude-cli',
+        model: 'claude-sonnet-4-5',
+        cwd: 'P:/repo',
+        permission_mode: 'default',
+        session_id: 'claude-42',
+        resumed: true,
+      }),
+    ).toEqual([
+      'provider=claude-cli',
+      'model=claude-sonnet-4-5',
+      'cwd=P:/repo',
+      'permission=default',
+      'session=claude-42',
+      'resumed=true',
+    ]);
   });
 
   it('formats elapsed turn durations cleanly across seconds, minutes, and hours', () => {

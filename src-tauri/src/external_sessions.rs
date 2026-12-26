@@ -24,6 +24,10 @@ pub struct LiveExternalSessionSummary {
     pub updated_epoch: u64,
     pub message_count: usize,
     pub file_path: String,
+    #[serde(default)]
+    pub can_native_resume: bool,
+    #[serde(default = "default_fork_only_mode")]
+    pub native_resume_mode: String,
     pub resume_command: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_session_id: Option<String>,
@@ -33,6 +37,23 @@ pub struct LiveExternalSessionSummary {
     pub agent_role: Option<String>,
     #[serde(default)]
     pub is_subagent: bool,
+}
+
+fn default_fork_only_mode() -> String {
+    "fork_only".to_string()
+}
+
+fn provider_supports_native_resume(canon: &str) -> bool {
+    matches!(canon, "codex" | "claude-code")
+}
+
+fn provider_native_resume_mode(canon: &str) -> &'static str {
+    match canon {
+        "codex" => "acp_thread_resume",
+        "claude-code" => "cli_resume",
+        "antigravity" => "child_conversation",
+        _ => "fork_only",
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -192,16 +213,44 @@ fn extract_text_from_content_val(val: &Value) -> String {
     String::new()
 }
 
+fn is_valid_image_data_url(trimmed: &str) -> bool {
+    let Some(comma) = trimmed.find(',') else {
+        return false;
+    };
+    let meta = trimmed[..comma].to_ascii_lowercase();
+    let payload = trimmed[comma + 1..].trim();
+    if !meta.ends_with(";base64") || payload.is_empty() || payload.len() % 4 != 0 {
+        return false;
+    }
+    if !payload
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
+    {
+        return false;
+    }
+    if meta.starts_with("data:image/png;") {
+        payload.starts_with("iVBORw0KGgo")
+    } else if meta.starts_with("data:image/jpeg;") || meta.starts_with("data:image/jpg;") {
+        payload.starts_with("/9j/")
+    } else if meta.starts_with("data:image/webp;") {
+        payload.starts_with("UklGR")
+    } else if meta.starts_with("data:image/gif;") {
+        payload.starts_with("R0lGOD")
+    } else {
+        false
+    }
+}
+
 fn is_safe_image_src(src: &str) -> bool {
     let trimmed = src.trim();
     if trimmed.is_empty() || trimmed.len() > 2_000_000 {
         return false;
     }
     let lower = trimmed.to_ascii_lowercase();
-    lower.starts_with("data:image/")
-        || lower.starts_with("https://")
-        || lower.starts_with("http://")
-        || lower.starts_with("file://")
+    if lower.starts_with("data:image/") {
+        return is_valid_image_data_url(trimmed);
+    }
+    lower.starts_with("https://") || lower.starts_with("http://") || lower.starts_with("file://")
 }
 
 fn extract_images_from_content_val(val: &Value) -> Vec<LiveExternalImage> {
@@ -237,10 +286,13 @@ fn extract_images_from_content_val(val: &Value) -> Vec<LiveExternalImage> {
                 item.pointer("/source/data").and_then(Value::as_str),
             ) {
                 if media_type.starts_with("image/") && data.len() <= 1_800_000 {
-                    out.push(LiveExternalImage {
-                        src: format!("data:{media_type};base64,{data}"),
-                        alt: None,
-                    });
+                    let candidate = format!("data:{media_type};base64,{data}");
+                    if is_valid_image_data_url(&candidate) {
+                        out.push(LiveExternalImage {
+                            src: candidate,
+                            alt: None,
+                        });
+                    }
                 }
             }
         }
@@ -323,14 +375,21 @@ fn parse_buddy_jsonl_from_file(
                 continue;
             };
             let text = extract_text_from_content_val(content_val);
-            if is_boilerplate_message(&text) {
+            let images = if load_messages {
+                extract_images_from_content_val(content_val)
+            } else {
+                Vec::new()
+            };
+            if is_boilerplate_message(&text) && images.is_empty() {
                 continue;
             }
             msg_count += 1;
-            if role == "user" && title.is_empty() {
+            if role == "user" && title.is_empty() && !text.is_empty() {
                 title = clean_title(&text, 52);
             }
-            preview = clean_title(&text, 96);
+            if !text.is_empty() {
+                preview = clean_title(&text, 96);
+            }
             if load_messages {
                 messages.push(LiveExternalMessage {
                     id: format!("{source}-{idx}"),
@@ -340,7 +399,7 @@ fn parse_buddy_jsonl_from_file(
                         .get("timestamp")
                         .and_then(|t| t.as_str().map(ToString::to_string)),
                     model: None,
-                    images: extract_images_from_content_val(content_val),
+                    images,
                     tools: extract_tools_from_content_val(content_val),
                 });
             }
@@ -364,7 +423,9 @@ fn parse_buddy_jsonl_from_file(
             updated_epoch: mtime,
             message_count: msg_count,
             file_path: path.to_string_lossy().into_owned(),
-            resume_command: Some(format!("codebuddy --resume {session_id}")),
+            can_native_resume: false,
+            native_resume_mode: "fork_only".to_string(),
+            resume_command: None,
             parent_session_id: None,
             agent_nickname: None,
             agent_role: None,
@@ -548,6 +609,8 @@ fn parse_claude_from_file(
         updated_epoch: mtime,
         message_count: msg_count,
         file_path: path.to_string_lossy().into_owned(),
+        can_native_resume: true,
+        native_resume_mode: "cli_resume".to_string(),
         resume_command: Some(format!("claude --resume {session_id}")),
         parent_session_id,
         agent_nickname: None,
@@ -754,6 +817,8 @@ fn parse_codex_from_file(
         updated_epoch: mtime,
         message_count: msg_count,
         file_path: path.to_string_lossy().into_owned(),
+        can_native_resume: true,
+        native_resume_mode: "acp_thread_resume".to_string(),
         resume_command: Some(format!("codex resume {session_id}")),
         parent_session_id,
         agent_nickname,
@@ -883,6 +948,8 @@ fn parse_antigravity_from_file(
         updated_epoch: mtime,
         message_count: msg_count,
         file_path: path.to_string_lossy().into_owned(),
+        can_native_resume: false,
+        native_resume_mode: "child_conversation".to_string(),
         resume_command: None,
         parent_session_id: None,
         agent_nickname: None,
@@ -1027,6 +1094,8 @@ fn parse_openmausbot_row(
         updated_epoch: epoch_sec,
         message_count: 1,
         file_path: db_path.to_string_lossy().into_owned(),
+        can_native_resume: false,
+        native_resume_mode: "fork_only".to_string(),
         resume_command: None,
         parent_session_id: None,
         agent_nickname: None,
@@ -1586,6 +1655,10 @@ pub struct NativeExternalResumeResult {
     pub bidirectional: bool,
     pub transport: String,
     pub session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
+    #[serde(default)]
+    pub replayed: bool,
     pub message: String,
 }
 
@@ -1619,10 +1692,10 @@ fn apply_no_window(cmd: &mut Command) {
 #[cfg(not(windows))]
 fn apply_no_window(_cmd: &mut Command) {}
 
-/// Unwrap an npm `.cmd` shim on Windows to `(node_exe, script_js)` so Unicode / multiline
-/// CLI arguments pass directly through `CreateProcessW` without `cmd.exe` quoting loss.
+/// Unwrap an npm `.cmd` shim on Windows to `(program_exe, optional_script_js)` so Unicode /
+/// multiline CLI arguments pass directly through `CreateProcessW` without `cmd.exe` quoting loss.
 #[cfg_attr(not(windows), allow(dead_code))]
-fn unwrap_npm_cmd_shim(shim_path: &Path) -> Option<(PathBuf, PathBuf)> {
+fn unwrap_npm_cmd_shim(shim_path: &Path) -> Option<(PathBuf, Option<PathBuf>)> {
     let ext = shim_path.extension()?.to_str()?.to_ascii_lowercase();
     if ext != "cmd" && ext != "bat" {
         return None;
@@ -1631,24 +1704,28 @@ fn unwrap_npm_cmd_shim(shim_path: &Path) -> Option<(PathBuf, PathBuf)> {
     let raw = fs::read_to_string(shim_path).ok()?;
     for token in raw.split('"') {
         let lower = token.to_ascii_lowercase();
-        if lower.contains("%dp0%")
-            && (lower.ends_with(".js") || lower.ends_with(".mjs") || lower.ends_with(".cjs"))
+        if !lower.contains("%dp0%") {
+            continue;
+        }
+        let rel = token
+            .replace("%dp0%\\", "")
+            .replace("%dp0%/", "")
+            .replace("%dp0%", "")
+            .replace('\\', "/");
+        let target = dir.join(rel.trim_start_matches('/'));
+        if lower.ends_with(".exe") && target.is_file() {
+            return Some((target, None));
+        }
+        if (lower.ends_with(".js") || lower.ends_with(".mjs") || lower.ends_with(".cjs"))
+            && target.is_file()
         {
-            let rel = token
-                .replace("%dp0%\\", "")
-                .replace("%dp0%/", "")
-                .replace("%dp0%", "")
-                .replace('\\', "/");
-            let script = dir.join(rel.trim_start_matches('/'));
-            if script.is_file() {
-                let sibling_node = dir.join(if cfg!(windows) { "node.exe" } else { "node" });
-                let node_bin = if sibling_node.is_file() {
-                    sibling_node
-                } else {
-                    dcc_mcp_desktop::resolve_program(Path::new("node"))?
-                };
-                return Some((node_bin, script));
-            }
+            let sibling_node = dir.join(if cfg!(windows) { "node.exe" } else { "node" });
+            let node_bin = if sibling_node.is_file() {
+                sibling_node
+            } else {
+                dcc_mcp_desktop::resolve_program(Path::new("node"))?
+            };
+            return Some((node_bin, Some(target)));
         }
     }
     None
@@ -1656,9 +1733,11 @@ fn unwrap_npm_cmd_shim(shim_path: &Path) -> Option<(PathBuf, PathBuf)> {
 
 fn build_cli_command(program: &Path) -> Command {
     #[cfg(windows)]
-    if let Some((node_bin, script_js)) = unwrap_npm_cmd_shim(program) {
-        let mut cmd = Command::new(node_bin);
-        cmd.arg(script_js);
+    if let Some((exe_bin, script_js)) = unwrap_npm_cmd_shim(program) {
+        let mut cmd = Command::new(exe_bin);
+        if let Some(script) = script_js {
+            cmd.arg(script);
+        }
         apply_no_window(&mut cmd);
         return cmd;
     }
@@ -1678,8 +1757,6 @@ fn resolve_provider_cli_binary(canon_source: &str) -> Option<PathBuf> {
     let candidates: &[&str] = match canon_source {
         "codex" => &["codex"],
         "claude-code" => &["claude"],
-        "codebuddy" => &["codebuddy", "codebuddy-code"],
-        "workbuddy" => &["workbuddy", "workbuddy-code"],
         _ => return None,
     };
     for name in candidates {
@@ -1690,19 +1767,206 @@ fn resolve_provider_cli_binary(canon_source: &str) -> Option<PathBuf> {
     None
 }
 
-/// Dispatch a real native bidirectional resume turn against Codex, Claude Code, CodeBuddy,
-/// or WorkBuddy so the provider's own desktop/CLI client and rollout JSONL file update live.
+fn validate_continue_guard(
+    source: &str,
+    target_backend: Option<&str>,
+    requested_mode: Option<&str>,
+) -> Result<(&'static str, String), String> {
+    let Some(canon) = canonical_provider_source(source) else {
+        return Err(format!("Unsupported external provider: {source}"));
+    };
+    let mode = requested_mode
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_else(|| "resume".to_string());
+    if !matches!(mode.as_str(), "auto" | "resume" | "fork") {
+        return Err("mode must be one of auto, resume, or fork".to_string());
+    }
+    if let Some(raw_target) = target_backend.map(str::trim).filter(|s| !s.is_empty()) {
+        let target_norm = canonical_provider_source(raw_target)
+            .map(ToString::to_string)
+            .unwrap_or_else(|| raw_target.to_ascii_lowercase());
+        if mode == "resume" && target_norm != canon {
+            return Err(format!(
+                "provider mismatch: cannot resume '{canon}' session on '{target_norm}'; refusing silent fork (source remains read-only)"
+            ));
+        }
+    }
+    if mode == "resume" && !provider_supports_native_resume(canon) {
+        return Err(format!(
+            "native resume unsupported for '{canon}' (mode: {}); refusing silent fork (source remains read-only)",
+            provider_native_resume_mode(canon)
+        ));
+    }
+    Ok((canon, mode))
+}
+
+fn normalize_cuemesh_origin(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    let rest = trimmed
+        .strip_prefix("http://")
+        .or_else(|| trimmed.strip_prefix("https://"))
+        .ok_or_else(|| "CueMesh endpoint must use http:// or https://".to_string())?;
+    if rest.is_empty()
+        || rest.contains('@')
+        || rest.contains('?')
+        || rest.contains('#')
+        || rest.contains('/')
+    {
+        return Err(
+            "CueMesh endpoint must be a bare origin without credentials or path".to_string(),
+        );
+    }
+    Ok(trimmed.to_string())
+}
+
+fn forward_continue_to_cuemesh(
+    endpoint: &str,
+    canon: &str,
+    external_id: &str,
+    prompt: &str,
+    target_backend: Option<&str>,
+    mode: &str,
+    file_path: Option<&str>,
+    agent_id: Option<&str>,
+    plan_only: bool,
+    idempotency_key: &str,
+) -> Result<NativeExternalResumeResult, String> {
+    let origin = normalize_cuemesh_origin(endpoint)?;
+    let url = format!("{origin}/api/v1/external-sessions/{canon}/{external_id}/continue");
+    let mut payload = json!({
+        "prompt": prompt,
+        "mode": mode,
+    });
+    if let Some(target) = target_backend.map(str::trim).filter(|s| !s.is_empty()) {
+        payload["target_backend"] = Value::String(target.to_string());
+    }
+    if let Some(fp) = file_path.map(str::trim).filter(|s| !s.is_empty()) {
+        payload["file_path"] = Value::String(fp.to_string());
+    }
+    if let Some(aid) = agent_id.map(str::trim).filter(|s| !s.is_empty()) {
+        payload["agent_id"] = Value::String(aid.to_string());
+    }
+    if plan_only {
+        payload["plan_only"] = Value::Bool(true);
+    }
+
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(30))
+        .build()
+        .map_err(|err| format!("failed to build CueMesh HTTP client: {err}"))?;
+
+    let resp = client
+        .post(&url)
+        .header("Accept", "application/json")
+        .header("Content-Type", "application/json")
+        .header("Idempotency-Key", idempotency_key)
+        .json(&payload)
+        .send()
+        .map_err(|err| {
+            format!(
+                "CueMesh continuation outcome uncertain ({err}); refusing automatic resend. Idempotency-Key: {idempotency_key}"
+            )
+        })?;
+
+    let status = resp.status();
+    let text = resp.text().unwrap_or_default();
+    if !status.is_success() {
+        let detail = serde_json::from_str::<Value>(&text)
+            .ok()
+            .and_then(|v| {
+                v.get("error")
+                    .or_else(|| v.get("message"))
+                    .and_then(Value::as_str)
+                    .map(ToString::to_string)
+            })
+            .unwrap_or_else(|| text.chars().take(200).collect());
+        if status.is_server_error() || status.as_u16() == 408 {
+            return Err(format!(
+                "CueMesh continuation outcome uncertain (HTTP {status}: {detail}); refusing automatic resend. Idempotency-Key: {idempotency_key}"
+            ));
+        }
+        return Err(format!(
+            "CueMesh rejected continuation (HTTP {status}): {detail}"
+        ));
+    }
+
+    let body: Value = serde_json::from_str(&text).map_err(|err| {
+        format!(
+            "CueMesh returned malformed continuation receipt ({err}); refusing automatic resend. Idempotency-Key: {idempotency_key}"
+        )
+    })?;
+    let plan_mode = body
+        .pointer("/plan/mode")
+        .and_then(Value::as_str)
+        .unwrap_or(mode);
+    let bidirectional = body
+        .pointer("/plan/bidirectional")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let replayed = body
+        .get("replayed")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let session_id = body
+        .pointer("/cuemesh_session/id")
+        .and_then(Value::as_str)
+        .unwrap_or(external_id)
+        .to_string();
+    let run_id = body
+        .pointer("/run/id")
+        .and_then(Value::as_str)
+        .map(ToString::to_string);
+
+    Ok(NativeExternalResumeResult {
+        dispatched: body
+            .get("executed")
+            .and_then(Value::as_bool)
+            .unwrap_or(!plan_only),
+        bidirectional,
+        transport: if plan_only {
+            "cuemesh_continue_plan".to_string()
+        } else if plan_mode == "resume" {
+            "cuemesh_continue_resume".to_string()
+        } else {
+            "cuemesh_continue_fork".to_string()
+        },
+        session_id,
+        run_id,
+        replayed,
+        message: if plan_only {
+            format!("Planned CueMesh continuation ({plan_mode}) for {canon}")
+        } else if replayed {
+            format!("Replayed existing CueMesh continuation ({plan_mode}) for {canon}")
+        } else {
+            format!("Dispatched CueMesh continuation ({plan_mode}) for {canon}")
+        },
+    })
+}
+
+/// Resume an existing Codex or Claude Code session.
+/// When `cuemesh_endpoint` is supplied, routes through CueMesh's
+/// `POST /api/v1/external-sessions/{source}/{external_id}/continue` contract and never
+/// silently falls back to launching a local CLI on failure or timeout.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn resume_external_session(
     app: AppHandle<Wry>,
     source: String,
     external_id: String,
     prompt: String,
     project_dir: Option<String>,
+    target_backend: Option<String>,
+    mode: Option<String>,
+    file_path: Option<String>,
+    agent_id: Option<String>,
+    plan_only: Option<bool>,
+    idempotency_key: Option<String>,
+    cuemesh_endpoint: Option<String>,
 ) -> Result<NativeExternalResumeResult, String> {
-    let Some(canon) = canonical_provider_source(&source) else {
-        return Err(format!("Unsupported external provider: {source}"));
-    };
+    let (canon, resolved_mode) =
+        validate_continue_guard(&source, target_backend.as_deref(), mode.as_deref())?;
     let clean_id = external_id.trim().to_string();
     if !is_valid_external_session_id(&clean_id) {
         return Err("Invalid external session ID".to_string());
@@ -1712,12 +1976,57 @@ pub async fn resume_external_session(
         return Err("Prompt must be non-empty and under 64 KB".to_string());
     }
 
+    if let Some(endpoint) = cuemesh_endpoint
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+    {
+        let idem = idempotency_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .unwrap_or_else(|| format!("ext-cont-{}", uuid::Uuid::new_v4()));
+        let plan_only_flag = plan_only.unwrap_or(false);
+        return tauri::async_runtime::spawn_blocking(move || {
+            forward_continue_to_cuemesh(
+                &endpoint,
+                canon,
+                &clean_id,
+                &clean_prompt,
+                target_backend.as_deref(),
+                &resolved_mode,
+                file_path.as_deref(),
+                agent_id.as_deref(),
+                plan_only_flag,
+                &idem,
+            )
+        })
+        .await
+        .map_err(|err| format!("CueMesh continuation task failed: {err}"))?;
+    }
+
+    if resolved_mode == "fork" {
+        return Err(
+            "Direct local CLI cannot perform a cross-engine fork; connect CueMesh to continue as a fork"
+                .to_string(),
+        );
+    }
+    if !provider_supports_native_resume(canon) {
+        return Err(format!(
+            "native resume unsupported for '{canon}'; refusing silent fork (source remains read-only)"
+        ));
+    }
+
     let Some(cli_bin) = resolve_provider_cli_binary(canon) else {
         return Ok(NativeExternalResumeResult {
             dispatched: false,
             bidirectional: false,
             transport: "cli_missing".to_string(),
             session_id: clean_id,
+            run_id: None,
+            replayed: false,
             message: format!("Local {canon} CLI was not found on PATH"),
         });
     };
@@ -1778,6 +2087,8 @@ pub async fn resume_external_session(
                     bidirectional: true,
                     transport: "codex_queue".to_string(),
                     session_id: clean_id,
+                    run_id: None,
+                    replayed: false,
                     message: "Queued directly into the live Codex thread".to_string(),
                 });
             }
@@ -1786,12 +2097,11 @@ pub async fn resume_external_session(
 
     // 2. Spawn native CLI resume in background piping prompt cleanly over UTF-8 stdin so
     //    the real provider rollout JSONL & thread database update on disk without blocking UI.
+    //    Unmodified model/effort/policy flags are intentionally omitted to preserve thread defaults.
     let transport = match canon {
         "codex" => "codex_exec_resume",
         "claude-code" => "claude_resume",
-        "codebuddy" => "codebuddy_resume",
-        "workbuddy" => "workbuddy_resume",
-        _ => "native_resume",
+        _ => return Err(format!("native resume unsupported for '{canon}'")),
     }
     .to_string();
 
@@ -1818,7 +2128,7 @@ pub async fn resume_external_session(
             "codex" => {
                 cmd.args(["exec", "resume", &id_bg, "-", "--skip-git-repo-check"]);
             }
-            "claude-code" | "codebuddy" | "workbuddy" => {
+            "claude-code" => {
                 cmd.args(["--resume", &id_bg, "--print"]);
             }
             _ => {}
@@ -1889,6 +2199,8 @@ pub async fn resume_external_session(
         bidirectional: true,
         transport,
         session_id: clean_id,
+        run_id: None,
+        replayed: false,
         message: format!("Dispatched real bidirectional resume to {canon}"),
     })
 }
@@ -2053,7 +2365,23 @@ mod tests {
 
         let (node_resolved, js_resolved) = unwrap_npm_cmd_shim(&cmd_file).expect("unwrap npm shim");
         assert_eq!(node_resolved, node_file);
-        assert_eq!(js_resolved, js_file);
+        assert_eq!(js_resolved.as_deref(), Some(js_file.as_path()));
+
+        let native_exe = dir
+            .path()
+            .join("node_modules/@anthropic-ai/claude-code/bin/claude.exe");
+        fs::create_dir_all(native_exe.parent().expect("parent")).expect("mkdir native");
+        fs::write(&native_exe, b"exe").expect("write exe");
+        let claude_cmd = dir.path().join("claude.cmd");
+        fs::write(
+            &claude_cmd,
+            "@ECHO off\r\n\"%dp0%\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe\" %*\r\n",
+        )
+        .expect("write claude cmd");
+        let (exe_resolved, script_resolved) =
+            unwrap_npm_cmd_shim(&claude_cmd).expect("unwrap native exe shim");
+        assert_eq!(exe_resolved, native_exe);
+        assert_eq!(script_resolved, None);
     }
 
     #[test]
@@ -2075,5 +2403,162 @@ mod tests {
             ),
             "Fix popover clipping"
         );
+    }
+
+    #[test]
+    fn capability_matrix_marks_only_codex_and_claude_resumable_and_omits_buddy_resume_cmd() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().join("projects");
+        fs::create_dir_all(&root).expect("mkdir");
+        let wb_file = root.join("wb-1.jsonl");
+        fs::write(
+            &wb_file,
+            r#"{"type":"session-meta","sessionId":"wb-1"}"#.to_string()
+                + "\n"
+                + r#"{"type":"message","role":"user","content":"Check shader graph"}"#
+                + "\n",
+        )
+        .expect("write wb");
+        let (mut opened, canon, mtime) =
+            open_confined_regular_file(&wb_file, &root).expect("open wb");
+        let (wb_sum, _) =
+            parse_buddy_jsonl_from_file(&mut opened, &canon, mtime, "workbuddy", false)
+                .expect("parse workbuddy");
+        assert!(!wb_sum.can_native_resume);
+        assert_eq!(wb_sum.native_resume_mode, "fork_only");
+        assert_eq!(wb_sum.resume_command, None);
+
+        assert!(validate_continue_guard("codex", Some("codex"), Some("resume")).is_ok());
+        assert!(validate_continue_guard("claude", Some("claude-code"), Some("resume")).is_ok());
+
+        for unsupported in ["codebuddy", "workbuddy", "antigravity", "openmausbot"] {
+            let err = validate_continue_guard(unsupported, None, Some("resume")).unwrap_err();
+            assert!(
+                err.contains("unsupported") && err.contains("refusing silent fork"),
+                "unexpected error for {unsupported}: {err}"
+            );
+        }
+
+        let mismatch =
+            validate_continue_guard("codex", Some("claude-code"), Some("resume")).unwrap_err();
+        assert!(mismatch.contains("provider mismatch"));
+        assert!(mismatch.contains("refusing silent fork"));
+    }
+
+    #[test]
+    fn image_data_url_validation_verifies_magic_headers() {
+        assert!(is_safe_image_src("data:image/png;base64,iVBORw0KGgo="));
+        assert!(is_safe_image_src("data:image/jpeg;base64,/9j/4AAQ"));
+        assert!(is_safe_image_src("data:image/webp;base64,UklGRAAA"));
+        assert!(!is_safe_image_src("data:image/png;base64,AAAA"));
+        assert!(!is_safe_image_src("data:image/png;base64,iVBOR"));
+        assert!(!is_safe_image_src("data:image/svg+xml;base64,PHN2Zz4="));
+    }
+
+    #[test]
+    fn forward_continue_to_cuemesh_sends_idempotency_key_and_handles_conflict_and_replay() {
+        use std::io::{BufRead, BufReader};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let addr = listener.local_addr().expect("local addr");
+        let server = std::thread::spawn(move || {
+            let mut captured = Vec::new();
+            for response_spec in [
+                (
+                    "202 Accepted",
+                    r#"{"executed":true,"planned_only":false,"replayed":true,"plan":{"mode":"resume","bidirectional":true},"cuemesh_session":{"id":"cm-s-1"},"run":{"id":"cm-r-1"}}"#,
+                ),
+                (
+                    "409 Conflict",
+                    r#"{"error":"Idempotency-Key was already used with a different continuation request"}"#,
+                ),
+            ] {
+                let (mut stream, _) = listener.accept().expect("accept");
+                let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+                let mut request_line = String::new();
+                reader.read_line(&mut request_line).expect("req line");
+                let mut content_len = 0usize;
+                let mut idem_header = None;
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).expect("header");
+                    let trimmed = line.trim();
+                    if trimmed.is_empty() {
+                        break;
+                    }
+                    if let Some((k, v)) = trimmed.split_once(':') {
+                        if k.eq_ignore_ascii_case("content-length") {
+                            content_len = v.trim().parse().unwrap_or(0);
+                        } else if k.eq_ignore_ascii_case("idempotency-key") {
+                            idem_header = Some(v.trim().to_string());
+                        }
+                    }
+                }
+                let mut body_buf = vec![0u8; content_len];
+                reader.read_exact(&mut body_buf).expect("body");
+                captured.push((
+                    request_line.trim().to_string(),
+                    idem_header,
+                    String::from_utf8_lossy(&body_buf).into_owned(),
+                ));
+                let (status, body) = response_spec;
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(resp.as_bytes()).expect("write resp");
+            }
+            captured
+        });
+
+        let endpoint = format!("http://{addr}");
+        let res = forward_continue_to_cuemesh(
+            &endpoint,
+            "claude-code",
+            "claude-uuid-9",
+            "Continue cleanly",
+            None,
+            "resume",
+            None,
+            None,
+            false,
+            "idem-key-1",
+        )
+        .expect("continue replay succeeds");
+        assert!(res.dispatched);
+        assert!(res.bidirectional);
+        assert!(res.replayed);
+        assert_eq!(res.session_id, "cm-s-1");
+        assert_eq!(res.run_id.as_deref(), Some("cm-r-1"));
+
+        let err = forward_continue_to_cuemesh(
+            &endpoint,
+            "claude-code",
+            "claude-uuid-9",
+            "Different prompt",
+            None,
+            "resume",
+            None,
+            None,
+            false,
+            "idem-key-1",
+        )
+        .unwrap_err();
+        assert!(err.contains("409") && err.contains("Idempotency-Key"));
+
+        let captured = server.join().expect("server thread");
+        assert_eq!(
+            captured[0].0,
+            "POST /api/v1/external-sessions/claude-code/claude-uuid-9/continue HTTP/1.1"
+        );
+        assert_eq!(captured[0].1.as_deref(), Some("idem-key-1"));
+        let sent_json: Value = serde_json::from_str(&captured[0].2).expect("sent json");
+        assert_eq!(sent_json["prompt"], "Continue cleanly");
+        assert_eq!(sent_json["mode"], "resume");
+        assert!(sent_json.get("target_backend").is_none());
+        assert!(sent_json.get("file_path").is_none());
+        assert!(sent_json.get("agent_id").is_none());
+        assert!(sent_json.get("plan_only").is_none());
     }
 }

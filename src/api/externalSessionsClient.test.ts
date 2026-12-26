@@ -1,5 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  continueExternalSessionViaCueMesh,
+  ExternalContinueError,
+  fetchExternalProviders,
+  OFFLINE_EXTERNAL_PROVIDERS,
+  parsePromptOptionsAcceptedReceipt,
+  resolveContinuePlanChecked,
   resolveContinuePlanLocal,
   sourceDisplayName,
 } from './externalSessionsClient';
@@ -32,7 +38,12 @@ function makeExternalSummary(id: string, title: string): LiveExternalSessionSumm
 afterEach(() => {
   vi.restoreAllMocks();
   useExternalSessionsStore.getState().closeExternalSession();
-  useExternalSessionsStore.setState({ pendingExternalRefsByDraft: {}, draftKeyAliases: {} });
+  useExternalSessionsStore.setState({
+    pendingExternalRefsByDraft: {},
+    draftKeyAliases: {},
+    localContinuations: {},
+    uncertainContinuationsBySession: {},
+  });
 });
 
 describe('externalSessions federation client & store', () => {
@@ -61,9 +72,212 @@ describe('externalSessions federation client & store', () => {
     expect(agyReadOnly.mode).toBe('fork');
     expect(agyReadOnly.bidirectional).toBe(false);
 
-    const sameWorkBuddy = resolveContinuePlanLocal('workbuddy', 'workbuddy', true);
-    expect(sameWorkBuddy.mode).toBe('resume');
-    expect(sameWorkBuddy.bidirectional).toBe(true);
+    // CodeBuddy and WorkBuddy are fork-only per CueMesh #206 contract matrix.
+    const sameWorkBuddy = resolveContinuePlanLocal('workbuddy', 'workbuddy');
+    expect(sameWorkBuddy.mode).toBe('fork');
+    expect(sameWorkBuddy.bidirectional).toBe(false);
+
+    const sameCodeBuddy = resolveContinuePlanLocal('codebuddy', 'codebuddy', true);
+    expect(sameCodeBuddy.mode).toBe('fork');
+    expect(sameCodeBuddy.bidirectional).toBe(false);
+
+    const sameClaude = resolveContinuePlanLocal('claude', 'claude-code', true);
+    expect(sameClaude.mode).toBe('resume');
+    expect(sameClaude.bidirectional).toBe(true);
+  });
+
+  it('keeps offline provider catalog aligned with CueMesh #206 (only codex and claude-code resumable)', async () => {
+    vi.spyOn(globalThis, 'fetch').mockRejectedValueOnce(new Error('offline'));
+    const providers = await fetchExternalProviders();
+    expect(providers).toHaveLength(OFFLINE_EXTERNAL_PROVIDERS.length);
+    const byId = Object.fromEntries(providers.map((p) => [p.id, p]));
+    expect(byId['codex']?.capabilities.can_native_resume).toBe(true);
+    expect(byId['codex']?.capabilities.native_resume_mode).toBe('acp_thread_resume');
+    expect(byId['claude-code']?.capabilities.can_native_resume).toBe(true);
+    expect(byId['claude-code']?.capabilities.native_resume_mode).toBe('cli_resume');
+    for (const id of ['antigravity', 'codebuddy', 'workbuddy', 'openmausbot', 'grok-bot', 'dsh']) {
+      expect(byId[id]?.capabilities.can_native_resume).toBe(false);
+    }
+    expect(byId['codebuddy']?.capabilities.native_resume_mode).toBe('fork_only');
+    expect(byId['workbuddy']?.capabilities.native_resume_mode).toBe('fork_only');
+  });
+
+  it('fails closed on provider mismatch or unsupported native resume without silent fork', () => {
+    expect(() => resolveContinuePlanChecked('codex', 'claude-code', 'resume', true)).toThrowError(
+      /provider mismatch.*refusing silent fork/i,
+    );
+    expect(() => resolveContinuePlanChecked('codebuddy', 'codebuddy', 'resume', true)).toThrowError(
+      /unsupported.*refusing silent fork/i,
+    );
+    expect(() => resolveContinuePlanChecked('workbuddy', 'workbuddy', 'resume')).toThrowError(
+      /unsupported.*refusing silent fork/i,
+    );
+    expect(() => resolveContinuePlanChecked('antigravity', 'antigravity', 'resume', false)).toThrowError(
+      /unsupported.*refusing silent fork/i,
+    );
+  });
+
+  it('posts to /api/v1/external-sessions/{source}/{external_id}/continue with Idempotency-Key and handles replay/conflict/uncertain', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          executed: true,
+          planned_only: false,
+          replayed: true,
+          plan: {
+            mode: 'resume',
+            bidirectional: true,
+            source: 'claude-code',
+            target_backend: 'claude-code',
+            reason: 'Native resume',
+          },
+          cuemesh_session: { id: 'cm-s-9' },
+          run: { id: 'cm-r-9', status: 'running' },
+        }),
+        { status: 202, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
+
+    const resp = await continueExternalSessionViaCueMesh({
+      source: 'claude',
+      externalId: 'claude-42',
+      baseUrl: 'http://127.0.0.1:19999',
+      idempotencyKey: 'idem-abc-1',
+      request: {
+        prompt: 'Keep going',
+        mode: 'resume',
+      },
+    });
+    expect(resp.replayed).toBe(true);
+    expect(resp.cuemesh_session?.id).toBe('cm-s-9');
+    expect(resp.run?.id).toBe('cm-r-9');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(url).toBe('http://127.0.0.1:19999/api/v1/external-sessions/claude-code/claude-42/continue');
+    expect((init?.headers as Record<string, string>)['Idempotency-Key']).toBe('idem-abc-1');
+    const sent = JSON.parse(String(init?.body)) as Record<string, unknown>;
+    expect(sent).toEqual({ prompt: 'Keep going', mode: 'resume' });
+
+    // 409 Conflict is non-uncertain fail-closed.
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: 'Idempotency-Key conflict' }), { status: 409 }),
+    );
+    await expect(
+      continueExternalSessionViaCueMesh({
+        source: 'codex',
+        externalId: 'thr-1',
+        baseUrl: 'http://127.0.0.1:19999',
+        idempotencyKey: 'idem-abc-1',
+        request: { prompt: 'Different body', mode: 'resume' },
+      }),
+    ).rejects.toMatchObject({ code: 'idempotency_conflict', uncertain: false });
+
+    // Network drop / 500 marks uncertain=true with NO automatic retry.
+    fetchMock.mockRejectedValueOnce(new TypeError('network lost'));
+    const callCountBefore = fetchMock.mock.calls.length;
+    await expect(
+      continueExternalSessionViaCueMesh({
+        source: 'codex',
+        externalId: 'thr-2',
+        baseUrl: 'http://127.0.0.1:19999',
+        idempotencyKey: 'idem-net-1',
+        request: { prompt: 'Check status', mode: 'resume' },
+      }),
+    ).rejects.toSatisfy(
+      (err: unknown) =>
+        err instanceof ExternalContinueError &&
+        err.code === 'uncertain' &&
+        err.uncertain === true &&
+        err.idempotencyKey === 'idem-net-1',
+    );
+    expect(fetchMock.mock.calls.length).toBe(callCountBefore + 1);
+  });
+
+  it('parses prompt.options.accepted receipts for both Codex and Claude Code', () => {
+    const codex = parsePromptOptionsAcceptedReceipt({
+      event_type: 'prompt.options.accepted',
+      data: {
+        run_id: 'r-1',
+        provider: 'codex-app-server',
+        model: 'gpt-5-codex',
+        reasoning_effort: 'high',
+        cwd: 'P:/repo/demo',
+        sandbox: 'workspace-write',
+        approval_policy: 'on-request',
+        thread_id: 'thr-1',
+        turn_id: 'turn-7',
+        resumed: true,
+      },
+    });
+    expect(codex).toEqual({
+      provider: 'codex-app-server',
+      run_id: 'r-1',
+      model: 'gpt-5-codex',
+      effort: 'high',
+      cwd: 'P:/repo/demo',
+      sandbox: 'workspace-write',
+      approval_policy: 'on-request',
+      permission_mode: undefined,
+      thread_id: 'thr-1',
+      session_id: undefined,
+      turn_id: 'turn-7',
+      resumed: true,
+    });
+
+    const claude = parsePromptOptionsAcceptedReceipt({
+      event_type: 'prompt.options.accepted',
+      data: {
+        provider: 'claude-cli',
+        session_id: 'claude-native-42',
+        model: 'claude-sonnet-4-5',
+        cwd: 'P:/repo/demo',
+        permission_mode: 'default',
+        resumed: true,
+      },
+    });
+    expect(claude?.provider).toBe('claude-cli');
+    expect(claude?.session_id).toBe('claude-native-42');
+    expect(claude?.permission_mode).toBe('default');
+    expect(claude?.resumed).toBe(true);
+  });
+
+  it('tracks uncertain continuation attempts and receipts in store without auto-resending', () => {
+    const store = useExternalSessionsStore.getState();
+    store.setUncertainContinuation('ext:codex:thr-1', {
+      idempotencyKey: 'idem-u-1',
+      prompt: 'Retry me manually',
+      mode: 'resume',
+      targetBackend: 'codex',
+      error: 'timeout',
+      createdAtIso: '2026-12-26T00:00:00.000Z',
+    });
+    expect(
+      useExternalSessionsStore.getState().uncertainContinuationsBySession['ext:codex:thr-1']
+        ?.idempotencyKey,
+    ).toBe('idem-u-1');
+
+    store.appendLocalContinuation('ext:codex:thr-1', {
+      id: 'a-1',
+      role: 'assistant',
+      text: 'streaming...',
+      timestamp: '2026-12-26T00:00:01.000Z',
+      mode: 'resume',
+      targetBackend: 'codex',
+      status: 'streaming',
+    });
+    store.updateLocalContinuation('ext:codex:thr-1', 'a-1', (turn) => ({
+      ...turn,
+      status: 'completed',
+      receipt: { provider: 'codex-app-server', model: 'gpt-5-codex', resumed: true },
+    }));
+    const updated = useExternalSessionsStore.getState().localContinuations['ext:codex:thr-1']?.[0];
+    expect(updated?.status).toBe('completed');
+    expect(updated?.receipt?.model).toBe('gpt-5-codex');
+
+    store.setUncertainContinuation('ext:codex:thr-1', undefined);
+    expect(
+      useExternalSessionsStore.getState().uncertainContinuationsBySession['ext:codex:thr-1'],
+    ).toBeUndefined();
   });
 
   it('supports continuation turns, space overrides, and @ reference removal', () => {

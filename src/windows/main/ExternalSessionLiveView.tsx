@@ -36,10 +36,16 @@ import { AgentWorkerEmblem } from '@auroraview/agent-ui/session-tree';
 import { formatRelativeIso } from '../../api/assayClient';
 import { cuemeshClient } from '../../api/cuemeshClient';
 import {
+  continueExternalSessionViaCueMesh,
+  createContinuationIdempotencyKey,
+  ExternalContinueError,
   fetchLiveExternalSessionDetail,
+  parsePromptOptionsAcceptedReceipt,
+  resolveContinuePlanChecked,
   resolveContinuePlanLocal,
   resumeExternalSessionNative,
   sourceDisplayName,
+  supportsNativeResumeProvider,
 } from '../../api/externalSessionsClient';
 import {
   isTauriRuntime,
@@ -62,6 +68,7 @@ import {
 } from '../../stores/useExternalSessionsStore';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
 import type {
+  ExternalResumeReceipt,
   LiveExternalImage,
   LiveExternalMessage,
   LiveExternalSessionSummary,
@@ -95,6 +102,39 @@ export function buildExternalContinuationRunContext(params: {
   };
 }
 
+export function isValidImageDataUrl(raw: string): boolean {
+  const comma = raw.indexOf(',');
+  if (comma < 0) return false;
+  const meta = raw.slice(0, comma).toLowerCase();
+  const payload = raw.slice(comma + 1).trim();
+  if (!meta.endsWith(';base64') || !payload || payload.length % 4 !== 0) return false;
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(payload)) return false;
+  if (meta.startsWith('data:image/png;')) return payload.startsWith('iVBORw0KGgo');
+  if (meta.startsWith('data:image/jpeg;') || meta.startsWith('data:image/jpg;')) {
+    return payload.startsWith('/9j/');
+  }
+  if (meta.startsWith('data:image/webp;')) return payload.startsWith('UklGR');
+  if (meta.startsWith('data:image/gif;')) return payload.startsWith('R0lGOD');
+  return false;
+}
+
+/** Format runtime-confirmed `prompt.options.accepted` receipt into a compact label list. */
+export function formatResumeReceiptBadges(receipt?: ExternalResumeReceipt | null): string[] {
+  if (!receipt) return [];
+  const badges: string[] = [`provider=${receipt.provider}`];
+  if (receipt.model) badges.push(`model=${receipt.model}`);
+  if (receipt.effort) badges.push(`effort=${receipt.effort}`);
+  if (receipt.cwd) badges.push(`cwd=${receipt.cwd}`);
+  if (receipt.sandbox) badges.push(`sandbox=${receipt.sandbox}`);
+  if (receipt.approval_policy) badges.push(`approval=${receipt.approval_policy}`);
+  if (receipt.permission_mode) badges.push(`permission=${receipt.permission_mode}`);
+  if (receipt.thread_id) badges.push(`thread=${receipt.thread_id}`);
+  if (receipt.session_id) badges.push(`session=${receipt.session_id}`);
+  if (receipt.turn_id) badges.push(`turn=${receipt.turn_id}`);
+  if (receipt.resumed === true) badges.push('resumed=true');
+  return badges;
+}
+
 /** Normalize external session images (data URLs, HTTP URLs, or local paths) into gallery pictures. */
 export function normalizeExternalImagePictures(
   images?: readonly LiveExternalImage[] | null,
@@ -105,6 +145,7 @@ export function normalizeExternalImagePictures(
   for (let i = 0; i < images.length; i += 1) {
     const raw = (images[i]?.src || '').trim();
     if (!raw) continue;
+    if (/^data:/i.test(raw) && !isValidImageDataUrl(raw)) continue;
     let resolved = raw;
     if (/^file:\/\//i.test(raw)) {
       let localPath = decodeURIComponent(raw.replace(/^file:\/\//i, ''));
@@ -335,12 +376,15 @@ export function ExternalSessionLiveView({
     detailLoaded,
     detailError,
     localContinuations,
+    uncertainContinuationsBySession,
     customSpaces,
     refreshSessions,
     openExternalSession,
     refreshActiveSession,
     closeExternalSession,
     appendLocalContinuation,
+    updateLocalContinuation,
+    setUncertainContinuation,
     updateSessionSpace,
     attachExternalRef,
   } = useExternalSessionsStore();
@@ -381,8 +425,21 @@ export function ExternalSessionLiveView({
 
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
+  const activeRunAbortRef = useRef<Record<string, AbortController>>({});
 
   const activeNativeSync = activeSession ? nativeSyncBySession[activeSession.id] : undefined;
+  const activeUncertain = activeSession
+    ? uncertainContinuationsBySession[activeSession.id]
+    : undefined;
+
+  useEffect(() => {
+    const abortMap = activeRunAbortRef.current;
+    return () => {
+      for (const controller of Object.values(abortMap)) {
+        controller.abort();
+      }
+    };
+  }, []);
 
   // Close inline space editor and reset inspector toggle override when switching main sessions.
   useEffect(() => {
@@ -608,6 +665,22 @@ export function ExternalSessionLiveView({
     el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }, []);
 
+  const handleCancelContinuation = useCallback(
+    async (sessionKeyToCancel: string, runId?: string) => {
+      activeRunAbortRef.current[sessionKeyToCancel]?.abort();
+      delete activeRunAbortRef.current[sessionKeyToCancel];
+      if (runId && cuemeshOnline) {
+        try {
+          await cuemeshClient.cancelRun(runId);
+          showToast('已请求停止当前续聊运行');
+        } catch (err) {
+          showToast(`停止运行失败：${err instanceof Error ? err.message : String(err)}`);
+        }
+      }
+    },
+    [cuemeshOnline, showToast],
+  );
+
   if (!activeSession) return null;
 
   const sessionKey = activeSession.id;
@@ -757,11 +830,15 @@ export function ExternalSessionLiveView({
     showToast(`已将「${activeSession.title}」压缩为 @ 引用胶囊`);
   };
 
-  const handleContinueSubmit = async (ev: React.FormEvent) => {
-    ev.preventDefault();
+  const submitContinuation = async (opts?: {
+    overridePrompt?: string;
+    reuseIdempotencyKey?: string;
+    overrideMode?: 'resume' | 'fork';
+    overrideTargetBackend?: string;
+  }) => {
     const sessionSnapshot = activeSession;
     const keySnapshot = sessionSnapshot.id;
-    const text = (replyDraftsBySession[keySnapshot] ?? '').trim();
+    const text = (opts?.overridePrompt ?? replyDraftsBySession[keySnapshot] ?? '').trim();
     if (!text || Boolean(submittingBySession[keySnapshot])) return;
 
     if (!detailReady) {
@@ -773,14 +850,221 @@ export function ExternalSessionLiveView({
       return;
     }
 
-    const planSnapshot = continuePlan;
-    const spaceSnapshot = effectiveSpace;
-    const messagesSnapshot = activeMessages;
-    const nativeResume = planSnapshot.mode === 'resume';
+    const effectiveTarget = opts?.overrideTargetBackend ?? targetBackend;
+    let planSnapshot: ResolvedContinuePlan;
+    try {
+      planSnapshot = resolveContinuePlanChecked(
+        sessionSnapshot.source,
+        effectiveTarget,
+        opts?.overrideMode,
+        sessionSnapshot.can_native_resume,
+      );
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      setSubmitErrorsBySession((prev) => ({ ...prev, [keySnapshot]: errMsg }));
+      showToast(errMsg);
+      return;
+    }
 
-    // Real bidirectional native resume: dispatch directly to the local Codex / Claude / CodeBuddy
-    // daemon or CLI so the original desktop client and on-disk JSONL rollout refresh in real time.
-    if (nativeResume && isTauriRuntime()) {
+    const spaceSnapshot = effectiveSpace;
+    const nativeResume = planSnapshot.mode === 'resume';
+    const idempotencyKey = opts?.reuseIdempotencyKey || createContinuationIdempotencyKey();
+
+    // Primary path: route through CueMesh `/api/v1/external-sessions/{source}/{external_id}/continue`
+    // so both native resume (Codex / Claude Code) and explicit forks share provenance, receipts,
+    // cancellation, and Idempotency-Key deduplication.
+    if (cuemeshOnline) {
+      setSubmittingBySession((prev) => ({ ...prev, [keySnapshot]: true }));
+      setSubmitErrorsBySession((prev) => ({ ...prev, [keySnapshot]: null }));
+      try {
+        const agentId = activeAgentId || leadAgentId || undefined;
+        const contResp = await continueExternalSessionViaCueMesh({
+          source: sessionSnapshot.source,
+          externalId: sessionSnapshot.external_id,
+          idempotencyKey,
+          request: {
+            prompt: text,
+            mode: planSnapshot.mode,
+            target_backend: planSnapshot.target_backend,
+            ...(sessionSnapshot.file_path ? { file_path: sessionSnapshot.file_path } : {}),
+            ...(agentId ? { agent_id: agentId } : {}),
+          },
+        });
+
+        setUncertainContinuation(keySnapshot, undefined);
+        setReplyDraftsBySession((prev) => ({ ...prev, [keySnapshot]: '' }));
+
+        const createdSessionId = contResp.cuemesh_session?.id;
+        const runId = contResp.run?.id;
+        const nowIso = new Date().toISOString();
+        const userTurnId = `u-${Date.now()}`;
+        const assistantTurnId = `a-${runId || Date.now()}`;
+
+        appendLocalContinuation(keySnapshot, {
+          id: userTurnId,
+          role: 'user',
+          text,
+          timestamp: nowIso,
+          mode: contResp.plan.mode,
+          targetBackend: contResp.plan.target_backend,
+          cuemeshSessionId: createdSessionId,
+          runId,
+          replayed: contResp.replayed,
+        });
+
+        const initialAck = contResp.plan.mode === 'resume'
+          ? `已派发 **原线续聊** 任务至 CueMesh${createdSessionId ? `（会话 \`${createdSessionId}\`` : ''}${
+              runId ? ` · Run \`${runId}\`` : ''
+            }${createdSessionId || runId ? '）' : ''}${contResp.replayed ? ' · 已按幂等键重放' : ''}，正在等待 \`prompt.options.accepted\` 运行回执…`
+          : `已派发 **跨端分叉（Fork 新分支）** 任务至 CueMesh${createdSessionId ? `（会话 \`${createdSessionId}\`` : ''}${
+              runId ? ` · Run \`${runId}\`` : ''
+            }${createdSessionId || runId ? '）' : ''}${contResp.replayed ? ' · 已按幂等键重放' : ''}，不回写原 **${sourceDisplayName(sessionSnapshot.source)}** 会话。`;
+
+        appendLocalContinuation(keySnapshot, {
+          id: assistantTurnId,
+          role: 'assistant',
+          text: initialAck,
+          timestamp: nowIso,
+          mode: contResp.plan.mode,
+          targetBackend: contResp.plan.target_backend,
+          cuemeshSessionId: createdSessionId,
+          runId,
+          replayed: contResp.replayed,
+          status: createdSessionId && runId ? 'streaming' : 'completed',
+        });
+
+        void refreshSessionsList();
+        showToast(
+          contResp.replayed
+            ? '已按幂等键重放既有续聊运行'
+            : contResp.plan.mode === 'resume'
+              ? `已派发原线续聊 (${sourceDisplayName(sessionSnapshot.source)})`
+              : `已派发分叉任务至 ${externalSourceLabel(contResp.plan.target_backend)}`,
+        );
+
+        if (createdSessionId && runId) {
+          activeRunAbortRef.current[keySnapshot]?.abort();
+          const controller = new AbortController();
+          activeRunAbortRef.current[keySnapshot] = controller;
+          let streamedBody = '';
+
+          void cuemeshClient
+            .watchSessionRun({
+              sessionId: createdSessionId,
+              runId,
+              initialCursor: -1,
+              signal: controller.signal,
+              onEvents: (events) => {
+                for (const ev of events) {
+                  if (ev.event_type === 'prompt.options.accepted') {
+                    const receipt = parsePromptOptionsAcceptedReceipt(ev);
+                    if (receipt) {
+                      updateLocalContinuation(keySnapshot, assistantTurnId, (turn) => ({
+                        ...turn,
+                        receipt,
+                      }));
+                    }
+                  } else if (
+                    ev.event_type === 'prompt.delta' ||
+                    ev.event_type === 'prompt.message.delta' ||
+                    ev.event_type === 'prompt.output.delta'
+                  ) {
+                    const delta = typeof ev.data?.delta === 'string' ? ev.data.delta : '';
+                    if (delta) {
+                      streamedBody += delta;
+                      updateLocalContinuation(keySnapshot, assistantTurnId, (turn) => ({
+                        ...turn,
+                        text: streamedBody,
+                        status: 'streaming',
+                      }));
+                    }
+                  }
+                }
+              },
+            })
+            .then((finalRun) => {
+              if (activeRunAbortRef.current[keySnapshot] === controller) {
+                delete activeRunAbortRef.current[keySnapshot];
+              }
+              const uncertainFinal =
+                finalRun.status === 'failed' &&
+                typeof finalRun.error === 'string' &&
+                finalRun.error.includes('needs_reconciliation');
+              updateLocalContinuation(keySnapshot, assistantTurnId, (turn) => ({
+                ...turn,
+                status: uncertainFinal
+                  ? 'uncertain'
+                  : finalRun.status === 'completed'
+                    ? 'completed'
+                    : finalRun.status === 'cancelled'
+                      ? 'cancelled'
+                      : 'failed',
+                text:
+                  streamedBody ||
+                  (finalRun.status === 'cancelled'
+                    ? '已取消本次续聊运行。'
+                    : finalRun.status === 'failed'
+                      ? `${turn.text}\n\n${finalRun.error || '续聊运行失败。'}`
+                      : turn.text),
+              }));
+              if (uncertainFinal) {
+                setUncertainContinuation(keySnapshot, {
+                  idempotencyKey,
+                  prompt: text,
+                  mode: contResp.plan.mode,
+                  targetBackend: contResp.plan.target_backend,
+                  error: finalRun.error || '运行确认结果不确定，请先核查后端状态，禁止自动重发。',
+                  createdAtIso: new Date().toISOString(),
+                });
+              }
+              if (finalRun.status === 'completed') {
+                void refreshActiveSession();
+              }
+            })
+            .catch((err) => {
+              if (activeRunAbortRef.current[keySnapshot] === controller) {
+                delete activeRunAbortRef.current[keySnapshot];
+              }
+              const msg = err instanceof Error ? err.message : String(err);
+              updateLocalContinuation(keySnapshot, assistantTurnId, (turn) => ({
+                ...turn,
+                status: 'uncertain',
+                text: `${turn.text}\n\n流式回读中断（未自动重发）：${msg}`,
+              }));
+              setUncertainContinuation(keySnapshot, {
+                idempotencyKey,
+                prompt: text,
+                mode: contResp.plan.mode,
+                targetBackend: contResp.plan.target_backend,
+                error: msg,
+                createdAtIso: new Date().toISOString(),
+              });
+            });
+        }
+        return;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (err instanceof ExternalContinueError && err.uncertain) {
+          setUncertainContinuation(keySnapshot, {
+            idempotencyKey: err.idempotencyKey || idempotencyKey,
+            prompt: text,
+            mode: planSnapshot.mode,
+            targetBackend: planSnapshot.target_backend,
+            error: msg,
+            createdAtIso: new Date().toISOString(),
+          });
+        }
+        setSubmitErrorsBySession((prev) => ({ ...prev, [keySnapshot]: msg }));
+        showToast(msg);
+        return;
+      } finally {
+        setSubmittingBySession((prev) => ({ ...prev, [keySnapshot]: false }));
+      }
+    }
+
+    // Offline fallback: only allow direct native CLI resume for Codex / Claude Code.
+    // Never silently fork or launch unsupported providers locally.
+    if (nativeResume && isTauriRuntime() && supportsNativeResumeProvider(sessionSnapshot.source)) {
       setSubmittingBySession((prev) => ({ ...prev, [keySnapshot]: true }));
       setSubmitErrorsBySession((prev) => ({ ...prev, [keySnapshot]: null }));
       try {
@@ -789,12 +1073,15 @@ export function ExternalSessionLiveView({
           externalId: sessionSnapshot.external_id,
           prompt: text,
           projectDir: spaceSnapshot.projectDir || sessionSnapshot.project_dir || null,
+          targetBackend: planSnapshot.target_backend,
+          mode: 'resume',
+          idempotencyKey,
         });
         if (nativeRes?.dispatched) {
           setNativeSyncBySession((prev) => ({
             ...prev,
             [keySnapshot]: {
-              phase: nativeRes.transport === 'codex_queue' ? 'syncing' : 'syncing',
+              phase: 'syncing',
               transport: nativeRes.transport,
               pendingUserText: text,
               message: nativeRes.message,
@@ -811,8 +1098,14 @@ export function ExternalSessionLiveView({
           );
           return;
         }
+        const failMsg =
+          nativeRes?.message ||
+          `无法派发原线续聊（未自动分叉，已保留输入内容）。请确认本机 ${sourceDisplayName(sessionSnapshot.source)} CLI 或连接 CueMesh。`;
+        setSubmitErrorsBySession((prev) => ({ ...prev, [keySnapshot]: failMsg }));
+        showToast(failMsg);
+        return;
       } catch (err) {
-        const errMsg = `原端实时续聊失败（已保留输入内容）：${err instanceof Error ? err.message : String(err)}`;
+        const errMsg = `原端实时续聊失败（未自动分叉，已保留输入内容）：${err instanceof Error ? err.message : String(err)}`;
         setSubmitErrorsBySession((prev) => ({ ...prev, [keySnapshot]: errMsg }));
         showToast(errMsg);
         return;
@@ -821,85 +1114,16 @@ export function ExternalSessionLiveView({
       }
     }
 
-    if (!cuemeshOnline) {
-      const offlineMsg = sessionSnapshot.resume_command
-        ? `本地原端 CLI 与 CueMesh 均不可用，无法派发续聊。请复制原端命令：${sessionSnapshot.resume_command}`
-        : 'CueMesh 离线，无法派发续聊或分叉，请先连接服务后再重试。';
-      setSubmitErrorsBySession((prev) => ({ ...prev, [keySnapshot]: offlineMsg }));
-      showToast(offlineMsg);
-      return;
-    }
+    const offlineMsg = sessionSnapshot.resume_command
+      ? `CueMesh 离线，无法通过 /continue 派发续聊或分叉。请先连接 CueMesh 或复制原端命令：${sessionSnapshot.resume_command}`
+      : 'CueMesh 离线，无法派发续聊或分叉，请先连接服务后再重试。';
+    setSubmitErrorsBySession((prev) => ({ ...prev, [keySnapshot]: offlineMsg }));
+    showToast(offlineMsg);
+  };
 
-    const agentId = activeAgentId || leadAgentId || 'voxy-lead';
-
-    const recentSnippet = messagesSnapshot
-      .slice(-4)
-      .map((m) => `${m.role === 'user' ? '用户' : '助手'}: ${m.text.slice(0, 220)}`)
-      .join('\n');
-    const handoffPrompt = `[${nativeResume ? '原线续聊' : '跨端分叉 Fork'} · 来源 ${sourceDisplayName(sessionSnapshot.source)} · ID ${sessionSnapshot.external_id} · ${sessionSnapshot.title}${
-      spaceSnapshot.spaceName ? ` · 空间 ${spaceSnapshot.spaceName}` : ''
-    } · 目标引擎 ${planSnapshot.target_backend}]\n${recentSnippet ? `近期上下文：\n${recentSnippet}\n\n` : ''}继续对话：${text}`;
-
-    setSubmittingBySession((prev) => ({ ...prev, [keySnapshot]: true }));
-    setSubmitErrorsBySession((prev) => ({ ...prev, [keySnapshot]: null }));
-    try {
-      const createdSession = await cuemeshClient.createSession(agentId, {
-        title: `${nativeResume ? '续聊' : 'Fork'} · ${sessionSnapshot.title}`,
-        projectDir: spaceSnapshot.projectDir || undefined,
-        gitBranch: spaceSnapshot.gitBranch || undefined,
-      });
-      const run = await cuemeshClient.startSessionRun({
-        sessionId: createdSession.id,
-        content: handoffPrompt,
-        context: buildExternalContinuationRunContext({
-          session: sessionSnapshot,
-          plan: planSnapshot,
-          projectDir: spaceSnapshot.projectDir || null,
-          gitBranch: spaceSnapshot.gitBranch || null,
-        }),
-      });
-
-      const nowIso = new Date().toISOString();
-      appendLocalContinuation(keySnapshot, {
-        id: `u-${Date.now()}`,
-        role: 'user',
-        text,
-        timestamp: nowIso,
-        mode: planSnapshot.mode,
-        targetBackend: planSnapshot.target_backend,
-      });
-
-      const ackBody = nativeResume
-        ? `已派发 **原线续聊** 任务至 CueMesh（会话 \`${createdSession.id}\` · Run \`${run.id}\`），关联 **${sourceDisplayName(sessionSnapshot.source)}** 会话 \`${sessionSnapshot.external_id}\`${
-            sessionSnapshot.resume_command ? `（原端命令 \`${sessionSnapshot.resume_command}\`）` : ''
-          }。`
-        : `已派发 **跨端分叉（Fork 新分支）** 任务至 CueMesh（会话 \`${createdSession.id}\` · Run \`${run.id}\`），承接来自 **${sourceDisplayName(sessionSnapshot.source)}** 的 ${messagesSnapshot.length} 条上下文${
-            spaceSnapshot.spaceName ? `（空间 \`${spaceSnapshot.spaceName}\`）` : ''
-          }，目标引擎 **${externalSourceLabel(planSnapshot.target_backend)}**。`;
-
-      appendLocalContinuation(keySnapshot, {
-        id: `a-${run.id}`,
-        role: 'assistant',
-        text: ackBody,
-        timestamp: new Date().toISOString(),
-        mode: planSnapshot.mode,
-        targetBackend: planSnapshot.target_backend,
-      });
-
-      setReplyDraftsBySession((prev) => ({ ...prev, [keySnapshot]: '' }));
-      void refreshSessionsList();
-      showToast(
-        nativeResume
-          ? `已派发续聊任务 (${sourceDisplayName(sessionSnapshot.source)})`
-          : `已派发分叉任务至 ${externalSourceLabel(planSnapshot.target_backend)}`,
-      );
-    } catch (err) {
-      const errMsg = `派发失败（已保留输入内容）：${err instanceof Error ? err.message : String(err)}`;
-      setSubmitErrorsBySession((prev) => ({ ...prev, [keySnapshot]: errMsg }));
-      showToast(errMsg);
-    } finally {
-      setSubmittingBySession((prev) => ({ ...prev, [keySnapshot]: false }));
-    }
+  const handleContinueSubmit = async (ev: React.FormEvent) => {
+    ev.preventDefault();
+    await submitContinuation();
   };
 
   return (
@@ -1309,7 +1533,22 @@ export function ExternalSessionLiveView({
                                 />
                               </div>
                             ) : (
-                              <div className="rounded-[12px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-4 py-3">
+                              <div className="space-y-2 rounded-[12px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-4 py-3">
+                                {c.receipt && (
+                                  <div
+                                    data-testid="external-resume-receipt"
+                                    className="flex flex-wrap items-center gap-1.5 text-[10px] font-mono-tabular text-[var(--dcc-muted)]"
+                                  >
+                                    {formatResumeReceiptBadges(c.receipt).map((badge) => (
+                                      <span
+                                        key={badge}
+                                        className="rounded-full border border-[var(--dcc-divider)] bg-[var(--dcc-canvas)] px-2 py-[1px]"
+                                      >
+                                        {badge}
+                                      </span>
+                                    ))}
+                                  </div>
+                                )}
                                 <RichMarkdown
                                   content={c.text}
                                   variant="assistant"
@@ -1318,6 +1557,24 @@ export function ExternalSessionLiveView({
                                   onDccDeepLink={(uri) => void triggerDccDeepLink(uri)}
                                   onZoomImage={(url) => setLightboxImageUrl(url)}
                                 />
+                                {c.status === 'streaming' && c.runId && (
+                                  <div className="flex items-center justify-between gap-2 pt-1 text-[11px] text-[var(--dcc-muted)]">
+                                    <span className="inline-flex items-center gap-1.5">
+                                      <Loader2 size={11.5} className="animate-spin" />
+                                      <span>正在流式同步输出…</span>
+                                    </span>
+                                    <button
+                                      type="button"
+                                      data-testid="external-continue-cancel"
+                                      onClick={() =>
+                                        void handleCancelContinuation(sessionKey, c.runId)
+                                      }
+                                      className="whitespace-nowrap shrink-0 rounded-[6px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-canvas)] px-2 py-0.5 text-[11px] text-[var(--dcc-text)] hover:bg-[var(--dcc-hover)]"
+                                    >
+                                      停止
+                                    </button>
+                                  </div>
+                                )}
                               </div>
                             )}
                           </div>
@@ -1343,13 +1600,24 @@ export function ExternalSessionLiveView({
                   <div className="inline-flex items-center gap-0.5 rounded-[8px] border border-[var(--dcc-divider)] bg-[var(--dcc-card)] p-0.5">
                     {TARGET_ENGINES.map((eng) => {
                       const active = targetBackend === eng.id;
+                      const isSame = eng.id === normalizeExternalSourceId(activeSession.source);
+                      const willResume =
+                        isSame &&
+                        (activeSession.can_native_resume === undefined
+                          ? supportsNativeResumeProvider(activeSession.source)
+                          : activeSession.can_native_resume &&
+                            supportsNativeResumeProvider(activeSession.source));
                       return (
                         <button
                           key={eng.id}
                           type="button"
                           data-testid={`engine-pick-${eng.id}`}
                           onClick={() => setSessionTargetBackend(eng.id)}
-                          title={`使用 ${eng.label} 继续`}
+                          title={
+                            willResume
+                              ? `使用 ${eng.label} 原线续聊（双向同步）`
+                              : `使用 ${eng.label} 分叉继续（不修改原会话）`
+                          }
                           className={`inline-flex h-[24px] items-center gap-1 rounded-[6px] px-1.5 transition-colors ${
                             active
                               ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
@@ -1366,6 +1634,7 @@ export function ExternalSessionLiveView({
                   <span
                     data-testid="continue-mode-badge"
                     data-mode={continuePlan.mode}
+                    title={continuePlan.reason}
                     className={`inline-flex items-center gap-1 rounded-full border px-2 py-[2px] text-[10.5px] font-medium ${
                       isNativeResume
                         ? 'border-[var(--dcc-pr-ready-border)] bg-[var(--dcc-pr-ready-bg)] text-[var(--dcc-pr-ready-fg)]'
@@ -1373,7 +1642,13 @@ export function ExternalSessionLiveView({
                     }`}
                   >
                     {isNativeResume ? <Repeat2 size={10.5} /> : <GitFork size={10.5} />}
-                    <span>{isNativeResume ? '原线续聊 · 双向同步' : '跨端分叉 (Fork)'}</span>
+                    <span>
+                      {isNativeResume
+                        ? '原线续聊 · 双向同步'
+                        : targetBackend === normalizeExternalSourceId(activeSession.source)
+                          ? '只读引用 · 仅支持分叉 (Fork)'
+                          : '跨端分叉 (Fork)'}
+                    </span>
                   </span>
                 </div>
 
@@ -1389,6 +1664,47 @@ export function ExternalSessionLiveView({
                   </button>
                 )}
               </div>
+
+              {activeUncertain && (
+                <div
+                  data-testid="external-continue-uncertain"
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-[9px] border border-[var(--dcc-pr-error-border)] bg-[var(--dcc-pr-error-bg)] px-3 py-2 text-[11.5px] text-[var(--dcc-pr-error-fg)]"
+                >
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="font-medium">
+                      发送确认结果不确定（未自动重发，请先核查原会话或 CueMesh 运行状态）
+                    </div>
+                    <div className="break-all font-mono-tabular text-[10.5px] opacity-85">
+                      Idempotency-Key: {activeUncertain.idempotencyKey}
+                    </div>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <button
+                      type="button"
+                      data-testid="external-continue-retry-idem"
+                      disabled={submitting}
+                      onClick={() =>
+                        void submitContinuation({
+                          overridePrompt: activeUncertain.prompt,
+                          reuseIdempotencyKey: activeUncertain.idempotencyKey,
+                          overrideMode: activeUncertain.mode,
+                          overrideTargetBackend: activeUncertain.targetBackend,
+                        })
+                      }
+                      className="whitespace-nowrap shrink-0 rounded-[6px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] px-2.5 py-1 text-[11px] font-medium text-[var(--dcc-text)] hover:bg-[var(--dcc-hover)] disabled:opacity-40"
+                    >
+                      保留幂等键重试
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setUncertainContinuation(sessionKey, undefined)}
+                      className="whitespace-nowrap shrink-0 rounded-[6px] px-2 py-1 text-[11px] text-[var(--dcc-muted)] hover:text-[var(--dcc-text)]"
+                    >
+                      忽略
+                    </button>
+                  </div>
+                </div>
+              )}
 
               {submitError && (
                 <div
