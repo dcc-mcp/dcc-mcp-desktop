@@ -452,26 +452,34 @@ function formatClock(iso?: string): string {
 const METADATA_HEADER_RE =
   /^\[(?:Enabled Plugins|Target Live DCC Instances|DCC-MCP Live Online Instances|Explicitly Mentioned DCC Targets|STRICT DCC TARGET ROUTING|STRICT SKILL ROUTING|STRICT THREAD REFERENCE ROUTING|Official DCC-MCP Provisioning & Setup Diagnosis|Referenced Feed Item|Referenced Past Conversation|Requested Skills|Attached Workspace File|Uploaded Reference Image|Pinned DCC Target|Scheduled Automation|Target DCC|Proactive Check-In)[^\]]*\]/i;
 
+function stripLeadingSeparatorNewlines(value: string): string {
+  // Drop blank separator lines after a stripped metadata block while preserving
+  // leading indentation on the first remaining content line (e.g. code blocks).
+  return value.replace(/^(?:[ \t]*\r?\n)+/, '');
+}
+
 function extractPersistedTurnAttachments(raw: string): {
   cleanText: string;
   dccRefs: string[];
   feedRefs: AttachedFeedRef[];
 } {
-  let s = raw.trim();
+  let s = raw;
   const dccRefs: string[] = [];
   const feedRefs: AttachedFeedRef[] = [];
 
   for (let guard = 0; guard < 16; guard += 1) {
-    if (s.startsWith('> Quoted context:')) {
-      const nextDouble = s.indexOf('\n\n');
+    const view = s.trimStart();
+    if (!view) break;
+    if (view.startsWith('> Quoted context:')) {
+      const nextDouble = view.indexOf('\n\n');
       if (nextDouble < 0) break;
-      s = s.slice(nextDouble + 2).trim();
+      s = stripLeadingSeparatorNewlines(view.slice(nextDouble + 2));
       continue;
     }
-    if (!METADATA_HEADER_RE.test(s)) break;
-    const closeIdx = s.indexOf(']');
+    if (!METADATA_HEADER_RE.test(view)) break;
+    const closeIdx = view.indexOf(']');
     if (closeIdx < 0) break;
-    const header = s.slice(1, closeIdx);
+    const header = view.slice(1, closeIdx);
     if (/^Explicitly Mentioned DCC Targets:/i.test(header)) {
       const payload = header.replace(/^Explicitly Mentioned DCC Targets:\s*/i, '');
       for (const item of payload.split(';')) {
@@ -503,25 +511,25 @@ function extractPersistedTurnAttachments(raw: string): {
         summary: parts.summary || '',
       });
     }
-    s = s.slice(closeIdx + 1).trim();
+    s = stripLeadingSeparatorNewlines(view.slice(closeIdx + 1));
     if (/^Official DCC-MCP Provisioning & Setup Diagnosis/i.test(header)) {
       const nextDouble = s.indexOf('\n\n');
       if (nextDouble >= 0) {
-        s = s.slice(nextDouble + 2).trim();
+        s = stripLeadingSeparatorNewlines(s.slice(nextDouble + 2));
       } else {
-        s = s.replace(/^(?:-\s+[^\n]+\n?)+/, '').trim();
+        s = stripLeadingSeparatorNewlines(s.replace(/^(?:-\s+[^\n]+\n?)+/, ''));
       }
     }
     if (s.startsWith('```')) {
       const endFence = s.indexOf('```', 3);
       if (endFence >= 0) {
-        s = s.slice(endFence + 3).trim();
+        s = stripLeadingSeparatorNewlines(s.slice(endFence + 3));
       }
     }
   }
 
   return {
-    cleanText: s || raw.trim(),
+    cleanText: s.trim().length > 0 ? s : raw.trim(),
     dccRefs,
     feedRefs,
   };
@@ -688,12 +696,12 @@ export function parsePersistedMessagesToTurns(
 
 function deriveSessionTitle(raw: CueMeshRawSession, turns: ChatTurn[], fallbackTitle: string): string {
   if (raw.title && raw.title.trim()) {
-    const cleanRaw = stripLeadingMetadataBlocks(raw.title);
+    const cleanRaw = stripLeadingMetadataBlocks(raw.title).trim();
     if (cleanRaw) return cleanRaw.length > 38 ? `${cleanRaw.slice(0, 38)}…` : cleanRaw;
   }
   const firstUser = turns.find((t) => t.userText.trim().length > 0)?.userText.trim();
   if (firstUser) {
-    const stripped = stripLeadingMetadataBlocks(firstUser).replace(/^\[[^\]]+\]\s*/, '');
+    const stripped = stripLeadingMetadataBlocks(firstUser).replace(/^\[[^\]]+\]\s*/, '').trim();
     if (stripped) {
       return stripped.length > 38 ? `${stripped.slice(0, 38)}…` : stripped;
     }

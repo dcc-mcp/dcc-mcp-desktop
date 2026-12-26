@@ -372,6 +372,7 @@
     "typingLabel": "对方正在输入…",
     "runFailedCompact": "执行失败，请重试",
     "copyReply": "复制回复",
+    "copyMessage": "复制消息",
     "quoteReply": "引用回复",
     "forkBranch": "Fork 分支",
     "delegateBtn": "转交专员",
@@ -560,7 +561,8 @@
     "switchedLanguage": "已切换界面语言：{{name}}",
     "forkedSession": "已创建分支会话：{{title}}",
     "captureGatePassed": "P0 零遮挡截图门禁通过 ({{ms}}ms)",
-    "copied": "已复制到剪贴板"
+    "copied": "已复制到剪贴板",
+    "copyFailed": "复制到剪贴板失败"
   },
   "pluginsMarket": {
     "sidebarEntry": "Plugins",
