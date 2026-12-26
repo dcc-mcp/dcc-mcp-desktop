@@ -1,5 +1,6 @@
 import { useState, type CSSProperties } from 'react';
 import {
+  COMMAND_SUMMARY_MAX_CHARS,
   buildCommandDiagnosticPrompt,
   classifyCommandReceipt,
   foldCommandReceipts,
@@ -254,7 +255,7 @@ export function CommandReceiptBlock({
           )}
           {receipt.output_bounded && (
             <div className="mt-1 text-[10.5px]" style={{ color: 'var(--dcc-muted)' }}>
-              Summary is ANSI-stripped, secret-redacted, and bounded to 1024 characters.
+              Summary is bounded to {COMMAND_SUMMARY_MAX_CHARS} characters.
             </div>
           )}
         </div>

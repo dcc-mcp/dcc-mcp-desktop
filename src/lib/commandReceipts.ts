@@ -279,7 +279,11 @@ export function parseCommandReceipt(raw: unknown): CommandReceipt | null {
 
   const runtime = asNonEmptyString(raw.runtime) ?? 'unknown';
   const elapsed_ms = asNonNegativeInt(raw.elapsed_ms);
-  const exit_code = asSafeInt(raw.exit_code);
+  let exit_code: number | undefined;
+  if (raw.exit_code !== undefined && raw.exit_code !== null) {
+    exit_code = asSafeInt(raw.exit_code);
+    if (exit_code === undefined) return null;
+  }
   const signal = asNonEmptyString(raw.signal);
   const termination_reason =
     typeof raw.termination_reason === 'string' &&
@@ -326,11 +330,14 @@ export function parseRunCommandsResponse(raw: unknown): RunCommandsResponse | nu
   if (!run_id || !session_id || !task_status || attempts === undefined || event_cursor === undefined || !capability) {
     return null;
   }
-  const rawCommands = Array.isArray(raw.commands) ? raw.commands : [];
+  if (!Array.isArray(raw.commands)) {
+    return null;
+  }
   const parsed: CommandReceipt[] = [];
-  for (const item of rawCommands) {
+  for (const item of raw.commands) {
     const receipt = parseCommandReceipt(item);
-    if (receipt) parsed.push(receipt);
+    if (!receipt) return null;
+    parsed.push(receipt);
   }
   return {
     run_id,
@@ -497,10 +504,34 @@ export function classifyCommandReceipt(receipt: CommandReceipt): CommandReceiptC
           nodeLabel,
         };
       }
-      if (receipt.exit_code === 0 && receipt.has_stderr_warning === true) {
+      if (receipt.exit_code === 0) {
+        if (receipt.has_stderr_warning === true) {
+          return {
+            outcome: 'stderr_warning',
+            label: 'Exit 0 (stderr warning)',
+            isFailure: false,
+            isTerminal: true,
+            canDiagnose: true,
+            canRetry: false,
+            localFallback,
+            nodeLabel,
+          };
+        }
         return {
-          outcome: 'stderr_warning',
-          label: 'Exit 0 (stderr warning)',
+          outcome: 'success',
+          label: 'Exit 0',
+          isFailure: false,
+          isTerminal: true,
+          canDiagnose: false,
+          canRetry: false,
+          localFallback,
+          nodeLabel,
+        };
+      }
+      if (receipt.termination_reason === 'unknown') {
+        return {
+          outcome: 'unknown',
+          label: 'Exited (unknown outcome)',
           isFailure: false,
           isTerminal: true,
           canDiagnose: true,
@@ -509,12 +540,36 @@ export function classifyCommandReceipt(receipt: CommandReceipt): CommandReceiptC
           nodeLabel,
         };
       }
+      if (receipt.has_stderr_warning === true) {
+        return {
+          outcome: 'stderr_warning',
+          label: 'Exited (stderr warning)',
+          isFailure: false,
+          isTerminal: true,
+          canDiagnose: true,
+          canRetry: false,
+          localFallback,
+          nodeLabel,
+        };
+      }
+      if (receipt.termination_reason === 'exit') {
+        return {
+          outcome: 'success',
+          label: 'Exited',
+          isFailure: false,
+          isTerminal: true,
+          canDiagnose: false,
+          canRetry: false,
+          localFallback,
+          nodeLabel,
+        };
+      }
       return {
-        outcome: 'success',
-        label: receipt.exit_code !== undefined ? `Exit ${receipt.exit_code}` : 'Exited',
+        outcome: 'unknown',
+        label: 'Exited (unknown outcome)',
         isFailure: false,
         isTerminal: true,
-        canDiagnose: false,
+        canDiagnose: true,
         canRetry: false,
         localFallback,
         nodeLabel,
@@ -531,11 +586,15 @@ export function formatCommandDuration(elapsedMs?: number): string {
     return `${Math.round(elapsedMs)} ms`;
   }
   const seconds = elapsedMs / 1000;
-  if (seconds < 60) {
-    return `${seconds.toFixed(seconds < 10 ? 1 : 0)} s`;
+  if (seconds < 10) {
+    return `${seconds.toFixed(1)} s`;
   }
-  const minutes = Math.floor(seconds / 60);
-  const remSeconds = Math.round(seconds % 60);
+  const totalSeconds = Math.round(seconds);
+  if (totalSeconds < 60) {
+    return `${totalSeconds} s`;
+  }
+  const minutes = Math.floor(totalSeconds / 60);
+  const remSeconds = totalSeconds % 60;
   return `${minutes}m ${remSeconds}s`;
 }
 

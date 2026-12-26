@@ -69,8 +69,39 @@ describe('commandReceipts parsing and folding', () => {
     expect(parseCommandReceipt({ schema: RECEIPT_SCHEMA, command_id: '', run_id: 'r', attempt: 1, state: 'exited' })).toBeNull();
     expect(parseCommandReceipt({ schema: RECEIPT_SCHEMA, command_id: 'c', run_id: 'r', attempt: -1, state: 'exited' })).toBeNull();
     expect(parseCommandReceipt({ schema: RECEIPT_SCHEMA, command_id: 'c', run_id: 'r', attempt: 1, state: 'bogus' })).toBeNull();
+    expect(parseCommandReceipt({ schema: RECEIPT_SCHEMA, command_id: 'c', run_id: 'r', attempt: 1, state: 'exited', exit_code: '0' })).toBeNull();
+    expect(parseCommandReceipt({ schema: RECEIPT_SCHEMA, command_id: 'c', run_id: 'r', attempt: 1, state: 'exited', exit_code: 1.5 })).toBeNull();
+    expect(parseCommandReceipt({ schema: RECEIPT_SCHEMA, command_id: 'c', run_id: 'r', attempt: 1, state: 'exited', exit_code: NaN })).toBeNull();
+    expect(parseCommandReceipt({ schema: RECEIPT_SCHEMA, command_id: 'c', run_id: 'r', attempt: 1, state: 'exited', exit_code: null })).not.toBeNull();
     expect(parseReceiptCapability({ status: 'bogus' })).toBeNull();
     expect(parseRunCommandsResponse({ run_id: 'r' })).toBeNull();
+  });
+
+  it('rejects missing, non-array, or invalid commands arrays while preserving empty array', () => {
+    const base = {
+      run_id: 'run-1',
+      session_id: 'sess-1',
+      task_status: 'completed',
+      attempts: 1,
+      event_cursor: 5,
+      capability: {
+        status: 'supported',
+        runtime: 'codex-app-server',
+        source: 'native-command-events',
+        supports_exit_code: true,
+        supports_output_artifact: true,
+        supports_elapsed_ms: true,
+      },
+    };
+
+    expect(parseRunCommandsResponse(base)).toBeNull();
+    expect(parseRunCommandsResponse({ ...base, commands: {} })).toBeNull();
+    expect(parseRunCommandsResponse({ ...base, commands: [{ schema: 'future.v2' }] })).toBeNull();
+    expect(parseRunCommandsResponse({ ...base, commands: [makeReceipt(), { schema: 'bad' }] })).toBeNull();
+
+    const empty = parseRunCommandsResponse({ ...base, commands: [] });
+    expect(empty).not.toBeNull();
+    expect(empty?.commands).toEqual([]);
   });
 
   it('parses execution node variants accurately', () => {
@@ -145,6 +176,53 @@ describe('command receipt classification matrix', () => {
     expect(signalFail.isFailure).toBe(true);
   });
 
+  it('does not treat exited receipts without exit_code as success unless explicitly exited without warnings', () => {
+    const unknownReason = classifyCommandReceipt(
+      makeReceipt({ exit_code: undefined, termination_reason: 'unknown', has_stderr_warning: true }),
+    );
+    expect(unknownReason).toMatchObject({
+      outcome: 'unknown',
+      isFailure: false,
+      isTerminal: true,
+      canDiagnose: true,
+      canRetry: false,
+    });
+
+    const missingReason = classifyCommandReceipt(
+      makeReceipt({ exit_code: undefined, termination_reason: undefined, has_stderr_warning: false }),
+    );
+    expect(missingReason).toMatchObject({
+      outcome: 'unknown',
+      isFailure: false,
+      isTerminal: true,
+      canDiagnose: true,
+      canRetry: false,
+    });
+
+    const noCodeStderr = classifyCommandReceipt(
+      makeReceipt({ exit_code: undefined, termination_reason: 'exit', has_stderr_warning: true }),
+    );
+    expect(noCodeStderr).toMatchObject({
+      outcome: 'stderr_warning',
+      isFailure: false,
+      isTerminal: true,
+      canDiagnose: true,
+      canRetry: false,
+    });
+
+    const noCodeCleanExit = classifyCommandReceipt(
+      makeReceipt({ exit_code: undefined, termination_reason: 'exit', has_stderr_warning: false }),
+    );
+    expect(noCodeCleanExit).toMatchObject({
+      outcome: 'success',
+      label: 'Exited',
+      isFailure: false,
+      isTerminal: true,
+      canDiagnose: false,
+      canRetry: false,
+    });
+  });
+
   it('classifies launch_failed, timed_out, cancelled, unknown, unsupported, queued, running, and local_fallback', () => {
     const launchFailed = classifyCommandReceipt(makeReceipt({ state: 'launch_failed', exit_code: undefined, termination_reason: 'launch_error' }));
     expect(launchFailed).toMatchObject({ outcome: 'launch_failed', isFailure: true, canDiagnose: true, canRetry: true });
@@ -182,6 +260,8 @@ describe('command receipt classification matrix', () => {
     expect(formatCommandDuration(42)).toBe('42 ms');
     expect(formatCommandDuration(1250)).toBe('1.3 s');
     expect(formatCommandDuration(18500)).toBe('19 s');
+    expect(formatCommandDuration(59600)).toBe('1m 0s');
+    expect(formatCommandDuration(119600)).toBe('2m 0s');
     expect(formatCommandDuration(125000)).toBe('2m 5s');
 
     const prompt = buildCommandDiagnosticPrompt(
@@ -236,6 +316,57 @@ describe('CueMeshClient.getRunCommands', () => {
     );
     const empty = await client.getRunCommands('run-empty');
     expect(empty.status).toBe('unsupported');
+
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          run_id: 'run-bad-list',
+          session_id: 'sess-1',
+          task_status: 'completed',
+          attempts: 1,
+          event_cursor: 3,
+          capability: {
+            status: 'supported',
+            runtime: 'codex-app-server',
+            source: 'native-command-events',
+            supports_exit_code: true,
+            supports_output_artifact: true,
+            supports_elapsed_ms: true,
+          },
+          commands: [{ schema: 'future.v2' }],
+        }),
+        { status: 200 },
+      ),
+    );
+    const badList = await client.getRunCommands('run-bad-list');
+    expect(badList.status).toBe('unsupported');
+
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          run_id: 'run-empty-list',
+          session_id: 'sess-1',
+          task_status: 'completed',
+          attempts: 1,
+          event_cursor: 4,
+          capability: {
+            status: 'supported',
+            runtime: 'codex-app-server',
+            source: 'native-command-events',
+            supports_exit_code: true,
+            supports_output_artifact: true,
+            supports_elapsed_ms: true,
+          },
+          commands: [],
+        }),
+        { status: 200 },
+      ),
+    );
+    const emptyList = await client.getRunCommands('run-empty-list');
+    expect(emptyList.status).toBe('ok');
+    if (emptyList.status === 'ok') {
+      expect(emptyList.data.commands).toEqual([]);
+    }
 
     vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
       new Response(JSON.stringify({ error: 'boom' }), { status: 500 }),

@@ -89,6 +89,10 @@ describe('CommandReceiptBlock', () => {
 
     const logPanel = renderer.root.findByProps({ 'data-testid': 'command-receipt-log-panel' });
     expect(logPanel).toBeDefined();
+    const serialized = JSON.stringify(renderer.toJSON());
+    expect(serialized).toContain('Summary is bounded to');
+    expect(serialized).toContain('1024');
+    expect(serialized).not.toContain('secret-redacted');
 
     // Collapsing must not re-fetch or auto-execute.
     const hideBtn = findButtonByText(renderer.root, 'Hide log');
