@@ -1,12 +1,18 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   continueExternalSessionViaCueMesh,
+  createContinuationIdempotencyKey,
   ExternalContinueError,
   fetchExternalProviders,
+  fetchExternalSessionDigest,
+  fetchLiveExternalSessionDetail,
+  fetchLiveExternalSessions,
   OFFLINE_EXTERNAL_PROVIDERS,
   parsePromptOptionsAcceptedReceipt,
   resolveContinuePlanChecked,
   resolveContinuePlanLocal,
+  resolveWorkspaceContextApi,
+  resumeExternalSessionNative,
   sourceDisplayName,
 } from './externalSessionsClient';
 import { normalizeExternalSourceId } from '../components/ExternalSourceIcon';
@@ -561,5 +567,243 @@ describe('externalSessions federation client & store', () => {
     expect(ctx.attrs.continuation_kind).toBe('external_continuation');
     expect(ctx.attrs.external_session_id).toBe('ext-42');
     expect(ctx.attrs.continuation_mode).toBe('fork');
+  });
+
+  it('covers continue validation, HTTP error classifications, optional payload fields, and invalid receipts', async () => {
+    await expect(
+      continueExternalSessionViaCueMesh({
+        source: 'codex',
+        externalId: '   ',
+        request: { prompt: 'hello' },
+      }),
+    ).rejects.toMatchObject({ code: 'invalid_request', uncertain: false });
+
+    await expect(
+      continueExternalSessionViaCueMesh({
+        source: 'codex',
+        externalId: 'thr-1',
+        request: { prompt: '   ' },
+      }),
+    ).rejects.toMatchObject({ code: 'invalid_request', uncertain: false });
+
+    const generatedKey = createContinuationIdempotencyKey();
+    expect(generatedKey).toMatch(/^ext-cont-/);
+
+    const fetchMock = vi.spyOn(globalThis, 'fetch');
+
+    // Optional fields are forwarded and Idempotency-Key is generated when omitted.
+    fetchMock.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          executed: false,
+          planned_only: true,
+          plan: {
+            mode: 'fork',
+            bidirectional: false,
+            source: 'codex',
+            target_backend: 'cuemesh',
+            reason: 'Cross-engine fork',
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
+    const planOnlyResp = await continueExternalSessionViaCueMesh({
+      source: 'codex',
+      externalId: 'thr-opt',
+      baseUrl: 'http://127.0.0.1:19999/',
+      request: {
+        prompt: 'Plan fork',
+        target_backend: 'cuemesh',
+        mode: 'fork',
+        file_path: '/fake/thr-opt.jsonl',
+        agent_id: 'agent-1',
+        plan_only: true,
+      },
+    });
+    expect(planOnlyResp.planned_only).toBe(true);
+    const [optUrl, optInit] = fetchMock.mock.calls[0]!;
+    expect(optUrl).toBe('http://127.0.0.1:19999/api/v1/external-sessions/codex/thr-opt/continue');
+    expect((optInit?.headers as Record<string, string>)['Idempotency-Key']).toMatch(/^ext-cont-/);
+    expect(JSON.parse(String(optInit?.body))).toEqual({
+      prompt: 'Plan fork',
+      target_backend: 'cuemesh',
+      mode: 'fork',
+      file_path: '/fake/thr-opt.jsonl',
+      agent_id: 'agent-1',
+      plan_only: true,
+    });
+
+    // Server-side provider_mismatch classification
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ message: 'Provider mismatch detected' }), { status: 400 }),
+    );
+    await expect(
+      continueExternalSessionViaCueMesh({
+        source: 'codex',
+        externalId: 'thr-pm',
+        baseUrl: 'http://127.0.0.1:19999',
+        request: { prompt: 'go' },
+      }),
+    ).rejects.toMatchObject({ code: 'provider_mismatch', status: 400, uncertain: false });
+
+    // Server-side unsupported_resume classification
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: 'native resume unsupported for source' }), { status: 422 }),
+    );
+    await expect(
+      continueExternalSessionViaCueMesh({
+        source: 'codex',
+        externalId: 'thr-ur',
+        baseUrl: 'http://127.0.0.1:19999',
+        request: { prompt: 'go' },
+      }),
+    ).rejects.toMatchObject({ code: 'unsupported_resume', status: 422, uncertain: false });
+
+    // 5xx and 408 outcomes are marked uncertain with no retry
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: 'upstream timeout' }), { status: 503 }),
+    );
+    await expect(
+      continueExternalSessionViaCueMesh({
+        source: 'codex',
+        externalId: 'thr-503',
+        baseUrl: 'http://127.0.0.1:19999',
+        idempotencyKey: 'idem-503',
+        request: { prompt: 'go' },
+      }),
+    ).rejects.toMatchObject({ code: 'uncertain', status: 503, uncertain: true, idempotencyKey: 'idem-503' });
+
+    fetchMock.mockResolvedValueOnce(new Response('not json', { status: 400 }));
+    await expect(
+      continueExternalSessionViaCueMesh({
+        source: 'codex',
+        externalId: 'thr-400',
+        baseUrl: 'http://127.0.0.1:19999',
+        request: { prompt: 'go' },
+      }),
+    ).rejects.toMatchObject({ code: 'http_error', status: 400, uncertain: false });
+
+    // Invalid continuation receipt without plan is treated as uncertain
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ executed: true }), { status: 200 }),
+    );
+    await expect(
+      continueExternalSessionViaCueMesh({
+        source: 'codex',
+        externalId: 'thr-bad-receipt',
+        baseUrl: 'http://127.0.0.1:19999',
+        idempotencyKey: 'idem-bad',
+        request: { prompt: 'go' },
+      }),
+    ).rejects.toMatchObject({ code: 'uncertain', uncertain: true, idempotencyKey: 'idem-bad' });
+  });
+
+  it('covers provider fetch, session list/detail errors, digest fallback, workspace lookup, receipt edge cases, and native guard', async () => {
+    // Target aliases ('native' and 'cuemesh')
+    const nativeCodex = resolveContinuePlanLocal('codex', 'native');
+    expect(nativeCodex.mode).toBe('resume');
+    const cuemeshFork = resolveContinuePlanChecked('codex', 'cuemesh', 'fork');
+    expect(cuemeshFork.mode).toBe('fork');
+    expect(cuemeshFork.target_backend).toBe('cuemesh');
+    expect(resolveContinuePlanChecked('codex', 'native', 'resume').mode).toBe('resume');
+
+    // Receipt edge cases
+    expect(parsePromptOptionsAcceptedReceipt({ event_type: 'other', data: {} })).toBeNull();
+    expect(parsePromptOptionsAcceptedReceipt({ event_type: 'prompt.options.accepted' })).toBeNull();
+    const minimalReceipt = parsePromptOptionsAcceptedReceipt({
+      event_type: 'prompt.options.accepted',
+      data: { provider: '   ', effort: 'low', resumed: 'yes' },
+    });
+    expect(minimalReceipt).toMatchObject({
+      provider: 'unknown',
+      effort: 'low',
+      resumed: undefined,
+    });
+
+    // Live providers, session list/detail filters & errors, and digest fallback
+    const sess = makeExternalSummary('dig-1', 'Digest Session');
+    const fetchMock = vi.spyOn(globalThis, 'fetch');
+
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ providers: [OFFLINE_EXTERNAL_PROVIDERS[0]] }), { status: 200 }),
+    );
+    const liveProviders = await fetchExternalProviders();
+    expect(liveProviders).toHaveLength(1);
+    expect(liveProviders[0]?.id).toBe('codex');
+
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ generated_at: 'now', sessions: [sess], counts: { codex: 1 } }), {
+        status: 200,
+      }),
+    );
+    const listed = await fetchLiveExternalSessions(10, { source: 'codex', q: 'build', space: 'desk' });
+    expect(listed.sessions).toHaveLength(1);
+    expect(String(fetchMock.mock.calls[1]?.[0])).toContain('source=codex');
+    expect(String(fetchMock.mock.calls[1]?.[0])).toContain('q=build');
+    expect(String(fetchMock.mock.calls[1]?.[0])).toContain('space=desk');
+
+    fetchMock.mockResolvedValueOnce(new Response('fail', { status: 502 }));
+    await expect(fetchLiveExternalSessions(5, { source: 'all' })).rejects.toThrow(/HTTP 502/);
+
+    fetchMock.mockResolvedValueOnce(new Response('missing', { status: 404 }));
+    await expect(
+      fetchLiveExternalSessionDetail({
+        source: 'codex',
+        externalId: 'missing',
+        filePath: '/fake/missing.jsonl',
+      }),
+    ).rejects.toThrow(/HTTP 404/);
+
+    // Digest falls back to reading detail when /__external/digest returns non-OK
+    fetchMock.mockResolvedValueOnce(new Response('unavailable', { status: 500 }));
+    fetchMock.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          session: sess,
+          messages: [
+            { id: 'u1', role: 'user', text: 'First question', timestamp: null, model: null },
+            { id: 'a1', role: 'assistant', text: 'First answer', timestamp: null, model: null },
+          ],
+        }),
+        { status: 200 },
+      ),
+    );
+    const fallbackDigest = await fetchExternalSessionDigest({ ...sess, space_name: 'desk' }, 500);
+    expect(fallbackDigest.prompt_context).toContain('空间: desk');
+    expect(fallbackDigest.prompt_context).toContain('用户: First question');
+    expect(fallbackDigest.prompt_context).toContain('助手: First answer');
+
+    // Workspace context lookup
+    expect(await resolveWorkspaceContextApi('hi')).toEqual({ matched: false });
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ matched: true, space_name: 'desk', project_dir: '/repo' }), {
+        status: 200,
+      }),
+    );
+    expect(await resolveWorkspaceContextApi('open desk repo')).toMatchObject({
+      matched: true,
+      space_name: 'desk',
+    });
+    fetchMock.mockResolvedValueOnce(new Response('err', { status: 500 }));
+    expect(await resolveWorkspaceContextApi('open desk repo')).toEqual({ matched: false });
+    fetchMock.mockRejectedValueOnce(new Error('offline'));
+    expect(await resolveWorkspaceContextApi('open desk repo')).toEqual({ matched: false });
+
+    // Native resume returns null outside Tauri for supported providers, rejects unsupported/mismatch
+    expect(
+      await resumeExternalSessionNative({
+        source: 'codex',
+        externalId: 'thr-1',
+        prompt: 'continue',
+      }),
+    ).toBeNull();
+    await expect(
+      resumeExternalSessionNative({
+        source: 'codebuddy',
+        externalId: 'cb-1',
+        prompt: 'continue',
+      }),
+    ).rejects.toThrow(/unsupported/i);
   });
 });
