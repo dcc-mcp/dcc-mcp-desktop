@@ -203,10 +203,14 @@ test('preview stays team-private, retention-bounded, non-anonymous, and absent f
   // Anonymous access fails
   assert.equal(verifyPreviewIsolation(candidate, { anonymousAccessible: true }).isolated, false);
 
-  // Public GitHub release URL or nightly tag fails
+  // Public GitHub release URLs (including /releases/latest/download/) or nightly tag fail
   const publicUrlCandidate = structuredClone(candidate);
   publicUrlCandidate.assets[0].url = `${RELEASE_DOWNLOAD_BASE}/preview-abcdef1/${publicUrlCandidate.assets[0].name}`;
   assert.equal(verifyPreviewIsolation(publicUrlCandidate, { anonymousAccessible: false }).isolated, false);
+
+  const latestReleaseUrlCandidate = structuredClone(candidate);
+  latestReleaseUrlCandidate.assets[0].url = `https://github.com/dcc-mcp/dcc-mcp-desktop/releases/latest/download/${latestReleaseUrlCandidate.assets[0].name}`;
+  assert.equal(verifyPreviewIsolation(latestReleaseUrlCandidate, { anonymousAccessible: false }).isolated, false);
 
   const nightlyTagCandidate = structuredClone(candidate);
   nightlyTagCandidate.tag = 'nightly';
@@ -294,6 +298,21 @@ test('validator enforces sidecar pins, verified native targets, digests and mini
   });
   assert.equal(badSigCheck.valid, false);
   assert.match(badSigCheck.errors.join('; '), /Invalid Minisign signature/);
+
+  // Passing pubkey without artifactBytesByName must fail instead of silently skipping verification
+  const missingBytesCheck = validateFrozenCandidate(candidate, { pubkey: TEST_PUBKEY });
+  assert.equal(missingBytesCheck.valid, false);
+  assert.match(missingBytesCheck.errors.join('; '), /artifactBytesByName is required/);
+
+  // Mismatched native_target mapping must be rejected
+  const wrongNativeTarget = structuredClone(candidate);
+  wrongNativeTarget.assets[0].native_target = 'x86_64-unknown-linux-gnu';
+  const wrongNativeCheck = validateFrozenCandidate(wrongNativeTarget, {
+    pubkey: TEST_PUBKEY,
+    artifactBytesByName: bytesByName,
+  });
+  assert.equal(wrongNativeCheck.valid, false);
+  assert.match(wrongNativeCheck.errors.join('; '), /native_target mismatch/);
 
   // Missing required updater target rejected
   const missingTarget = structuredClone(candidate);
@@ -399,6 +418,38 @@ test('bad digests, missing targets, red/stale E2E receipts and altered manifests
   assert.equal(res.promoted, false);
   assert.deepEqual(res.stable_pointer, stable);
   assert.match(res.reasons.join('; '), /altered frozen asset/);
+
+  // Injected extra/unverified platform key in promoted manifest blocks promotion
+  const extraPlatformManifest = Buffer.from(
+    JSON.stringify({
+      version: candidate.version,
+      notes: 'Notes',
+      pub_date: '2026-12-26T10:00:00Z',
+      platforms: {
+        ...Object.fromEntries(candidate.assets.map((asset) => [
+          asset.target,
+          { url: asset.url, signature: asset.signature },
+        ])),
+        'windows-aarch64': {
+          url: `${RELEASE_DOWNLOAD_BASE}/${candidate.tag}/DCC.Buddy_${candidate.version}_arm64-setup.exe`,
+          signature: candidate.assets[0].signature,
+        },
+      },
+    }),
+    'utf8',
+  );
+  res = evaluateStablePromotion({
+    candidate,
+    currentStable: stable,
+    targetStates: makeTargetStates(),
+    receipts: makeReceipts(candidate),
+    manifestBytesOverride: extraPlatformManifest,
+    pubkey: TEST_PUBKEY,
+    artifactBytesByName: bytesByName,
+  });
+  assert.equal(res.promoted, false);
+  assert.deepEqual(res.stable_pointer, stable);
+  assert.match(res.reasons.join('; '), /platform key set does not match/);
 
   // Throws on simulateStablePromotion wrapper
   assert.throws(
@@ -654,6 +705,82 @@ test('ADR 0010 compatibility matrix handles read-only, hard block, pending check
     }).mode,
     'blocked',
   );
+
+  // Hard block when schema_version is missing or invalid
+  for (const invalidState of [{}, { schema_version: null }, { schema_version: 0 }, { schema_version: '3' }]) {
+    const invalidResult = evaluateDataCompatibility({
+      runningVersion: '0.1.17',
+      runningSchemaVersion: 3,
+      targetState: invalidState,
+    });
+    assert.equal(invalidResult.mode, 'blocked');
+    assert.equal(invalidResult.reason, 'invalid_state');
+    assert.equal(invalidResult.allow_writes, false);
+  }
+
+  // Newer schema with min_reader <= running but omitted min_writer tightens to read_only
+  const omittedWriter = evaluateDataCompatibility({
+    runningVersion: '0.1.17',
+    runningSchemaVersion: 3,
+    targetState: { schema_version: 4, min_reader_schema_version: 3 },
+  });
+  assert.equal(omittedWriter.mode, 'read_only');
+  assert.equal(omittedWriter.allow_writes, false);
+  assert.equal(omittedWriter.required_schema_version, 4);
+
+  // Hard block on all ADR 0010 pending_* / migration_id resume guards
+  for (const guardField of [
+    ['pending_cuemesh_home', 'cuemesh-pending'],
+    ['pending_backup_digest', 'a'.repeat(64)],
+    ['migration_id', 'mig-42'],
+    ['pending_id', 'pending-7'],
+  ]) {
+    const guarded = evaluateDataCompatibility({
+      runningVersion: '0.1.17',
+      runningSchemaVersion: 3,
+      targetState: { schema_version: 3, [guardField[0]]: guardField[1] },
+    });
+    assert.equal(guarded.mode, 'blocked', `expected blocked for ${guardField[0]}`);
+    assert.equal(guarded.reason, 'pending_migration');
+    assert.equal(guarded.allow_writes, false);
+  }
+
+  // Hard block on malformed min_reader/min_writer floor values
+  for (const badFloor of [
+    { schema_version: 3, min_reader_schema_version: '3' },
+    { schema_version: 3, min_writer_schema_version: 0 },
+  ]) {
+    const badFloorResult = evaluateDataCompatibility({
+      runningVersion: '0.1.17',
+      runningSchemaVersion: 3,
+      targetState: badFloor,
+    });
+    assert.equal(badFloorResult.mode, 'blocked');
+    assert.equal(badFloorResult.reason, 'invalid_state');
+    assert.equal(badFloorResult.allow_writes, false);
+  }
+});
+
+test('computeAssetsDigest uses locale-independent code-point ordering', () => {
+  const { candidate } = makeCandidate({ channel: 'beta', version: '0.1.18' });
+  const items = [
+    { ...candidate.assets[0], name: 'a_asset.exe', target: 'windows-x86_64', asset_id: '1' },
+    { ...candidate.assets[1], name: 'B_asset.exe', target: 'windows-x86_64-msi', asset_id: '2' },
+    { ...candidate.assets[2], name: 'b_asset.exe', target: 'darwin-aarch64', asset_id: '3' },
+  ];
+  const expectedCanonical = [items[1], items[0], items[2]].map((asset) => ({
+    target: asset.target ?? null,
+    native_target: asset.native_target ?? null,
+    asset_id: String(asset.asset_id),
+    name: asset.name,
+    sha256: asset.sha256,
+    size: asset.size,
+    url: asset.url,
+    signature: asset.signature ?? null,
+  }));
+  const expectedDigest = sha256(JSON.stringify(expectedCanonical));
+  assert.equal(computeAssetsDigest(items), expectedDigest);
+  assert.equal(computeAssetsDigest([...items].reverse()), expectedDigest);
 });
 
 test('CLI validate and dry-run entry points stay offline and return deterministic exit codes', (t) => {

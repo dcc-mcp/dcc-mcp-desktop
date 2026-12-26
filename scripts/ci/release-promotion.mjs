@@ -26,6 +26,14 @@ export const UNVERIFIED_ARM64_TARGETS = Object.freeze([
   'aarch64-unknown-linux-gnu',
 ]);
 
+export const UPDATER_NATIVE_TARGET = Object.freeze({
+  'windows-x86_64': 'x86_64-pc-windows-msvc',
+  'windows-x86_64-msi': 'x86_64-pc-windows-msvc',
+  'darwin-aarch64': 'aarch64-apple-darwin',
+  'darwin-x86_64': 'x86_64-apple-darwin',
+  'linux-x86_64': 'x86_64-unknown-linux-gnu',
+});
+
 export const REQUIRED_UPDATER_TARGETS = Object.freeze(Object.keys(updaterPlatforms));
 
 export const REQUIRED_E2E_GATES = Object.freeze([
@@ -45,6 +53,9 @@ const FINAL_SEMVER_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 const POSITIVE_ID_RE = /^[1-9]\d*$/;
 const SAFE_FILENAME_RE = /^[\w.-]+$/;
 const REPO_DOWNLOAD_PREFIX = 'dcc-mcp/dcc-mcp-desktop/releases/download';
+const REPO_RELEASES_PATH = '/dcc-mcp/dcc-mcp-desktop/releases';
+
+const compareCodePoints = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 
 const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const clone = (value) => (value === undefined ? undefined : structuredClone(value));
@@ -130,9 +141,9 @@ export function computeAssetsDigest(assets) {
       signature: asset.signature ?? null,
     }))
     .sort((a, b) =>
-      a.name.localeCompare(b.name) ||
-      String(a.target ?? '').localeCompare(String(b.target ?? '')) ||
-      a.asset_id.localeCompare(b.asset_id),
+      compareCodePoints(a.name, b.name) ||
+      compareCodePoints(String(a.target ?? ''), String(b.target ?? '')) ||
+      compareCodePoints(a.asset_id, b.asset_id),
     );
   return createHash('sha256').update(JSON.stringify(canonical)).digest('hex');
 }
@@ -196,13 +207,17 @@ export function evaluateDataCompatibility({
   if (!isRecord(targetState)) {
     return { mode: 'blocked', reason: 'invalid_state', allow_writes: false, required_version: null };
   }
-  if (targetState.corrupt === true || (Number.isInteger(targetState.schema_version) && targetState.schema_version < 1)) {
+  if (targetState.corrupt === true || !isPositiveInt(targetState.schema_version)) {
     return { mode: 'blocked', reason: 'invalid_state', allow_writes: false, required_version: null };
   }
   const hasPendingCheckpoint =
     targetState.pending_migration === true ||
     Boolean(targetState.pending_app_version) ||
+    Boolean(targetState.pending_cuemesh_home) ||
+    Boolean(targetState.pending_backup_digest) ||
+    Boolean(targetState.migration_id) ||
     Boolean(targetState.pending_owner) ||
+    Boolean(targetState.pending_id) ||
     Boolean(targetState.checkpoint_schema);
   if (hasPendingCheckpoint) {
     return {
@@ -226,8 +241,14 @@ export function evaluateDataCompatibility({
   const stateSchema = targetState.schema_version;
   const minReader = targetState.min_reader_schema_version;
   const minWriter = targetState.min_writer_schema_version;
+  if (
+    (minReader !== undefined && minReader !== null && !isPositiveInt(minReader)) ||
+    (minWriter !== undefined && minWriter !== null && !isPositiveInt(minWriter))
+  ) {
+    return { mode: 'blocked', reason: 'invalid_state', allow_writes: false, required_version: null };
+  }
 
-  if (Number.isInteger(minReader) && runningSchemaVersion < minReader) {
+  if (isPositiveInt(minReader) && runningSchemaVersion < minReader) {
     return {
       mode: 'blocked',
       reason: 'min_reader_schema_version',
@@ -236,7 +257,7 @@ export function evaluateDataCompatibility({
       required_schema_version: minReader,
     };
   }
-  if (Number.isInteger(stateSchema) && stateSchema > runningSchemaVersion && !Number.isInteger(minReader)) {
+  if (stateSchema > runningSchemaVersion && !isPositiveInt(minReader)) {
     return {
       mode: 'blocked',
       reason: 'unknown_future_schema',
@@ -258,13 +279,17 @@ export function evaluateDataCompatibility({
       required_version: null,
     };
   }
-  if (Number.isInteger(minWriter) && runningSchemaVersion < minWriter) {
+  // When a newer schema omits min_writer_schema_version, tighten to stateSchema (read-only).
+  const effectiveMinWriter = isPositiveInt(minWriter)
+    ? minWriter
+    : (stateSchema > runningSchemaVersion ? stateSchema : null);
+  if (effectiveMinWriter !== null && runningSchemaVersion < effectiveMinWriter) {
     return {
       mode: 'read_only',
       reason: 'min_writer_schema_version',
       allow_writes: false,
       required_version: null,
-      required_schema_version: minWriter,
+      required_schema_version: effectiveMinWriter,
     };
   }
 
@@ -290,6 +315,9 @@ export function validateFrozenCandidate(candidate, options = {}) {
   } = options;
 
   const errors = [];
+  if (pubkey !== undefined && !artifactBytesByName) {
+    errors.push('artifactBytesByName is required when pubkey is provided for signature verification');
+  }
   if (!isRecord(candidate)) {
     return { valid: false, errors: ['Candidate manifest must be an object'], summary: null };
   }
@@ -458,11 +486,12 @@ export function validateFrozenCandidate(candidate, options = {}) {
               errors.push(`Beta asset ${asset.name} url must match github.com/${REPO_DOWNLOAD_PREFIX}/${candidate.tag}/${asset.name}`);
             }
           } else if (channel === 'preview') {
+            const normalizedPath = parsed.pathname.toLowerCase();
             if (
-              parsed.origin === 'https://github.com' &&
-              parts.slice(1, 5).join('/') === REPO_DOWNLOAD_PREFIX
+              parsed.origin.toLowerCase() === 'https://github.com' &&
+              (normalizedPath === REPO_RELEASES_PATH || normalizedPath.startsWith(`${REPO_RELEASES_PATH}/`))
             ) {
-              errors.push(`Preview asset ${asset.name} must not use public GitHub release download URL`);
+              errors.push(`Preview asset ${asset.name} must not use public GitHub release URL`);
             }
           }
         }
@@ -477,10 +506,19 @@ export function validateFrozenCandidate(candidate, options = {}) {
           if (!updaterPlatforms[asset.target].test(asset.name)) {
             errors.push(`Asset ${asset.name} does not match expected naming pattern for ${asset.target}`);
           }
+          const expectedNativeTarget = UPDATER_NATIVE_TARGET[asset.target];
+          if (asset.native_target !== undefined && asset.native_target !== expectedNativeTarget) {
+            errors.push(
+              `Asset ${asset.name} native_target mismatch for ${asset.target} (expected ${expectedNativeTarget}, got ${String(asset.native_target)})`,
+            );
+          }
           if (typeof asset.signature !== 'string' || !asset.signature.trim()) {
             errors.push(`Missing updater signature for ${asset.target}`);
           }
         }
+      }
+      if (asset.native_target !== undefined && Array.isArray(nativeTargets) && !nativeTargets.includes(asset.native_target)) {
+        errors.push(`Asset ${asset.name} declares native_target ${String(asset.native_target)} not in supported_native_targets`);
       }
 
       if (artifactBytesByName) {
@@ -831,9 +869,29 @@ export function evaluateStablePromotion({
     };
   }
 
-  // Verify the promoted manifest references the exact frozen Beta asset URLs and signatures.
+  // Verify the promoted manifest contains the exact frozen Beta platform key set, URLs, and signatures.
   const decodedManifest = JSON.parse(manifestBytes.toString('utf8'));
   const frozenByTarget = new Map(candidate.assets.filter((a) => a.target).map((a) => [a.target, a]));
+  const manifestTargets = Object.keys(decodedManifest.platforms ?? {});
+  if (
+    manifestTargets.length !== frozenByTarget.size ||
+    manifestTargets.some((target) => !frozenByTarget.has(target))
+  ) {
+    return {
+      promoted: false,
+      dry_run: true,
+      reasons: ['Promoted manifest platform key set does not match frozen candidate targets'],
+      stable_pointer: untouchedStable,
+      previous_pointer: untouchedStable,
+      invariants: {
+        rebuilt: false,
+        repackaged: false,
+        resigned: false,
+        overwritten: false,
+        stable_unchanged: true,
+      },
+    };
+  }
   for (const [target, frozen] of frozenByTarget) {
     const promotedEntry = decodedManifest.platforms?.[target];
     if (!promotedEntry || promotedEntry.url !== frozen.url || promotedEntry.signature !== frozen.signature) {
