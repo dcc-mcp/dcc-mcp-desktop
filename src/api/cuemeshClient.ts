@@ -8,6 +8,11 @@ import { assertEventCursor, eventPageLimit } from '../lib/cueMeshCursor';
 import { resolveApprovalDescription, type ApprovalToolContext } from '../lib/approvalDescription';
 import i18n from '../i18n';
 import { assertRunOwner, belongsToRun, withLiveExecution, type LiveRunOptions, type ToolEventData } from '../lib/assistantExecution';
+import {
+  parseRunCommandsResponse,
+  unsupportedReceiptCapability,
+  type RunCommandsResult,
+} from '../lib/commandReceipts';
 import { AcpIdleWatchdog } from '../lib/acpTurnTiming';
 import {
   resolveCueMeshOrigin,
@@ -1560,6 +1565,65 @@ export class CueMeshClient {
       { signal },
     );
     return data;
+  }
+
+  /**
+   * Read-only lookup of structured command receipts for a run.
+   * Returns an explicit `unsupported` result on HTTP 404/501 without throwing
+   * fake failures or falling back to local execution.
+   */
+  async getRunCommands(
+    runId: string,
+    opts?: { commandId?: string; attempt?: number; signal?: AbortSignal },
+  ): Promise<RunCommandsResult> {
+    const qs = new URLSearchParams();
+    if (opts?.commandId !== undefined) qs.set('command_id', opts.commandId);
+    if (opts?.attempt !== undefined) qs.set('attempt', String(opts.attempt));
+    const suffix = qs.toString();
+    const path = `/api/v1/runs/${encodeURIComponent(runId)}/commands${suffix ? `?${suffix}` : ''}`;
+    const resp = await fetch(`${this.baseUrl}${path}`, {
+      method: 'GET',
+      credentials: 'include',
+      headers: this.headers(false),
+      signal: opts?.signal,
+    });
+    if (resp.status === 404 || resp.status === 501) {
+      const reason = `Server does not expose command receipts (HTTP ${resp.status})`;
+      return {
+        status: 'unsupported',
+        httpStatus: resp.status,
+        capability: unsupportedReceiptCapability(reason),
+        reason,
+      };
+    }
+    if (!resp.ok) {
+      let detail = '';
+      try {
+        const errBody = (await resp.json()) as { error?: string };
+        if (errBody?.error) detail = `: ${errBody.error}`;
+      } catch {
+        // Ignore non-JSON error body
+      }
+      throw new Error(`CueMesh HTTP ${resp.status} (${path})${detail}`);
+    }
+    const text = await resp.text();
+    let parsed: unknown = null;
+    try {
+      parsed = text ? JSON.parse(text) : null;
+    } catch {
+      parsed = null;
+    }
+    const data = parseRunCommandsResponse(parsed);
+    if (!data) {
+      const reason = 'Server returned an unsupported command receipts payload';
+      return {
+        status: 'unsupported',
+        httpStatus: resp.status,
+        capability: unsupportedReceiptCapability(reason),
+        reason,
+      };
+    }
+    return { status: 'ok', data };
   }
 
   async cancelRun(runId: string): Promise<void> {
