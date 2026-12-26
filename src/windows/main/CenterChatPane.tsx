@@ -407,15 +407,15 @@ const TurnItem = memo(function TurnItem({
   };
 
   const copyText = async (text: string, kind: 'reply' | 'thought' | 'user') => {
-    if (copyResetTimerRef.current !== null) {
-      clearTimeout(copyResetTimerRef.current);
-      copyResetTimerRef.current = null;
-    }
     try {
       if (typeof navigator === 'undefined' || !navigator.clipboard?.writeText) {
         throw new Error('Clipboard API unavailable');
       }
       await navigator.clipboard.writeText(text);
+      if (copyResetTimerRef.current !== null) {
+        clearTimeout(copyResetTimerRef.current);
+        copyResetTimerRef.current = null;
+      }
       setCopiedKind(kind);
       showToast(t('toast.copied'));
       copyResetTimerRef.current = setTimeout(() => {
@@ -423,6 +423,10 @@ const TurnItem = memo(function TurnItem({
         setCopiedKind(null);
       }, 1400);
     } catch {
+      if (copyResetTimerRef.current !== null) {
+        clearTimeout(copyResetTimerRef.current);
+        copyResetTimerRef.current = null;
+      }
       setCopiedKind(null);
       showToast(t('toast.copyFailed', 'Failed to copy to clipboard'));
     }

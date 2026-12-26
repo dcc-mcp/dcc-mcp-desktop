@@ -1,9 +1,10 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { act, createElement as h } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { create } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
+import { stripLeadingMetadataBlocks, useWorkbenchStore } from '../../stores/useWorkbenchStore';
 import type { ChatTurn, WorkbenchThread } from '../../types/workbench';
 import { CenterChatPane } from './CenterChatPane';
 
@@ -318,6 +319,93 @@ describe('sent user message copy button', () => {
     expect(missingTree.root.findByProps({ 'data-testid': 'user-message-copy' }).props['aria-label']).toBe(
       'chat.copyMessage',
     );
+  });
+
+  it('keeps the previous confirmation timer active while a subsequent clipboard write is pending', async () => {
+    let callCount = 0;
+    let resolveSecond!: () => void;
+    const writeText = vi.fn(() => {
+      callCount += 1;
+      if (callCount === 1) return Promise.resolve();
+      return new Promise<void>((resolve) => {
+        resolveSecond = resolve;
+      });
+    });
+    vi.stubGlobal('navigator', { clipboard: { writeText } });
+
+    const tree = mount([makeTurn()]);
+    const copyButton = () => tree.root.findByProps({ 'data-testid': 'user-message-copy' });
+
+    await act(async () => {
+      await copyButton().props.onClick();
+    });
+    expect(copyButton().props['aria-label']).toBe('chat.copied');
+
+    let pendingSecond!: Promise<void>;
+    await act(async () => {
+      pendingSecond = copyButton().props.onClick();
+    });
+    // Still showing confirmation from the first write before its timer fires.
+    expect(copyButton().props['aria-label']).toBe('chat.copied');
+
+    // First confirmation must expire even while the second write is still pending.
+    act(() => {
+      vi.advanceTimersByTime(1400);
+    });
+    expect(copyButton().props['aria-label']).toBe('chat.copyMessage');
+
+    await act(async () => {
+      resolveSecond();
+      await pendingSecond;
+    });
+    expect(copyButton().props['aria-label']).toBe('chat.copied');
+
+    act(() => {
+      vi.advanceTimersByTime(1400);
+    });
+    expect(copyButton().props['aria-label']).toBe('chat.copyMessage');
+  });
+
+  it('preserves leading indentation and trailing newlines when copying and strips metadata with leading whitespace', async () => {
+    const writeText = vi.fn(async () => undefined);
+    vi.stubGlobal('navigator', { clipboard: { writeText } });
+
+    const indentedCode = '    const x = 1;\n    const y = 2;\n\n';
+    const rawWithLeadingWsMetadata = [
+      '  [Enabled Plugins: dcc-mcp]',
+      '',
+      '  > Quoted context: prior',
+      '',
+      indentedCode,
+    ].join('\n');
+
+    expect(stripLeadingMetadataBlocks(indentedCode)).toBe(indentedCode);
+    expect(stripLeadingMetadataBlocks(rawWithLeadingWsMetadata)).toBe(indentedCode);
+    expect(stripLeadingMetadataBlocks('   \n  ')).toBe('');
+
+    const tree = mount([makeTurn({ userText: rawWithLeadingWsMetadata })]);
+    await act(async () => {
+      await tree.root.findByProps({ 'data-testid': 'user-message-copy' }).props.onClick();
+    });
+    expect(writeText).toHaveBeenCalledTimes(1);
+    expect(writeText).toHaveBeenCalledWith(indentedCode);
+
+    // RichMarkdown applies its own .trim() at normalization time, so verify the bubble
+    // renders the preserved text cleanly without leaking stripped metadata blocks.
+    const { RichMarkdown: RealRichMarkdown } = await vi.importActual<
+      typeof import('../../components/RichMarkdown')
+    >('../../components/RichMarkdown');
+    const html = renderToStaticMarkup(
+      h(RealRichMarkdown, {
+        content: stripLeadingMetadataBlocks(rawWithLeadingWsMetadata),
+        variant: 'user',
+      }),
+    );
+    expect(html).toContain('dcc-prose-user');
+    expect(html).toContain('const x = 1;');
+    expect(html).toContain('const y = 2;');
+    expect(html).not.toContain('Enabled Plugins');
+    expect(html).not.toContain('Quoted context');
   });
 
   it('defines chat.copyMessage and toast.copyFailed in every locale catalog', () => {
