@@ -37,6 +37,8 @@ mod skill_exports;
 mod skills;
 mod tray;
 mod voice_runtime;
+#[cfg(windows)]
+mod voice_surface;
 use dcc_mcp_desktop::voice;
 mod webview_permissions;
 mod window_frame;
@@ -1497,6 +1499,8 @@ fn run() {
             commands::update_dcc_cua,
             commands::get_component_versions,
             commands::get_voice_runtime_manifest,
+            #[cfg(windows)]
+            voice_surface::open_voice_control,
             commands::install_local_voice_runtime,
             commands::get_local_voice_status,
             commands::set_local_voice_enabled,
