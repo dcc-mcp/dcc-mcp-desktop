@@ -396,10 +396,21 @@ export function resolveContinuePlanChecked(
   return plan;
 }
 
+function normalizeOriginOrEmpty(raw?: string): string {
+  const clean = (raw || '').trim();
+  if (!clean) return '';
+  try {
+    return new URL(clean).origin;
+  } catch {
+    return '';
+  }
+}
+
 /**
  * Call CueMesh `POST /api/v1/external-sessions/{source}/{external_id}/continue`.
  * Preserves unmodified parameters by omitting unset fields, propagates `Idempotency-Key`,
- * and marks ambiguous failures (timeout / network / 5xx) as `uncertain: true` without auto-retry.
+ * reuses `cuemeshClient` Bearer auth only for matching origin, and marks ambiguous failures
+ * (timeout / network / 5xx) as `uncertain: true` without auto-retry.
  */
 export async function continueExternalSessionViaCueMesh(params: {
   source: LiveExternalSource;
@@ -425,7 +436,8 @@ export async function continueExternalSessionViaCueMesh(params: {
     resolveContinuePlanChecked(srcCanon, effectiveTarget, 'resume');
   }
 
-  const baseUrl = (params.baseUrl || cuemeshClient.getBaseUrl() || resolveCueMeshOrigin()).replace(
+  const clientBaseUrl = (cuemeshClient.getBaseUrl() || '').replace(/\/$/, '');
+  const baseUrl = (params.baseUrl || clientBaseUrl || resolveCueMeshOrigin()).replace(
     /\/$/,
     '',
   );
@@ -449,10 +461,25 @@ export async function continueExternalSessionViaCueMesh(params: {
     body.plan_only = params.request.plan_only;
   }
 
+  const hasExplicitAuth = Object.keys(params.headers ?? {}).some(
+    (k) => k.toLowerCase() === 'authorization',
+  );
+  const targetOrigin = normalizeOriginOrEmpty(baseUrl);
+  const clientOrigin = normalizeOriginOrEmpty(clientBaseUrl);
+  const authHeaders =
+    !hasExplicitAuth &&
+    targetOrigin &&
+    clientOrigin &&
+    targetOrigin === clientOrigin &&
+    typeof cuemeshClient.getAuthHeaders === 'function'
+      ? cuemeshClient.getAuthHeaders()
+      : {};
+
   const headers: Record<string, string> = {
     Accept: 'application/json',
     'Content-Type': 'application/json',
     'Idempotency-Key': idempotencyKey,
+    ...authHeaders,
     ...(params.headers ?? {}),
   };
 

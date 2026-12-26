@@ -33,6 +33,121 @@ export interface LocalContinuationTurn {
 }
 
 export const DEFAULT_EXTERNAL_REF_DRAFT_KEY = '__new__';
+export const UNCERTAIN_CONTINUATIONS_STORAGE_KEY = 'dcc-mcp.external-sessions.uncertain-v1';
+
+const MAX_UNCERTAIN_ERROR_CHARS = 240;
+
+function readStorage(): Storage | null {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      return window.localStorage;
+    }
+    if (typeof globalThis !== 'undefined' && 'localStorage' in globalThis) {
+      return (globalThis as { localStorage?: Storage }).localStorage ?? null;
+    }
+  } catch {
+    // Ignore storage access errors in restricted webviews/tests
+  }
+  return null;
+}
+
+/**
+ * Keep only minimal durable continuation identity; never persist raw prompt or transcript text.
+ */
+export function sanitizeUncertainContinuation(
+  raw: unknown,
+  opts?: { downgradeRecovering?: boolean },
+): UncertainContinuationAttempt | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  const idempotencyKey = typeof obj.idempotencyKey === 'string' ? obj.idempotencyKey.trim() : '';
+  const targetBackend = typeof obj.targetBackend === 'string' ? obj.targetBackend.trim() : '';
+  const createdAtIso = typeof obj.createdAtIso === 'string' ? obj.createdAtIso.trim() : '';
+  const mode = obj.mode === 'resume' || obj.mode === 'fork' ? obj.mode : null;
+  if (!idempotencyKey || idempotencyKey.length > 160 || !targetBackend || !createdAtIso || !mode) {
+    return null;
+  }
+  const cuemeshSessionId =
+    typeof obj.cuemeshSessionId === 'string' && obj.cuemeshSessionId.trim()
+      ? obj.cuemeshSessionId.trim()
+      : undefined;
+  const runId =
+    typeof obj.runId === 'string' && obj.runId.trim() ? obj.runId.trim() : undefined;
+  const rawStatus = obj.status === 'recovering' ? 'recovering' : 'unresolved';
+  const status = opts?.downgradeRecovering && rawStatus === 'recovering' ? 'unresolved' : rawStatus;
+  const rawError = typeof obj.error === 'string' ? obj.error.trim() : '';
+  const error = (
+    rawError ||
+    (opts?.downgradeRecovering && rawStatus === 'recovering'
+      ? 'Previous continuation outcome was not confirmed before restart; refusing automatic resend.'
+      : 'Continuation outcome uncertain; refusing automatic resend.')
+  ).slice(0, MAX_UNCERTAIN_ERROR_CHARS);
+
+  const sanitized: UncertainContinuationAttempt = {
+    idempotencyKey,
+    mode,
+    targetBackend,
+    status,
+    error,
+    createdAtIso,
+  };
+  if (cuemeshSessionId) sanitized.cuemeshSessionId = cuemeshSessionId;
+  if (runId) sanitized.runId = runId;
+  return sanitized;
+}
+
+export function loadUncertainContinuations(): Record<string, UncertainContinuationAttempt> {
+  const storage = readStorage();
+  if (!storage) return {};
+  try {
+    const rawText = storage.getItem(UNCERTAIN_CONTINUATIONS_STORAGE_KEY);
+    if (!rawText) return {};
+    const parsed = JSON.parse(rawText) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const out: Record<string, UncertainContinuationAttempt> = {};
+    let needsRewrite = false;
+    for (const [sessionId, entry] of Object.entries(parsed as Record<string, unknown>)) {
+      if (entry && typeof entry === 'object' && 'prompt' in entry) {
+        needsRewrite = true;
+      }
+      const clean = sanitizeUncertainContinuation(entry, { downgradeRecovering: true });
+      if (clean && sessionId.trim()) {
+        out[sessionId] = clean;
+      } else {
+        needsRewrite = true;
+      }
+    }
+    if (needsRewrite) {
+      saveUncertainContinuations(out);
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function saveUncertainContinuations(
+  map: Record<string, UncertainContinuationAttempt | undefined>,
+): void {
+  const storage = readStorage();
+  if (!storage) return;
+  try {
+    const clean: Record<string, UncertainContinuationAttempt> = {};
+    for (const [sessionId, entry] of Object.entries(map)) {
+      const sanitized = sanitizeUncertainContinuation(entry);
+      if (sanitized && sessionId.trim()) {
+        clean[sessionId] = sanitized;
+      }
+    }
+    if (Object.keys(clean).length === 0) {
+      storage.removeItem(UNCERTAIN_CONTINUATIONS_STORAGE_KEY);
+    } else {
+      storage.setItem(UNCERTAIN_CONTINUATIONS_STORAGE_KEY, JSON.stringify(clean));
+    }
+  } catch {
+    // Ignore storage quota or restricted-mode errors
+  }
+}
 
 export function resolveExternalRefDraftKey(threadId?: string | null): string {
   const clean = threadId?.trim();
@@ -119,7 +234,7 @@ export const useExternalSessionsStore = create<ExternalSessionsState>((set, get)
   detailRefreshing: false,
   detailError: null,
   localContinuations: {},
-  uncertainContinuationsBySession: {},
+  uncertainContinuationsBySession: loadUncertainContinuations(),
   customSpaces: {},
   pendingExternalRefsByDraft: {},
   draftKeyAliases: {},
@@ -253,8 +368,10 @@ export const useExternalSessionsStore = create<ExternalSessionsState>((set, get)
   setUncertainContinuation: (sessionId, attempt) =>
     set((state) => {
       const next = { ...state.uncertainContinuationsBySession };
-      if (attempt) next[sessionId] = attempt;
+      const clean = attempt ? sanitizeUncertainContinuation(attempt) : null;
+      if (clean) next[sessionId] = clean;
       else delete next[sessionId];
+      saveUncertainContinuations(next);
       return { uncertainContinuationsBySession: next };
     }),
 

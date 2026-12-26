@@ -74,6 +74,7 @@ import type {
   LiveExternalSessionSummary,
   LiveExternalSource,
   ResolvedContinuePlan,
+  UncertainContinuationAttempt,
 } from '../../types/externalSessions';
 import type { Picture } from '../../vendor/conversation/images';
 
@@ -426,6 +427,9 @@ export function ExternalSessionLiveView({
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
   const activeRunAbortRef = useRef<Record<string, AbortController>>({});
+  // Strictly in-memory only; never persisted to localStorage or disk.
+  const pendingRetryPromptsRef = useRef<Record<string, string>>({});
+  const autoRecoveredRunsRef = useRef<Set<string>>(new Set());
 
   const activeNativeSync = activeSession ? nativeSyncBySession[activeSession.id] : undefined;
   const activeUncertain = activeSession
@@ -665,6 +669,243 @@ export function ExternalSessionLiveView({
     el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }, []);
 
+  const watchKnownContinuationRun = useCallback(
+    (params: {
+      keySnapshot: string;
+      idempotencyKey: string;
+      mode: 'resume' | 'fork';
+      targetBackend: string;
+      cuemeshSessionId: string;
+      runId: string;
+      assistantTurnId: string;
+      createdAtIso: string;
+    }) => {
+      activeRunAbortRef.current[params.keySnapshot]?.abort();
+      const controller = new AbortController();
+      activeRunAbortRef.current[params.keySnapshot] = controller;
+      let streamedBody = '';
+
+      void cuemeshClient
+        .watchSessionRun({
+          sessionId: params.cuemeshSessionId,
+          runId: params.runId,
+          initialCursor: -1,
+          signal: controller.signal,
+          onEvents: (events) => {
+            for (const ev of events) {
+              if (ev.event_type === 'prompt.options.accepted') {
+                const receipt = parsePromptOptionsAcceptedReceipt(ev);
+                if (receipt) {
+                  updateLocalContinuation(params.keySnapshot, params.assistantTurnId, (turn) => ({
+                    ...turn,
+                    receipt,
+                  }));
+                }
+              } else if (
+                ev.event_type === 'prompt.delta' ||
+                ev.event_type === 'prompt.message.delta' ||
+                ev.event_type === 'prompt.output.delta'
+              ) {
+                const delta = typeof ev.data?.delta === 'string' ? ev.data.delta : '';
+                if (delta) {
+                  streamedBody += delta;
+                  updateLocalContinuation(params.keySnapshot, params.assistantTurnId, (turn) => ({
+                    ...turn,
+                    text: streamedBody,
+                    status: 'streaming',
+                  }));
+                }
+              }
+            }
+          },
+        })
+        .then((finalRun) => {
+          if (activeRunAbortRef.current[params.keySnapshot] === controller) {
+            delete activeRunAbortRef.current[params.keySnapshot];
+          }
+          const uncertainFinal =
+            finalRun.status === 'failed' &&
+            typeof finalRun.error === 'string' &&
+            finalRun.error.includes('needs_reconciliation');
+          updateLocalContinuation(params.keySnapshot, params.assistantTurnId, (turn) => ({
+            ...turn,
+            status: uncertainFinal
+              ? 'uncertain'
+              : finalRun.status === 'completed'
+                ? 'completed'
+                : finalRun.status === 'cancelled'
+                  ? 'cancelled'
+                  : 'failed',
+            text:
+              streamedBody ||
+              (finalRun.status === 'cancelled'
+                ? '已取消本次续聊运行。'
+                : finalRun.status === 'failed'
+                  ? `${turn.text}\n\n${finalRun.error || '续聊运行失败。'}`
+                  : turn.text),
+          }));
+          if (uncertainFinal) {
+            setUncertainContinuation(params.keySnapshot, {
+              idempotencyKey: params.idempotencyKey,
+              mode: params.mode,
+              targetBackend: params.targetBackend,
+              cuemeshSessionId: params.cuemeshSessionId,
+              runId: params.runId,
+              status: 'unresolved',
+              error: finalRun.error || '运行确认结果不确定，请先核查后端状态，禁止自动重发。',
+              createdAtIso: params.createdAtIso,
+            });
+          } else {
+            setUncertainContinuation(params.keySnapshot, undefined);
+          }
+          if (finalRun.status === 'completed') {
+            void refreshActiveSession();
+          }
+        })
+        .catch((err) => {
+          if (activeRunAbortRef.current[params.keySnapshot] === controller) {
+            delete activeRunAbortRef.current[params.keySnapshot];
+          }
+          const msg = err instanceof Error ? err.message : String(err);
+          updateLocalContinuation(params.keySnapshot, params.assistantTurnId, (turn) => ({
+            ...turn,
+            status: 'uncertain',
+            text: `${turn.text}\n\n流式回读中断（未自动重发）：${msg}`,
+          }));
+          setUncertainContinuation(params.keySnapshot, {
+            idempotencyKey: params.idempotencyKey,
+            mode: params.mode,
+            targetBackend: params.targetBackend,
+            cuemeshSessionId: params.cuemeshSessionId,
+            runId: params.runId,
+            status: 'unresolved',
+            error: msg,
+            createdAtIso: params.createdAtIso,
+          });
+        });
+    },
+    [refreshActiveSession, setUncertainContinuation, updateLocalContinuation],
+  );
+
+  const recoverKnownContinuation = useCallback(
+    async (sessionKeyToRecover: string, attempt: UncertainContinuationAttempt) => {
+      if (!attempt.runId) {
+        showToast('未记录已知 Run ID，无法自动查询运行状态，请先核查原端或 CueMesh。');
+        return;
+      }
+      if (!cuemeshOnline) {
+        showToast('CueMesh 离线，暂无法恢复查询运行状态（未重发）。');
+        return;
+      }
+      setUncertainContinuation(sessionKeyToRecover, {
+        ...attempt,
+        status: 'recovering',
+      });
+      try {
+        const run = await cuemeshClient.getRun(attempt.runId);
+        const sessionId = attempt.cuemeshSessionId || run.session_id || undefined;
+        const uncertainFinal =
+          run.status === 'failed' &&
+          typeof run.error === 'string' &&
+          run.error.includes('needs_reconciliation');
+
+        if (
+          run.status === 'completed' ||
+          run.status === 'cancelled' ||
+          (run.status === 'failed' && !uncertainFinal)
+        ) {
+          setUncertainContinuation(sessionKeyToRecover, undefined);
+          appendLocalContinuation(sessionKeyToRecover, {
+            id: `a-recover-${run.id}-${Date.now()}`,
+            role: 'assistant',
+            text:
+              run.status === 'completed'
+                ? run.output?.trim() || `已恢复确认既有运行 \`${run.id}\` 已完成（未重复派发）。`
+                : run.status === 'cancelled'
+                  ? `已恢复确认既有运行 \`${run.id}\` 已取消（未重复派发）。`
+                  : `已恢复确认既有运行 \`${run.id}\` 失败：${run.error || 'unknown error'}（未重复派发）。`,
+            timestamp: new Date().toISOString(),
+            mode: attempt.mode,
+            targetBackend: attempt.targetBackend,
+            cuemeshSessionId: sessionId,
+            runId: run.id,
+            replayed: true,
+            status: run.status === 'completed' ? 'completed' : run.status === 'cancelled' ? 'cancelled' : 'failed',
+          });
+          if (run.status === 'completed') {
+            void refreshActiveSession();
+          }
+          showToast(`已恢复确认既有运行状态：${run.status}`);
+          return;
+        }
+
+        if ((run.status === 'running' || run.status === 'queued') && sessionId) {
+          const assistantTurnId = `a-recover-${run.id}`;
+          appendLocalContinuation(sessionKeyToRecover, {
+            id: assistantTurnId,
+            role: 'assistant',
+            text: `已重新挂载既有运行 \`${run.id}\`（状态：${run.status}，未重复派发）…`,
+            timestamp: new Date().toISOString(),
+            mode: attempt.mode,
+            targetBackend: attempt.targetBackend,
+            cuemeshSessionId: sessionId,
+            runId: run.id,
+            replayed: true,
+            status: 'streaming',
+          });
+          watchKnownContinuationRun({
+            keySnapshot: sessionKeyToRecover,
+            idempotencyKey: attempt.idempotencyKey,
+            mode: attempt.mode,
+            targetBackend: attempt.targetBackend,
+            cuemeshSessionId: sessionId,
+            runId: run.id,
+            assistantTurnId,
+            createdAtIso: attempt.createdAtIso,
+          });
+          showToast(`已重新挂载运行 ${run.id}`);
+          return;
+        }
+
+        setUncertainContinuation(sessionKeyToRecover, {
+          ...attempt,
+          cuemeshSessionId: sessionId,
+          status: 'unresolved',
+          error:
+            run.error ||
+            `既有运行 ${run.id} 状态仍未确定（${run.status}），禁止自动重发。`,
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setUncertainContinuation(sessionKeyToRecover, {
+          ...attempt,
+          status: 'unresolved',
+          error: msg,
+        });
+        showToast(`查询既有运行失败（未重发）：${msg}`);
+      }
+    },
+    [
+      appendLocalContinuation,
+      cuemeshOnline,
+      refreshActiveSession,
+      setUncertainContinuation,
+      showToast,
+      watchKnownContinuationRun,
+    ],
+  );
+
+  // On reopen/reconnect, perform read-only status recovery for any persisted runId (never redispatch).
+  useEffect(() => {
+    if (!activeSession || !cuemeshOnline || !activeUncertain?.runId) return;
+    if (activeUncertain.status !== 'unresolved') return;
+    if (activeRunAbortRef.current[activeSession.id]) return;
+    const recoveryKey = `${activeSession.id}:${activeUncertain.runId}`;
+    if (autoRecoveredRunsRef.current.has(recoveryKey)) return;
+    autoRecoveredRunsRef.current.add(recoveryKey);
+    void recoverKnownContinuation(activeSession.id, activeUncertain);
+  }, [activeSession, activeUncertain, cuemeshOnline, recoverKnownContinuation]);
+
   const handleCancelContinuation = useCallback(
     async (sessionKeyToCancel: string, runId?: string) => {
       activeRunAbortRef.current[sessionKeyToCancel]?.abort();
@@ -868,12 +1109,32 @@ export function ExternalSessionLiveView({
 
     const spaceSnapshot = effectiveSpace;
     const nativeResume = planSnapshot.mode === 'resume';
+    const existingUncertain = uncertainContinuationsBySession[keySnapshot];
+    if (existingUncertain?.status === 'unresolved' && !opts?.reuseIdempotencyKey) {
+      const blockedMsg = existingUncertain.runId
+        ? `当前会话存在未决运行 (${existingUncertain.runId})，请先点击「恢复运行状态」或确认后清除，禁止自动重发。`
+        : `当前会话存在未决发送（Idempotency-Key: ${existingUncertain.idempotencyKey}），请先核查并恢复、重试或清除后再发送新消息。`;
+      setSubmitErrorsBySession((prev) => ({ ...prev, [keySnapshot]: blockedMsg }));
+      showToast(blockedMsg);
+      return;
+    }
+
     const idempotencyKey = opts?.reuseIdempotencyKey || createContinuationIdempotencyKey();
+    const attemptCreatedAtIso = new Date().toISOString();
 
     // Primary path: route through CueMesh `/api/v1/external-sessions/{source}/{external_id}/continue`
     // so both native resume (Codex / Claude Code) and explicit forks share provenance, receipts,
     // cancellation, and Idempotency-Key deduplication.
     if (cuemeshOnline) {
+      pendingRetryPromptsRef.current[keySnapshot] = text;
+      setUncertainContinuation(keySnapshot, {
+        idempotencyKey,
+        mode: planSnapshot.mode,
+        targetBackend: planSnapshot.target_backend,
+        status: 'recovering',
+        error: 'Awaiting CueMesh continuation acknowledgement.',
+        createdAtIso: attemptCreatedAtIso,
+      });
       setSubmittingBySession((prev) => ({ ...prev, [keySnapshot]: true }));
       setSubmitErrorsBySession((prev) => ({ ...prev, [keySnapshot]: null }));
       try {
@@ -891,7 +1152,7 @@ export function ExternalSessionLiveView({
           },
         });
 
-        setUncertainContinuation(keySnapshot, undefined);
+        delete pendingRetryPromptsRef.current[keySnapshot];
         setReplyDraftsBySession((prev) => ({ ...prev, [keySnapshot]: '' }));
 
         const createdSessionId = contResp.cuemesh_session?.id;
@@ -899,6 +1160,21 @@ export function ExternalSessionLiveView({
         const nowIso = new Date().toISOString();
         const userTurnId = `u-${Date.now()}`;
         const assistantTurnId = `a-${runId || Date.now()}`;
+
+        if (createdSessionId && runId) {
+          setUncertainContinuation(keySnapshot, {
+            idempotencyKey,
+            mode: contResp.plan.mode,
+            targetBackend: contResp.plan.target_backend,
+            cuemeshSessionId: createdSessionId,
+            runId,
+            status: 'recovering',
+            error: 'Continuation accepted; streaming run status.',
+            createdAtIso: attemptCreatedAtIso,
+          });
+        } else {
+          setUncertainContinuation(keySnapshot, undefined);
+        }
 
         appendLocalContinuation(keySnapshot, {
           id: userTurnId,
@@ -943,103 +1219,16 @@ export function ExternalSessionLiveView({
         );
 
         if (createdSessionId && runId) {
-          activeRunAbortRef.current[keySnapshot]?.abort();
-          const controller = new AbortController();
-          activeRunAbortRef.current[keySnapshot] = controller;
-          let streamedBody = '';
-
-          void cuemeshClient
-            .watchSessionRun({
-              sessionId: createdSessionId,
-              runId,
-              initialCursor: -1,
-              signal: controller.signal,
-              onEvents: (events) => {
-                for (const ev of events) {
-                  if (ev.event_type === 'prompt.options.accepted') {
-                    const receipt = parsePromptOptionsAcceptedReceipt(ev);
-                    if (receipt) {
-                      updateLocalContinuation(keySnapshot, assistantTurnId, (turn) => ({
-                        ...turn,
-                        receipt,
-                      }));
-                    }
-                  } else if (
-                    ev.event_type === 'prompt.delta' ||
-                    ev.event_type === 'prompt.message.delta' ||
-                    ev.event_type === 'prompt.output.delta'
-                  ) {
-                    const delta = typeof ev.data?.delta === 'string' ? ev.data.delta : '';
-                    if (delta) {
-                      streamedBody += delta;
-                      updateLocalContinuation(keySnapshot, assistantTurnId, (turn) => ({
-                        ...turn,
-                        text: streamedBody,
-                        status: 'streaming',
-                      }));
-                    }
-                  }
-                }
-              },
-            })
-            .then((finalRun) => {
-              if (activeRunAbortRef.current[keySnapshot] === controller) {
-                delete activeRunAbortRef.current[keySnapshot];
-              }
-              const uncertainFinal =
-                finalRun.status === 'failed' &&
-                typeof finalRun.error === 'string' &&
-                finalRun.error.includes('needs_reconciliation');
-              updateLocalContinuation(keySnapshot, assistantTurnId, (turn) => ({
-                ...turn,
-                status: uncertainFinal
-                  ? 'uncertain'
-                  : finalRun.status === 'completed'
-                    ? 'completed'
-                    : finalRun.status === 'cancelled'
-                      ? 'cancelled'
-                      : 'failed',
-                text:
-                  streamedBody ||
-                  (finalRun.status === 'cancelled'
-                    ? '已取消本次续聊运行。'
-                    : finalRun.status === 'failed'
-                      ? `${turn.text}\n\n${finalRun.error || '续聊运行失败。'}`
-                      : turn.text),
-              }));
-              if (uncertainFinal) {
-                setUncertainContinuation(keySnapshot, {
-                  idempotencyKey,
-                  prompt: text,
-                  mode: contResp.plan.mode,
-                  targetBackend: contResp.plan.target_backend,
-                  error: finalRun.error || '运行确认结果不确定，请先核查后端状态，禁止自动重发。',
-                  createdAtIso: new Date().toISOString(),
-                });
-              }
-              if (finalRun.status === 'completed') {
-                void refreshActiveSession();
-              }
-            })
-            .catch((err) => {
-              if (activeRunAbortRef.current[keySnapshot] === controller) {
-                delete activeRunAbortRef.current[keySnapshot];
-              }
-              const msg = err instanceof Error ? err.message : String(err);
-              updateLocalContinuation(keySnapshot, assistantTurnId, (turn) => ({
-                ...turn,
-                status: 'uncertain',
-                text: `${turn.text}\n\n流式回读中断（未自动重发）：${msg}`,
-              }));
-              setUncertainContinuation(keySnapshot, {
-                idempotencyKey,
-                prompt: text,
-                mode: contResp.plan.mode,
-                targetBackend: contResp.plan.target_backend,
-                error: msg,
-                createdAtIso: new Date().toISOString(),
-              });
-            });
+          watchKnownContinuationRun({
+            keySnapshot,
+            idempotencyKey,
+            mode: contResp.plan.mode,
+            targetBackend: contResp.plan.target_backend,
+            cuemeshSessionId: createdSessionId,
+            runId,
+            assistantTurnId,
+            createdAtIso: attemptCreatedAtIso,
+          });
         }
         return;
       } catch (err) {
@@ -1047,12 +1236,15 @@ export function ExternalSessionLiveView({
         if (err instanceof ExternalContinueError && err.uncertain) {
           setUncertainContinuation(keySnapshot, {
             idempotencyKey: err.idempotencyKey || idempotencyKey,
-            prompt: text,
             mode: planSnapshot.mode,
             targetBackend: planSnapshot.target_backend,
+            status: 'unresolved',
             error: msg,
-            createdAtIso: new Date().toISOString(),
+            createdAtIso: attemptCreatedAtIso,
           });
+        } else {
+          delete pendingRetryPromptsRef.current[keySnapshot];
+          setUncertainContinuation(keySnapshot, undefined);
         }
         setSubmitErrorsBySession((prev) => ({ ...prev, [keySnapshot]: msg }));
         showToast(msg);
@@ -1665,7 +1857,7 @@ export function ExternalSessionLiveView({
                 )}
               </div>
 
-              {activeUncertain && (
+              {activeUncertain && activeUncertain.status === 'unresolved' && (
                 <div
                   data-testid="external-continue-uncertain"
                   className="flex flex-wrap items-center justify-between gap-2 rounded-[9px] border border-[var(--dcc-pr-error-border)] bg-[var(--dcc-pr-error-bg)] px-3 py-2 text-[11.5px] text-[var(--dcc-pr-error-fg)]"
@@ -1676,28 +1868,55 @@ export function ExternalSessionLiveView({
                     </div>
                     <div className="break-all font-mono-tabular text-[10.5px] opacity-85">
                       Idempotency-Key: {activeUncertain.idempotencyKey}
+                      {activeUncertain.cuemeshSessionId
+                        ? ` · Session: ${activeUncertain.cuemeshSessionId}`
+                        : ''}
+                      {activeUncertain.runId ? ` · Run: ${activeUncertain.runId}` : ''}
+                    </div>
+                    <div className="text-[10.5px] opacity-80">
+                      未持久化原始输入内容（仅保留最小身份用于重启后状态核查与防重发）。
                     </div>
                   </div>
                   <div className="flex shrink-0 items-center gap-1.5">
+                    {activeUncertain.runId && (
+                      <button
+                        type="button"
+                        data-testid="external-continue-recover"
+                        disabled={submitting}
+                        onClick={() =>
+                          void recoverKnownContinuation(sessionKey, activeUncertain)
+                        }
+                        className="whitespace-nowrap shrink-0 rounded-[6px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] px-2.5 py-1 text-[11px] font-medium text-[var(--dcc-text)] hover:bg-[var(--dcc-hover)] disabled:opacity-40"
+                      >
+                        恢复运行状态
+                      </button>
+                    )}
+                    {(pendingRetryPromptsRef.current[sessionKey] || replyDraft.trim()) && (
+                      <button
+                        type="button"
+                        data-testid="external-continue-retry-idem"
+                        disabled={submitting}
+                        onClick={() =>
+                          void submitContinuation({
+                            overridePrompt:
+                              pendingRetryPromptsRef.current[sessionKey] || replyDraft.trim(),
+                            reuseIdempotencyKey: activeUncertain.idempotencyKey,
+                            overrideMode: activeUncertain.mode,
+                            overrideTargetBackend: activeUncertain.targetBackend,
+                          })
+                        }
+                        className="whitespace-nowrap shrink-0 rounded-[6px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] px-2.5 py-1 text-[11px] font-medium text-[var(--dcc-text)] hover:bg-[var(--dcc-hover)] disabled:opacity-40"
+                      >
+                        保留幂等键重试
+                      </button>
+                    )}
                     <button
                       type="button"
-                      data-testid="external-continue-retry-idem"
-                      disabled={submitting}
-                      onClick={() =>
-                        void submitContinuation({
-                          overridePrompt: activeUncertain.prompt,
-                          reuseIdempotencyKey: activeUncertain.idempotencyKey,
-                          overrideMode: activeUncertain.mode,
-                          overrideTargetBackend: activeUncertain.targetBackend,
-                        })
-                      }
-                      className="whitespace-nowrap shrink-0 rounded-[6px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] px-2.5 py-1 text-[11px] font-medium text-[var(--dcc-text)] hover:bg-[var(--dcc-hover)] disabled:opacity-40"
-                    >
-                      保留幂等键重试
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setUncertainContinuation(sessionKey, undefined)}
+                      data-testid="external-continue-dismiss"
+                      onClick={() => {
+                        delete pendingRetryPromptsRef.current[sessionKey];
+                        setUncertainContinuation(sessionKey, undefined);
+                      }}
                       className="whitespace-nowrap shrink-0 rounded-[6px] px-2 py-1 text-[11px] text-[var(--dcc-muted)] hover:text-[var(--dcc-text)]"
                     >
                       忽略

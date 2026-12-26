@@ -1803,22 +1803,42 @@ fn validate_continue_guard(
 }
 
 fn normalize_cuemesh_origin(raw: &str) -> Result<String, String> {
-    let trimmed = raw.trim().trim_end_matches('/');
-    let rest = trimmed
-        .strip_prefix("http://")
-        .or_else(|| trimmed.strip_prefix("https://"))
-        .ok_or_else(|| "CueMesh endpoint must use http:// or https://".to_string())?;
-    if rest.is_empty()
-        || rest.contains('@')
-        || rest.contains('?')
-        || rest.contains('#')
-        || rest.contains('/')
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 2048 || trimmed.chars().any(char::is_control) {
+        return Err("Invalid CueMesh endpoint".to_string());
+    }
+    let parsed = reqwest::Url::parse(trimmed)
+        .map_err(|_| "CueMesh endpoint must be a valid URL".to_string())?;
+    if parsed.scheme() != "http"
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+        || !matches!(parsed.path(), "" | "/")
     {
         return Err(
-            "CueMesh endpoint must be a bare origin without credentials or path".to_string(),
+            "CueMesh endpoint must be a bare loopback http:// origin without credentials or path"
+                .to_string(),
         );
     }
-    Ok(trimmed.to_string())
+    let Some(host) = parsed.host_str() else {
+        return Err("CueMesh endpoint requires a host".to_string());
+    };
+    let clean_host = host.trim_matches(['[', ']']);
+    let is_loopback = clean_host.eq_ignore_ascii_case("localhost")
+        || clean_host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback());
+    if !is_loopback {
+        return Err("CueMesh endpoint must target a loopback origin".to_string());
+    }
+    let port = parsed.port_or_known_default().unwrap_or(80);
+    let formatted_host = if clean_host.contains(':') {
+        format!("[{clean_host}]")
+    } else {
+        clean_host.to_ascii_lowercase()
+    };
+    Ok(format!("http://{formatted_host}:{port}"))
 }
 
 fn forward_continue_to_cuemesh(
@@ -1834,6 +1854,9 @@ fn forward_continue_to_cuemesh(
     idempotency_key: &str,
 ) -> Result<NativeExternalResumeResult, String> {
     let origin = normalize_cuemesh_origin(endpoint)?;
+    if !is_valid_external_session_id(external_id) {
+        return Err("Invalid external session ID".to_string());
+    }
     let url = format!("{origin}/api/v1/external-sessions/{canon}/{external_id}/continue");
     let mut payload = json!({
         "prompt": prompt,
@@ -1854,15 +1877,21 @@ fn forward_continue_to_cuemesh(
 
     let client = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(30))
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|err| format!("failed to build CueMesh HTTP client: {err}"))?;
 
-    let resp = client
+    let mut req = client
         .post(&url)
         .header("Accept", "application/json")
         .header("Content-Type", "application/json")
         .header("Idempotency-Key", idempotency_key)
-        .json(&payload)
+        .json(&payload);
+    if let Some(token) = crate::cuemesh::preview_bearer_for_base_url(&origin) {
+        req = req.bearer_auth(token);
+    }
+
+    let resp = req
         .send()
         .map_err(|err| {
             format!(
@@ -2560,5 +2589,77 @@ mod tests {
         assert!(sent_json.get("file_path").is_none());
         assert!(sent_json.get("agent_id").is_none());
         assert!(sent_json.get("plan_only").is_none());
+    }
+
+    #[test]
+    fn normalize_cuemesh_origin_enforces_loopback_bare_http_origin() {
+        assert_eq!(
+            normalize_cuemesh_origin("http://127.0.0.1:7474/").unwrap(),
+            "http://127.0.0.1:7474"
+        );
+        assert_eq!(
+            normalize_cuemesh_origin("http://localhost:7474").unwrap(),
+            "http://localhost:7474"
+        );
+        assert_eq!(
+            normalize_cuemesh_origin("http://[::1]:7474/").unwrap(),
+            "http://[::1]:7474"
+        );
+        for bad in [
+            "",
+            "https://127.0.0.1:7474",
+            "http://example.com:7474",
+            "http://169.254.169.254",
+            "http://192.168.1.10:7474",
+            "http://user:pass@127.0.0.1:7474",
+            "http://127.0.0.1:7474/api",
+            "http://127.0.0.1:7474?foo=bar",
+            "http://127.0.0.1:7474#frag",
+            "ftp://127.0.0.1:7474",
+        ] {
+            assert!(
+                normalize_cuemesh_origin(bad).is_err(),
+                "expected rejection for {bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn forward_continue_to_cuemesh_refuses_redirects() {
+        use std::io::{BufRead, BufReader};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let addr = listener.local_addr().expect("local addr");
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+            let mut line = String::new();
+            loop {
+                line.clear();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line.trim().is_empty() {
+                    break;
+                }
+            }
+            let resp = "HTTP/1.1 302 Found\r\nLocation: http://example.com/steal\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            stream.write_all(resp.as_bytes()).expect("write redirect");
+        });
+
+        let endpoint = format!("http://{addr}");
+        let err = forward_continue_to_cuemesh(
+            &endpoint,
+            "codex",
+            "thr-redir",
+            "Hello",
+            None,
+            "resume",
+            None,
+            None,
+            false,
+            "idem-redir-1",
+        )
+        .unwrap_err();
+        assert!(err.contains("302"), "expected 302 rejection, got: {err}");
+        server.join().expect("server thread");
     }
 }

@@ -16,8 +16,12 @@ import {
   sourceDisplayName,
 } from './externalSessionsClient';
 import { normalizeExternalSourceId } from '../components/ExternalSourceIcon';
+import { cuemeshClient } from './cuemeshClient';
 import {
+  loadUncertainContinuations,
   resolveExternalRefDraftKey,
+  sanitizeUncertainContinuation,
+  UNCERTAIN_CONTINUATIONS_STORAGE_KEY,
   useExternalSessionsStore,
 } from '../stores/useExternalSessionsStore';
 import { buildExternalContinuationRunContext } from '../windows/main/ExternalSessionLiveView';
@@ -43,6 +47,12 @@ function makeExternalSummary(id: string, title: string): LiveExternalSessionSumm
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  try {
+    globalThis.localStorage?.removeItem(UNCERTAIN_CONTINUATIONS_STORAGE_KEY);
+  } catch {
+    // Ignore when localStorage is unavailable
+  }
   useExternalSessionsStore.getState().closeExternalSession();
   useExternalSessionsStore.setState({
     pendingExternalRefsByDraft: {},
@@ -247,20 +257,84 @@ describe('externalSessions federation client & store', () => {
     expect(claude?.resumed).toBe(true);
   });
 
-  it('tracks uncertain continuation attempts and receipts in store without auto-resending', () => {
+  it('persists minimal uncertain continuation identity without raw prompt text and recovers across restart', () => {
+    const backing = new Map<string, string>();
+    const memoryStorage: Storage = {
+      get length() {
+        return backing.size;
+      },
+      clear: () => backing.clear(),
+      getItem: (key) => backing.get(key) ?? null,
+      key: (index) => Array.from(backing.keys())[index] ?? null,
+      removeItem: (key) => {
+        backing.delete(key);
+      },
+      setItem: (key, value) => {
+        backing.set(key, String(value));
+      },
+    };
+    vi.stubGlobal('localStorage', memoryStorage);
+
     const store = useExternalSessionsStore.getState();
     store.setUncertainContinuation('ext:codex:thr-1', {
       idempotencyKey: 'idem-u-1',
-      prompt: 'Retry me manually',
       mode: 'resume',
       targetBackend: 'codex',
-      error: 'timeout',
+      cuemeshSessionId: 'cm-s-1',
+      runId: 'cm-r-1',
+      status: 'recovering',
+      error: 'awaiting receipt',
       createdAtIso: '2026-12-26T00:00:00.000Z',
     });
-    expect(
-      useExternalSessionsStore.getState().uncertainContinuationsBySession['ext:codex:thr-1']
-        ?.idempotencyKey,
-    ).toBe('idem-u-1');
+
+    const rawSaved = localStorage.getItem(UNCERTAIN_CONTINUATIONS_STORAGE_KEY);
+    expect(rawSaved).toBeTruthy();
+    expect(rawSaved).not.toContain('prompt');
+    const parsed = JSON.parse(rawSaved!) as Record<string, Record<string, unknown>>;
+    expect(parsed['ext:codex:thr-1']).toEqual({
+      idempotencyKey: 'idem-u-1',
+      mode: 'resume',
+      targetBackend: 'codex',
+      cuemeshSessionId: 'cm-s-1',
+      runId: 'cm-r-1',
+      status: 'recovering',
+      error: 'awaiting receipt',
+      createdAtIso: '2026-12-26T00:00:00.000Z',
+    });
+
+    // Simulated full Desktop restart downgrades in-flight 'recovering' to 'unresolved'
+    // and keeps durable run identity without any raw prompt.
+    const reloaded = loadUncertainContinuations();
+    expect(reloaded['ext:codex:thr-1']).toMatchObject({
+      idempotencyKey: 'idem-u-1',
+      cuemeshSessionId: 'cm-s-1',
+      runId: 'cm-r-1',
+      status: 'unresolved',
+    });
+
+    // Legacy stored entries containing raw `prompt` are sanitized and rewritten cleanly.
+    localStorage.setItem(
+      UNCERTAIN_CONTINUATIONS_STORAGE_KEY,
+      JSON.stringify({
+        'ext:codex:legacy': {
+          idempotencyKey: 'idem-legacy',
+          prompt: 'SECRET USER PROMPT',
+          mode: 'resume',
+          targetBackend: 'codex',
+          error: 'network drop',
+          createdAtIso: '2026-12-26T00:00:00.000Z',
+        },
+        invalid: { broken: true },
+      }),
+    );
+    const cleaned = loadUncertainContinuations();
+    expect(Object.keys(cleaned)).toEqual(['ext:codex:legacy']);
+    expect('prompt' in cleaned['ext:codex:legacy']!).toBe(false);
+    expect(localStorage.getItem(UNCERTAIN_CONTINUATIONS_STORAGE_KEY)).not.toContain(
+      'SECRET USER PROMPT',
+    );
+    expect(sanitizeUncertainContinuation(null)).toBeNull();
+    expect(sanitizeUncertainContinuation({ idempotencyKey: '', mode: 'resume' })).toBeNull();
 
     store.appendLocalContinuation('ext:codex:thr-1', {
       id: 'a-1',
@@ -284,6 +358,68 @@ describe('externalSessions federation client & store', () => {
     expect(
       useExternalSessionsStore.getState().uncertainContinuationsBySession['ext:codex:thr-1'],
     ).toBeUndefined();
+    expect(localStorage.getItem(UNCERTAIN_CONTINUATIONS_STORAGE_KEY)).toBeNull();
+  });
+
+  it('forwards cuemeshClient bearer auth only for matching origin and preserves explicit Authorization override', async () => {
+    vi.spyOn(cuemeshClient, 'getBaseUrl').mockReturnValue('http://127.0.0.1:17474');
+    vi.spyOn(cuemeshClient, 'getAuthHeaders').mockReturnValue({
+      Authorization: 'Bearer test-token-123',
+    });
+
+    const mkOk = () =>
+      new Response(
+        JSON.stringify({
+          executed: true,
+          planned_only: false,
+          plan: {
+            mode: 'resume',
+            bidirectional: true,
+            source: 'codex',
+            target_backend: 'codex',
+            reason: 'Native resume',
+          },
+        }),
+        { status: 202, headers: { 'Content-Type': 'application/json' } },
+      );
+
+    const fetchMock = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(mkOk())
+      .mockResolvedValueOnce(mkOk())
+      .mockResolvedValueOnce(mkOk());
+
+    // Matching default origin attaches bearer auth from cuemeshClient.
+    await continueExternalSessionViaCueMesh({
+      source: 'codex',
+      externalId: 'thr-auth-1',
+      request: { prompt: 'hello', mode: 'resume' },
+    });
+    expect(
+      (fetchMock.mock.calls[0]?.[1]?.headers as Record<string, string>).Authorization,
+    ).toBe('Bearer test-token-123');
+
+    // Different explicit baseUrl MUST NOT receive cuemeshClient's bearer token.
+    await continueExternalSessionViaCueMesh({
+      source: 'codex',
+      externalId: 'thr-auth-2',
+      baseUrl: 'http://127.0.0.1:19999',
+      request: { prompt: 'hello', mode: 'resume' },
+    });
+    expect(
+      (fetchMock.mock.calls[1]?.[1]?.headers as Record<string, string>).Authorization,
+    ).toBeUndefined();
+
+    // Explicit caller Authorization header overrides client auth.
+    await continueExternalSessionViaCueMesh({
+      source: 'codex',
+      externalId: 'thr-auth-3',
+      headers: { Authorization: 'Bearer override-token' },
+      request: { prompt: 'hello', mode: 'resume' },
+    });
+    expect(
+      (fetchMock.mock.calls[2]?.[1]?.headers as Record<string, string>).Authorization,
+    ).toBe('Bearer override-token');
   });
 
   it('supports continuation turns, space overrides, and @ reference removal', () => {

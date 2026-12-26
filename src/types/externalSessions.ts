@@ -196,9 +196,11 @@ export type ExternalContinueErrorCode =
 
 export interface UncertainContinuationAttempt {
   idempotencyKey: string;
-  prompt: string;
   mode: 'resume' | 'fork';
   targetBackend: string;
+  cuemeshSessionId?: string;
+  runId?: string;
+  status: 'unresolved' | 'recovering';
   error: string;
   createdAtIso: string;
 }
