@@ -7,7 +7,9 @@ import {
   buildExternalContinuationRunContext,
   buildExternalSessionInspectorData,
   computeFinalContinuationTurnText,
+  downgradeDetachedRecoveringAttempt,
   extractGithubPrLinks,
+  findAssistantTurnForRun,
   formatExternalTurnDuration,
   formatResumeReceiptBadges,
   isContinuationSubmitBlocked,
@@ -420,5 +422,78 @@ describe('ExternalSession rich rendering & project/sub-agent tree', () => {
       'thread=thr-1',
       'turn=turn-1',
     ]);
+  });
+
+  it('downgrades detached recovering attempts on unmount and reuses assistant turns by runId', () => {
+    const recovering = {
+      idempotencyKey: 'idem-unmount',
+      mode: 'resume' as const,
+      targetBackend: 'codex',
+      cuemeshSessionId: 'cm-1',
+      runId: 'run-42',
+      status: 'recovering' as const,
+      error: 'Continuation accepted; streaming run status.',
+      createdAtIso: '2026-12-26T00:00:00.000Z',
+    };
+
+    const downgraded = downgradeDetachedRecoveringAttempt(recovering, 'run-42');
+    expect(downgraded).toMatchObject({
+      idempotencyKey: 'idem-unmount',
+      runId: 'run-42',
+      status: 'unresolved',
+    });
+    expect(downgraded?.error).toContain('视图切换中断');
+    expect(isContinuationSubmitBlocked(downgraded ?? undefined, 'idem-unmount')).toBeNull();
+    expect(downgraded && isContinuationSubmitBlocked(downgraded)).toBe('unresolved');
+
+    // Mismatched runId or already-unresolved attempts must not be rewritten.
+    expect(downgradeDetachedRecoveringAttempt(recovering, 'run-other')).toBeNull();
+    expect(
+      downgradeDetachedRecoveringAttempt({ ...recovering, status: 'unresolved' }, 'run-42'),
+    ).toBeNull();
+    expect(downgradeDetachedRecoveringAttempt(undefined, 'run-42')).toBeNull();
+
+    // Preserve meaningful non-placeholder error text.
+    const preservedErr = downgradeDetachedRecoveringAttempt(
+      { ...recovering, error: 'Custom diagnostic' },
+      'run-42',
+    );
+    expect(preservedErr?.error).toBe('Custom diagnostic');
+
+    // Match existing assistant turns across canonical ID, legacy recovery ID, and runId field.
+    const turns = [
+      {
+        id: 'u-run-42',
+        role: 'user' as const,
+        text: 'hello',
+        timestamp: '2026-12-26T00:00:00.000Z',
+        mode: 'resume' as const,
+        targetBackend: 'codex',
+        runId: 'run-42',
+      },
+      {
+        id: 'a-run-42',
+        role: 'assistant' as const,
+        text: 'streaming...',
+        timestamp: '2026-12-26T00:00:01.000Z',
+        mode: 'resume' as const,
+        targetBackend: 'codex',
+        runId: 'run-42',
+        status: 'streaming' as const,
+      },
+      {
+        id: 'a-recover-run-99',
+        role: 'assistant' as const,
+        text: 'reattached',
+        timestamp: '2026-12-26T00:00:02.000Z',
+        mode: 'resume' as const,
+        targetBackend: 'codex',
+        status: 'streaming' as const,
+      },
+    ];
+    expect(findAssistantTurnForRun(turns, 'run-42')?.id).toBe('a-run-42');
+    expect(findAssistantTurnForRun(turns, 'run-99')?.id).toBe('a-recover-run-99');
+    expect(findAssistantTurnForRun(turns, 'missing')).toBeUndefined();
+    expect(findAssistantTurnForRun(turns, '')).toBeUndefined();
   });
 });

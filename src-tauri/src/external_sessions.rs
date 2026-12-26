@@ -219,7 +219,7 @@ fn is_valid_image_data_url(trimmed: &str) -> bool {
     };
     let meta = trimmed[..comma].to_ascii_lowercase();
     let payload = trimmed[comma + 1..].trim();
-    if !meta.ends_with(";base64") || payload.is_empty() || payload.len() % 4 != 0 {
+    if !meta.ends_with(";base64") || payload.is_empty() || !payload.len().is_multiple_of(4) {
         return false;
     }
     if !payload
@@ -1866,18 +1866,33 @@ fn normalize_cuemesh_origin(raw: &str) -> Result<String, String> {
     Ok(format!("http://{formatted_host}:{port}"))
 }
 
+struct CueMeshContinuation<'a> {
+    canon: &'a str,
+    external_id: &'a str,
+    prompt: &'a str,
+    target_backend: Option<&'a str>,
+    mode: &'a str,
+    file_path: Option<&'a str>,
+    agent_id: Option<&'a str>,
+    plan_only: bool,
+    idempotency_key: &'a str,
+}
+
 fn forward_continue_to_cuemesh(
     endpoint: &str,
-    canon: &str,
-    external_id: &str,
-    prompt: &str,
-    target_backend: Option<&str>,
-    mode: &str,
-    file_path: Option<&str>,
-    agent_id: Option<&str>,
-    plan_only: bool,
-    idempotency_key: &str,
+    continuation: CueMeshContinuation<'_>,
 ) -> Result<NativeExternalResumeResult, String> {
+    let CueMeshContinuation {
+        canon,
+        external_id,
+        prompt,
+        target_backend,
+        mode,
+        file_path,
+        agent_id,
+        plan_only,
+        idempotency_key,
+    } = continuation;
     let origin = normalize_cuemesh_origin(endpoint)?;
     if !is_valid_external_session_id(external_id) {
         return Err("Invalid external session ID".to_string());
@@ -2056,15 +2071,17 @@ pub async fn resume_external_session(
         return tauri::async_runtime::spawn_blocking(move || {
             forward_continue_to_cuemesh(
                 &endpoint,
-                canon,
-                &clean_id,
-                &clean_prompt,
-                target_backend.as_deref(),
-                &resolved_mode,
-                file_path.as_deref(),
-                agent_id.as_deref(),
-                plan_only_flag,
-                &idem,
+                CueMeshContinuation {
+                    canon,
+                    external_id: &clean_id,
+                    prompt: &clean_prompt,
+                    target_backend: target_backend.as_deref(),
+                    mode: &resolved_mode,
+                    file_path: file_path.as_deref(),
+                    agent_id: agent_id.as_deref(),
+                    plan_only: plan_only_flag,
+                    idempotency_key: &idem,
+                },
             )
         })
         .await
@@ -2597,15 +2614,17 @@ mod tests {
         let endpoint = format!("http://{addr}");
         let res = forward_continue_to_cuemesh(
             &endpoint,
-            "claude-code",
-            "claude-uuid-9",
-            "Continue cleanly",
-            None,
-            "resume",
-            None,
-            None,
-            false,
-            "idem-key-1",
+            CueMeshContinuation {
+                canon: "claude-code",
+                external_id: "claude-uuid-9",
+                prompt: "Continue cleanly",
+                target_backend: None,
+                mode: "resume",
+                file_path: None,
+                agent_id: None,
+                plan_only: false,
+                idempotency_key: "idem-key-1",
+            },
         )
         .expect("continue replay succeeds");
         assert!(res.dispatched);
@@ -2616,15 +2635,17 @@ mod tests {
 
         let err = forward_continue_to_cuemesh(
             &endpoint,
-            "claude-code",
-            "claude-uuid-9",
-            "Different prompt",
-            None,
-            "resume",
-            None,
-            None,
-            false,
-            "idem-key-1",
+            CueMeshContinuation {
+                canon: "claude-code",
+                external_id: "claude-uuid-9",
+                prompt: "Different prompt",
+                target_backend: None,
+                mode: "resume",
+                file_path: None,
+                agent_id: None,
+                plan_only: false,
+                idempotency_key: "idem-key-1",
+            },
         )
         .unwrap_err();
         assert!(err.contains("409") && err.contains("Idempotency-Key"));
@@ -2701,15 +2722,17 @@ mod tests {
         let endpoint = format!("http://{addr}");
         let err = forward_continue_to_cuemesh(
             &endpoint,
-            "codex",
-            "thr-redir",
-            "Hello",
-            None,
-            "resume",
-            None,
-            None,
-            false,
-            "idem-redir-1",
+            CueMeshContinuation {
+                canon: "codex",
+                external_id: "thr-redir",
+                prompt: "Hello",
+                target_backend: None,
+                mode: "resume",
+                file_path: None,
+                agent_id: None,
+                plan_only: false,
+                idempotency_key: "idem-redir-1",
+            },
         )
         .unwrap_err();
         assert!(err.contains("302"), "expected 302 rejection, got: {err}");
@@ -2772,15 +2795,17 @@ mod tests {
         let endpoint = format!("http://{addr}");
         let err = forward_continue_to_cuemesh(
             &endpoint,
-            "codex",
-            "thr-empty",
-            "Hello",
-            None,
-            "resume",
-            None,
-            None,
-            false,
-            "idem-empty-1",
+            CueMeshContinuation {
+                canon: "codex",
+                external_id: "thr-empty",
+                prompt: "Hello",
+                target_backend: None,
+                mode: "resume",
+                file_path: None,
+                agent_id: None,
+                plan_only: false,
+                idempotency_key: "idem-empty-1",
+            },
         )
         .unwrap_err();
         assert!(err.contains("invalid continuation receipt"), "got: {err}");

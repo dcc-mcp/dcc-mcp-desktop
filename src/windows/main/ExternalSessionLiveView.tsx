@@ -65,6 +65,7 @@ import {
 import {
   resolveExternalRefDraftKey,
   useExternalSessionsStore,
+  type LocalContinuationTurn,
 } from '../../stores/useExternalSessionsStore';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
 import { resolveExecutionBackend } from '../../lib/modelCompatibility';
@@ -179,6 +180,43 @@ export function isContinuationSubmitBlocked(
   if (attempt.status === 'recovering') return 'recovering';
   if (attempt.status === 'unresolved' && !reuseIdempotencyKey) return 'unresolved';
   return null;
+}
+
+/**
+ * Downgrade a detached `recovering` attempt to `unresolved` when the local watcher
+ * stops on unmount, so remounting automatically performs read-only recovery instead
+ * of keeping the session permanently locked.
+ */
+export function downgradeDetachedRecoveringAttempt(
+  current: UncertainContinuationAttempt | undefined,
+  runId: string,
+): UncertainContinuationAttempt | null {
+  if (!current || current.status !== 'recovering') return null;
+  if (!runId || current.runId !== runId) return null;
+  return {
+    ...current,
+    status: 'unresolved',
+    error:
+      current.error && !current.error.includes('streaming run status')
+        ? current.error
+        : '流式观察因视图切换中断（未自动重发），请恢复运行状态核查。',
+  };
+}
+
+/**
+ * Locate an existing assistant turn for a CueMesh run so recovery and cancellation
+ * update it in place rather than appending duplicate bubbles.
+ */
+export function findAssistantTurnForRun(
+  turns: ReadonlyArray<LocalContinuationTurn>,
+  runId: string,
+): LocalContinuationTurn | undefined {
+  if (!runId) return undefined;
+  return turns.find(
+    (turn) =>
+      turn.role === 'assistant' &&
+      (turn.runId === runId || turn.id === `a-${runId}` || turn.id === `a-recover-${runId}`),
+  );
 }
 
 /**
@@ -533,9 +571,17 @@ export function ExternalSessionLiveView({
   useEffect(() => {
     const watchers = activeRunWatchersRef.current;
     return () => {
-      for (const entry of Object.values(watchers)) {
+      for (const [key, entry] of Object.entries(watchers)) {
         entry.reason = 'unmount';
         entry.controller.abort();
+        const store = useExternalSessionsStore.getState();
+        const downgraded = downgradeDetachedRecoveringAttempt(
+          store.uncertainContinuationsBySession[key],
+          entry.runId,
+        );
+        if (downgraded) {
+          store.setUncertainContinuation(key, downgraded);
+        }
       }
     };
   }, []);
@@ -936,29 +982,54 @@ export function ExternalSessionLiveView({
           typeof run.error === 'string' &&
           run.error.includes('needs_reconciliation');
 
+        const existingTurns =
+          useExternalSessionsStore.getState().localContinuations[sessionKeyToRecover] ?? [];
+        const existingAssistant = findAssistantTurnForRun(existingTurns, run.id);
+
         if (
           run.status === 'completed' ||
           run.status === 'cancelled' ||
           (run.status === 'failed' && !uncertainFinal)
         ) {
+          const terminalStatus: 'completed' | 'cancelled' | 'failed' =
+            run.status === 'completed'
+              ? 'completed'
+              : run.status === 'cancelled'
+                ? 'cancelled'
+                : 'failed';
+          const recoveredText =
+            run.status === 'completed'
+              ? run.output?.trim() ||
+                `已恢复确认既有运行 \`${run.id}\` 已完成（未重复派发）。`
+              : run.status === 'cancelled'
+                ? `已恢复确认既有运行 \`${run.id}\` 已取消（未重复派发）。`
+                : `已恢复确认既有运行 \`${run.id}\` 失败：${run.error || 'unknown error'}（未重复派发）。`;
+          const nowIso = new Date().toISOString();
           setUncertainContinuation(sessionKeyToRecover, undefined);
-          appendLocalContinuation(sessionKeyToRecover, {
-            id: `a-recover-${run.id}-${Date.now()}`,
-            role: 'assistant',
-            text:
-              run.status === 'completed'
-                ? run.output?.trim() || `已恢复确认既有运行 \`${run.id}\` 已完成（未重复派发）。`
-                : run.status === 'cancelled'
-                  ? `已恢复确认既有运行 \`${run.id}\` 已取消（未重复派发）。`
-                  : `已恢复确认既有运行 \`${run.id}\` 失败：${run.error || 'unknown error'}（未重复派发）。`,
-            timestamp: new Date().toISOString(),
-            mode: attempt.mode,
-            targetBackend: attempt.targetBackend,
-            cuemeshSessionId: sessionId,
-            runId: run.id,
-            replayed: true,
-            status: run.status === 'completed' ? 'completed' : run.status === 'cancelled' ? 'cancelled' : 'failed',
-          });
+          if (existingAssistant) {
+            updateLocalContinuation(sessionKeyToRecover, existingAssistant.id, (turn) => ({
+              ...turn,
+              text: recoveredText,
+              timestamp: nowIso,
+              cuemeshSessionId: sessionId ?? turn.cuemeshSessionId,
+              runId: run.id,
+              replayed: true,
+              status: terminalStatus,
+            }));
+          } else {
+            appendLocalContinuation(sessionKeyToRecover, {
+              id: `a-${run.id}`,
+              role: 'assistant',
+              text: recoveredText,
+              timestamp: nowIso,
+              mode: attempt.mode,
+              targetBackend: attempt.targetBackend,
+              cuemeshSessionId: sessionId,
+              runId: run.id,
+              replayed: true,
+              status: terminalStatus,
+            });
+          }
           if (run.status === 'completed') {
             void refreshActiveSession();
           }
@@ -967,19 +1038,33 @@ export function ExternalSessionLiveView({
         }
 
         if ((run.status === 'running' || run.status === 'queued') && sessionId) {
-          const assistantTurnId = `a-recover-${run.id}`;
-          appendLocalContinuation(sessionKeyToRecover, {
-            id: assistantTurnId,
-            role: 'assistant',
-            text: `已重新挂载既有运行 \`${run.id}\`（状态：${run.status}，未重复派发）…`,
-            timestamp: new Date().toISOString(),
-            mode: attempt.mode,
-            targetBackend: attempt.targetBackend,
-            cuemeshSessionId: sessionId,
-            runId: run.id,
-            replayed: true,
-            status: 'streaming',
-          });
+          const assistantTurnId = existingAssistant?.id ?? `a-${run.id}`;
+          const reattachText = `已重新挂载既有运行 \`${run.id}\`（状态：${run.status}，未重复派发）…`;
+          const nowIso = new Date().toISOString();
+          if (existingAssistant) {
+            updateLocalContinuation(sessionKeyToRecover, assistantTurnId, (turn) => ({
+              ...turn,
+              text: reattachText,
+              timestamp: nowIso,
+              cuemeshSessionId: sessionId,
+              runId: run.id,
+              replayed: true,
+              status: 'streaming',
+            }));
+          } else {
+            appendLocalContinuation(sessionKeyToRecover, {
+              id: assistantTurnId,
+              role: 'assistant',
+              text: reattachText,
+              timestamp: nowIso,
+              mode: attempt.mode,
+              targetBackend: attempt.targetBackend,
+              cuemeshSessionId: sessionId,
+              runId: run.id,
+              replayed: true,
+              status: 'streaming',
+            });
+          }
           watchKnownContinuationRun({
             keySnapshot: sessionKeyToRecover,
             idempotencyKey: attempt.idempotencyKey,
@@ -1019,6 +1104,7 @@ export function ExternalSessionLiveView({
       refreshActiveSession,
       setUncertainContinuation,
       showToast,
+      updateLocalContinuation,
       watchKnownContinuationRun,
     ],
   );
@@ -1026,8 +1112,8 @@ export function ExternalSessionLiveView({
   // On reopen/reconnect, perform read-only status recovery for any persisted runId (never redispatch).
   useEffect(() => {
     if (!activeSession || !cuemeshOnline || !activeUncertain?.runId) return;
-    if (activeUncertain.status !== 'unresolved') return;
     if (activeRunWatchersRef.current[activeSession.id]) return;
+    if (activeUncertain.status !== 'unresolved' && activeUncertain.status !== 'recovering') return;
     const recoveryKey = `${activeSession.id}:${activeUncertain.runId}`;
     if (autoRecoveredRunsRef.current.has(recoveryKey)) return;
     autoRecoveredRunsRef.current.add(recoveryKey);
@@ -1051,6 +1137,29 @@ export function ExternalSessionLiveView({
           entry.reason = 'user_cancel';
           entry.controller.abort();
           delete activeRunWatchersRef.current[sessionKeyToCancel];
+        } else {
+          const turns =
+            useExternalSessionsStore.getState().localContinuations[sessionKeyToCancel] ?? [];
+          const existingAssistant = findAssistantTurnForRun(turns, runId);
+          if (existingAssistant) {
+            updateLocalContinuation(sessionKeyToCancel, existingAssistant.id, (turn) => {
+              const preserved = turn.text.trim();
+              const isPlaceholder =
+                !preserved || preserved.startsWith('已派发') || preserved.startsWith('已重新挂载');
+              return {
+                ...turn,
+                status: 'cancelled',
+                text: isPlaceholder ? '已取消本次续聊运行。' : preserved,
+              };
+            });
+          }
+          const currentAttempt =
+            useExternalSessionsStore.getState().uncertainContinuationsBySession[
+              sessionKeyToCancel
+            ];
+          if (!currentAttempt?.runId || currentAttempt.runId === runId) {
+            setUncertainContinuation(sessionKeyToCancel, undefined);
+          }
         }
         showToast('已请求停止当前续聊运行');
       } catch (err) {
@@ -1059,7 +1168,7 @@ export function ExternalSessionLiveView({
         );
       }
     },
-    [cuemeshOnline, showToast],
+    [cuemeshOnline, setUncertainContinuation, showToast, updateLocalContinuation],
   );
 
   if (!activeSession) return null;
