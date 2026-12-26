@@ -118,12 +118,92 @@ export interface PendingExternalSessionRef {
   sourceSession?: LiveExternalSessionSummary;
 }
 
+export interface NativeResumeSpec {
+  mode: NativeResumeMode;
+  command: string;
+  protocol: string;
+  bidirectional: boolean;
+}
+
 export interface ResolvedContinuePlan {
   mode: 'resume' | 'fork';
   bidirectional: boolean;
   source: string;
   target_backend: string;
   reason: string;
+  resume_spec?: NativeResumeSpec;
+}
+
+export type ExternalContinueMode = 'auto' | 'resume' | 'fork';
+
+export interface ExternalContinueRequest {
+  prompt: string;
+  target_backend?: string;
+  mode?: ExternalContinueMode;
+  file_path?: string;
+  agent_id?: string;
+  plan_only?: boolean;
+}
+
+export interface ExternalContinueResponse {
+  executed: boolean;
+  planned_only: boolean;
+  replayed?: boolean;
+  plan: ResolvedContinuePlan;
+  agent_id?: string;
+  cuemesh_session?: {
+    id: string;
+    agent_id?: string;
+    title?: string | null;
+  };
+  run?: {
+    id: string;
+    session_id?: string;
+    status?: string;
+  };
+  session?: LiveExternalSessionSummary;
+  digest?: ExternalSessionDigest;
+  composed_prompt?: string;
+  run_context?: Record<string, unknown>;
+}
+
+/**
+ * Runtime-confirmed effective state emitted by CueMesh via `prompt.options.accepted`
+ * for both Codex (`thread/resume`) and Claude Code (`system/init`).
+ */
+export interface ExternalResumeReceipt {
+  provider: string;
+  run_id?: string;
+  model?: string;
+  effort?: string;
+  cwd?: string;
+  sandbox?: string;
+  approval_policy?: string;
+  permission_mode?: string;
+  thread_id?: string;
+  session_id?: string;
+  turn_id?: string;
+  resumed?: boolean;
+}
+
+export type ExternalContinueErrorCode =
+  | 'provider_mismatch'
+  | 'unsupported_resume'
+  | 'idempotency_conflict'
+  | 'uncertain'
+  | 'http_error'
+  | 'invalid_request';
+
+export interface UncertainContinuationAttempt {
+  idempotencyKey: string;
+  mode: 'resume' | 'fork';
+  targetBackend: string;
+  agentId?: string;
+  cuemeshSessionId?: string;
+  runId?: string;
+  status: 'unresolved' | 'recovering';
+  error: string;
+  createdAtIso: string;
 }
 
 export interface ResolvedWorkspaceContext {

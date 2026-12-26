@@ -378,6 +378,10 @@ export class CueMeshClient {
     return this.studioBridgeUrl;
   }
 
+  getAuthHeaders(): Record<string, string> {
+    return this.bearerToken ? { Authorization: `Bearer ${this.bearerToken}` } : {};
+  }
+
   private preferenceAccount?: Promise<string | null>;
   private readonly profileModels = new Map<string, string>();
   private endpointGeneration = 0;
