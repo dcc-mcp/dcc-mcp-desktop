@@ -1,6 +1,6 @@
 [package]
 name = "dcc-voice-bridge"
-version = "0.1.17"
+version = "0.1.18"
 description = "Standalone thin local voice bridge sidecar for DCC Buddy"
 authors = ["DCC-MCP Team"]
 edition = "2021"
