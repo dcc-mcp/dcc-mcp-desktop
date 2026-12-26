@@ -5,20 +5,25 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { verifyPublicFeed } from './check-public-updater-feed.mjs';
 
-const platforms = {
+export const updaterPlatforms = {
   'windows-x86_64': /_x64-setup\.exe$/,
   'windows-x86_64-msi': /_x64_[\w-]+\.msi$/,
   'darwin-aarch64': /_aarch64\.app\.tar\.gz$/,
   'darwin-x86_64': /_x64\.app\.tar\.gz$/,
   'linux-x86_64': /_amd64\.AppImage$/,
 };
+const platforms = updaterPlatforms;
 const decode = value => Buffer.from(value, 'base64');
 const lines = value => decode(value).toString('utf8').trimEnd().split(/\r?\n/);
 
 // Tauri wraps a prehashed Minisign signature (ED) and public key (Ed) in base64.
-function verifySignature(bytes, signature, pubkey) {
-  const key = decode(lines(pubkey)[1]);
-  const [, raw, comment, global] = lines(signature);
+export function verifySignature(bytes, signature, pubkey) {
+  if (typeof signature !== 'string' || typeof pubkey !== 'string' || !signature.trim() || !pubkey.trim()) return false;
+  const pubLines = lines(pubkey);
+  const sigLines = lines(signature);
+  if (pubLines.length < 2 || sigLines.length < 4) return false;
+  const key = decode(pubLines[1]);
+  const [, raw, comment, global] = sigLines;
   const packet = decode(raw);
   if (key.length !== 42 || packet.length !== 74 || key.toString('ascii', 0, 2) !== 'Ed' ||
       packet.toString('ascii', 0, 2) !== 'ED' || !packet.subarray(2, 10).equals(key.subarray(2, 10)) ||
