@@ -1,4 +1,10 @@
 import { formatBuddyEventSummary } from '../../api/buddyClient';
+import { CommandReceiptList } from '../../components/CommandReceiptBlock';
+import type {
+  CommandReceipt,
+  ReceiptCapability,
+  ToolOutputRef,
+} from '../../lib/commandReceipts';
 import { useBuddyStore } from '../../stores/useBuddyStore';
 import {
   BUDDY_ROLE_COLORS,
@@ -13,6 +19,11 @@ interface ObservabilityViewProps {
   events: GatewayCallEvent[];
   buddyEvents?: TimestampedBuddyEvent[];
   buddySessions?: SessionSnapshot[];
+  commandReceipts?: readonly CommandReceipt[];
+  commandCapability?: ReceiptCapability | null;
+  onExpandCommandLog?: (artifact: ToolOutputRef, receipt: CommandReceipt) => void;
+  onDiagnoseCommand?: (receipt: CommandReceipt, prompt: string) => void;
+  onRetryCommand?: (receipt: CommandReceipt) => void;
 }
 
 const STATUS_BADGE_CLASSES: Record<BuddyStatus, string> = {
@@ -29,6 +40,11 @@ export default function ObservabilityView({
   events,
   buddyEvents,
   buddySessions,
+  commandReceipts,
+  commandCapability,
+  onExpandCommandLog,
+  onDiagnoseCommand,
+  onRetryCommand,
 }: ObservabilityViewProps) {
   const storeEvents = useBuddyStore((state) => state.recentEvents);
   const storeSessions = useBuddyStore((state) => state.sessions);
@@ -112,6 +128,16 @@ export default function ObservabilityView({
           )}
         </div>
       </div>
+
+      {((commandReceipts && commandReceipts.length > 0) || commandCapability != null) && (
+        <CommandReceiptList
+          receipts={commandReceipts ?? []}
+          capability={commandCapability}
+          onExpandLog={onExpandCommandLog}
+          onDiagnose={onDiagnoseCommand}
+          onRetry={onRetryCommand}
+        />
+      )}
 
       {events.length > 0 && (
         <div className="space-y-1">

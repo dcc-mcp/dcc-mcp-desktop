@@ -1,4 +1,5 @@
 import type { PersonaState } from '../vendor/conversation/Persona';
+import type { CommandReceipt } from './commandReceipts';
 
 export interface ToolEventData {
   run_id?: string;
@@ -15,6 +16,8 @@ export interface ToolEventData {
   ended_at?: string | number | null;
   endedAt?: string | number | null;
   delta?: string;
+  /** Optional structured command receipt (`cuemesh.command_receipt.v1`). */
+  command_receipt?: CommandReceipt;
 }
 
 interface ToolEvent {
