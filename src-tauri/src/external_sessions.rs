@@ -2024,6 +2024,59 @@ fn forward_continue_to_cuemesh(
     })
 }
 
+fn validate_local_cli_continue_options(
+    canon: &str,
+    target_backend: Option<&str>,
+    resolved_mode: &str,
+    file_path: Option<&str>,
+    agent_id: Option<&str>,
+    plan_only: Option<bool>,
+    idempotency_key: Option<&str>,
+) -> Result<(), String> {
+    if plan_only == Some(true) {
+        return Err(
+            "Direct local CLI does not support plan_only continuations; connect CueMesh to plan without executing"
+                .to_string(),
+        );
+    }
+    let mut unsupported_options = Vec::new();
+    if file_path.is_some_and(|s| !s.trim().is_empty()) {
+        unsupported_options.push("file_path");
+    }
+    if agent_id.is_some_and(|s| !s.trim().is_empty()) {
+        unsupported_options.push("agent_id");
+    }
+    if idempotency_key.is_some_and(|s| !s.trim().is_empty()) {
+        unsupported_options.push("idempotency_key");
+    }
+    if !unsupported_options.is_empty() {
+        return Err(format!(
+            "Direct local CLI does not support CueMesh-only continuation option(s) ({}); connect CueMesh to continue",
+            unsupported_options.join(", ")
+        ));
+    }
+    if let Some(raw_target) = target_backend.map(str::trim).filter(|s| !s.is_empty()) {
+        let target_norm = normalize_target_backend(canon, raw_target);
+        if target_norm != canon {
+            return Err(format!(
+                "provider mismatch: direct local CLI cannot resume '{canon}' session on '{target_norm}'; connect CueMesh to fork"
+            ));
+        }
+    }
+    if resolved_mode == "fork" {
+        return Err(
+            "Direct local CLI cannot perform a cross-engine fork; connect CueMesh to continue as a fork"
+                .to_string(),
+        );
+    }
+    if !provider_supports_native_resume(canon) {
+        return Err(format!(
+            "native resume unsupported for '{canon}'; refusing silent fork (source remains read-only)"
+        ));
+    }
+    Ok(())
+}
+
 /// Resume an existing Codex or Claude Code session.
 /// When `cuemesh_endpoint` is supplied, routes through CueMesh's
 /// `POST /api/v1/external-sessions/{source}/{external_id}/continue` contract and never
@@ -2088,29 +2141,15 @@ pub async fn resume_external_session(
         .map_err(|err| format!("CueMesh continuation task failed: {err}"))?;
     }
 
-    if let Some(raw_target) = target_backend
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        let target_norm = normalize_target_backend(canon, raw_target);
-        if target_norm != canon {
-            return Err(format!(
-                "provider mismatch: direct local CLI cannot resume '{canon}' session on '{target_norm}'; connect CueMesh to fork"
-            ));
-        }
-    }
-    if resolved_mode == "fork" {
-        return Err(
-            "Direct local CLI cannot perform a cross-engine fork; connect CueMesh to continue as a fork"
-                .to_string(),
-        );
-    }
-    if !provider_supports_native_resume(canon) {
-        return Err(format!(
-            "native resume unsupported for '{canon}'; refusing silent fork (source remains read-only)"
-        ));
-    }
+    validate_local_cli_continue_options(
+        canon,
+        target_backend.as_deref(),
+        &resolved_mode,
+        file_path.as_deref(),
+        agent_id.as_deref(),
+        plan_only,
+        idempotency_key.as_deref(),
+    )?;
 
     let Some(cli_bin) = resolve_provider_cli_binary(canon) else {
         return Ok(NativeExternalResumeResult {
@@ -2832,5 +2871,80 @@ mod tests {
             normalize_target_backend("codex", "claude-code"),
             "claude-code".to_string()
         );
+    }
+
+    #[test]
+    fn validate_local_cli_continue_options_rejects_plan_only_and_cuemesh_options() {
+        assert!(validate_local_cli_continue_options(
+            "codex",
+            None,
+            "resume",
+            None,
+            None,
+            Some(false),
+            None,
+        )
+        .is_ok());
+        assert!(validate_local_cli_continue_options(
+            "claude-code",
+            Some("native"),
+            "resume",
+            Some("  "),
+            Some(""),
+            None,
+            Some(" "),
+        )
+        .is_ok());
+
+        let plan_err = validate_local_cli_continue_options(
+            "codex",
+            None,
+            "resume",
+            None,
+            None,
+            Some(true),
+            None,
+        )
+        .unwrap_err();
+        assert!(plan_err.contains("plan_only"), "got: {plan_err}");
+
+        let opts_err = validate_local_cli_continue_options(
+            "codex",
+            None,
+            "resume",
+            Some("/tmp/session.jsonl"),
+            Some("agent-1"),
+            Some(false),
+            Some("idem-1"),
+        )
+        .unwrap_err();
+        for key in ["file_path", "agent_id", "idempotency_key"] {
+            assert!(opts_err.contains(key), "missing {key} in: {opts_err}");
+        }
+
+        assert!(validate_local_cli_continue_options(
+            "codex",
+            Some("claude-code"),
+            "resume",
+            None,
+            None,
+            None,
+            None,
+        )
+        .is_err());
+        assert!(
+            validate_local_cli_continue_options("codex", None, "fork", None, None, None, None,)
+                .is_err()
+        );
+        assert!(validate_local_cli_continue_options(
+            "codebuddy",
+            None,
+            "resume",
+            None,
+            None,
+            None,
+            None,
+        )
+        .is_err());
     }
 }

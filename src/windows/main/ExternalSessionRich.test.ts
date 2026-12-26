@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { buildProjectSessionTree } from '@auroraview/agent-ui/session-tree';
 import { RichMarkdown } from '../../components/RichMarkdown';
 import {
+  buildContinuationAttemptBase,
   buildExternalContinuationRunContext,
   buildExternalSessionInspectorData,
   computeFinalContinuationTurnText,
@@ -12,14 +13,19 @@ import {
   findAssistantTurnForRun,
   formatExternalTurnDuration,
   formatResumeReceiptBadges,
+  getPendingRetryPrompt,
   isContinuationSubmitBlocked,
+  isSameContinuationAttempt,
   isValidImageDataUrl,
   normalizeExternalImagePictures,
+  recoverContinuationIfOwned,
   resolveCompatibleAgentId,
+  resolveFailedContinuationAttempt,
 } from './ExternalSessionLiveView';
 import type {
   LiveExternalMessage,
   LiveExternalSessionSummary,
+  UncertainContinuationAttempt,
 } from '../../types/externalSessions';
 
 function makeSession(
@@ -495,5 +501,163 @@ describe('ExternalSession rich rendering & project/sub-agent tree', () => {
     expect(findAssistantTurnForRun(turns, 'run-99')?.id).toBe('a-recover-run-99');
     expect(findAssistantTurnForRun(turns, 'missing')).toBeUndefined();
     expect(findAssistantTurnForRun(turns, '')).toBeUndefined();
+  });
+
+  it('guards stale recovery writes, preserves retry run metadata on 401, and binds retry prompt to idempotency key', async () => {
+    const attemptA: UncertainContinuationAttempt = {
+      idempotencyKey: 'idem-A',
+      mode: 'resume',
+      targetBackend: 'codex',
+      agentId: 'codex-1',
+      cuemeshSessionId: 'cm-session-A',
+      runId: 'run-A',
+      status: 'unresolved',
+      error: 'stream dropped',
+      createdAtIso: '2026-12-26T00:00:00.000Z',
+    };
+    const attemptB: UncertainContinuationAttempt = {
+      idempotencyKey: 'idem-B',
+      mode: 'resume',
+      targetBackend: 'codex',
+      cuemeshSessionId: 'cm-session-B',
+      runId: 'run-B',
+      status: 'recovering',
+      error: 'in flight',
+      createdAtIso: '2026-12-26T00:05:00.000Z',
+    };
+
+    // Ownership guard rejects dismissed or replaced attempts (including in-flight B without runId).
+    expect(isSameContinuationAttempt(attemptA, attemptA)).toBe(true);
+    expect(isSameContinuationAttempt(undefined, attemptA)).toBe(false);
+    expect(isSameContinuationAttempt(attemptB, attemptA)).toBe(false);
+    expect(
+      isSameContinuationAttempt(
+        { ...attemptB, runId: undefined, cuemeshSessionId: undefined },
+        attemptA,
+      ),
+    ).toBe(false);
+
+    // Late getRun settlement (resolve and reject) must not overwrite or clear successor attempt B.
+    let current: UncertainContinuationAttempt | undefined = attemptA;
+    let resolveRunA!: (run: { id: string; status: string }) => void;
+    let ownedRunCalls = 0;
+    let ownedErrCalls = 0;
+    const recoveryResolve = recoverContinuationIfOwned({
+      attempt: attemptA,
+      getCurrentAttempt: () => current,
+      setRecovering: (next) => {
+        current = next;
+      },
+      getRun: () =>
+        new Promise<{ id: string; status: string }>((resolve) => {
+          resolveRunA = resolve;
+        }),
+      onOwnedRun: () => {
+        ownedRunCalls += 1;
+      },
+      onOwnedError: () => {
+        ownedErrCalls += 1;
+      },
+    });
+    expect(current?.status).toBe('recovering');
+    current = attemptB;
+    resolveRunA({ id: 'run-A', status: 'completed' });
+    expect(await recoveryResolve).toBe(false);
+    expect(current).toEqual(attemptB);
+    expect(ownedRunCalls).toBe(0);
+    expect(ownedErrCalls).toBe(0);
+
+    current = attemptA;
+    let rejectRunA!: (err: unknown) => void;
+    const recoveryReject = recoverContinuationIfOwned({
+      attempt: attemptA,
+      getCurrentAttempt: () => current,
+      setRecovering: (next) => {
+        current = next;
+      },
+      getRun: () =>
+        new Promise<{ id: string; status: string }>((_resolve, reject) => {
+          rejectRunA = reject;
+        }),
+      onOwnedRun: () => {
+        ownedRunCalls += 1;
+      },
+      onOwnedError: () => {
+        ownedErrCalls += 1;
+      },
+    });
+    current = attemptB;
+    rejectRunA(new Error('network error'));
+    expect(await recoveryReject).toBe(false);
+    expect(current).toEqual(attemptB);
+    expect(ownedErrCalls).toBe(0);
+
+    // Same-key retry preserves runId, cuemeshSessionId, and createdAtIso.
+    const retryBase = buildContinuationAttemptBase({
+      idempotencyKey: 'idem-A',
+      mode: 'resume',
+      targetBackend: 'codex',
+      agentId: 'codex-1',
+      existingAttempt: attemptA,
+      isIdempotencyRetry: true,
+      nowIso: '2026-12-26T00:10:00.000Z',
+    });
+    expect(retryBase).toMatchObject({
+      idempotencyKey: 'idem-A',
+      cuemeshSessionId: 'cm-session-A',
+      runId: 'run-A',
+      createdAtIso: '2026-12-26T00:00:00.000Z',
+    });
+
+    // Fresh submit must not inherit previous run metadata.
+    const freshBase = buildContinuationAttemptBase({
+      idempotencyKey: 'idem-new',
+      mode: 'resume',
+      targetBackend: 'codex',
+      existingAttempt: attemptA,
+      isIdempotencyRetry: false,
+      nowIso: '2026-12-26T00:10:00.000Z',
+    });
+    expect(freshBase.runId).toBeUndefined();
+    expect(freshBase.cuemeshSessionId).toBeUndefined();
+    expect(freshBase.createdAtIso).toBe('2026-12-26T00:10:00.000Z');
+
+    // Deterministic HTTP 401 rejection on same-key retry preserves unresolved attempt and metadata.
+    const retryRejected = resolveFailedContinuationAttempt({
+      attemptBase: retryBase,
+      isIdempotencyRetry: true,
+      errorMessage: 'CueMesh HTTP 401: unauthorized',
+      isUncertain: false,
+    });
+    expect(retryRejected.clearPendingPrompt).toBe(false);
+    expect(retryRejected.nextAttempt).toMatchObject({
+      idempotencyKey: 'idem-A',
+      cuemeshSessionId: 'cm-session-A',
+      runId: 'run-A',
+      status: 'unresolved',
+      error: 'CueMesh HTTP 401: unauthorized',
+      createdAtIso: '2026-12-26T00:00:00.000Z',
+    });
+
+    // Deterministic rejection on a first submit clears temporary state.
+    const firstRejected = resolveFailedContinuationAttempt({
+      attemptBase: freshBase,
+      isIdempotencyRetry: false,
+      errorMessage: 'CueMesh HTTP 401: unauthorized',
+      isUncertain: false,
+    });
+    expect(firstRejected).toEqual({
+      nextAttempt: undefined,
+      clearPendingPrompt: true,
+    });
+
+    // Original prompt lookup refuses missing or mismatched idempotency keys (no draft fallback).
+    expect(
+      getPendingRetryPrompt({ idempotencyKey: 'idem-A', prompt: 'original prompt' }, 'idem-A'),
+    ).toBe('original prompt');
+    expect(
+      getPendingRetryPrompt({ idempotencyKey: 'idem-A', prompt: 'original prompt' }, 'idem-B'),
+    ).toBeUndefined();
+    expect(getPendingRetryPrompt(undefined, 'idem-A')).toBeUndefined();
   });
 });

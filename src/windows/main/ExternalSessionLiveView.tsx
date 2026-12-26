@@ -182,6 +182,148 @@ export function isContinuationSubmitBlocked(
   return null;
 }
 
+export interface PendingRetryPromptEntry {
+  idempotencyKey: string;
+  prompt: string;
+}
+
+/**
+ * Return the in-memory prompt bound to `idempotencyKey`, never falling back to a draft
+ * or a prompt belonging to a different continuation attempt.
+ */
+export function getPendingRetryPrompt(
+  entry: PendingRetryPromptEntry | undefined,
+  idempotencyKey: string,
+): string | undefined {
+  if (!entry || !idempotencyKey || entry.idempotencyKey !== idempotencyKey) return undefined;
+  return entry.prompt;
+}
+
+/**
+ * Check whether `current` still refers to the same continuation attempt before mutating
+ * shared recovery state after an async boundary.
+ */
+export function isSameContinuationAttempt(
+  current: UncertainContinuationAttempt | undefined,
+  expected: Pick<UncertainContinuationAttempt, 'idempotencyKey' | 'runId'>,
+): boolean {
+  if (!current) return false;
+  if (current.idempotencyKey !== expected.idempotencyKey) return false;
+  if (expected.runId && current.runId !== expected.runId) return false;
+  return true;
+}
+
+/**
+ * Build the minimal continuation attempt record, preserving known `runId`,
+ * `cuemeshSessionId`, and `createdAtIso` when retrying with the same idempotency key.
+ */
+export function buildContinuationAttemptBase(params: {
+  idempotencyKey: string;
+  mode: 'resume' | 'fork';
+  targetBackend: string;
+  agentId?: string;
+  existingAttempt?: UncertainContinuationAttempt;
+  isIdempotencyRetry: boolean;
+  nowIso: string;
+}): Omit<UncertainContinuationAttempt, 'status' | 'error'> {
+  const preserve =
+    params.isIdempotencyRetry &&
+    params.existingAttempt?.idempotencyKey === params.idempotencyKey;
+  const cuemeshSessionId = preserve ? params.existingAttempt?.cuemeshSessionId : undefined;
+  const runId = preserve ? params.existingAttempt?.runId : undefined;
+  const createdAtIso =
+    preserve && params.existingAttempt?.createdAtIso
+      ? params.existingAttempt.createdAtIso
+      : params.nowIso;
+  return {
+    idempotencyKey: params.idempotencyKey,
+    mode: params.mode,
+    targetBackend: params.targetBackend,
+    ...(params.agentId ? { agentId: params.agentId } : {}),
+    ...(cuemeshSessionId ? { cuemeshSessionId } : {}),
+    ...(runId ? { runId } : {}),
+    createdAtIso,
+  };
+}
+
+/**
+ * Decide how to update shared uncertain state when a continuation POST fails.
+ * A deterministic rejection on a same-key retry (e.g. HTTP 401) must preserve the
+ * existing unresolved attempt and known run metadata rather than clearing them.
+ */
+export function resolveFailedContinuationAttempt(params: {
+  attemptBase: Omit<UncertainContinuationAttempt, 'status' | 'error'>;
+  isIdempotencyRetry: boolean;
+  errorMessage: string;
+  isUncertain: boolean;
+  errorIdempotencyKey?: string;
+}): {
+  nextAttempt: UncertainContinuationAttempt | undefined;
+  clearPendingPrompt: boolean;
+} {
+  if (params.isUncertain) {
+    return {
+      nextAttempt: {
+        ...params.attemptBase,
+        idempotencyKey: params.errorIdempotencyKey || params.attemptBase.idempotencyKey,
+        status: 'unresolved',
+        error: params.errorMessage,
+      },
+      clearPendingPrompt: false,
+    };
+  }
+  if (params.isIdempotencyRetry) {
+    return {
+      nextAttempt: {
+        ...params.attemptBase,
+        status: 'unresolved',
+        error: params.errorMessage,
+      },
+      clearPendingPrompt: false,
+    };
+  }
+  return {
+    nextAttempt: undefined,
+    clearPendingPrompt: true,
+  };
+}
+
+/**
+ * Run read-only recovery for a known runId and discard the settled result or error if
+ * the store's active attempt changed while `getRun` was in flight.
+ */
+export async function recoverContinuationIfOwned<TRun>(params: {
+  attempt: UncertainContinuationAttempt;
+  getCurrentAttempt: () => UncertainContinuationAttempt | undefined;
+  setRecovering: (attempt: UncertainContinuationAttempt) => void;
+  getRun: (runId: string) => Promise<TRun>;
+  onOwnedRun: (run: TRun) => void;
+  onOwnedError: (err: unknown) => void;
+}): Promise<boolean> {
+  if (!params.attempt.runId) return false;
+  if (!isSameContinuationAttempt(params.getCurrentAttempt(), params.attempt)) {
+    return false;
+  }
+  params.setRecovering({
+    ...params.attempt,
+    status: 'recovering',
+  });
+  try {
+    const run = await params.getRun(params.attempt.runId);
+    if (!isSameContinuationAttempt(params.getCurrentAttempt(), params.attempt)) {
+      return false;
+    }
+    params.onOwnedRun(run);
+    return true;
+  } catch (err) {
+    if (!isSameContinuationAttempt(params.getCurrentAttempt(), params.attempt)) {
+      return false;
+    }
+    params.onOwnedError(err);
+    return true;
+  }
+}
+
 /**
  * Downgrade a detached `recovering` attempt to `unresolved` when the local watcher
  * stops on unmount, so remounting automatically performs read-only recovery instead
@@ -560,8 +702,14 @@ export function ExternalSessionLiveView({
     >
   >({});
   // Strictly in-memory only; never persisted to localStorage or disk.
-  const pendingRetryPromptsRef = useRef<Record<string, string>>({});
+  const pendingRetryPromptsRef = useRef<Record<string, PendingRetryPromptEntry>>({});
   const autoRecoveredRunsRef = useRef<Set<string>>(new Set());
+
+  const clearPendingRetryPrompt = useCallback((key: string, idempotencyKey: string) => {
+    if (pendingRetryPromptsRef.current[key]?.idempotencyKey === idempotencyKey) {
+      delete pendingRetryPromptsRef.current[key];
+    }
+  }, []);
 
   const activeNativeSync = activeSession ? nativeSyncBySession[activeSession.id] : undefined;
   const activeUncertain = activeSession
@@ -903,8 +1051,12 @@ export function ExternalSessionLiveView({
           }));
           const currentAttempt =
             useExternalSessionsStore.getState().uncertainContinuationsBySession[params.keySnapshot];
+          const ownsCurrentAttempt = isSameContinuationAttempt(currentAttempt, {
+            idempotencyKey: params.idempotencyKey,
+            runId: params.runId,
+          });
           if (uncertainFinal) {
-            if (!currentAttempt?.runId || currentAttempt.runId === params.runId) {
+            if (ownsCurrentAttempt) {
               setUncertainContinuation(params.keySnapshot, {
                 idempotencyKey: params.idempotencyKey,
                 mode: params.mode,
@@ -917,7 +1069,8 @@ export function ExternalSessionLiveView({
                 createdAtIso: params.createdAtIso,
               });
             }
-          } else if (!currentAttempt?.runId || currentAttempt.runId === params.runId) {
+          } else if (ownsCurrentAttempt) {
+            clearPendingRetryPrompt(params.keySnapshot, params.idempotencyKey);
             setUncertainContinuation(params.keySnapshot, undefined);
           }
           if (finalRun.status === 'completed') {
@@ -942,7 +1095,12 @@ export function ExternalSessionLiveView({
           }));
           const currentAttempt =
             useExternalSessionsStore.getState().uncertainContinuationsBySession[params.keySnapshot];
-          if (!currentAttempt?.runId || currentAttempt.runId === params.runId) {
+          if (
+            isSameContinuationAttempt(currentAttempt, {
+              idempotencyKey: params.idempotencyKey,
+              runId: params.runId,
+            })
+          ) {
             setUncertainContinuation(params.keySnapshot, {
               idempotencyKey: params.idempotencyKey,
               mode: params.mode,
@@ -957,7 +1115,7 @@ export function ExternalSessionLiveView({
           }
         });
     },
-    [refreshActiveSession, setUncertainContinuation, updateLocalContinuation],
+    [clearPendingRetryPrompt, refreshActiveSession, setUncertainContinuation, updateLocalContinuation],
   );
 
   const recoverKnownContinuation = useCallback(
@@ -970,136 +1128,143 @@ export function ExternalSessionLiveView({
         showToast('CueMesh 离线，暂无法恢复查询运行状态（未重发）。');
         return;
       }
-      setUncertainContinuation(sessionKeyToRecover, {
-        ...attempt,
-        status: 'recovering',
-      });
-      try {
-        const run = await cuemeshClient.getRun(attempt.runId);
-        const sessionId = attempt.cuemeshSessionId || run.session_id || undefined;
-        const uncertainFinal =
-          run.status === 'failed' &&
-          typeof run.error === 'string' &&
-          run.error.includes('needs_reconciliation');
+      await recoverContinuationIfOwned({
+        attempt,
+        getCurrentAttempt: () =>
+          useExternalSessionsStore.getState().uncertainContinuationsBySession[
+            sessionKeyToRecover
+          ],
+        setRecovering: (next) => setUncertainContinuation(sessionKeyToRecover, next),
+        getRun: (runId) => cuemeshClient.getRun(runId),
+        onOwnedRun: (run) => {
+          const sessionId = attempt.cuemeshSessionId || run.session_id || undefined;
+          const uncertainFinal =
+            run.status === 'failed' &&
+            typeof run.error === 'string' &&
+            run.error.includes('needs_reconciliation');
 
-        const existingTurns =
-          useExternalSessionsStore.getState().localContinuations[sessionKeyToRecover] ?? [];
-        const existingAssistant = findAssistantTurnForRun(existingTurns, run.id);
+          const existingTurns =
+            useExternalSessionsStore.getState().localContinuations[sessionKeyToRecover] ?? [];
+          const existingAssistant = findAssistantTurnForRun(existingTurns, run.id);
 
-        if (
-          run.status === 'completed' ||
-          run.status === 'cancelled' ||
-          (run.status === 'failed' && !uncertainFinal)
-        ) {
-          const terminalStatus: 'completed' | 'cancelled' | 'failed' =
-            run.status === 'completed'
-              ? 'completed'
-              : run.status === 'cancelled'
-                ? 'cancelled'
-                : 'failed';
-          const recoveredText =
-            run.status === 'completed'
-              ? run.output?.trim() ||
-                `已恢复确认既有运行 \`${run.id}\` 已完成（未重复派发）。`
-              : run.status === 'cancelled'
-                ? `已恢复确认既有运行 \`${run.id}\` 已取消（未重复派发）。`
-                : `已恢复确认既有运行 \`${run.id}\` 失败：${run.error || 'unknown error'}（未重复派发）。`;
-          const nowIso = new Date().toISOString();
-          setUncertainContinuation(sessionKeyToRecover, undefined);
-          if (existingAssistant) {
-            updateLocalContinuation(sessionKeyToRecover, existingAssistant.id, (turn) => ({
-              ...turn,
-              text: recoveredText,
-              timestamp: nowIso,
-              cuemeshSessionId: sessionId ?? turn.cuemeshSessionId,
-              runId: run.id,
-              replayed: true,
-              status: terminalStatus,
-            }));
-          } else {
-            appendLocalContinuation(sessionKeyToRecover, {
-              id: `a-${run.id}`,
-              role: 'assistant',
-              text: recoveredText,
-              timestamp: nowIso,
+          if (
+            run.status === 'completed' ||
+            run.status === 'cancelled' ||
+            (run.status === 'failed' && !uncertainFinal)
+          ) {
+            const terminalStatus: 'completed' | 'cancelled' | 'failed' =
+              run.status === 'completed'
+                ? 'completed'
+                : run.status === 'cancelled'
+                  ? 'cancelled'
+                  : 'failed';
+            const recoveredText =
+              run.status === 'completed'
+                ? run.output?.trim() ||
+                  `已恢复确认既有运行 \`${run.id}\` 已完成（未重复派发）。`
+                : run.status === 'cancelled'
+                  ? `已恢复确认既有运行 \`${run.id}\` 已取消（未重复派发）。`
+                  : `已恢复确认既有运行 \`${run.id}\` 失败：${run.error || 'unknown error'}（未重复派发）。`;
+            const nowIso = new Date().toISOString();
+            clearPendingRetryPrompt(sessionKeyToRecover, attempt.idempotencyKey);
+            setUncertainContinuation(sessionKeyToRecover, undefined);
+            if (existingAssistant) {
+              updateLocalContinuation(sessionKeyToRecover, existingAssistant.id, (turn) => ({
+                ...turn,
+                text: recoveredText,
+                timestamp: nowIso,
+                cuemeshSessionId: sessionId ?? turn.cuemeshSessionId,
+                runId: run.id,
+                replayed: true,
+                status: terminalStatus,
+              }));
+            } else {
+              appendLocalContinuation(sessionKeyToRecover, {
+                id: `a-${run.id}`,
+                role: 'assistant',
+                text: recoveredText,
+                timestamp: nowIso,
+                mode: attempt.mode,
+                targetBackend: attempt.targetBackend,
+                cuemeshSessionId: sessionId,
+                runId: run.id,
+                replayed: true,
+                status: terminalStatus,
+              });
+            }
+            if (run.status === 'completed') {
+              void refreshActiveSession();
+            }
+            showToast(`已恢复确认既有运行状态：${run.status}`);
+            return;
+          }
+
+          if ((run.status === 'running' || run.status === 'queued') && sessionId) {
+            const assistantTurnId = existingAssistant?.id ?? `a-${run.id}`;
+            const reattachText = `已重新挂载既有运行 \`${run.id}\`（状态：${run.status}，未重复派发）…`;
+            const nowIso = new Date().toISOString();
+            if (existingAssistant) {
+              updateLocalContinuation(sessionKeyToRecover, assistantTurnId, (turn) => ({
+                ...turn,
+                text: reattachText,
+                timestamp: nowIso,
+                cuemeshSessionId: sessionId,
+                runId: run.id,
+                replayed: true,
+                status: 'streaming',
+              }));
+            } else {
+              appendLocalContinuation(sessionKeyToRecover, {
+                id: assistantTurnId,
+                role: 'assistant',
+                text: reattachText,
+                timestamp: nowIso,
+                mode: attempt.mode,
+                targetBackend: attempt.targetBackend,
+                cuemeshSessionId: sessionId,
+                runId: run.id,
+                replayed: true,
+                status: 'streaming',
+              });
+            }
+            watchKnownContinuationRun({
+              keySnapshot: sessionKeyToRecover,
+              idempotencyKey: attempt.idempotencyKey,
               mode: attempt.mode,
               targetBackend: attempt.targetBackend,
+              agentId: attempt.agentId,
               cuemeshSessionId: sessionId,
               runId: run.id,
-              replayed: true,
-              status: terminalStatus,
+              assistantTurnId,
+              createdAtIso: attempt.createdAtIso,
             });
+            showToast(`已重新挂载运行 ${run.id}`);
+            return;
           }
-          if (run.status === 'completed') {
-            void refreshActiveSession();
-          }
-          showToast(`已恢复确认既有运行状态：${run.status}`);
-          return;
-        }
 
-        if ((run.status === 'running' || run.status === 'queued') && sessionId) {
-          const assistantTurnId = existingAssistant?.id ?? `a-${run.id}`;
-          const reattachText = `已重新挂载既有运行 \`${run.id}\`（状态：${run.status}，未重复派发）…`;
-          const nowIso = new Date().toISOString();
-          if (existingAssistant) {
-            updateLocalContinuation(sessionKeyToRecover, assistantTurnId, (turn) => ({
-              ...turn,
-              text: reattachText,
-              timestamp: nowIso,
-              cuemeshSessionId: sessionId,
-              runId: run.id,
-              replayed: true,
-              status: 'streaming',
-            }));
-          } else {
-            appendLocalContinuation(sessionKeyToRecover, {
-              id: assistantTurnId,
-              role: 'assistant',
-              text: reattachText,
-              timestamp: nowIso,
-              mode: attempt.mode,
-              targetBackend: attempt.targetBackend,
-              cuemeshSessionId: sessionId,
-              runId: run.id,
-              replayed: true,
-              status: 'streaming',
-            });
-          }
-          watchKnownContinuationRun({
-            keySnapshot: sessionKeyToRecover,
-            idempotencyKey: attempt.idempotencyKey,
-            mode: attempt.mode,
-            targetBackend: attempt.targetBackend,
-            agentId: attempt.agentId,
+          setUncertainContinuation(sessionKeyToRecover, {
+            ...attempt,
             cuemeshSessionId: sessionId,
-            runId: run.id,
-            assistantTurnId,
-            createdAtIso: attempt.createdAtIso,
+            status: 'unresolved',
+            error:
+              run.error ||
+              `既有运行 ${run.id} 状态仍未确定（${run.status}），禁止自动重发。`,
           });
-          showToast(`已重新挂载运行 ${run.id}`);
-          return;
-        }
-
-        setUncertainContinuation(sessionKeyToRecover, {
-          ...attempt,
-          cuemeshSessionId: sessionId,
-          status: 'unresolved',
-          error:
-            run.error ||
-            `既有运行 ${run.id} 状态仍未确定（${run.status}），禁止自动重发。`,
-        });
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        setUncertainContinuation(sessionKeyToRecover, {
-          ...attempt,
-          status: 'unresolved',
-          error: msg,
-        });
-        showToast(`查询既有运行失败（未重发）：${msg}`);
-      }
+        },
+        onOwnedError: (err) => {
+          const msg = err instanceof Error ? err.message : String(err);
+          setUncertainContinuation(sessionKeyToRecover, {
+            ...attempt,
+            status: 'unresolved',
+            error: msg,
+          });
+          showToast(`查询既有运行失败（未重发）：${msg}`);
+        },
+      });
     },
     [
       appendLocalContinuation,
+      clearPendingRetryPrompt,
       cuemeshOnline,
       refreshActiveSession,
       setUncertainContinuation,
@@ -1157,7 +1322,8 @@ export function ExternalSessionLiveView({
             useExternalSessionsStore.getState().uncertainContinuationsBySession[
               sessionKeyToCancel
             ];
-          if (!currentAttempt?.runId || currentAttempt.runId === runId) {
+          if (currentAttempt && currentAttempt.runId === runId) {
+            clearPendingRetryPrompt(sessionKeyToCancel, currentAttempt.idempotencyKey);
             setUncertainContinuation(sessionKeyToCancel, undefined);
           }
         }
@@ -1168,7 +1334,7 @@ export function ExternalSessionLiveView({
         );
       }
     },
-    [cuemeshOnline, setUncertainContinuation, showToast, updateLocalContinuation],
+    [clearPendingRetryPrompt, cuemeshOnline, setUncertainContinuation, showToast, updateLocalContinuation],
   );
 
   if (!activeSession) return null;
@@ -1406,15 +1572,21 @@ export function ExternalSessionLiveView({
     // so both native resume (Codex / Claude Code) and explicit forks share provenance, receipts,
     // cancellation, and Idempotency-Key deduplication.
     if (cuemeshOnline) {
-      pendingRetryPromptsRef.current[keySnapshot] = text;
-      setUncertainContinuation(keySnapshot, {
+      const isIdempotencyRetry = Boolean(opts?.reuseIdempotencyKey);
+      const attemptBase = buildContinuationAttemptBase({
         idempotencyKey,
         mode: planSnapshot.mode,
         targetBackend: planSnapshot.target_backend,
-        ...(agentId ? { agentId } : {}),
+        agentId,
+        existingAttempt: existingUncertain,
+        isIdempotencyRetry,
+        nowIso: attemptCreatedAtIso,
+      });
+      pendingRetryPromptsRef.current[keySnapshot] = { idempotencyKey, prompt: text };
+      setUncertainContinuation(keySnapshot, {
+        ...attemptBase,
         status: 'recovering',
         error: 'Awaiting CueMesh continuation acknowledgement.',
-        createdAtIso: attemptCreatedAtIso,
       });
       setSubmittingBySession((prev) => ({ ...prev, [keySnapshot]: true }));
       setSubmitErrorsBySession((prev) => ({ ...prev, [keySnapshot]: null }));
@@ -1432,7 +1604,6 @@ export function ExternalSessionLiveView({
           },
         });
 
-        delete pendingRetryPromptsRef.current[keySnapshot];
         setReplyDraftsBySession((prev) => ({ ...prev, [keySnapshot]: '' }));
 
         const createdSessionId = contResp.cuemesh_session?.id;
@@ -1451,9 +1622,10 @@ export function ExternalSessionLiveView({
             runId,
             status: 'recovering',
             error: 'Continuation accepted; streaming run status.',
-            createdAtIso: attemptCreatedAtIso,
+            createdAtIso: attemptBase.createdAtIso,
           });
         } else {
+          clearPendingRetryPrompt(keySnapshot, idempotencyKey);
           setUncertainContinuation(keySnapshot, undefined);
         }
 
@@ -1522,26 +1694,24 @@ export function ExternalSessionLiveView({
             cuemeshSessionId: createdSessionId,
             runId,
             assistantTurnId,
-            createdAtIso: attemptCreatedAtIso,
+            createdAtIso: attemptBase.createdAtIso,
           });
         }
         return;
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
-        if (err instanceof ExternalContinueError && err.uncertain) {
-          setUncertainContinuation(keySnapshot, {
-            idempotencyKey: err.idempotencyKey || idempotencyKey,
-            mode: planSnapshot.mode,
-            targetBackend: planSnapshot.target_backend,
-            ...(agentId ? { agentId } : {}),
-            status: 'unresolved',
-            error: msg,
-            createdAtIso: attemptCreatedAtIso,
-          });
-        } else {
-          delete pendingRetryPromptsRef.current[keySnapshot];
-          setUncertainContinuation(keySnapshot, undefined);
+        const failureDecision = resolveFailedContinuationAttempt({
+          attemptBase,
+          isIdempotencyRetry,
+          errorMessage: msg,
+          isUncertain: err instanceof ExternalContinueError && err.uncertain,
+          errorIdempotencyKey:
+            err instanceof ExternalContinueError ? err.idempotencyKey : undefined,
+        });
+        if (failureDecision.clearPendingPrompt) {
+          clearPendingRetryPrompt(keySnapshot, idempotencyKey);
         }
+        setUncertainContinuation(keySnapshot, failureDecision.nextAttempt);
         setSubmitErrorsBySession((prev) => ({ ...prev, [keySnapshot]: msg }));
         showToast(msg);
         return;
@@ -1551,7 +1721,7 @@ export function ExternalSessionLiveView({
     }
 
     // Offline fallback: only allow direct native CLI resume for Codex / Claude Code.
-    // Never silently fork or launch unsupported providers locally.
+    // Never silently fork, pass CueMesh-only options, or launch unsupported providers locally.
     if (nativeResume && isTauriRuntime() && supportsNativeResumeProvider(sessionSnapshot.source)) {
       setSubmittingBySession((prev) => ({ ...prev, [keySnapshot]: true }));
       setSubmitErrorsBySession((prev) => ({ ...prev, [keySnapshot]: null }));
@@ -1563,7 +1733,6 @@ export function ExternalSessionLiveView({
           projectDir: spaceSnapshot.projectDir || sessionSnapshot.project_dir || null,
           targetBackend: planSnapshot.target_backend,
           mode: 'resume',
-          idempotencyKey,
         });
         if (nativeRes?.dispatched) {
           setNativeSyncBySession((prev) => ({
@@ -2187,32 +2356,38 @@ export function ExternalSessionLiveView({
                         恢复运行状态
                       </button>
                     )}
-                    {(pendingRetryPromptsRef.current[sessionKey] || replyDraft.trim()) && (
-                      <button
-                        type="button"
-                        data-testid="external-continue-retry-idem"
-                        disabled={submitting}
-                        onClick={() =>
-                          void submitContinuation({
-                            overridePrompt:
-                              pendingRetryPromptsRef.current[sessionKey] || replyDraft.trim(),
-                            reuseIdempotencyKey: activeUncertain.idempotencyKey,
-                            overrideMode: activeUncertain.mode,
-                            overrideTargetBackend: activeUncertain.targetBackend,
-                            overrideAgentId: activeUncertain.agentId,
-                            usePersistedAgentId: true,
-                          })
-                        }
-                        className="whitespace-nowrap shrink-0 rounded-[6px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] px-2.5 py-1 text-[11px] font-medium text-[var(--dcc-text)] hover:bg-[var(--dcc-hover)] disabled:opacity-40"
-                      >
-                        保留幂等键重试
-                      </button>
-                    )}
+                    {(() => {
+                      const originalRetryPrompt = getPendingRetryPrompt(
+                        pendingRetryPromptsRef.current[sessionKey],
+                        activeUncertain.idempotencyKey,
+                      );
+                      if (!originalRetryPrompt) return null;
+                      return (
+                        <button
+                          type="button"
+                          data-testid="external-continue-retry-idem"
+                          disabled={submitting}
+                          onClick={() =>
+                            void submitContinuation({
+                              overridePrompt: originalRetryPrompt,
+                              reuseIdempotencyKey: activeUncertain.idempotencyKey,
+                              overrideMode: activeUncertain.mode,
+                              overrideTargetBackend: activeUncertain.targetBackend,
+                              overrideAgentId: activeUncertain.agentId,
+                              usePersistedAgentId: true,
+                            })
+                          }
+                          className="whitespace-nowrap shrink-0 rounded-[6px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] px-2.5 py-1 text-[11px] font-medium text-[var(--dcc-text)] hover:bg-[var(--dcc-hover)] disabled:opacity-40"
+                        >
+                          保留幂等键重试
+                        </button>
+                      );
+                    })()}
                     <button
                       type="button"
                       data-testid="external-continue-dismiss"
                       onClick={() => {
-                        delete pendingRetryPromptsRef.current[sessionKey];
+                        clearPendingRetryPrompt(sessionKey, activeUncertain.idempotencyKey);
                         setUncertainContinuation(sessionKey, undefined);
                       }}
                       className="whitespace-nowrap shrink-0 rounded-[6px] px-2 py-1 text-[11px] text-[var(--dcc-muted)] hover:text-[var(--dcc-text)]"
