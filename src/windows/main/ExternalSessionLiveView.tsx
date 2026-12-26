@@ -67,6 +67,8 @@ import {
   useExternalSessionsStore,
 } from '../../stores/useExternalSessionsStore';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
+import { resolveExecutionBackend } from '../../lib/modelCompatibility';
+import type { CueMeshRuntimeEntry } from '../../types/workbench';
 import type {
   ExternalResumeReceipt,
   LiveExternalImage,
@@ -114,9 +116,90 @@ export function isValidImageDataUrl(raw: string): boolean {
   if (meta.startsWith('data:image/jpeg;') || meta.startsWith('data:image/jpg;')) {
     return payload.startsWith('/9j/');
   }
-  if (meta.startsWith('data:image/webp;')) return payload.startsWith('UklGR');
+  if (meta.startsWith('data:image/webp;')) {
+    if (payload.length < 16) return false;
+    try {
+      const binary = atob(payload.slice(0, 16));
+      return (
+        binary.length >= 12 &&
+        binary.slice(0, 4) === 'RIFF' &&
+        binary.slice(8, 12) === 'WEBP'
+      );
+    } catch {
+      return false;
+    }
+  }
   if (meta.startsWith('data:image/gif;')) return payload.startsWith('R0lGOD');
   return false;
+}
+
+/**
+ * Resolve a CueMesh agent_id compatible with `targetBackend`, or omit (`undefined`) when the
+ * active/lead chat agent targets a different engine so CueMesh selects a compatible agent itself.
+ */
+export function resolveCompatibleAgentId(params: {
+  targetBackend: string;
+  activeAgentId?: string | null;
+  leadAgentId?: string | null;
+  cuemeshRuntimes?: ReadonlyArray<CueMeshRuntimeEntry>;
+  runtimeConfigBackend?: string | null;
+}): string | undefined {
+  const candidates = Array.from(
+    new Set(
+      [params.activeAgentId, params.leadAgentId]
+        .map((id) => (id ?? '').trim())
+        .filter(Boolean),
+    ),
+  );
+  if (candidates.length === 0) return undefined;
+  const targetRaw = params.targetBackend.trim().toLowerCase();
+  if (!targetRaw || targetRaw === 'cuemesh') return candidates[0];
+  const targetNorm = normalizeExternalSourceId(targetRaw);
+  for (const candidate of candidates) {
+    const backend = resolveExecutionBackend({
+      agentId: candidate,
+      runtimes: params.cuemeshRuntimes,
+      runtimeConfigBackend: params.runtimeConfigBackend,
+    });
+    if (backend && normalizeExternalSourceId(backend) === targetNorm) {
+      return candidate;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Return true when an existing continuation attempt must block a new submit on the same session.
+ */
+export function isContinuationSubmitBlocked(
+  attempt: UncertainContinuationAttempt | undefined,
+  reuseIdempotencyKey?: string,
+): 'recovering' | 'unresolved' | null {
+  if (!attempt) return null;
+  if (attempt.status === 'recovering') return 'recovering';
+  if (attempt.status === 'unresolved' && !reuseIdempotencyKey) return 'unresolved';
+  return null;
+}
+
+/**
+ * Build the assistant continuation message text on terminal run status without discarding
+ * streamed partial output or `finalRun.error`.
+ */
+export function computeFinalContinuationTurnText(params: {
+  previousText: string;
+  streamedBody: string;
+  status: 'completed' | 'cancelled' | 'failed';
+  error?: string | null;
+}): string {
+  const streamed = params.streamedBody;
+  if (params.status === 'completed') {
+    return streamed || params.previousText;
+  }
+  if (params.status === 'cancelled') {
+    return streamed || '已取消本次续聊运行。';
+  }
+  const errText = (params.error ?? '').trim() || '续聊运行失败。';
+  return streamed ? `${streamed}\n\n${errText}` : `${params.previousText}\n\n${errText}`;
 }
 
 /** Format runtime-confirmed `prompt.options.accepted` receipt into a compact label list. */
@@ -391,6 +474,8 @@ export function ExternalSessionLiveView({
   } = useExternalSessionsStore();
   const {
     cuemeshOnline,
+    cuemeshRuntimes,
+    runtimeConfig,
     activeAgentId,
     leadAgentId,
     refreshSessionsList,
@@ -426,7 +511,16 @@ export function ExternalSessionLiveView({
 
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
-  const activeRunAbortRef = useRef<Record<string, AbortController>>({});
+  const activeRunWatchersRef = useRef<
+    Record<
+      string,
+      {
+        runId: string;
+        controller: AbortController;
+        reason?: 'unmount' | 'replace' | 'user_cancel';
+      }
+    >
+  >({});
   // Strictly in-memory only; never persisted to localStorage or disk.
   const pendingRetryPromptsRef = useRef<Record<string, string>>({});
   const autoRecoveredRunsRef = useRef<Set<string>>(new Set());
@@ -437,10 +531,11 @@ export function ExternalSessionLiveView({
     : undefined;
 
   useEffect(() => {
-    const abortMap = activeRunAbortRef.current;
+    const watchers = activeRunWatchersRef.current;
     return () => {
-      for (const controller of Object.values(abortMap)) {
-        controller.abort();
+      for (const entry of Object.values(watchers)) {
+        entry.reason = 'unmount';
+        entry.controller.abort();
       }
     };
   }, []);
@@ -675,14 +770,24 @@ export function ExternalSessionLiveView({
       idempotencyKey: string;
       mode: 'resume' | 'fork';
       targetBackend: string;
+      agentId?: string;
       cuemeshSessionId: string;
       runId: string;
       assistantTurnId: string;
       createdAtIso: string;
     }) => {
-      activeRunAbortRef.current[params.keySnapshot]?.abort();
+      const existing = activeRunWatchersRef.current[params.keySnapshot];
+      if (existing) {
+        existing.reason = 'replace';
+        existing.controller.abort();
+      }
       const controller = new AbortController();
-      activeRunAbortRef.current[params.keySnapshot] = controller;
+      const watcherEntry: {
+        runId: string;
+        controller: AbortController;
+        reason?: 'unmount' | 'replace' | 'user_cancel';
+      } = { runId: params.runId, controller };
+      activeRunWatchersRef.current[params.keySnapshot] = watcherEntry;
       let streamedBody = '';
 
       void cuemeshClient
@@ -720,42 +825,53 @@ export function ExternalSessionLiveView({
           },
         })
         .then((finalRun) => {
-          if (activeRunAbortRef.current[params.keySnapshot] === controller) {
-            delete activeRunAbortRef.current[params.keySnapshot];
+          if (activeRunWatchersRef.current[params.keySnapshot]?.controller === controller) {
+            delete activeRunWatchersRef.current[params.keySnapshot];
+          }
+          // Unmount or watcher replacement aborts only the local listener, never the backend run.
+          if (
+            controller.signal.aborted &&
+            (watcherEntry.reason === 'unmount' || watcherEntry.reason === 'replace')
+          ) {
+            return;
           }
           const uncertainFinal =
             finalRun.status === 'failed' &&
             typeof finalRun.error === 'string' &&
             finalRun.error.includes('needs_reconciliation');
+          const terminalKind: 'completed' | 'cancelled' | 'failed' =
+            finalRun.status === 'completed'
+              ? 'completed'
+              : finalRun.status === 'cancelled'
+                ? 'cancelled'
+                : 'failed';
           updateLocalContinuation(params.keySnapshot, params.assistantTurnId, (turn) => ({
             ...turn,
-            status: uncertainFinal
-              ? 'uncertain'
-              : finalRun.status === 'completed'
-                ? 'completed'
-                : finalRun.status === 'cancelled'
-                  ? 'cancelled'
-                  : 'failed',
-            text:
-              streamedBody ||
-              (finalRun.status === 'cancelled'
-                ? '已取消本次续聊运行。'
-                : finalRun.status === 'failed'
-                  ? `${turn.text}\n\n${finalRun.error || '续聊运行失败。'}`
-                  : turn.text),
+            status: uncertainFinal ? 'uncertain' : terminalKind,
+            text: computeFinalContinuationTurnText({
+              previousText: turn.text,
+              streamedBody,
+              status: terminalKind,
+              error: finalRun.error,
+            }),
           }));
+          const currentAttempt =
+            useExternalSessionsStore.getState().uncertainContinuationsBySession[params.keySnapshot];
           if (uncertainFinal) {
-            setUncertainContinuation(params.keySnapshot, {
-              idempotencyKey: params.idempotencyKey,
-              mode: params.mode,
-              targetBackend: params.targetBackend,
-              cuemeshSessionId: params.cuemeshSessionId,
-              runId: params.runId,
-              status: 'unresolved',
-              error: finalRun.error || '运行确认结果不确定，请先核查后端状态，禁止自动重发。',
-              createdAtIso: params.createdAtIso,
-            });
-          } else {
+            if (!currentAttempt?.runId || currentAttempt.runId === params.runId) {
+              setUncertainContinuation(params.keySnapshot, {
+                idempotencyKey: params.idempotencyKey,
+                mode: params.mode,
+                targetBackend: params.targetBackend,
+                ...(params.agentId ? { agentId: params.agentId } : {}),
+                cuemeshSessionId: params.cuemeshSessionId,
+                runId: params.runId,
+                status: 'unresolved',
+                error: finalRun.error || '运行确认结果不确定，请先核查后端状态，禁止自动重发。',
+                createdAtIso: params.createdAtIso,
+              });
+            }
+          } else if (!currentAttempt?.runId || currentAttempt.runId === params.runId) {
             setUncertainContinuation(params.keySnapshot, undefined);
           }
           if (finalRun.status === 'completed') {
@@ -763,8 +879,14 @@ export function ExternalSessionLiveView({
           }
         })
         .catch((err) => {
-          if (activeRunAbortRef.current[params.keySnapshot] === controller) {
-            delete activeRunAbortRef.current[params.keySnapshot];
+          if (activeRunWatchersRef.current[params.keySnapshot]?.controller === controller) {
+            delete activeRunWatchersRef.current[params.keySnapshot];
+          }
+          if (
+            controller.signal.aborted &&
+            (watcherEntry.reason === 'unmount' || watcherEntry.reason === 'replace')
+          ) {
+            return;
           }
           const msg = err instanceof Error ? err.message : String(err);
           updateLocalContinuation(params.keySnapshot, params.assistantTurnId, (turn) => ({
@@ -772,16 +894,21 @@ export function ExternalSessionLiveView({
             status: 'uncertain',
             text: `${turn.text}\n\n流式回读中断（未自动重发）：${msg}`,
           }));
-          setUncertainContinuation(params.keySnapshot, {
-            idempotencyKey: params.idempotencyKey,
-            mode: params.mode,
-            targetBackend: params.targetBackend,
-            cuemeshSessionId: params.cuemeshSessionId,
-            runId: params.runId,
-            status: 'unresolved',
-            error: msg,
-            createdAtIso: params.createdAtIso,
-          });
+          const currentAttempt =
+            useExternalSessionsStore.getState().uncertainContinuationsBySession[params.keySnapshot];
+          if (!currentAttempt?.runId || currentAttempt.runId === params.runId) {
+            setUncertainContinuation(params.keySnapshot, {
+              idempotencyKey: params.idempotencyKey,
+              mode: params.mode,
+              targetBackend: params.targetBackend,
+              ...(params.agentId ? { agentId: params.agentId } : {}),
+              cuemeshSessionId: params.cuemeshSessionId,
+              runId: params.runId,
+              status: 'unresolved',
+              error: msg,
+              createdAtIso: params.createdAtIso,
+            });
+          }
         });
     },
     [refreshActiveSession, setUncertainContinuation, updateLocalContinuation],
@@ -858,6 +985,7 @@ export function ExternalSessionLiveView({
             idempotencyKey: attempt.idempotencyKey,
             mode: attempt.mode,
             targetBackend: attempt.targetBackend,
+            agentId: attempt.agentId,
             cuemeshSessionId: sessionId,
             runId: run.id,
             assistantTurnId,
@@ -899,7 +1027,7 @@ export function ExternalSessionLiveView({
   useEffect(() => {
     if (!activeSession || !cuemeshOnline || !activeUncertain?.runId) return;
     if (activeUncertain.status !== 'unresolved') return;
-    if (activeRunAbortRef.current[activeSession.id]) return;
+    if (activeRunWatchersRef.current[activeSession.id]) return;
     const recoveryKey = `${activeSession.id}:${activeUncertain.runId}`;
     if (autoRecoveredRunsRef.current.has(recoveryKey)) return;
     autoRecoveredRunsRef.current.add(recoveryKey);
@@ -908,15 +1036,27 @@ export function ExternalSessionLiveView({
 
   const handleCancelContinuation = useCallback(
     async (sessionKeyToCancel: string, runId?: string) => {
-      activeRunAbortRef.current[sessionKeyToCancel]?.abort();
-      delete activeRunAbortRef.current[sessionKeyToCancel];
-      if (runId && cuemeshOnline) {
-        try {
-          await cuemeshClient.cancelRun(runId);
-          showToast('已请求停止当前续聊运行');
-        } catch (err) {
-          showToast(`停止运行失败：${err instanceof Error ? err.message : String(err)}`);
+      if (!runId) {
+        showToast('未记录 Run ID，无法向后端发送停止请求。');
+        return;
+      }
+      if (!cuemeshOnline) {
+        showToast('CueMesh 离线，无法确认停止后端运行，已保留当前观察与停止入口。');
+        return;
+      }
+      try {
+        await cuemeshClient.cancelRun(runId);
+        const entry = activeRunWatchersRef.current[sessionKeyToCancel];
+        if (entry && entry.runId === runId) {
+          entry.reason = 'user_cancel';
+          entry.controller.abort();
+          delete activeRunWatchersRef.current[sessionKeyToCancel];
         }
+        showToast('已请求停止当前续聊运行');
+      } catch (err) {
+        showToast(
+          `停止运行失败（已保留观察与停止入口）：${err instanceof Error ? err.message : String(err)}`,
+        );
       }
     },
     [cuemeshOnline, showToast],
@@ -1076,6 +1216,8 @@ export function ExternalSessionLiveView({
     reuseIdempotencyKey?: string;
     overrideMode?: 'resume' | 'fork';
     overrideTargetBackend?: string;
+    overrideAgentId?: string;
+    usePersistedAgentId?: boolean;
   }) => {
     const sessionSnapshot = activeSession;
     const keySnapshot = sessionSnapshot.id;
@@ -1110,7 +1252,19 @@ export function ExternalSessionLiveView({
     const spaceSnapshot = effectiveSpace;
     const nativeResume = planSnapshot.mode === 'resume';
     const existingUncertain = uncertainContinuationsBySession[keySnapshot];
-    if (existingUncertain?.status === 'unresolved' && !opts?.reuseIdempotencyKey) {
+    const blockReason = isContinuationSubmitBlocked(
+      existingUncertain,
+      opts?.reuseIdempotencyKey,
+    );
+    if (blockReason === 'recovering') {
+      const recoveringMsg = existingUncertain?.runId
+        ? `当前会话已有正在同步的续聊运行 (${existingUncertain.runId})，请等待完成或先停止后再发送新消息。`
+        : '当前会话正在确认上一条续聊请求结果，请稍候后再发送新消息。';
+      setSubmitErrorsBySession((prev) => ({ ...prev, [keySnapshot]: recoveringMsg }));
+      showToast(recoveringMsg);
+      return;
+    }
+    if (blockReason === 'unresolved' && existingUncertain) {
       const blockedMsg = existingUncertain.runId
         ? `当前会话存在未决运行 (${existingUncertain.runId})，请先点击「恢复运行状态」或确认后清除，禁止自动重发。`
         : `当前会话存在未决发送（Idempotency-Key: ${existingUncertain.idempotencyKey}），请先核查并恢复、重试或清除后再发送新消息。`;
@@ -1119,8 +1273,25 @@ export function ExternalSessionLiveView({
       return;
     }
 
+    if (opts?.reuseIdempotencyKey && !cuemeshOnline) {
+      const offlineRetryMsg =
+        'CueMesh 离线，幂等键重试只能通过 CueMesh 重放，禁止回落至无去重的本地 CLI。请重连 CueMesh 后重试。';
+      setSubmitErrorsBySession((prev) => ({ ...prev, [keySnapshot]: offlineRetryMsg }));
+      showToast(offlineRetryMsg);
+      return;
+    }
+
     const idempotencyKey = opts?.reuseIdempotencyKey || createContinuationIdempotencyKey();
     const attemptCreatedAtIso = new Date().toISOString();
+    const agentId = opts?.usePersistedAgentId
+      ? opts.overrideAgentId
+      : resolveCompatibleAgentId({
+          targetBackend: planSnapshot.target_backend,
+          activeAgentId,
+          leadAgentId,
+          cuemeshRuntimes,
+          runtimeConfigBackend: runtimeConfig?.backend,
+        });
 
     // Primary path: route through CueMesh `/api/v1/external-sessions/{source}/{external_id}/continue`
     // so both native resume (Codex / Claude Code) and explicit forks share provenance, receipts,
@@ -1131,6 +1302,7 @@ export function ExternalSessionLiveView({
         idempotencyKey,
         mode: planSnapshot.mode,
         targetBackend: planSnapshot.target_backend,
+        ...(agentId ? { agentId } : {}),
         status: 'recovering',
         error: 'Awaiting CueMesh continuation acknowledgement.',
         createdAtIso: attemptCreatedAtIso,
@@ -1138,7 +1310,6 @@ export function ExternalSessionLiveView({
       setSubmittingBySession((prev) => ({ ...prev, [keySnapshot]: true }));
       setSubmitErrorsBySession((prev) => ({ ...prev, [keySnapshot]: null }));
       try {
-        const agentId = activeAgentId || leadAgentId || undefined;
         const contResp = await continueExternalSessionViaCueMesh({
           source: sessionSnapshot.source,
           externalId: sessionSnapshot.external_id,
@@ -1158,7 +1329,7 @@ export function ExternalSessionLiveView({
         const createdSessionId = contResp.cuemesh_session?.id;
         const runId = contResp.run?.id;
         const nowIso = new Date().toISOString();
-        const userTurnId = `u-${Date.now()}`;
+        const userTurnId = `u-${runId || Date.now()}`;
         const assistantTurnId = `a-${runId || Date.now()}`;
 
         if (createdSessionId && runId) {
@@ -1166,6 +1337,7 @@ export function ExternalSessionLiveView({
             idempotencyKey,
             mode: contResp.plan.mode,
             targetBackend: contResp.plan.target_backend,
+            ...(agentId ? { agentId } : {}),
             cuemeshSessionId: createdSessionId,
             runId,
             status: 'recovering',
@@ -1176,18 +1348,11 @@ export function ExternalSessionLiveView({
           setUncertainContinuation(keySnapshot, undefined);
         }
 
-        appendLocalContinuation(keySnapshot, {
-          id: userTurnId,
-          role: 'user',
-          text,
-          timestamp: nowIso,
-          mode: contResp.plan.mode,
-          targetBackend: contResp.plan.target_backend,
-          cuemeshSessionId: createdSessionId,
-          runId,
-          replayed: contResp.replayed,
-        });
-
+        const existingTurns =
+          useExternalSessionsStore.getState().localContinuations[keySnapshot] ?? [];
+        const existingAssistant = runId
+          ? existingTurns.find((turn) => turn.id === assistantTurnId)
+          : undefined;
         const initialAck = contResp.plan.mode === 'resume'
           ? `已派发 **原线续聊** 任务至 CueMesh${createdSessionId ? `（会话 \`${createdSessionId}\`` : ''}${
               runId ? ` · Run \`${runId}\`` : ''
@@ -1196,18 +1361,38 @@ export function ExternalSessionLiveView({
               runId ? ` · Run \`${runId}\`` : ''
             }${createdSessionId || runId ? '）' : ''}${contResp.replayed ? ' · 已按幂等键重放' : ''}，不回写原 **${sourceDisplayName(sessionSnapshot.source)}** 会话。`;
 
-        appendLocalContinuation(keySnapshot, {
-          id: assistantTurnId,
-          role: 'assistant',
-          text: initialAck,
-          timestamp: nowIso,
-          mode: contResp.plan.mode,
-          targetBackend: contResp.plan.target_backend,
-          cuemeshSessionId: createdSessionId,
-          runId,
-          replayed: contResp.replayed,
-          status: createdSessionId && runId ? 'streaming' : 'completed',
-        });
+        if (existingAssistant) {
+          updateLocalContinuation(keySnapshot, assistantTurnId, (turn) => ({
+            ...turn,
+            text: initialAck,
+            replayed: Boolean(contResp.replayed || turn.replayed),
+            status: createdSessionId && runId ? 'streaming' : 'completed',
+          }));
+        } else {
+          appendLocalContinuation(keySnapshot, {
+            id: userTurnId,
+            role: 'user',
+            text,
+            timestamp: nowIso,
+            mode: contResp.plan.mode,
+            targetBackend: contResp.plan.target_backend,
+            cuemeshSessionId: createdSessionId,
+            runId,
+            replayed: contResp.replayed,
+          });
+          appendLocalContinuation(keySnapshot, {
+            id: assistantTurnId,
+            role: 'assistant',
+            text: initialAck,
+            timestamp: nowIso,
+            mode: contResp.plan.mode,
+            targetBackend: contResp.plan.target_backend,
+            cuemeshSessionId: createdSessionId,
+            runId,
+            replayed: contResp.replayed,
+            status: createdSessionId && runId ? 'streaming' : 'completed',
+          });
+        }
 
         void refreshSessionsList();
         showToast(
@@ -1224,6 +1409,7 @@ export function ExternalSessionLiveView({
             idempotencyKey,
             mode: contResp.plan.mode,
             targetBackend: contResp.plan.target_backend,
+            agentId,
             cuemeshSessionId: createdSessionId,
             runId,
             assistantTurnId,
@@ -1238,6 +1424,7 @@ export function ExternalSessionLiveView({
             idempotencyKey: err.idempotencyKey || idempotencyKey,
             mode: planSnapshot.mode,
             targetBackend: planSnapshot.target_backend,
+            ...(agentId ? { agentId } : {}),
             status: 'unresolved',
             error: msg,
             createdAtIso: attemptCreatedAtIso,
@@ -1903,6 +2090,8 @@ export function ExternalSessionLiveView({
                             reuseIdempotencyKey: activeUncertain.idempotencyKey,
                             overrideMode: activeUncertain.mode,
                             overrideTargetBackend: activeUncertain.targetBackend,
+                            overrideAgentId: activeUncertain.agentId,
+                            usePersistedAgentId: true,
                           })
                         }
                         className="whitespace-nowrap shrink-0 rounded-[6px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] px-2.5 py-1 text-[11px] font-medium text-[var(--dcc-text)] hover:bg-[var(--dcc-hover)] disabled:opacity-40"

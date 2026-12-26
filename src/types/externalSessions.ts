@@ -198,6 +198,7 @@ export interface UncertainContinuationAttempt {
   idempotencyKey: string;
   mode: 'resume' | 'fork';
   targetBackend: string;
+  agentId?: string;
   cuemeshSessionId?: string;
   runId?: string;
   status: 'unresolved' | 'recovering';

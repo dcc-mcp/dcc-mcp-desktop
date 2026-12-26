@@ -67,6 +67,10 @@ export function sanitizeUncertainContinuation(
   if (!idempotencyKey || idempotencyKey.length > 160 || !targetBackend || !createdAtIso || !mode) {
     return null;
   }
+  const agentId =
+    typeof obj.agentId === 'string' && obj.agentId.trim() && obj.agentId.trim().length <= 160
+      ? obj.agentId.trim()
+      : undefined;
   const cuemeshSessionId =
     typeof obj.cuemeshSessionId === 'string' && obj.cuemeshSessionId.trim()
       ? obj.cuemeshSessionId.trim()
@@ -91,6 +95,7 @@ export function sanitizeUncertainContinuation(
     error,
     createdAtIso,
   };
+  if (agentId) sanitized.agentId = agentId;
   if (cuemeshSessionId) sanitized.cuemeshSessionId = cuemeshSessionId;
   if (runId) sanitized.runId = runId;
   return sanitized;

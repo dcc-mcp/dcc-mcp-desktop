@@ -233,7 +233,14 @@ fn is_valid_image_data_url(trimmed: &str) -> bool {
     } else if meta.starts_with("data:image/jpeg;") || meta.starts_with("data:image/jpg;") {
         payload.starts_with("/9j/")
     } else if meta.starts_with("data:image/webp;") {
-        payload.starts_with("UklGR")
+        if payload.len() < 16 {
+            return false;
+        }
+        use base64::Engine as _;
+        let Ok(header) = base64::engine::general_purpose::STANDARD.decode(&payload[..16]) else {
+            return false;
+        };
+        header.len() >= 12 && &header[..4] == b"RIFF" && &header[8..12] == b"WEBP"
     } else if meta.starts_with("data:image/gif;") {
         payload.starts_with("R0lGOD")
     } else {
@@ -1694,6 +1701,8 @@ fn apply_no_window(_cmd: &mut Command) {}
 
 /// Unwrap an npm `.cmd` shim on Windows to `(program_exe, optional_script_js)` so Unicode /
 /// multiline CLI arguments pass directly through `CreateProcessW` without `cmd.exe` quoting loss.
+/// Scans script targets (`.js`/`.mjs`/`.cjs`) across the whole shim before falling back to a
+/// non-`node.exe` native `.exe`, so standard `IF EXIST "%dp0%\node.exe"` guards never drop the script.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn unwrap_npm_cmd_shim(shim_path: &Path) -> Option<(PathBuf, Option<PathBuf>)> {
     let ext = shim_path.extension()?.to_str()?.to_ascii_lowercase();
@@ -1702,6 +1711,7 @@ fn unwrap_npm_cmd_shim(shim_path: &Path) -> Option<(PathBuf, Option<PathBuf>)> {
     }
     let dir = shim_path.parent()?;
     let raw = fs::read_to_string(shim_path).ok()?;
+    let mut fallback_exe: Option<PathBuf> = None;
     for token in raw.split('"') {
         let lower = token.to_ascii_lowercase();
         if !lower.contains("%dp0%") {
@@ -1713,9 +1723,6 @@ fn unwrap_npm_cmd_shim(shim_path: &Path) -> Option<(PathBuf, Option<PathBuf>)> {
             .replace("%dp0%", "")
             .replace('\\', "/");
         let target = dir.join(rel.trim_start_matches('/'));
-        if lower.ends_with(".exe") && target.is_file() {
-            return Some((target, None));
-        }
         if (lower.ends_with(".js") || lower.ends_with(".mjs") || lower.ends_with(".cjs"))
             && target.is_file()
         {
@@ -1727,8 +1734,18 @@ fn unwrap_npm_cmd_shim(shim_path: &Path) -> Option<(PathBuf, Option<PathBuf>)> {
             };
             return Some((node_bin, Some(target)));
         }
+        if lower.ends_with(".exe") && fallback_exe.is_none() && target.is_file() {
+            let file_name = target
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(str::to_ascii_lowercase)
+                .unwrap_or_default();
+            if file_name != "node.exe" {
+                fallback_exe = Some(target);
+            }
+        }
     }
-    None
+    fallback_exe.map(|exe| (exe, None))
 }
 
 fn build_cli_command(program: &Path) -> Command {
@@ -1767,6 +1784,16 @@ fn resolve_provider_cli_binary(canon_source: &str) -> Option<PathBuf> {
     None
 }
 
+fn normalize_target_backend(canon: &str, raw_target: &str) -> String {
+    if raw_target.eq_ignore_ascii_case("native") {
+        canon.to_string()
+    } else {
+        canonical_provider_source(raw_target)
+            .map(ToString::to_string)
+            .unwrap_or_else(|| raw_target.to_ascii_lowercase())
+    }
+}
+
 fn validate_continue_guard(
     source: &str,
     target_backend: Option<&str>,
@@ -1784,9 +1811,7 @@ fn validate_continue_guard(
         return Err("mode must be one of auto, resume, or fork".to_string());
     }
     if let Some(raw_target) = target_backend.map(str::trim).filter(|s| !s.is_empty()) {
-        let target_norm = canonical_provider_source(raw_target)
-            .map(ToString::to_string)
-            .unwrap_or_else(|| raw_target.to_ascii_lowercase());
+        let target_norm = normalize_target_backend(canon, raw_target);
         if mode == "resume" && target_norm != canon {
             return Err(format!(
                 "provider mismatch: cannot resume '{canon}' session on '{target_norm}'; refusing silent fork (source remains read-only)"
@@ -1900,7 +1925,14 @@ fn forward_continue_to_cuemesh(
         })?;
 
     let status = resp.status();
-    let text = resp.text().unwrap_or_default();
+    let text = match resp.text() {
+        Ok(body_text) => body_text,
+        Err(err) => {
+            return Err(format!(
+                "CueMesh continuation outcome uncertain ({err}); refusing automatic resend. Idempotency-Key: {idempotency_key}"
+            ));
+        }
+    };
     if !status.is_success() {
         let detail = serde_json::from_str::<Value>(&text)
             .ok()
@@ -1926,10 +1958,16 @@ fn forward_continue_to_cuemesh(
             "CueMesh returned malformed continuation receipt ({err}); refusing automatic resend. Idempotency-Key: {idempotency_key}"
         )
     })?;
-    let plan_mode = body
-        .pointer("/plan/mode")
-        .and_then(Value::as_str)
-        .unwrap_or(mode);
+    let Some(plan_mode) = body.pointer("/plan/mode").and_then(Value::as_str) else {
+        return Err(format!(
+            "CueMesh returned an invalid continuation receipt (missing plan.mode); refusing automatic resend. Idempotency-Key: {idempotency_key}"
+        ));
+    };
+    let Some(executed) = body.get("executed").and_then(Value::as_bool) else {
+        return Err(format!(
+            "CueMesh returned an invalid continuation receipt (missing executed); refusing automatic resend. Idempotency-Key: {idempotency_key}"
+        ));
+    };
     let bidirectional = body
         .pointer("/plan/bidirectional")
         .and_then(Value::as_bool)
@@ -1949,10 +1987,7 @@ fn forward_continue_to_cuemesh(
         .map(ToString::to_string);
 
     Ok(NativeExternalResumeResult {
-        dispatched: body
-            .get("executed")
-            .and_then(Value::as_bool)
-            .unwrap_or(!plan_only),
+        dispatched: executed,
         bidirectional,
         transport: if plan_only {
             "cuemesh_continue_plan".to_string()
@@ -2036,6 +2071,18 @@ pub async fn resume_external_session(
         .map_err(|err| format!("CueMesh continuation task failed: {err}"))?;
     }
 
+    if let Some(raw_target) = target_backend
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let target_norm = normalize_target_backend(canon, raw_target);
+        if target_norm != canon {
+            return Err(format!(
+                "provider mismatch: direct local CLI cannot resume '{canon}' session on '{target_norm}'; connect CueMesh to fork"
+            ));
+        }
+    }
     if resolved_mode == "fork" {
         return Err(
             "Direct local CLI cannot perform a cross-engine fork; connect CueMesh to continue as a fork"
@@ -2478,7 +2525,13 @@ mod tests {
     fn image_data_url_validation_verifies_magic_headers() {
         assert!(is_safe_image_src("data:image/png;base64,iVBORw0KGgo="));
         assert!(is_safe_image_src("data:image/jpeg;base64,/9j/4AAQ"));
-        assert!(is_safe_image_src("data:image/webp;base64,UklGRAAA"));
+        // RIFF + 4-byte size + WEBP (12 bytes)
+        assert!(is_safe_image_src("data:image/webp;base64,UklGRgQAAABXRUJQ"));
+        assert!(!is_safe_image_src("data:image/webp;base64,UklGRAAA"));
+        // RIFF + 4-byte size + WAVE (valid RIFF prefix, wrong container)
+        assert!(!is_safe_image_src(
+            "data:image/webp;base64,UklGRgQAAABXQVZF"
+        ));
         assert!(!is_safe_image_src("data:image/png;base64,AAAA"));
         assert!(!is_safe_image_src("data:image/png;base64,iVBOR"));
         assert!(!is_safe_image_src("data:image/svg+xml;base64,PHN2Zz4="));
@@ -2661,5 +2714,93 @@ mod tests {
         .unwrap_err();
         assert!(err.contains("302"), "expected 302 rejection, got: {err}");
         server.join().expect("server thread");
+    }
+
+    #[test]
+    fn unwrap_npm_cmd_shim_prefers_script_over_sibling_node_exe() {
+        let dir =
+            std::env::temp_dir().join(format!("dcc_shim_test_{}", uuid::Uuid::new_v4().simple()));
+        fs::create_dir_all(dir.join("node_modules/pkg")).expect("mkdir");
+        let node_exe = dir.join("node.exe");
+        let script_js = dir.join("node_modules/pkg/cli.js");
+        let shim_cmd = dir.join("codex.cmd");
+        fs::write(&node_exe, b"MZ").expect("write node");
+        fs::write(&script_js, b"console.log(1);").expect("write js");
+        fs::write(
+            &shim_cmd,
+            "@ECHO off\r\nIF EXIST \"%dp0%\\node.exe\" (\r\n  \"%dp0%\\node.exe\" \"%dp0%\\node_modules\\pkg\\cli.js\" %*\r\n)\r\n",
+        )
+        .expect("write cmd");
+
+        let unwrapped = unwrap_npm_cmd_shim(&shim_cmd).expect("unwrap script shim");
+        assert_eq!(unwrapped.0, node_exe);
+        assert_eq!(unwrapped.1, Some(script_js));
+
+        let native_exe = dir.join("claude.exe");
+        let native_cmd = dir.join("claude.cmd");
+        fs::write(&native_exe, b"MZ").expect("write native exe");
+        fs::write(&native_cmd, "@ECHO off\r\n\"%dp0%\\claude.exe\" %*\r\n")
+            .expect("write native cmd");
+        let unwrapped_native = unwrap_npm_cmd_shim(&native_cmd).expect("unwrap native shim");
+        assert_eq!(unwrapped_native.0, native_exe);
+        assert_eq!(unwrapped_native.1, None);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn forward_continue_to_cuemesh_rejects_empty_receipt_as_uncertain() {
+        use std::io::{BufRead, BufReader};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let addr = listener.local_addr().expect("local addr");
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+            let mut line = String::new();
+            loop {
+                line.clear();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line.trim().is_empty() {
+                    break;
+                }
+            }
+            let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
+            stream.write_all(resp.as_bytes()).expect("write empty json");
+        });
+
+        let endpoint = format!("http://{addr}");
+        let err = forward_continue_to_cuemesh(
+            &endpoint,
+            "codex",
+            "thr-empty",
+            "Hello",
+            None,
+            "resume",
+            None,
+            None,
+            false,
+            "idem-empty-1",
+        )
+        .unwrap_err();
+        assert!(err.contains("invalid continuation receipt"), "got: {err}");
+        assert!(err.contains("idem-empty-1"), "got: {err}");
+        server.join().expect("server thread");
+    }
+
+    #[test]
+    fn validate_continue_guard_normalizes_native_alias() {
+        assert_eq!(
+            validate_continue_guard("codex", Some("native"), Some("resume")).unwrap(),
+            ("codex", "resume".to_string())
+        );
+        assert_eq!(
+            normalize_target_backend("codex", "native"),
+            "codex".to_string()
+        );
+        assert_eq!(
+            normalize_target_backend("codex", "claude-code"),
+            "claude-code".to_string()
+        );
     }
 }

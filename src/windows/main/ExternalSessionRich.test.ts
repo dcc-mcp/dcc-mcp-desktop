@@ -4,12 +4,16 @@ import { describe, expect, it } from 'vitest';
 import { buildProjectSessionTree } from '@auroraview/agent-ui/session-tree';
 import { RichMarkdown } from '../../components/RichMarkdown';
 import {
+  buildExternalContinuationRunContext,
   buildExternalSessionInspectorData,
+  computeFinalContinuationTurnText,
   extractGithubPrLinks,
   formatExternalTurnDuration,
   formatResumeReceiptBadges,
+  isContinuationSubmitBlocked,
   isValidImageDataUrl,
   normalizeExternalImagePictures,
+  resolveCompatibleAgentId,
 } from './ExternalSessionLiveView';
 import type {
   LiveExternalMessage,
@@ -83,9 +87,15 @@ describe('ExternalSession rich rendering & project/sub-agent tree', () => {
   it('rejects malformed or spoofed data URL image bytes and formats accepted receipts', () => {
     expect(isValidImageDataUrl('data:image/png;base64,iVBORw0KGgo=')).toBe(true);
     expect(isValidImageDataUrl('data:image/jpeg;base64,/9j/4AAQ')).toBe(true);
-    expect(isValidImageDataUrl('data:image/webp;base64,UklGRAAA')).toBe(true);
+    // Valid 12-byte RIFF....WEBP header
+    expect(isValidImageDataUrl('data:image/webp;base64,UklGRgQAAABXRUJQ')).toBe(true);
+    expect(isValidImageDataUrl('data:image/webp;base64,UklGRAAA')).toBe(false);
+    // Valid RIFF header but WAVE payload, not WEBP
+    expect(isValidImageDataUrl('data:image/webp;base64,UklGRgQAAABXQVZF')).toBe(false);
+    expect(isValidImageDataUrl('data:image/gif;base64,R0lGODlh')).toBe(true);
     expect(isValidImageDataUrl('data:image/png;base64,AAAA')).toBe(false);
     expect(isValidImageDataUrl('data:image/svg+xml;base64,PHN2Zz4=')).toBe(false);
+    expect(isValidImageDataUrl('not-a-data-url')).toBe(false);
 
     const filtered = normalizeExternalImagePictures([
       { src: 'data:image/png;base64,AAAA', alt: 'Corrupt PNG' },
@@ -262,5 +272,153 @@ describe('ExternalSession rich rendering & project/sub-agent tree', () => {
     ]);
     expect(groups[1]?.name).toBe('claude-test');
     expect(groups[1]?.providers).toEqual(['claude-code', 'codex']);
+  });
+
+  it('guards continuation agent selection, submit blocking, run context, and terminal error formatting', () => {
+    expect(
+      resolveCompatibleAgentId({
+        targetBackend: 'codex',
+        activeAgentId: 'claude-specialist',
+        leadAgentId: 'codex-worker',
+      }),
+    ).toBe('codex-worker');
+
+    expect(
+      resolveCompatibleAgentId({
+        targetBackend: 'codex',
+        activeAgentId: 'claude-specialist',
+        leadAgentId: 'voxy-lead',
+        runtimeConfigBackend: 'claude-code',
+      }),
+    ).toBeUndefined();
+
+    expect(
+      resolveCompatibleAgentId({
+        targetBackend: 'cuemesh',
+        activeAgentId: 'voxy-lead',
+        leadAgentId: 'codex-worker',
+      }),
+    ).toBe('voxy-lead');
+
+    expect(
+      resolveCompatibleAgentId({
+        targetBackend: 'codex',
+        activeAgentId: '',
+        leadAgentId: null,
+      }),
+    ).toBeUndefined();
+
+    expect(
+      isContinuationSubmitBlocked(
+        {
+          idempotencyKey: 'idem-1',
+          mode: 'resume',
+          targetBackend: 'codex',
+          runId: 'run-1',
+          status: 'recovering',
+          error: '',
+          createdAtIso: '2026-12-26T00:00:00.000Z',
+        },
+        'idem-1',
+      ),
+    ).toBe('recovering');
+
+    expect(
+      isContinuationSubmitBlocked({
+        idempotencyKey: 'idem-2',
+        mode: 'resume',
+        targetBackend: 'codex',
+        status: 'unresolved',
+        error: 'timeout',
+        createdAtIso: '2026-12-26T00:00:00.000Z',
+      }),
+    ).toBe('unresolved');
+
+    expect(
+      isContinuationSubmitBlocked(
+        {
+          idempotencyKey: 'idem-2',
+          mode: 'resume',
+          targetBackend: 'codex',
+          status: 'unresolved',
+          error: 'timeout',
+          createdAtIso: '2026-12-26T00:00:00.000Z',
+        },
+        'idem-2',
+      ),
+    ).toBeNull();
+
+    // Failed run with partial streamed text must preserve both partial output and error.
+    expect(
+      computeFinalContinuationTurnText({
+        previousText: 'waiting',
+        streamedBody: 'partial answer',
+        status: 'failed',
+        error: 'transport closed',
+      }),
+    ).toBe('partial answer\n\ntransport closed');
+
+    expect(
+      computeFinalContinuationTurnText({
+        previousText: 'waiting',
+        streamedBody: '',
+        status: 'failed',
+        error: 'boom',
+      }),
+    ).toBe('waiting\n\nboom');
+
+    expect(
+      computeFinalContinuationTurnText({
+        previousText: 'waiting',
+        streamedBody: 'done text',
+        status: 'completed',
+      }),
+    ).toBe('done text');
+
+    expect(
+      computeFinalContinuationTurnText({
+        previousText: 'waiting',
+        streamedBody: '',
+        status: 'cancelled',
+      }),
+    ).toBe('已取消本次续聊运行。');
+
+    const ctx = buildExternalContinuationRunContext({
+      session: makeSession({ external_id: 'thr-ctx' }),
+      plan: {
+        mode: 'resume',
+        bidirectional: true,
+        source: 'codex',
+        target_backend: 'codex',
+        reason: 'Native resume',
+      },
+      projectDir: 'F:/github/dcc-cua',
+      gitBranch: 'main',
+    });
+    expect(ctx.origin_source).toBe('desktop');
+    expect(ctx.attrs).toMatchObject({
+      continuation_kind: 'external_continuation',
+      continuation_mode: 'resume',
+      external_session_id: 'thr-ctx',
+    });
+
+    // Cover optional receipt badges
+    expect(
+      formatResumeReceiptBadges({
+        provider: 'codex-app-server',
+        effort: 'high',
+        sandbox: 'workspace-write',
+        approval_policy: 'on-request',
+        thread_id: 'thr-1',
+        turn_id: 'turn-1',
+      }),
+    ).toEqual([
+      'provider=codex-app-server',
+      'effort=high',
+      'sandbox=workspace-write',
+      'approval=on-request',
+      'thread=thr-1',
+      'turn=turn-1',
+    ]);
   });
 });

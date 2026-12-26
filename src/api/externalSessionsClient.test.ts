@@ -100,6 +100,14 @@ describe('externalSessions federation client & store', () => {
     const sameClaude = resolveContinuePlanLocal('claude', 'claude-code', true);
     expect(sameClaude.mode).toBe('resume');
     expect(sameClaude.bidirectional).toBe(true);
+
+    // Explicit fork must stay fork even when native resume is supported.
+    const explicitFork = resolveContinuePlanChecked('codex', 'codex', 'fork', true);
+    expect(explicitFork.mode).toBe('fork');
+    expect(explicitFork.bidirectional).toBe(false);
+    const explicitCrossFork = resolveContinuePlanChecked('codex', 'claude-code', 'fork', true);
+    expect(explicitCrossFork.mode).toBe('fork');
+    expect(explicitCrossFork.bidirectional).toBe(false);
   });
 
   it('keeps offline provider catalog aligned with CueMesh #206 (only codex and claude-code resumable)', async () => {
@@ -335,6 +343,21 @@ describe('externalSessions federation client & store', () => {
     );
     expect(sanitizeUncertainContinuation(null)).toBeNull();
     expect(sanitizeUncertainContinuation({ idempotencyKey: '', mode: 'resume' })).toBeNull();
+    expect(
+      sanitizeUncertainContinuation({
+        idempotencyKey: 'idem-agent-1',
+        mode: 'resume',
+        targetBackend: 'codex',
+        agentId: 'codex-worker',
+        prompt: 'must be stripped',
+        status: 'unresolved',
+        error: 'net drop',
+        createdAtIso: '2026-12-26T00:00:00.000Z',
+      }),
+    ).toMatchObject({
+      idempotencyKey: 'idem-agent-1',
+      agentId: 'codex-worker',
+    });
 
     store.appendLocalContinuation('ext:codex:thr-1', {
       id: 'a-1',
@@ -420,6 +443,39 @@ describe('externalSessions federation client & store', () => {
     expect(
       (fetchMock.mock.calls[2]?.[1]?.headers as Record<string, string>).Authorization,
     ).toBe('Bearer override-token');
+
+    // 2xx body read failure and malformed JSON must stay uncertain with preserved Idempotency-Key.
+    fetchMock.mockResolvedValueOnce(
+      new Response('{"plan":', { status: 202, headers: { 'Content-Type': 'application/json' } }),
+    );
+    await expect(
+      continueExternalSessionViaCueMesh({
+        source: 'codex',
+        externalId: 'thr-bad-json',
+        idempotencyKey: 'idem-bad-json-1',
+        request: { prompt: 'hello', mode: 'resume' },
+      }),
+    ).rejects.toMatchObject({
+      code: 'uncertain',
+      uncertain: true,
+      idempotencyKey: 'idem-bad-json-1',
+    });
+
+    const brokenBodyResp = new Response('ok', { status: 202 });
+    vi.spyOn(brokenBodyResp, 'text').mockRejectedValueOnce(new Error('stream interrupted'));
+    fetchMock.mockResolvedValueOnce(brokenBodyResp);
+    await expect(
+      continueExternalSessionViaCueMesh({
+        source: 'codex',
+        externalId: 'thr-bad-stream',
+        idempotencyKey: 'idem-bad-stream-1',
+        request: { prompt: 'hello', mode: 'resume' },
+      }),
+    ).rejects.toMatchObject({
+      code: 'uncertain',
+      uncertain: true,
+      idempotencyKey: 'idem-bad-stream-1',
+    });
   });
 
   it('supports continuation turns, space overrides, and @ reference removal', () => {

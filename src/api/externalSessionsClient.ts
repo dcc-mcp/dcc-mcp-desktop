@@ -381,6 +381,18 @@ export function resolveContinuePlanChecked(
         ? 'cuemesh'
         : normalizeExternalSourceId(targetBackend);
 
+  if (requestedMode === 'fork') {
+    return {
+      mode: 'fork',
+      bidirectional: false,
+      source: srcCanon,
+      target_backend: tgtCanon,
+      reason:
+        tgtCanon === srcCanon
+          ? `显式分叉（Fork）继续 · 不回写原 ${externalSourceLabel(srcCanon)} 会话`
+          : '跨引擎切换 · 分叉（Fork）为新分支继续，不回写原端',
+    };
+  }
   if (requestedMode === 'resume' && plan.mode !== 'resume') {
     if (tgtCanon !== srcCanon) {
       throw new ExternalContinueError(
@@ -539,9 +551,18 @@ export async function continueExternalSessionViaCueMesh(params: {
     );
   }
 
-  const text = await resp.text();
-  const parsed = (text ? JSON.parse(text) : null) as ExternalContinueResponse | null;
-  if (!parsed || !parsed.plan) {
+  let parsed: ExternalContinueResponse | null = null;
+  try {
+    const text = await resp.text();
+    parsed = (text ? JSON.parse(text) : null) as ExternalContinueResponse | null;
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err);
+    throw new ExternalContinueError(
+      `CueMesh continuation response could not be parsed (${detail}); refusing automatic resend. Idempotency-Key: ${idempotencyKey}`,
+      { code: 'uncertain', uncertain: true, status: resp.status, idempotencyKey },
+    );
+  }
+  if (!parsed || typeof parsed !== 'object' || !parsed.plan || typeof parsed.plan !== 'object') {
     throw new ExternalContinueError(
       `CueMesh returned an invalid continuation receipt; refusing automatic resend. Idempotency-Key: ${idempotencyKey}`,
       { code: 'uncertain', uncertain: true, status: resp.status, idempotencyKey },
