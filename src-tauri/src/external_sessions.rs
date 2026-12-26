@@ -2744,10 +2744,15 @@ mod tests {
         let dir =
             std::env::temp_dir().join(format!("dcc_shim_test_{}", uuid::Uuid::new_v4().simple()));
         fs::create_dir_all(dir.join("node_modules/pkg")).expect("mkdir");
-        let node_exe = dir.join("node.exe");
+        let node_name = if cfg!(windows) { "node.exe" } else { "node" };
+        let node_bin = dir.join(node_name);
+        let guard_node_exe = dir.join("node.exe");
         let script_js = dir.join("node_modules/pkg/cli.js");
         let shim_cmd = dir.join("codex.cmd");
-        fs::write(&node_exe, b"MZ").expect("write node");
+        fs::write(&node_bin, b"MZ").expect("write node");
+        if !cfg!(windows) {
+            fs::write(&guard_node_exe, b"MZ").expect("write guard node.exe");
+        }
         fs::write(&script_js, b"console.log(1);").expect("write js");
         fs::write(
             &shim_cmd,
@@ -2756,7 +2761,7 @@ mod tests {
         .expect("write cmd");
 
         let unwrapped = unwrap_npm_cmd_shim(&shim_cmd).expect("unwrap script shim");
-        assert_eq!(unwrapped.0, node_exe);
+        assert_eq!(unwrapped.0, node_bin);
         assert_eq!(unwrapped.1, Some(script_js));
 
         let native_exe = dir.join("claude.exe");
