@@ -1,5 +1,6 @@
 //! Native-only Desktop contract for an embedded DCC Buddy panel.
 
+mod catalog;
 mod composer;
 mod dictation;
 mod discovery;
@@ -19,6 +20,7 @@ mod preview_assets;
 mod preview_input;
 mod run_input;
 mod runtime;
+mod skill_reads;
 #[cfg(test)]
 mod tests;
 mod workspace;
@@ -152,6 +154,7 @@ struct Cancel {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Failure {
     InvalidRequest,
+    SkillUnavailable,
     UpgradeRequired,
     UnsupportedHost,
     Unauthorized,
@@ -185,6 +188,11 @@ impl IntoResponse for Failure {
     fn into_response(self) -> Response {
         use Failure::*;
         let (status, code, message) = match self {
+            SkillUnavailable => (
+                409,
+                "skill_unavailable",
+                "The requested Skill could not be confirmed on this instance. Refresh and select a permitted Skill.",
+            ),
             InvalidRequest => (
                 400,
                 "invalid_request",
@@ -619,6 +627,9 @@ impl Assistant {
         }
         snapshot["composer"] = composer::capabilities(&grant.scope.instance);
         if session_id.is_some() {
+            runtime
+                .advertise_skills(&grant.scope, &mut snapshot["composer"])
+                .await;
             runtime
                 .inspections(&grant.scope)
                 .await

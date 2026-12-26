@@ -126,6 +126,7 @@ async fn fixture() -> (Runtime, Scope, Arc<Mock>) {
             },
         )]),
         inspections: Default::default(),
+        skills: Default::default(),
     };
     (runtime, scope, mock)
 }

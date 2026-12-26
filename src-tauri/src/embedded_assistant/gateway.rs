@@ -23,6 +23,7 @@ use super::{host_profile, loopback_host, secret, Failure, Instance};
 mod agent_projection;
 mod handoff_projection;
 mod receipt;
+mod skill_catalog;
 
 const INSPECT_INSTANCE: &str = "dcc_diagnostics__get_instance_info";
 
@@ -173,6 +174,7 @@ impl Scope {
         let router = Router::new()
             .route(&format!("{prefix}/v1/instances"), get(instances))
             .route(&format!("{prefix}/v1/skills"), get(skills))
+            .route(&format!("{prefix}/v1/list_skills"), post(scoped_catalog))
             .route(&format!("{prefix}/v1/load_skill"), post(load))
             .route(&format!("{prefix}/v1/call"), post(call))
             .layer(DefaultBodyLimit::max(16 * 1024))
@@ -470,6 +472,50 @@ async fn skills(State(scope): State<Scope>, headers: HeaderMap) -> Reply {
     Ok((StatusCode::OK, Json(json!({ "skills": scoped }))))
 }
 
+/// The private agent sees only its existing scene grant. Composer-only reports
+/// are never advertised as generic tools, even if their backend is now loaded.
+async fn scoped_catalog(
+    State(scope): State<Scope>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Reply {
+    check(&scope, &headers).await?;
+    let app = &scope.instance.dcc_type;
+    let id = scope.instance.instance_id.to_string();
+    if body["instance_id"] != id || body["dcc_type"] != *app {
+        return Err(Failure::Unauthorized);
+    }
+    if body["status"] != "all"
+        || body["offset"] != 0
+        || !body["limit"]
+            .as_u64()
+            .is_some_and(|n| (1..=100).contains(&n))
+    {
+        return Err(Failure::InvalidRequest);
+    }
+    let profile = host_profile::for_host(app).ok_or(Failure::UnsupportedHost)?;
+    let catalog = scope.skill_catalog().await?;
+    let rows: Vec<Value> = catalog
+        .state(profile.skill)
+        .into_iter()
+        .map(|state| {
+            json!({
+                "name": profile.skill, "status": state.key(),
+                "loaded": state == super::catalog::State::Loaded,
+                "tool_count": 1 + usize::from(profile.scene_objects.is_some())
+            })
+        })
+        .collect();
+    let total = rows.len();
+    Ok((
+        StatusCode::OK,
+        Json(json!({
+            "instances":[{"instance_id":id, "dcc_type":app,"total":total,"skill_count":total}],
+            "offset":0,"total":total,"truncated":false,"skills":rows
+        })),
+    ))
+}
+
 async fn load(State(scope): State<Scope>, headers: HeaderMap, Json(body): Json<Value>) -> Reply {
     check(&scope, &headers).await?;
     let app = &scope.instance.dcc_type;
@@ -484,7 +530,8 @@ async fn load(State(scope): State<Scope>, headers: HeaderMap, Json(body): Json<V
     Ok((
         status,
         Json(json!({
-            "instance_id": id, "skill_name": skill, "loaded": value["loaded"] == true
+            "instance_id": id, "dcc_type": app, "skill_name": skill, "loaded": value["loaded"] == true,
+            "partial": value["partial"]
         })),
     ))
 }

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { installViewFixtures } from './fixtures/cuemesh-view.mjs';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import test from 'node:test';
@@ -33,7 +34,7 @@ export default i18n;`,
       path: pathToFileURL(require.resolve(args.path)).href, external: true,
     }));
     builder.onResolve({ filter: /^@auroraview\/agent-ui$/ }, () => ({ path: 'workspace', namespace: 'mock' }));
-    builder.onResolve({ filter: /^lucide-react$/ }, () => ({ path: 'icons', namespace: 'mock' }));
+    installViewFixtures(builder);
     builder.onResolve({ filter: /^\.\/cuemesh\// }, (args) => {
       const name = args.path.split('/').at(-1);
       return childNames.has(name) ? { path: name, namespace: 'mock' } : undefined;
@@ -44,9 +45,6 @@ export default i18n;`,
         tauri: 'export const invoke = (...args) => globalThis.__desktopTestInvoke(...args);',
         workspace: `import React from 'react';
           export function AgentWorkspace({history, children, preview}) { return React.createElement('test-workspace', null, history, children, preview); }`,
-        icons: `import React from 'react'; const Icon = () => React.createElement('i');
-          export {Icon as Blocks, Icon as Bot, Icon as ChevronDown, Icon as Circle, Icon as ListChecks,
-            Icon as PanelRight, Icon as Settings2, Icon as ShieldCheck, Icon as Sparkles, Icon as UsersRound, Icon as Waypoints};`,
         Thread: `import React, {useState} from 'react';
           export default function Thread({controls, activity, messages, pending, onSend, onCancel, canCancel, enabled, inputEnabled, targets, skills, draft, onDraftApplied}) {
             const [value, setValue] = useState('');
@@ -3303,6 +3301,97 @@ test('catalog model choices include a default option in published control state'
     assert.equal(states.at(-1).value, 'sonnet');
     await act(async () => { await states.at(-1).onSelect(''); });
     assert.equal(states.at(-1).value, '', 'the default choice restores the Agent default model');
+  } finally {
+    if (renderer) await act(async () => renderer.unmount());
+    globalThis.window = previousWindow;
+    globalThis.localStorage = previousStorage;
+    globalThis.__desktopTestInvoke = previousInvoke;
+    globalThis.IS_REACT_ACT_ENVIRONMENT = previousAct;
+  }
+});
+
+test('a chosen DCC skill survives session creation and uncertain-send restore', async () => {
+  const previousWindow = globalThis.window;
+  const previousStorage = globalThis.localStorage;
+  const previousInvoke = globalThis.__desktopTestInvoke;
+  const previousAct = globalThis.IS_REACT_ACT_ENVIRONMENT;
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  globalThis.window = { setTimeout: () => 1, clearTimeout() {}, addEventListener() {}, removeEventListener() {} };
+  globalThis.localStorage = { getItem: () => null, setItem() {} };
+  const target = { id: '90127a48-9620-4c28-902d-24b3fd489035', app: 'blender', label: 'Studio', host_pid: 88, gateway_id: 'desk' };
+  const choice = { target, name: 'blender-camera' };
+  const operations = [];
+  let resolvedCreateRun;
+  globalThis.__desktopTestInvoke = async (command, args) => {
+    if (command === 'cuemesh_discover') return { base_url: 'http://127.0.0.1:7474', token_required: false };
+    const operation = args.request;
+    operations.push(operation);
+    const data = ({
+      agents: { agents: [{ id: 'main', type: 'generic', name: 'Agent', capabilities: { acp: 'supported' } }] },
+      runtimes: { runtimes: [{ agent_id: 'main', entrypoints: { acp: { available: true } } }] },
+      sessions: { sessions: [] }, runs: { runs: [] }, options: { models: [], efforts: [], tiers: [] },
+      dcc_instances: { instances: [target], gateway: { gateway_id: 'desk' } },
+      dcc_context: { kind: 'dcc', app: 'blender', captured_at: '2026-01-01T00:00:00Z',
+        attrs: { gateway_session: target.id, dcc_lock: target.id, pid: target.host_pid } },
+      dcc_skills: { instance_id: target.id, skills: [{ name: choice.name, loaded: true, available: true, status: 'loaded' }] },
+      messages: { messages: [], event_cursor: -1 }, events: { next_after: -1, events: [] },
+      session_acp_options: { configOptions: [] },
+      create_session: { id: 'session-1', agent_id: 'main' },
+      run: { id: 'run-1', session_id: 'session-1', agent_id: 'main', kind: 'prompt', status: 'running' },
+    })[operation.kind];
+    if (operation.kind === 'create_run') {
+      await new Promise((resolve) => { resolvedCreateRun = resolve; });
+      throw new Error('run admission lost');
+    }
+    if (!data) throw new Error(`Unexpected request: ${operation.kind}`);
+    return { data, revision: null };
+  };
+  let renderer;
+  try {
+    const Component = await loadCueMeshComponent();
+    await act(async () => { renderer = create(React.createElement(Component, { visible: true, onManageLocal() {} })); });
+    await act(async () => { renderer.root.findByProps({ 'aria-label': 'CueMesh 网关设置' }).props.onClick(); });
+    await act(async () => {
+      renderer.root.findByType('test-instances').props.onConnect('local', '');
+      await flushTasks();
+    });
+    const summary = () => renderer.root.findByProps({ 'aria-label': '选择本轮 DCC 技能' })
+      .findByProps({ 'aria-live': 'polite' }).children.join('');
+    const detailsNode = { open: true };
+    await act(async () => { await flushTasks(); });
+    const details = renderer.root.findAllByType('details').find((node) =>
+      node.findAllByProps({ 'aria-label': '选择本轮 DCC 技能' }).length > 0);
+    assert.ok(details, 'DCC skill picker should be rendered');
+    await act(async () => {
+      details.props.onToggle({ target: detailsNode, currentTarget: detailsNode });
+      await flushTasks();
+    });
+    await act(async () => {
+      renderer.root.findByProps({ 'aria-label': '浏览在线 DCC 实例' })
+        .props.onChange({ currentTarget: { value: target.id } });
+      await flushTasks();
+    });
+    const radio = renderer.root.findAllByType('input').find((node) => node.props.type === 'radio' && node.props.checked === false);
+    assert.ok(radio, 'skill option radio should be rendered');
+    await act(async () => { radio.props.onChange(); await flushTasks(); });
+    assert.equal(summary(), choice.name);
+    // Gaining a session for the current draft (first send) must keep the choice on an uncertain send.
+    let sendPromise;
+    await act(async () => {
+      sendPromise = renderer.root.findByType('test-thread').props.onSend('inspect the camera');
+      await flushTasks();
+    });
+    assert.equal(operations.some(({ kind }) => kind === 'create_session'), true);
+    assert.equal(summary(), choice.name, 'the skill choice must survive session creation');
+    await act(async () => { resolvedCreateRun(); await sendPromise; await flushTasks(); });
+    assert.ok(renderer.root.findAllByProps({ 'aria-label': '未确认的消息' }).length === 1,
+      'the uncertain send should be shown');
+    await act(async () => {
+      renderer.root.findAllByType('button').find((node) => node.children.join('') === '恢复到输入框').props.onClick();
+      await flushTasks();
+    });
+    assert.equal(renderer.root.findByType('test-thread').props.draft.prompt, 'inspect the camera');
+    assert.equal(summary(), choice.name, 'restoring the uncertain send must restore its skill choice');
   } finally {
     if (renderer) await act(async () => renderer.unmount());
     globalThis.window = previousWindow;
