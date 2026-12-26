@@ -372,6 +372,7 @@
     "typingLabel": "Typing…",
     "runFailedCompact": "Run failed — please retry",
     "copyReply": "Copy",
+    "copyMessage": "Copy",
     "quoteReply": "Quote",
     "forkBranch": "Fork",
     "delegateBtn": "Delegate",
@@ -560,7 +561,8 @@
     "switchedLanguage": "Switched language to {{name}}",
     "forkedSession": "Forked session: {{title}}",
     "captureGatePassed": "P0 zero-occlusion gate verified ({{ms}}ms)",
-    "copied": "Copied to clipboard"
+    "copied": "Copied to clipboard",
+    "copyFailed": "Failed to copy to clipboard"
   },
   "pluginsMarket": {
     "sidebarEntry": "Plugins",

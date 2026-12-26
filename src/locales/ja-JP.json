@@ -372,6 +372,7 @@
     "typingLabel": "入力中…",
     "runFailedCompact": "実行に失敗しました。再試行してください",
     "copyReply": "コピー",
+    "copyMessage": "コピー",
     "quoteReply": "引用",
     "forkBranch": "Fork 分岐",
     "delegateBtn": "専門へ委譲",
@@ -560,7 +561,8 @@
     "switchedLanguage": "表示言語を切り替えました：{{name}}",
     "forkedSession": "セッションを分岐しました：{{title}}",
     "captureGatePassed": "P0 非遮蔽ゲート検証完了 ({{ms}}ms)",
-    "copied": "クリップボードにコピーしました"
+    "copied": "クリップボードにコピーしました",
+    "copyFailed": "クリップボードにコピーできませんでした"
   },
   "pluginsMarket": {
     "sidebarEntry": "Plugins",
