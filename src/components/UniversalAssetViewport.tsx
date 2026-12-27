@@ -763,14 +763,41 @@ function HdrExrPreviewSurface({
     if (!container || !url) return;
 
     let cancelled = false;
-    let disposeHdr: (() => void) | null = null;
+    let disposed = false;
+    let tex: { dispose: () => void } | null = null;
+    let renderer: THREE.WebGLRenderer | null = null;
+    let geom: THREE.PlaneGeometry | null = null;
+    let mat: THREE.MeshBasicMaterial | null = null;
+
+    const disposeHdr = () => {
+      if (disposed) return;
+      disposed = true;
+      geom?.dispose();
+      geom = null;
+      mat?.dispose();
+      mat = null;
+      tex?.dispose();
+      tex = null;
+      if (renderer) {
+        renderer.dispose();
+        renderer.domElement.remove();
+        renderer = null;
+      }
+      rendererRef.current = null;
+      sceneRef.current = null;
+      camRef.current = null;
+    };
+
+    rendererRef.current = null;
+    sceneRef.current = null;
+    camRef.current = null;
     setLoading(true);
     setErrText(null);
 
     const loadHdr = async () => {
       try {
         const isHdr = file.ext.toLowerCase() === '.hdr';
-        const [THREE, tex] = await Promise.all([
+        const [THREE, loadedTex] = await Promise.all([
           import('three'),
           isHdr
             ? import('three/examples/jsm/loaders/RGBELoader.js').then(({ RGBELoader }) =>
@@ -780,63 +807,57 @@ function HdrExrPreviewSurface({
                 new EXRLoader().loadAsync(url),
               ),
         ]);
+        tex = loadedTex;
         if (cancelled) {
-          tex.dispose();
+          disposeHdr();
           return;
         }
 
-        const renderer = new THREE.WebGLRenderer({
+        const nextRenderer = new THREE.WebGLRenderer({
           antialias: true,
           preserveDrawingBuffer: true,
         });
-        renderer.toneMapping = THREE.ACESFilmicToneMapping;
-        renderer.toneMappingExposure = Math.pow(2, exposureEvRef.current);
-        rendererRef.current = renderer;
+        renderer = nextRenderer;
+        nextRenderer.toneMapping = THREE.ACESFilmicToneMapping;
+        nextRenderer.toneMappingExposure = Math.pow(2, exposureEvRef.current);
 
         const scene = new THREE.Scene();
-        sceneRef.current = scene;
         const cam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
-        camRef.current = cam;
 
-        const imgW = tex.image?.width || 1024;
-        const imgH = tex.image?.height || 576;
+        const imgW = loadedTex.image?.width || 1024;
+        const imgH = loadedTex.image?.height || 576;
         setResolutionText(`${imgW} × ${imgH} · Linear Float HDR`);
 
         const maxSide = 1280;
         const scale = Math.min(1, maxSide / Math.max(imgW, imgH));
         const outW = Math.max(240, Math.round(imgW * scale));
         const outH = Math.max(160, Math.round(imgH * scale));
-        renderer.setSize(outW, outH);
-        renderer.domElement.style.maxWidth = '100%';
-        renderer.domElement.style.maxHeight = '100%';
-        renderer.domElement.style.height = 'auto';
-        renderer.domElement.style.width = 'auto';
-        renderer.domElement.style.borderRadius = '10px';
+        nextRenderer.setSize(outW, outH);
+        nextRenderer.domElement.style.maxWidth = '100%';
+        nextRenderer.domElement.style.maxHeight = '100%';
+        nextRenderer.domElement.style.height = 'auto';
+        nextRenderer.domElement.style.width = 'auto';
+        nextRenderer.domElement.style.borderRadius = '10px';
 
-        const geom = new THREE.PlaneGeometry(2, 2);
-        const mat = new THREE.MeshBasicMaterial({ map: tex });
+        geom = new THREE.PlaneGeometry(2, 2);
+        mat = new THREE.MeshBasicMaterial({ map: loadedTex });
         const quad = new THREE.Mesh(geom, mat);
         scene.add(quad);
         container.innerHTML = '';
-        container.appendChild(renderer.domElement);
-        renderer.render(scene, cam);
-        setLoading(false);
+        container.appendChild(nextRenderer.domElement);
+        nextRenderer.render(scene, cam);
 
-        disposeHdr = () => {
-          geom.dispose();
-          mat.dispose();
-          tex.dispose();
-          renderer.dispose();
-          renderer.domElement.remove();
-          rendererRef.current = null;
-          sceneRef.current = null;
-          camRef.current = null;
-        };
         if (cancelled) {
           disposeHdr();
-          disposeHdr = null;
+          return;
         }
+
+        rendererRef.current = nextRenderer;
+        sceneRef.current = scene;
+        camRef.current = cam;
+        setLoading(false);
       } catch (err) {
+        disposeHdr();
         if (!cancelled) {
           setErrText(err instanceof Error ? err.message : String(err));
           setLoading(false);
@@ -848,8 +869,7 @@ function HdrExrPreviewSurface({
 
     return () => {
       cancelled = true;
-      disposeHdr?.();
-      disposeHdr = null;
+      disposeHdr();
     };
   }, [file.path, file.mediaUrl, file.ext]);
 

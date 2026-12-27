@@ -1,0 +1,237 @@
+import React from 'react';
+import { act, create, type ReactTestRenderer } from 'react-test-renderer';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { LoadedWorkspaceFile } from '../types/workbench';
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const textureDispose = vi.fn();
+const rendererDispose = vi.fn();
+const geomDispose = vi.fn();
+const matDispose = vi.fn();
+const canvasRemove = vi.fn();
+const renderMock = vi.fn();
+let throwOnRender = false;
+let throwOnRendererInit = false;
+
+vi.mock('three/examples/jsm/loaders/RGBELoader.js', () => ({
+  RGBELoader: class {
+    async loadAsync() {
+      return {
+        image: { width: 512, height: 256 },
+        dispose: textureDispose,
+      };
+    }
+  },
+}));
+
+vi.mock('three', () => ({
+  ACESFilmicToneMapping: 4,
+  WebGLRenderer: class {
+    toneMapping = 0;
+    toneMappingExposure = 1;
+    domElement = {
+      style: {} as Record<string, string>,
+      remove: canvasRemove,
+      toDataURL: () => 'data:image/png;base64,hdr',
+    };
+    constructor() {
+      if (throwOnRendererInit) {
+        throw new Error('webgl context init failed');
+      }
+    }
+    setSize() {}
+    render() {
+      renderMock();
+      if (throwOnRender) {
+        throw new Error('hdr render failed');
+      }
+    }
+    dispose() {
+      rendererDispose();
+    }
+  },
+  Scene: class {
+    add() {}
+  },
+  OrthographicCamera: class {},
+  PlaneGeometry: class {
+    dispose() {
+      geomDispose();
+    }
+  },
+  MeshBasicMaterial: class {
+    dispose() {
+      matDispose();
+    }
+  },
+  Mesh: class {},
+}));
+
+import { UniversalAssetViewport } from './UniversalAssetViewport';
+
+function makeHdrFile(overrides: Partial<LoadedWorkspaceFile> = {}): LoadedWorkspaceFile {
+  return {
+    name: 'studio.hdr',
+    path: 'hdri/studio.hdr',
+    ext: '.hdr',
+    language: 'binary',
+    updatedAt: '2026-12-27T00:00:00Z',
+    mediaKind: 'hdr_image',
+    exists: true,
+    sizeBytes: 1024,
+    content: '',
+    mediaUrl: 'http://127.0.0.1:17475/api/workspace/raw?path=hdri/studio.hdr',
+    ...overrides,
+  };
+}
+
+function makeContainer() {
+  return {
+    innerHTML: '',
+    appendChild: vi.fn(),
+  };
+}
+
+async function waitForHdrSettled() {
+  for (let i = 0; i < 20; i += 1) {
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+  }
+}
+
+describe('UniversalAssetViewport HDR cleanup safety', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    throwOnRender = false;
+    throwOnRendererInit = false;
+  });
+
+  it('disposes the loaded texture and avoids stale capture when WebGLRenderer throws', async () => {
+    throwOnRendererInit = true;
+    const onCaptureToChat = vi.fn();
+    let renderer!: ReactTestRenderer;
+
+    act(() => {
+      renderer = create(
+        React.createElement(UniversalAssetViewport, {
+          file: makeHdrFile(),
+          studioOrigin: 'http://127.0.0.1:17475',
+          onOpenFile: vi.fn(),
+          onAskAgentToGenerate: vi.fn(),
+          onCaptureToChat,
+        }),
+        { createNodeMock: () => makeContainer() },
+      );
+    });
+    await waitForHdrSettled();
+
+    expect(textureDispose).toHaveBeenCalledTimes(1);
+    expect(rendererDispose).not.toHaveBeenCalled();
+
+    const captureBtn = renderer.root.findByType('button');
+    act(() => {
+      captureBtn.props.onClick();
+    });
+    expect(onCaptureToChat).not.toHaveBeenCalled();
+    expect(JSON.stringify(renderer.toJSON())).toContain('webgl context init failed');
+
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
+  it('disposes geometry, material, texture, renderer, and clears refs when initial render throws', async () => {
+    throwOnRender = true;
+    const onCaptureToChat = vi.fn();
+    let renderer!: ReactTestRenderer;
+
+    act(() => {
+      renderer = create(
+        React.createElement(UniversalAssetViewport, {
+          file: makeHdrFile(),
+          studioOrigin: 'http://127.0.0.1:17475',
+          onOpenFile: vi.fn(),
+          onAskAgentToGenerate: vi.fn(),
+          onCaptureToChat,
+        }),
+        { createNodeMock: () => makeContainer() },
+      );
+    });
+    await waitForHdrSettled();
+
+    expect(geomDispose).toHaveBeenCalledTimes(1);
+    expect(matDispose).toHaveBeenCalledTimes(1);
+    expect(textureDispose).toHaveBeenCalledTimes(1);
+    expect(rendererDispose).toHaveBeenCalledTimes(1);
+    expect(canvasRemove).toHaveBeenCalledTimes(1);
+
+    const captureBtn = renderer.root.findByType('button');
+    act(() => {
+      captureBtn.props.onClick();
+    });
+    expect(onCaptureToChat).not.toHaveBeenCalled();
+    expect(JSON.stringify(renderer.toJSON())).toContain('hdr render failed');
+
+    act(() => {
+      renderer.unmount();
+    });
+    // Idempotent: unmount does not double-dispose
+    expect(geomDispose).toHaveBeenCalledTimes(1);
+    expect(matDispose).toHaveBeenCalledTimes(1);
+    expect(textureDispose).toHaveBeenCalledTimes(1);
+    expect(rendererDispose).toHaveBeenCalledTimes(1);
+  });
+
+  it('clears previous canvas ref when switching to an HDR file that fails to initialize', async () => {
+    const onCaptureToChat = vi.fn();
+    let renderer!: ReactTestRenderer;
+
+    act(() => {
+      renderer = create(
+        React.createElement(UniversalAssetViewport, {
+          file: makeHdrFile({ name: 'first.hdr', path: 'hdri/first.hdr' }),
+          studioOrigin: 'http://127.0.0.1:17475',
+          onOpenFile: vi.fn(),
+          onAskAgentToGenerate: vi.fn(),
+          onCaptureToChat,
+        }),
+        { createNodeMock: () => makeContainer() },
+      );
+    });
+    await waitForHdrSettled();
+
+    const captureBtn = renderer.root.findByType('button');
+    act(() => {
+      captureBtn.props.onClick();
+    });
+    expect(onCaptureToChat).toHaveBeenCalledTimes(1);
+    expect(onCaptureToChat).toHaveBeenLastCalledWith('data:image/png;base64,hdr', 'first.hdr (EV 0)');
+
+    throwOnRendererInit = true;
+    act(() => {
+      renderer.update(
+        React.createElement(UniversalAssetViewport, {
+          file: makeHdrFile({ name: 'second.hdr', path: 'hdri/second.hdr' }),
+          studioOrigin: 'http://127.0.0.1:17475',
+          onOpenFile: vi.fn(),
+          onAskAgentToGenerate: vi.fn(),
+          onCaptureToChat,
+        }),
+      );
+    });
+    await waitForHdrSettled();
+
+    act(() => {
+      renderer.root.findByType('button').props.onClick();
+    });
+    expect(onCaptureToChat).toHaveBeenCalledTimes(1);
+    expect(rendererDispose).toHaveBeenCalledTimes(1);
+    expect(textureDispose).toHaveBeenCalledTimes(2);
+
+    act(() => {
+      renderer.unmount();
+    });
+  });
+});
