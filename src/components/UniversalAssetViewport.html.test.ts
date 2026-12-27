@@ -23,6 +23,23 @@ function makeHtmlFile(overrides: Partial<LoadedWorkspaceFile> = {}): LoadedWorks
 }
 
 describe('UniversalAssetViewport HTML sandbox isolation', () => {
+  it('keeps a complete text report in an isolated srcDoc even with an alternate URL', () => {
+    const content = '<h1>Approved shot</h1>';
+    let view!: ReactTestRenderer;
+    act(() => {
+      view = create(React.createElement(UniversalAssetViewport, {
+        file: makeHtmlFile({ content }), studioOrigin: 'http://127.0.0.1:17475',
+        onOpenFile: vi.fn(), onAskAgentToGenerate: vi.fn(),
+      }));
+    });
+    const { props } = view.root.findByType('iframe');
+    expect(props.srcDoc).toBe(content);
+    expect(props.src).toBeUndefined();
+    expect(props.sandbox).toBe('allow-scripts');
+    expect(props.referrerPolicy).toBe('no-referrer');
+    act(() => view.unmount());
+  });
+
   it('renders HTML previews in an opaque allow-scripts sandbox with no-referrer and prefers safe src', () => {
     let renderer!: ReactTestRenderer;
     act(() => {

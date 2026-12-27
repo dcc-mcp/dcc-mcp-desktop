@@ -35,17 +35,33 @@ describe('htmlPreviewSandbox', () => {
     expect(isSafeHtmlPreviewUrl(undefined)).toBe(false);
   });
 
-  it('prefers sandboxed src when a safe mediaUrl exists so CSP and relative assets work', () => {
+  it('prefers complete static HTML without fetching a second document', () => {
     const binding = resolveHtmlPreviewBinding({
       content: '<!doctype html><h1>Delivery Report</h1>',
       mediaUrl: 'http://127.0.0.1:17475/api/workspace/raw?path=report.html',
     });
 
     expect(binding).toEqual({
-      mode: 'src',
-      src: 'http://127.0.0.1:17475/api/workspace/raw?path=report.html',
+      mode: 'srcDoc',
+      srcDoc: '<!doctype html><h1>Delivery Report</h1>',
       sandbox: 'allow-scripts',
       referrerPolicy: 'no-referrer',
+    });
+  });
+
+  it.each([
+    '<img src="./frame.png">',
+    '<link href="../report.css" rel="stylesheet">',
+    '<script>draw()</script>',
+    '<button onclick="next()">Next</button>',
+    '<style>body { background: url(frame.png) }</style>',
+  ])('keeps a validated document URL for resources or interactive content %s', content => {
+    const mediaUrl = '/reports/board.html';
+    expect(resolveHtmlPreviewBinding({ content, mediaUrl })).toEqual({
+      mode: 'src', src: mediaUrl, sandbox: 'allow-scripts', referrerPolicy: 'no-referrer',
+    });
+    expect(resolveHtmlPreviewBinding({ content, mediaUrl: 'file:///report.html' })).toMatchObject({
+      mode: 'srcDoc', srcDoc: content, sandbox: 'allow-scripts', referrerPolicy: 'no-referrer',
     });
   });
 

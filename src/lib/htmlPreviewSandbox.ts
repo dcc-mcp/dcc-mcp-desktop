@@ -64,17 +64,21 @@ export function isSafeHtmlPreviewUrl(rawUrl?: string | null): boolean {
 /**
  * Resolve safe iframe binding attributes for HTML previews.
  *
- * Prefers a validated `mediaUrl` via `src` whenever available so interactive reports keep
- * working under the packaged Desktop CSP (which blocks inline scripts inside `about:srcdoc`)
- * and resolve relative asset URLs against the bridge origin rather than the Desktop shell.
- * Falls back to opaque-origin `srcDoc` when textual HTML content is present without a safe
- * `mediaUrl`.
+ * Prefer the supplied text to a second request for a self-contained report.
+ * The bridge can return only the first 64k characters. A complete document URL
+ * also preserves the base for relative assets and keeps interactive reports
+ * working under the packaged shell's restrictive inline script policy.
+ * This decision never relaxes iframe isolation or permits an unvalidated URL.
  */
 export function resolveHtmlPreviewBinding(source: HtmlPreviewSource): HtmlPreviewBinding {
   const hasContent = typeof source.content === 'string' && source.content.trim().length > 0;
   const trimmedUrl = typeof source.mediaUrl === 'string' ? source.mediaUrl.trim() : '';
 
-  if (trimmedUrl && isSafeHtmlPreviewUrl(trimmedUrl)) {
+  const content = source.content ?? '';
+  const needsDocumentUrl = !hasContent ||
+    content.length === HTML_PREVIEW_TRUNCATED_PREFIX_LEN ||
+    /<script\b|\bon[a-z]+\s*=|\b(?:src|srcset|href|poster|data)\s*=|(?:url|@import)\s*[(\'"]/i.test(content);
+  if (needsDocumentUrl && isSafeHtmlPreviewUrl(trimmedUrl)) {
     return {
       mode: 'src',
       src: trimmedUrl,
@@ -86,7 +90,7 @@ export function resolveHtmlPreviewBinding(source: HtmlPreviewSource): HtmlPrevie
   if (hasContent) {
     return {
       mode: 'srcDoc',
-      srcDoc: source.content as string,
+      srcDoc: content,
       sandbox: HTML_PREVIEW_SANDBOX,
       referrerPolicy: HTML_PREVIEW_REFERRER_POLICY,
     };
