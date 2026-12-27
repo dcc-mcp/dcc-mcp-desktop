@@ -395,7 +395,7 @@ impl Runtime {
     /// must survive for an identical retry. Every other failure is a
     /// deterministic rejection (bad request, conflict, unauthorized, expired)
     /// where no run exists and the session must return to idle.
-    fn ambiguous_post_failure(failure: Failure) -> bool {
+    pub(super) fn ambiguous_post_failure(failure: Failure) -> bool {
         matches!(failure, Failure::Unavailable | Failure::RuntimeIncompatible)
     }
 

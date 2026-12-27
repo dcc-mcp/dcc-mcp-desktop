@@ -496,18 +496,27 @@ impl Grants {
                 &message.request_id,
                 message.context.as_ref(),
             )
-            .await?;
+            .await;
         if let Some(id) = referenced_handoff {
-            // Transition the durable ledger from `delivered_to_inbox` to `running`
-            // only after the turn passes validation and is accepted; never mark it
-            // completed here.
-            let _ = self.ledger.transition(
-                &id.to_string(),
-                HandoffStatus::Running,
-                "recipient_referenced_snapshot",
-                None,
-            );
+            let should_mark_running = match &outcome {
+                Ok(_) => true,
+                Err(failure) => Runtime::ambiguous_post_failure(*failure),
+            };
+            if should_mark_running {
+                // Transition the durable ledger from `delivered_to_inbox` to `running`
+                // after the turn is accepted, or when admission is ambiguous
+                // (`Unavailable` / `RuntimeIncompatible`). Deterministic rejections
+                // stay in `delivered_to_inbox`. Never mark it completed here.
+                let reason = if outcome.is_ok() {
+                    "recipient_referenced_snapshot"
+                } else {
+                    "recipient_referenced_snapshot_ambiguous"
+                };
+                let _ = self
+                    .ledger
+                    .transition(&id.to_string(), HandoffStatus::Running, reason, None);
+            }
         }
-        Ok(outcome)
+        outcome
     }
 }
