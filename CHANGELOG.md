@@ -2,6 +2,90 @@
 
 All notable changes to `dcc-mcp-desktop` (**DCC Buddy**) are documented in this file.
 
+## [0.1.18](https://github.com/dcc-mcp/dcc-mcp-desktop/compare/v0.1.17...v0.1.18) (2026-12-27)
+
+
+### Features
+
+* add isolated runtime deployment pilot and contract audit ([a767e5d](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/a767e5df7728f63d701cb96db4f17e2a69e67456))
+* add isolated runtime deployment pilot and contract audit ([#285](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/285)) ([9136f2a](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/9136f2a313ae9a5eb8e85cd1ff97534133dfba46)), closes [#287](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/287)
+* bind DCC skill choices to the active host and turn ([88e12bf](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/88e12bf9aa1dc5d1093486d341c98ea51f84a31b)), closes [#299](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/299)
+* connect scoped follow-ups to the shared DCC Buddy preview ([#234](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/234)) ([7f2d908](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/7f2d9086de303f0828bc75719e82eaf64627f57a))
+* extract reusable agent-screen package and upgrade live screen monitor ([#272](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/272)) ([50944c7](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/50944c7c99d5a16a4d978ec172f6fec662e56fcd))
+* launch DCC Buddy Voice from the composer ([c4215c0](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/c4215c092ecfe3c91cf4fb63189fbc933ccc4b0e))
+* launch DCC Buddy Voice from the composer ([718c0ad](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/718c0ad6bf023a1af2f3e807187b0c09c143df69)), closes [#277](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/277)
+* **observability:** add structured command receipt parser and UI slice ([c5ba9e6](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/c5ba9e63e6bf6d78a8333e74acec7d6edf661fe5))
+* **observability:** add structured command receipt parser and UI slice ([9a9af35](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/9a9af35937679f8a09ed030218033278fca002bf))
+* **release:** add offline frozen-candidate promotion dry-run contract ([#291](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/291)) ([58654c4](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/58654c4eca61c9f3b2ea98c37cce8ce2259c2386))
+* **release:** add team-private Preview and opt-in Beta script contracts ([65cdae5](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/65cdae5d1f4e9d88aa12fa5e237bdca37451e042))
+* **release:** add team-private Preview and opt-in Beta script contracts ([5d91959](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/5d91959f983db9edeb1bdaa9c826e90e807fe47e))
+* scope host model selection to one conversation ([#241](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/241)) ([064b42f](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/064b42fe3c1dd98eda0f3f49d2885721e9d3e444))
+* **sessions:** align external continuation contract and capability matrix ([7032dc6](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/7032dc6fea6d5c59828492a0b106da47c0380e02))
+* **sessions:** align external continuation contract and capability matrix ([8805ba8](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/8805ba8dfad330ef072bb31f9c32995e9f483dbe))
+
+
+### Bug Fixes
+
+* **acp:** distinguish idle and approval timeouts in workbench turns ([8c7d8c3](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/8c7d8c3ea9117381d5787faa57560cea25e54e6d))
+* **acp:** use created_at and bound stuck turns with an idle watchdog ([a08c02d](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/a08c02d0710c6c45ee3f8f514126a581db6cd0bf))
+* add recovery guidance when newer user data blocks startup ([30dc95c](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/30dc95c6a5a4c168e9bc6807895aa8a0272b1a3e))
+* add recovery guidance when newer user data blocks startup ([83f4f37](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/83f4f37d4063b742db84e4ec36e6237df5735caf))
+* address review findings and strengthen chaos evidence ([98e6a27](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/98e6a27f593f811a17ecf2e26de991d72b172526))
+* align Desktop gateway and bundled server with Core 0.22.6 ([62e86e5](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/62e86e5e09e3352f2d48fd50d811c72779af3568))
+* **approvals:** identify requested operations in generic permission prompts ([a84ff05](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/a84ff054ef216e286c067b33c5cb879684cb6418))
+* **approvals:** identify requested operations in generic permission prompts ([a2b048c](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/a2b048c517c8d2013740527c615db94a2401a1b5))
+* **assistant:** project closed failure codes on prompt.failed and run receipts ([9c4b3e8](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/9c4b3e8c22abb046bca014b418e7eafbebc5d4ad))
+* **assistant:** project closed failure codes on prompt.failed and run receipts ([79339d8](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/79339d8635b33dd271a212dbf8b8867dea108b7b))
+* bind Desktop calls to the selected DCC conversation ([#242](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/242)) ([368850e](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/368850e2bfff8839e38004f453c0ee8e132ebfe9))
+* **chat:** keep sent message copy button beside read receipt in narrow layouts ([#283](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/283)) ([6cd5b3e](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/6cd5b3e86d520bc038f84e9d356121300c1ac228))
+* close remaining PR review findings ([fcb1636](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/fcb163678edbf3fe6bbbe64e4bf88cf63d7e8b6b))
+* close stable promotion reconciliation and CLI contract gaps ([4ceb130](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/4ceb1301942dd19e822686bba95d0195d6dcefb0))
+* close startup recovery review findings ([a82dbce](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/a82dbce7efd7e59f29fc70ba5e84b64ac815887f))
+* enforce minimum compatible version in startup recovery ([7fdaf11](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/7fdaf115442bdaec5d33e802928c2e5e5ec9d169))
+* harden isolated runtime pilot cleanup, restore, probe, and validation ([da2a3b1](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/da2a3b1b78059274ccf5070b9313e9302345364e))
+* harden startup recovery floor checks, controls, and zero-write native probe ([4d73350](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/4d73350b70cec019781abbc84b9ec7124f380c37))
+* harden startup recovery floor checks, controls, and zero-write native probe ([adc99e7](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/adc99e7592937ecb7d78aea972ab4452a9c86c4c))
+* harden startup recovery probe and partial-write guidance ([80189e1](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/80189e1c9d97805432166aa9a037445c45ec775e))
+* keep desktop releases private until all assets are verified ([45a254d](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/45a254d4bfca60711efe34624ad6113e8d551dea))
+* keep desktop releases private until all assets are verified ([7780d3e](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/7780d3e26575667edb8013a1cade7f8839279115))
+* keep desktop releases private until all assets are verified ([019da59](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/019da5972bc608b921401ed7f2e62e24b1692c1f))
+* make startup recovery manifest probe CORS-free and cross-platform ([b0d170a](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/b0d170a16baa609e6fcf98c2f21bc9d96c031737))
+* **migration:** snapshot profile before embedded CueMesh upgrades ([704576f](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/704576fa0616834757663ba47efa24196d56ddbe))
+* **observability:** reject malformed command receipts and ambiguous exit outcomes ([6d4bfe6](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/6d4bfe6a9578124b75831b441225dfd46f31590b))
+* **permissions:** negotiate CodeBuddy ACP mode from composer selection ([d0b5ed9](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/d0b5ed9eb940d7057219948f82e786190bbb3907)), closes [#261](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/261)
+* reconcile accepted stable promotions after lost responses ([de643f0](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/de643f0a0cb9b766bf82486c0dca9ef7ab96d19f))
+* recover startup phases and ignore stale buddy status queries ([a123bd5](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/a123bd5999ea057274f323243194f66c1878113a))
+* **release:** address review findings on Beta tags, Preview expiry, and manifest cross-checks ([c050212](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/c0502124db8a5b46db3364b86fbd41d35d841234))
+* **release:** enforce mandatory preview checks and isolate test assertions ([7359616](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/7359616adcfd10981388f796c0d8610e98ed9fc2))
+* **release:** reject impossible ISO dates and pin validation time in Preview tests ([6778e1e](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/6778e1e4d590521a3414b58c71bf5da5b02fabd1))
+* **release:** require Preview expires_at and reject duplicate updater targets ([254cba1](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/254cba151d45104cce95d9ce5b1e19bfba7aad37))
+* **release:** require simulatedStatus in Preview policy validation ([8984cd6](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/8984cd6702c33fd2f419e0586fec86feadd39b88))
+* **release:** tighten Beta/Preview contract validation and cross-input checks ([cc03cf6](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/cc03cf61d203c99f510b845534becb60f2303f05))
+* render active section and focus ring in localized release notes index ([#251](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/251)) ([dcaa201](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/dcaa2011a2c2bccf7ab8c5cb0e3feda271694463)), closes [#245](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/245)
+* report startup phase and verify resident window activation ([0de1562](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/0de1562f60061a8100e21f07e40d1ab77928a005))
+* resolve the installed SkyDive voice executable ([7698760](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/7698760cbf5c6cf858d09b55c15d21fda70e2f74))
+* resolve the installed SkyDive voice executable ([4436912](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/44369129f569e48f4ad17ccfc2408972262fcb4a))
+* restore main-only files lost in release staging merge ([61a32b1](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/61a32b1f4ead44c8e74674f47e75babd18b38427))
+* run startup probe on a Tokio runtime and close recovery guidance gaps ([aff6df7](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/aff6df7a7af49b54432624ba83221a71e62ebfcc))
+* **sessions:** guard local CLI options, recovery ownership, and idempotent retries ([b894c52](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/b894c5253651c44c8a8e674fb13f2ffa5e6f79c9))
+* **sessions:** harden continuation guards, replay dedup, cancel flow, and shim unwrapping ([99a0403](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/99a04031cb9ceb6f71b1cd7558eb82e02780d728))
+* **sessions:** persist minimal uncertain continuation identity and enforce auth and loopback origin ([d6e97b9](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/d6e97b9a673c3d774884bcdfe3e9d7feb5c423be))
+* **sessions:** resolve clippy lints and harden unmount recovery and turn reuse ([53b75e9](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/53b75e979aeb04261235c609412e1c83cfb7f5b1))
+* stabilize cross-platform coverage and E2E cleanup ([858b25d](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/858b25d4e93e9fa2a063953a790f9ccd45928120))
+* sync workspace lock versions in release PRs ([#244](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/244)) ([997065e](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/997065ec45f3141f08034256e6201890f24521e6))
+* update bundled DCC-CUA to 1.36.1 ([e9d5e5d](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/e9d5e5dc8ab1d7b136f158533744dd4abe11f56a))
+* update bundled DCC-CUA to 1.36.1 ([e790855](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/e790855ea53e9b7ac2e998fb658e0ee3dedb5464))
+* **workbench:** fix runPolicy test fixture and guard runCapabilities revision ([dd0fc46](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/dd0fc46fee5d2634face1f816aeb26c91dd91ca9))
+* **workbench:** gate persistent run policy on server support ([cb81ff6](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/cb81ff6c20928e9c3fe27effe567cba688bdcf22))
+* **workbench:** gate persistent run policy on server support ([d86f19d](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/d86f19d947da6f06ddf49de26ccc3fb32b8184a3))
+* **workbench:** use default i18n import and guard catch reset by revision ([ecd806f](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/ecd806f5a47791602c7adaae722169a79e8786ca))
+
+
+### Performance Improvements
+
+* **assistant:** remove redundant post-call resolve in handoff_snapshot ([f17a6ac](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/f17a6ac92be432e9b4000445964988d78059ff1e))
+* **assistant:** remove redundant post-call resolve in handoff_snapshot ([3fd5b70](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/3fd5b70cda9f2365f4ee45dab5ef4e5506f48371))
+
 ## [0.1.17](https://github.com/dcc-mcp/dcc-mcp-desktop/compare/v0.1.16...v0.1.17) (2026-12-23)
 
 
