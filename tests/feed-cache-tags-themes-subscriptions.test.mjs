@@ -174,6 +174,37 @@ test('dynamic feed tags support add, rename, keyword edit, remove, and increment
   assert.equal(reduced.some((t) => t.id === 'MCP 生态'), false);
 });
 
+test('an empty feed settles after one automatic request and remains manually refreshable', async () => {
+  const { FeedView, useWorkbenchStore } = await sharedFeedBundlePromise;
+  const original = useWorkbenchStore.getState();
+  const requests = [];
+  const loadFeed = async force => {
+    requests.push(force);
+    useWorkbenchStore.setState({ feedLoading: true });
+  };
+  let tree;
+  try {
+    useWorkbenchStore.setState({ feedItems: [], feedLoading: false, loadFeed });
+    act(() => {
+      tree = renderer.create(React.createElement(React.StrictMode, null, React.createElement(FeedView)));
+    });
+    assert.deepEqual(requests, [false]);
+    act(() => useWorkbenchStore.setState({ feedLoading: false, feedItems: [] }));
+    assert.deepEqual(requests, [false]);
+    const refresh = tree.root.findAllByType('button').find(button => button.props.title?.includes('Hacker News'));
+    assert.ok(refresh && !refresh.props.disabled);
+    act(() => { refresh.props.onClick(); });
+    act(() => useWorkbenchStore.setState({ feedLoading: false }));
+    assert.deepEqual(requests, [false, true]);
+    act(() => { tree.unmount(); });
+    act(() => { tree = renderer.create(React.createElement(FeedView)); });
+    assert.deepEqual(requests, [false, true, false]);
+  } finally {
+    act(() => { tree?.unmount(); });
+    useWorkbenchStore.setState(original, true);
+  }
+});
+
 test('FeedView renders distinct theme-responsive palettes across dark and light modes with dynamic custom tags', async () => {
   const { FeedView, useWorkbenchStore } = await sharedFeedBundlePromise;
 

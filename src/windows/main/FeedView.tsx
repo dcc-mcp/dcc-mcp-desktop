@@ -701,10 +701,11 @@ export function FeedView() {
   }, [activeTopic, dynamicTags]);
 
   useEffect(() => {
-    if (feedItems.length === 0 && !feedLoading) {
-      void loadFeed(false);
-    }
-  }, [feedItems.length, feedLoading, loadFeed]);
+    // Check the current store once on entry, including any startup fetch already
+    // in flight. An empty or offline response must not trigger another request.
+    const current = useWorkbenchStore.getState();
+    if (!current.feedItems.length && !current.feedLoading) void current.loadFeed(false);
+  }, []);
 
   const favoriteCount = useMemo(
     () => feedItems.filter((item) => item.liked).length,

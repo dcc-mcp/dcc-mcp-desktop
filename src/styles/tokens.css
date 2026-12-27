@@ -51,6 +51,7 @@ html.dcc-theme-switching *::after {
   --av-agent-pane: var(--dcc-pane, var(--dcc-sidebar));
   --av-agent-sidebar: var(--dcc-sidebar);
   --av-agent-input-bg: var(--dcc-inset);
+  --av-agent-code-bg: var(--dcc-inset);
   --av-agent-surface-elevated: var(--dcc-popover, var(--dcc-elevated));
   --av-agent-overlay-bg: var(--dcc-popover, var(--dcc-elevated));
   --av-agent-overlay-shadow: var(--dcc-shadow-pop);
@@ -74,6 +75,18 @@ html.dcc-theme-switching *::after {
   --av-agent-running: var(--dcc-running);
   --av-agent-error: var(--dcc-failed);
   --av-agent-range-fill: var(--dcc-brand-cyan);
+}
+
+/* Inherit the matching foreground and background from the same Desktop palette. */
+html[data-theme] .av-agent-wt-btn[data-primary="true"],
+html[data-theme] .av-agent-onb-btn[data-primary="true"] {
+  background-color: var(--dcc-ink-btn);
+  color: var(--dcc-ink-btn-fg);
+}
+
+html[data-theme] .av-agent-onb-code {
+  background-color: var(--dcc-inset);
+  color: var(--dcc-text);
 }
 
 * {

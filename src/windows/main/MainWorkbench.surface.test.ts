@@ -64,6 +64,27 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+it('uses the new viewport when navigation beats the pending resize event', () => {
+  window.innerWidth = 1080;
+  useWorkbenchStore.setState({
+    railView: 'settings', sidebarCollapsed: false, rightPaneCollapsed: true,
+    bootstrapEcosystem: vi.fn(), setRailView: vi.fn(), setAgentProfileOpen: vi.fn(),
+  });
+  act(() => { view = create(createElement(MainWorkbench)); });
+  const mobile = () => view.root.findAll(node => node.props['data-dcc-mobile'] === true);
+  expect(mobile()).toHaveLength(0);
+  act(() => {
+    window.innerWidth = 380;
+    useWorkbenchStore.setState({ railView: 'home' });
+  });
+  expect(mobile()).toHaveLength(1);
+  act(() => {
+    window.innerWidth = 1440;
+    window.dispatchEvent(new Event('resize'));
+  });
+  expect(mobile()).toHaveLength(0);
+});
+
 it.each([true, false])('publishes actual mobile drawer visibility and restores desktop preference %s', async collapsed => {
   useWorkbenchStore.setState({
     cuemeshOnline: true, railView: 'home', sidebarCollapsed: collapsed,

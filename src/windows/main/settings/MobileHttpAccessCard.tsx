@@ -170,12 +170,9 @@ export function MobileHttpAccessCard() {
       setTicket(created);
       setSelectedUrlIdx(0);
       await loadNetwork();
-    } catch (err) {
-      setActionError(
-        err instanceof Error
-          ? err.message
-          : t('mobileAccess.qrError', 'Failed to generate mobile pairing QR code'),
-      );
+    } catch {
+      setTicket(null);
+      setActionError(t('mobileAccess.qrError', 'Failed to generate mobile pairing QR code'));
     } finally {
       setLoading(false);
     }
