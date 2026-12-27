@@ -315,6 +315,83 @@ fn publish_verified_binary(
     Ok(())
 }
 
+// The four packaged targets can bootstrap without changing the user's PATH.
+// Only the explicit installation command may fetch an archive.
+fn vx_archive(target: &str) -> Option<crate::voice_runtime::ArtifactSpec> {
+    let (os, arch, env, archive_hash) = match target {
+        "x86_64-pc-windows-msvc" => (
+            "windows",
+            "x86_64",
+            "msvc",
+            "c1525c11f8ca590e284643413d495f4ec2901ea36d996fb911dafcf05cfe0d33",
+        ),
+        "aarch64-apple-darwin" => (
+            "macos",
+            "aarch64",
+            "",
+            "caf3f2f4d32b6534fdb713af86db80be7e354fde39920073b85caf4d02a4fb50",
+        ),
+        "x86_64-apple-darwin" => (
+            "macos",
+            "x86_64",
+            "",
+            "7dba3d7bc5838f94da0998dcc3962415c14110981a793290dd2b8609d754f7aa",
+        ),
+        "x86_64-unknown-linux-gnu" => (
+            "linux",
+            "x86_64",
+            "gnu",
+            "ebe1afe2f0d4a64918b1bf1b3273a7c5b32f21797d58daeddba5325692d74e9e",
+        ),
+        _ => return None,
+    };
+    let (extension, member) = if os == "windows" {
+        ("zip", "vx.exe".to_owned())
+    } else {
+        ("tar.gz", format!("vx-{target}/vx"))
+    };
+    Some(crate::voice_runtime::ArtifactSpec {
+        asset: format!("vx-{PINNED_VX_VERSION}-{target}.{extension}"),
+        archive_sha256: Some(archive_hash.into()),
+        archive_member: Some(member),
+        sha256: pinned_vx_sha256_for_target(os, arch, env)?.into(),
+        ..Default::default()
+    })
+}
+
+fn host_archive() -> Option<crate::voice_runtime::ArtifactSpec> {
+    let spec = vx_archive(crate::voice_runtime::current_target_key())?;
+    (spec.sha256 == pinned_vx_sha256()?).then_some(spec)
+}
+
+fn bootstrap_vx(
+    dest: &Path,
+    spec: &crate::voice_runtime::ArtifactSpec,
+    fetch: impl FnOnce(&str, u64) -> Result<Vec<u8>, String>,
+) -> Result<(), &'static str> {
+    let url = format!(
+        "https://github.com/vx-org/vx/releases/download/v{PINNED_VX_VERSION}/{}",
+        spec.asset
+    );
+    let bytes = fetch(&url, 32 * 1024 * 1024).map_err(|_| "dependency_install_failed")?;
+    let files = crate::voice_runtime::validate_artifact_bytes(&bytes, spec)
+        .map_err(|_| "vx_source_untrusted")?;
+    let [file] = files.as_slice() else {
+        return Err("vx_source_untrusted");
+    };
+    let parent = dest.parent().ok_or("managed_path_unavailable")?;
+    fs::create_dir_all(parent).map_err(|_| "managed_path_unavailable")?;
+    let staged = tempfile::NamedTempFile::new_in(parent).map_err(|_| "managed_copy_failed")?;
+    fs::write(staged.path(), &file.bytes).map_err(|_| "managed_copy_failed")?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(staged.path(), fs::Permissions::from_mode(0o700))
+            .map_err(|_| "managed_copy_failed")?;
+    }
+    publish_verified_binary(staged.path(), dest, &spec.sha256)
+}
+
 fn prepare_managed_vx() -> Result<ManagedVx, &'static str> {
     let _guard = prepare_vx_lock()
         .lock()
@@ -323,13 +400,23 @@ fn prepare_managed_vx() -> Result<ManagedVx, &'static str> {
         return Ok(vx);
     }
     let expected = pinned_vx_sha256().ok_or("vx_source_untrusted")?;
-    let source = crate::provisioner::agents::find_command("vx").ok_or("vx_missing")?;
-    if digest(&source).as_deref() != Some(expected) {
-        return Err("vx_source_untrusted");
-    }
     let root = app_root().ok_or("managed_path_unavailable")?;
     let exe = root.join(if cfg!(windows) { "vx.exe" } else { "vx" });
-    publish_verified_binary(&source, &exe, expected)?;
+    let source = crate::provisioner::agents::find_command("vx");
+    if let Some(path) = source
+        .as_ref()
+        .filter(|p| digest(p).as_deref() == Some(expected))
+    {
+        publish_verified_binary(path, &exe, expected)?;
+    } else if let Some(spec) = host_archive() {
+        bootstrap_vx(&exe, &spec, crate::voice_runtime::http_fetch)?;
+    } else {
+        return Err(if source.is_some() {
+            "vx_source_untrusted"
+        } else {
+            "vx_missing"
+        });
+    }
     Ok(ManagedVx {
         exe,
         home: root.join("vx-home"),
@@ -472,6 +559,7 @@ fn json_path(value: &Value) -> Option<PathBuf> {
 pub fn plans() -> Vec<AgentInstallPlan> {
     let existing_vx = existing_managed_vx();
     let allowed = existing_vx.is_some()
+        || (app_root().is_some() && host_archive().is_some())
         || pinned_vx_sha256().is_some_and(|expected| {
             crate::provisioner::agents::find_command("vx")
                 .and_then(|p| digest(&p))
@@ -673,6 +761,56 @@ fn result(agent_id: &str, data: ResultData) -> AgentInstallResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn bootstrap_rejects_invalid_downloads_before_replacing_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("existing");
+        fs::write(&dest, b"original").unwrap();
+        assert!(vx_archive("unsupported").is_none());
+        let spec = vx_archive("x86_64-pc-windows-msvc").unwrap();
+        assert_eq!(
+            bootstrap_vx(&dest, &spec, |url, limit| {
+                assert_eq!(url, "https://github.com/vx-org/vx/releases/download/v0.9.38/vx-0.9.38-x86_64-pc-windows-msvc.zip");
+                assert_eq!(limit, 32 * 1024 * 1024);
+                Err("offline".into())
+            }),
+            Err("dependency_install_failed")
+        );
+        assert_eq!(
+            bootstrap_vx(&dest, &spec, |_, _| Ok(b"corrupt".to_vec())),
+            Err("vx_source_untrusted")
+        );
+        assert_eq!(fs::read(&dest).unwrap(), b"original");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn bootstrap_verifies_member_before_publish() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("managed").join("vx.exe");
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        zip.start_file("vx.exe", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(b"fixture").unwrap();
+        let bytes = zip.finish().unwrap().into_inner();
+        let mut spec = vx_archive("x86_64-pc-windows-msvc").unwrap();
+        spec.archive_sha256 = Some(format!("{:x}", Sha256::digest(&bytes)));
+        assert_eq!(
+            bootstrap_vx(&dest, &spec, |_, _| Ok(bytes.clone())),
+            Err("vx_source_untrusted")
+        );
+        assert!(!dest.exists());
+        spec.sha256 = format!("{:x}", Sha256::digest(b"fixture"));
+        bootstrap_vx(&dest, &spec, |_, _| Ok(bytes)).unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), b"fixture");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(dest.metadata().unwrap().permissions().mode() & 0o777, 0o700);
+        }
+    }
+
     #[test]
     fn recipes_are_allowlisted() {
         assert_eq!(recipe("codex").unwrap().vx_tool, Some("codex"));
