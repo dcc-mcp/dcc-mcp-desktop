@@ -37,15 +37,19 @@ export type HtmlPreviewBinding =
 
 const ALLOWED_PROTOCOLS = new Set(['http:', 'https:', 'blob:']);
 
+export const HTML_PREVIEW_TRUNCATED_PREFIX_LEN = 64_000;
+
 /**
  * Validate whether a URL is safe to bind to an isolated HTML preview iframe `src`.
  * Accepts root-relative paths (`/api/...`, excluding protocol-relative `//...`) and
- * explicit `http:`, `https:`, or `blob:` URLs; rejects `javascript:`, `data:`, `file:`, etc.
+ * explicit `http:`, `https:`, or `blob:` URLs; rejects `javascript:`, `data:`, `file:`,
+ * and embedded ASCII control characters.
  */
 export function isSafeHtmlPreviewUrl(rawUrl?: string | null): boolean {
   if (typeof rawUrl !== 'string') return false;
   const trimmed = rawUrl.trim();
   if (!trimmed) return false;
+  if (/[\u0000-\u001f\u007f]/.test(trimmed)) return false;
   if (trimmed.startsWith('/')) {
     return !trimmed.startsWith('//') && !trimmed.startsWith('/\\');
   }
@@ -60,20 +64,26 @@ export function isSafeHtmlPreviewUrl(rawUrl?: string | null): boolean {
 /**
  * Resolve safe iframe binding attributes for HTML previews.
  *
- * Prefers `srcDoc` when textual HTML content is available so same-origin loopback
- * file URLs never share an origin with the Desktop shell.
+ * Prefers `srcDoc` when complete textual HTML content is available so same-origin loopback
+ * file URLs never share an origin with the Desktop shell. When content appears truncated
+ * (matching the Studio Bridge prefix limit) and a safe `mediaUrl` exists, loads the full
+ * document via sandboxed `src` instead of silently truncating the report.
  */
 export function resolveHtmlPreviewBinding(source: HtmlPreviewSource): HtmlPreviewBinding {
-  if (typeof source.content === 'string' && source.content.trim().length > 0) {
+  const hasContent = typeof source.content === 'string' && source.content.trim().length > 0;
+  const trimmedUrl = typeof source.mediaUrl === 'string' ? source.mediaUrl.trim() : '';
+  const isTruncatedPrefix =
+    typeof source.content === 'string' && source.content.length >= HTML_PREVIEW_TRUNCATED_PREFIX_LEN;
+
+  if (hasContent && !(isTruncatedPrefix && trimmedUrl && isSafeHtmlPreviewUrl(trimmedUrl))) {
     return {
       mode: 'srcDoc',
-      srcDoc: source.content,
+      srcDoc: source.content as string,
       sandbox: HTML_PREVIEW_SANDBOX,
       referrerPolicy: HTML_PREVIEW_REFERRER_POLICY,
     };
   }
 
-  const trimmedUrl = typeof source.mediaUrl === 'string' ? source.mediaUrl.trim() : '';
   if (!trimmedUrl) {
     return {
       mode: 'blocked',

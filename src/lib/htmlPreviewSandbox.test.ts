@@ -26,6 +26,9 @@ describe('htmlPreviewSandbox', () => {
     expect(isSafeHtmlPreviewUrl('vbscript:msgbox(1)')).toBe(false);
     expect(isSafeHtmlPreviewUrl('//evil.example/report.html')).toBe(false);
     expect(isSafeHtmlPreviewUrl('/\\evil.example/report.html')).toBe(false);
+    expect(isSafeHtmlPreviewUrl('/\n/evil.example/report.html')).toBe(false);
+    expect(isSafeHtmlPreviewUrl('/\r/evil.example/report.html')).toBe(false);
+    expect(isSafeHtmlPreviewUrl('/\t/evil.example/report.html')).toBe(false);
     expect(isSafeHtmlPreviewUrl('not a valid url')).toBe(false);
     expect(isSafeHtmlPreviewUrl('   ')).toBe(false);
     expect(isSafeHtmlPreviewUrl(null)).toBe(false);
@@ -55,6 +58,20 @@ describe('htmlPreviewSandbox', () => {
     expect(binding).toEqual({
       mode: 'src',
       src: 'https://studio.local/reports/summary.html',
+      sandbox: 'allow-scripts',
+      referrerPolicy: 'no-referrer',
+    });
+  });
+
+  it('falls back to sandboxed src when content is a truncated 64k prefix and mediaUrl is safe', () => {
+    const binding = resolveHtmlPreviewBinding({
+      content: 'a'.repeat(64_000),
+      mediaUrl: 'http://127.0.0.1:17475/api/workspace/raw?path=large-report.html',
+    });
+
+    expect(binding).toEqual({
+      mode: 'src',
+      src: 'http://127.0.0.1:17475/api/workspace/raw?path=large-report.html',
       sandbox: 'allow-scripts',
       referrerPolicy: 'no-referrer',
     });

@@ -347,10 +347,10 @@ export function ThreeDModelSurface({
 
       const loadAsset = async () => {
         const ext = file.ext.toLowerCase();
-        const manager = localOnly
-          ? (await import('./viewport/localModelResources')).localModelResources(url)
-          : THREE.DefaultLoadingManager;
         try {
+          const manager = localOnly
+            ? (await import('./viewport/localModelResources')).localModelResources(url)
+            : THREE.DefaultLoadingManager;
           if (ext === '.glb' || ext === '.gltf') {
             const [{ GLTFLoader }, { DRACOLoader }] = await Promise.all([
               import('three/examples/jsm/loaders/GLTFLoader.js'),
@@ -742,6 +742,8 @@ function HdrExrPreviewSurface({
   const camRef = useRef<THREE.OrthographicCamera | null>(null);
 
   const [exposureEv, setExposureEv] = useState(0);
+  const exposureEvRef = useRef(0);
+  exposureEvRef.current = exposureEv;
   const [resolutionText, setResolutionText] = useState('');
   const [loading, setLoading] = useState(true);
   const [errText, setErrText] = useState<string | null>(null);
@@ -788,7 +790,7 @@ function HdrExrPreviewSurface({
           preserveDrawingBuffer: true,
         });
         renderer.toneMapping = THREE.ACESFilmicToneMapping;
-        renderer.toneMappingExposure = 1.0;
+        renderer.toneMappingExposure = Math.pow(2, exposureEvRef.current);
         rendererRef.current = renderer;
 
         const scene = new THREE.Scene();
