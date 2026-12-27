@@ -23,15 +23,17 @@ function makeHtmlFile(overrides: Partial<LoadedWorkspaceFile> = {}): LoadedWorks
 }
 
 describe('UniversalAssetViewport HTML sandbox isolation', () => {
-  it('keeps a complete text report in an isolated srcDoc even with an alternate URL', () => {
+  it('switches a static report from a validated URL to isolated text when the source changes', () => {
     const content = '<h1>Approved shot</h1>';
     let view!: ReactTestRenderer;
-    act(() => {
-      view = create(React.createElement(UniversalAssetViewport, {
-        file: makeHtmlFile({ content }), studioOrigin: 'http://127.0.0.1:17475',
-        onOpenFile: vi.fn(), onAskAgentToGenerate: vi.fn(),
-      }));
+    const report = (mediaUrl: string) => React.createElement(UniversalAssetViewport, {
+      file: makeHtmlFile({ content, mediaUrl }), studioOrigin: 'http://127.0.0.1:17475',
+      onOpenFile: vi.fn(), onAskAgentToGenerate: vi.fn(),
     });
+    act(() => { view = create(report('/reports/review.html')); });
+    expect(view.root.findByType('iframe').props.src).toBe('/reports/review.html');
+    expect(view.root.findByType('iframe').props.srcDoc).toBeUndefined();
+    act(() => { view.update(report('//rejected.invalid/untrusted.html')); });
     const { props } = view.root.findByType('iframe');
     expect(props.srcDoc).toBe(content);
     expect(props.src).toBeUndefined();

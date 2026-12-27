@@ -35,15 +35,29 @@ describe('htmlPreviewSandbox', () => {
     expect(isSafeHtmlPreviewUrl(undefined)).toBe(false);
   });
 
-  it('prefers complete static HTML without fetching a second document', () => {
+  it.each([
+    'https://user@reports.invalid/report.html', 'blob:javascript:alert(1)', 'blob:file:///report.html',
+    'blob:null/', 'http:invalid', 'https:report.html',
+  ])('rejects a malformed or credential-bearing document URL %s', mediaUrl => {
+    expect(resolveHtmlPreviewBinding({ mediaUrl })).toMatchObject({ mode: 'blocked', reason: 'unsafe-url' });
+    expect(resolveHtmlPreviewBinding({ mediaUrl, content: '<p>Local report</p>' })).toMatchObject({
+      mode: 'srcDoc', srcDoc: '<p>Local report</p>', sandbox: 'allow-scripts', referrerPolicy: 'no-referrer',
+    });
+  });
+
+  it('supports object URLs created by an opaque origin', () => {
+    expect(isSafeHtmlPreviewUrl('blob:null/qa-resource')).toBe(true);
+  });
+
+  it('prefers a validated URL even for a complete static report', () => {
     const binding = resolveHtmlPreviewBinding({
       content: '<!doctype html><h1>Delivery Report</h1>',
       mediaUrl: 'http://127.0.0.1:17475/api/workspace/raw?path=report.html',
     });
 
     expect(binding).toEqual({
-      mode: 'srcDoc',
-      srcDoc: '<!doctype html><h1>Delivery Report</h1>',
+      mode: 'src',
+      src: 'http://127.0.0.1:17475/api/workspace/raw?path=report.html',
       sandbox: 'allow-scripts',
       referrerPolicy: 'no-referrer',
     });
