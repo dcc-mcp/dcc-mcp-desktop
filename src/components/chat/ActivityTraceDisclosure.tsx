@@ -160,6 +160,42 @@ function buildCollapsedHeadline({
 }
 
 /**
+ * Project the trace content that can actually render. The assistant-turn guard
+ * uses this too, so filtered internal activity cannot leave an empty author header.
+ */
+export function projectActivityTraceContent(
+  thoughtText: string,
+  steps: ExecutionStep[],
+  displayMode: ReasoningDisplayMode,
+) {
+  const thoughtSegments = thoughtText.trim()
+    ? thoughtText
+      .split(/\n{2,}|(?=\nRuntime confirmed:)|(?=\n5-Layer Personal)/g)
+      .map((seg) => seg.trim())
+      .filter(
+        (seg) =>
+          Boolean(seg) &&
+          !seg.startsWith('Runtime confirmed:') &&
+          !seg.startsWith('5-Layer Personal'),
+      )
+    : [];
+  const visibleSteps = steps.filter(
+    (s) =>
+      !s.id.startsWith('step_cuemesh_') &&
+      s.id !== 'step_mem_layers' &&
+      !/^5-Layer Personal Context/i.test(s.text) &&
+      !/^CueMesh Run/i.test(s.text),
+  );
+  const allowNotes = displayMode !== 'steps_only';
+  return {
+    thoughtSegments,
+    visibleSteps,
+    allowNotes,
+    hasExpandableBody: visibleSteps.length > 0 || (allowNotes && thoughtSegments.length > 0),
+  };
+}
+
+/**
  * Minimalist Codex / Multica-style Collapsible Activity & Reasoning Disclosure:
  * - Default (`displayMode === 'minimal'`): Collapsed by default BOTH while streaming AND after completion!
  *   Shows a single borderless, quiet summary line (`[>-] Executed 7 actions ›`).
@@ -199,34 +235,15 @@ export function ActivityTraceDisclosure({
     active, sessionId, runKey, durationSec: thoughtDurationSec,
   });
 
-  const thoughtSegments = useMemo(() => {
-    if (!thoughtText.trim()) return [];
-    return thoughtText
-      .split(/\n{2,}|(?=\nRuntime confirmed:)|(?=\n5-Layer Personal)/g)
-      .map((seg) => seg.trim())
-      .filter(
-        (seg) =>
-          Boolean(seg) &&
-          !seg.startsWith('Runtime confirmed:') &&
-          !seg.startsWith('5-Layer Personal'),
-      );
-  }, [thoughtText]);
-
-  const visibleSteps = useMemo(
-    () =>
-      steps.filter(
-        (s) =>
-          !s.id.startsWith('step_cuemesh_') &&
-          s.id !== 'step_mem_layers' &&
-          !/^5-Layer Personal Context/i.test(s.text) &&
-          !/^CueMesh Run/i.test(s.text),
-      ),
-    [steps],
+  const {
+    thoughtSegments,
+    visibleSteps,
+    allowNotes,
+    hasExpandableBody,
+  } = useMemo(
+    () => projectActivityTraceContent(thoughtText, steps, displayMode),
+    [thoughtText, steps, displayMode],
   );
-
-  const allowNotes = displayMode !== 'steps_only';
-  const hasExpandableBody =
-    visibleSteps.length > 0 || (allowNotes && thoughtSegments.length > 0);
 
   if (displayMode === 'hidden') {
     return null;

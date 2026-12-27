@@ -56,6 +56,7 @@ import { playUiSound } from '../../lib/uiSounds';
 import { AttachedFileCardList } from '../../components/AgUiWidgets';
 import { BotGeometricAvatar } from '../../components/BotGeometricAvatar';
 import { ActivityTraceDisclosure } from '../../components/chat/ActivityTraceDisclosure';
+import { resolveAssistantTurnPresentation } from '../../lib/assistantTurnPresentation';
 import { GeneratedImageCard } from '../../components/chat/GeneratedImageCard';
 import { InlineApprovalCard } from '../../components/chat/InlineApprovalCard';
 import {
@@ -224,8 +225,6 @@ const TurnItem = memo(function TurnItem({
       useWorkbenchStore.getState().showToast(t('chat.receiptFailed'));
     }
   };
-  const phase = turn.errorText ? 'failed' : outcome ?? appearance.state;
-  const busy = turn.streaming && isBusyActivity(phase);
   const livePortrait = latestPortrait && (turn.streaming || !!outcome);
   const agentName = useWorkbenchStore((state) => turn.agentId === state.leadAgentId
     ? resolveAgentDisplayName(state)
@@ -272,10 +271,44 @@ const TurnItem = memo(function TurnItem({
     showToast: state.showToast,
   })));
 
+  const presentation = resolveAssistantTurnPresentation({
+    turn,
+    appearanceState: appearance.state,
+    outcome,
+    reasoningDisplayMode,
+  });
+  const phase = presentation.phase;
   const [copiedKind, setCopiedKind] = useState<'reply' | 'thought' | 'user' | null>(null);
+  const copyResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(
+    () => () => {
+      if (copyResetTimerRef.current !== null) {
+        clearTimeout(copyResetTimerRef.current);
+        copyResetTimerRef.current = null;
+      }
+    },
+    [],
+  );
   const classifiedFailure = useMemo(
-    () => (turn.errorText ? classifyTurnFailure(turn.errorText) : null),
-    [turn.errorText],
+    () => (turn.errorText
+      ? classifyTurnFailure(turn.errorText, {
+          startedAtMs: turn.startedAtMs,
+          lastProgressAtMs: turn.lastProgressAtMs,
+          approvalRequestedAtMs: turn.approvalRequestedAtMs,
+          approvalExpiresAtMs: turn.approvalExpiresAtMs,
+          nowMs: turn.failedAtMs ?? turn.lastProgressAtMs,
+          cancelled: turn.errorText.toLowerCase().includes('cancelled')
+            || turn.errorText.toLowerCase().includes('canceled'),
+        })
+      : null),
+    [
+      turn.errorText,
+      turn.startedAtMs,
+      turn.lastProgressAtMs,
+      turn.failedAtMs,
+      turn.approvalRequestedAtMs,
+      turn.approvalExpiresAtMs,
+    ],
   );
 
   const currentSurface = useMemo(() => resolveCurrentSurfaceSource(), []);
@@ -374,10 +407,29 @@ const TurnItem = memo(function TurnItem({
   };
 
   const copyText = async (text: string, kind: 'reply' | 'thought' | 'user') => {
-    await navigator.clipboard.writeText(text).catch(() => undefined);
-    setCopiedKind(kind);
-    showToast(t('toast.copied'));
-    window.setTimeout(() => setCopiedKind(null), 1400);
+    try {
+      if (typeof navigator === 'undefined' || !navigator.clipboard?.writeText) {
+        throw new Error('Clipboard API unavailable');
+      }
+      await navigator.clipboard.writeText(text);
+      if (copyResetTimerRef.current !== null) {
+        clearTimeout(copyResetTimerRef.current);
+        copyResetTimerRef.current = null;
+      }
+      setCopiedKind(kind);
+      showToast(t('toast.copied'));
+      copyResetTimerRef.current = setTimeout(() => {
+        copyResetTimerRef.current = null;
+        setCopiedKind(null);
+      }, 1400);
+    } catch {
+      if (copyResetTimerRef.current !== null) {
+        clearTimeout(copyResetTimerRef.current);
+        copyResetTimerRef.current = null;
+      }
+      setCopiedKind(null);
+      showToast(t('toast.copyFailed', 'Failed to copy to clipboard'));
+    }
   };
 
   if (turn.kind === 'fresh-start') {
@@ -518,55 +570,73 @@ const TurnItem = memo(function TurnItem({
             />
           )}
 
-          {cleanUserText && <div className="flex max-w-[92%] items-center justify-end gap-1.5 sm:max-w-[84%]">
-            <div className="hidden shrink-0 items-center gap-0.5 text-[var(--dcc-muted)] opacity-0 transition-opacity group-hover/user:opacity-100 sm:flex">
-              <button
-                type="button"
-                onClick={() => void copyText(cleanUserText, 'user')}
-                title={t('chat.copyReply')}
-                className="grid h-6 w-6 place-items-center rounded-md hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+          {cleanUserText && (
+            <div className="flex max-w-[92%] justify-end sm:max-w-[84%]">
+              <div
+                style={{ borderRadius: 'var(--dcc-user-radius, 16px)' }}
+                data-dcc-slot="message"
+                className={`min-w-0 ${resolveUserBubbleClass(chatSkin)}`}
               >
-                {copiedKind === 'user' ? <Check size={11.5} /> : <Copy size={11.5} />}
-              </button>
-              <button
-                type="button"
-                onClick={() => setQuotedSelection(cleanUserText.slice(0, 140))}
-                title={t('chat.quoteReply')}
-                className="grid h-6 w-6 place-items-center rounded-md hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
-              >
-                <CornerUpLeft size={11.5} />
-              </button>
+                <RichMarkdown
+                  content={cleanUserText}
+                  variant="user"
+                  onOpenFile={(fp) => void openFileInRightPane(fp)}
+                  onOpenWebLink={(url, label) => {
+                    const media = resolvePreviewableMediaUrl(url);
+                    if (media) {
+                      openMediaInRightPane(media.url, label || url.split('/').pop(), media.kind);
+                      return;
+                    }
+                    openBrowserTab(url, (label || url).replace(/^https?:\/\//i, '').slice(0, 32));
+                  }}
+                  onDccDeepLink={(uri) => void triggerDccDeepLink(uri)}
+                />
+              </div>
             </div>
+          )}
 
+          {(cleanUserText ||
+            (reasoningDisplayMode === 'hidden' &&
+              !turn.errorText &&
+              Boolean(turn.replyMarkdown?.trim() || turn.replyPictures?.length))) && (
             <div
-              style={{ borderRadius: 'var(--dcc-user-radius, 16px)' }}
-              data-dcc-slot="message" className={`min-w-0 ${resolveUserBubbleClass(chatSkin)}`}
+              data-testid={cleanUserText ? 'user-message-actions' : undefined}
+              className="flex items-center justify-end gap-1 pr-0.5 text-[var(--dcc-muted)]"
             >
-              <RichMarkdown
-                content={cleanUserText}
-                variant="user"
-                onOpenFile={(fp) => void openFileInRightPane(fp)}
-                onOpenWebLink={(url, label) => {
-                  const media = resolvePreviewableMediaUrl(url);
-                  if (media) {
-                    openMediaInRightPane(media.url, label || url.split('/').pop(), media.kind);
-                    return;
-                  }
-                  openBrowserTab(url, (label || url).replace(/^https?:\/\//i, '').slice(0, 32));
-                }}
-                onDccDeepLink={(uri) => void triggerDccDeepLink(uri)}
-              />
-            </div>
-          </div>}
-
-          {reasoningDisplayMode === 'hidden' && (
-            <div role="status" aria-live="polite" className="min-h-0">
-              {!turn.errorText && Boolean(turn.replyMarkdown?.trim() || turn.replyPictures?.length) && (
-                <div
-                  data-testid="chat-read-receipt"
-                  className="pr-1 text-[10.5px] leading-none text-[var(--dcc-muted)] select-none"
-                >
-                  {t('chat.readReceipt', '已读')}
+              {cleanUserText && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setQuotedSelection(cleanUserText.slice(0, 140))}
+                    title={t('chat.quoteReply')}
+                    aria-label={t('chat.quoteReply')}
+                    data-testid="user-message-quote"
+                    className="grid h-6 w-6 shrink-0 place-items-center rounded-md whitespace-nowrap transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--dcc-border-strong)]"
+                  >
+                    <CornerUpLeft size={11.5} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void copyText(cleanUserText, 'user')}
+                    title={copiedKind === 'user' ? t('chat.copied') : t('chat.copyMessage', 'Copy')}
+                    aria-label={copiedKind === 'user' ? t('chat.copied') : t('chat.copyMessage', 'Copy')}
+                    data-testid="user-message-copy"
+                    className="grid h-6 w-6 shrink-0 place-items-center rounded-md whitespace-nowrap transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--dcc-border-strong)]"
+                  >
+                    {copiedKind === 'user' ? <Check size={11.5} /> : <Copy size={11.5} />}
+                  </button>
+                </>
+              )}
+              {reasoningDisplayMode === 'hidden' && (
+                <div role="status" aria-live="polite" className="min-h-0">
+                  {!turn.errorText && Boolean(turn.replyMarkdown?.trim() || turn.replyPictures?.length) && (
+                    <div
+                      data-testid="chat-read-receipt"
+                      className="pl-0.5 text-[10.5px] leading-none text-[var(--dcc-muted)] select-none whitespace-nowrap"
+                    >
+                      {t('chat.readReceipt', '已读')}
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -576,23 +646,7 @@ const TurnItem = memo(function TurnItem({
 
       {/* 2. Assistant Turn — Guarded so interrupted/superseded empty turns never render ghost avatar rows */}
       {(() => {
-        const hasVisibleTrace =
-          reasoningDisplayMode !== 'hidden' &&
-          (Boolean(turn.thoughtText?.trim()) || turn.steps.length > 0);
-        const hasFailedSteps = turn.steps.some((st) => st.status === 'failed');
-        const hasGeneratedImages = turn.steps.some((st) => Boolean(st.generatedImage));
-        const hasAssistantBody =
-          latestPortrait ||
-          turn.streaming ||
-          Boolean(outcome) ||
-          Boolean(turn.replyMarkdown?.trim()) ||
-          Boolean(turn.replyPictures?.length) ||
-          Boolean(turn.errorText) ||
-          hasVisibleTrace ||
-          hasFailedSteps ||
-          hasGeneratedImages;
-
-        if (!hasAssistantBody) {
+        if (!presentation.hasAssistantBody) {
           return null;
         }
 
@@ -601,7 +655,7 @@ const TurnItem = memo(function TurnItem({
         <div className="flex min-w-0 items-center gap-1.5 text-[12px] leading-4 text-[var(--dcc-muted)]">
           <AssistantAvatar {...appearance} state={phase} size={latestPortrait ? 36 : 20} animate={livePortrait} history={!turn.streaming && !outcome} className="shrink-0 object-contain" />
           <span className="min-w-0 truncate text-[12px] font-medium text-[var(--dcc-secondary)]">{agentName}</span>
-          {(turn.streaming || outcome) && phase !== 'idle' && (!busy || reasoningDisplayMode === 'hidden') && (
+          {presentation.showStatusPill && (
             <span
               role="status"
               data-turn-status={phase}
@@ -612,7 +666,7 @@ const TurnItem = memo(function TurnItem({
           )}
         </div>
         {reasoningDisplayMode === 'hidden' ? (
-          busy && !turn.replyMarkdown && !turn.replyPictures?.length ? (
+          presentation.showTypingIndicator ? (
             <div
               aria-hidden="true"
               data-testid="muse-typing-indicator"
@@ -620,11 +674,7 @@ const TurnItem = memo(function TurnItem({
             >
               <ActivityDots size="typing" />
             </div>
-          ) : !turn.streaming &&
-            !turn.replyMarkdown &&
-            !turn.replyPictures?.length &&
-            !turn.errorText &&
-            (phase === 'failed' || hasFailedSteps) ? (
+          ) : presentation.showFailureCard ? (
             <div
               role="alert"
               aria-live="polite"
@@ -663,7 +713,7 @@ const TurnItem = memo(function TurnItem({
               </div>
             </div>
           ) : null
-        ) : (
+        ) : presentation.showTrace ? (
           <ActivityTraceDisclosure
             sessionId={sessionId}
             runKey={turn.runId || turn.id}
@@ -677,9 +727,9 @@ const TurnItem = memo(function TurnItem({
             onOpenFile={(fp, name) => void openFileInRightPane(fp, name)}
             onOpenWebLink={(url, label) => openBrowserTab(url, label)}
           />
-        )}
+        ) : null}
 
-        {(Boolean(turn.replyMarkdown) || Boolean(turn.replyPictures?.length) || Boolean(turn.errorText) || hasGeneratedImages) && (
+        {presentation.showReply && (
           <div data-dcc-slot="reply" className="min-w-0 w-full py-0.5">
             {turn.steps
               .filter((st) => Boolean(st.generatedImage))

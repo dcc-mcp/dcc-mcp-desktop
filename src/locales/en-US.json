@@ -22,6 +22,17 @@
     "readOnly": "View only",
     "rejected": "No action acknowledgement was received.",
     "pending": "Waiting for task acknowledgement…",
+    "liveBadge": "LIVE",
+    "replayBadge": "REPLAY",
+    "jumpToLive": "LIVE",
+    "timelineLabel": "Screen step history",
+    "stepCounter": "{{current}} / {{total}}",
+    "expandStage": "Expand screen",
+    "collapseStage": "Collapse screen",
+    "openScreen": "Open",
+    "openedWindows": "Windows",
+    "takeBack": "Take back",
+    "handoffPrompt": "Complete the step on the isolated screen, then return control to the assistant.",
     "owners": { "agent": "Assistant controls", "paused": "Assistant paused", "human": "You have control" },
     "states": {
       "connecting": "Connecting",
@@ -361,6 +372,7 @@
     "typingLabel": "Typing…",
     "runFailedCompact": "Run failed — please retry",
     "copyReply": "Copy",
+    "copyMessage": "Copy",
     "quoteReply": "Quote",
     "forkBranch": "Fork",
     "delegateBtn": "Delegate",
@@ -389,6 +401,12 @@
       "timeoutHint": "Retry the message or Start Fresh to restart the underlying session.",
       "dccCuaTitle": "DCC control could not reach the bound window",
       "dccCuaHint": "Verify the target PID/HWND, release any stale DCC-CUA task lease, and retry. The failed receipt stays available for review.",
+      "idleTimeoutTitle": "Turn timed out after a period of inactivity",
+      "idleTimeoutHint": "The agent stopped reporting progress. Inspect the last tool result before retrying; no tool was replayed automatically.",
+      "approvalTimeoutTitle": "Turn timed out while waiting for approval",
+      "approvalTimeoutHint": "The approval card expired before a decision arrived. Inspect the last action before retrying; no tool was replayed automatically.",
+      "cancelledTitle": "Agent run was cancelled",
+      "cancelledHint": "The turn was stopped before a tool could be replayed. Nothing was retried automatically.",
       "genericTitle": "Turn could not be completed",
       "genericHint": "Retry this message or Start Fresh if the session became stale."
     }
@@ -543,7 +561,8 @@
     "switchedLanguage": "Switched language to {{name}}",
     "forkedSession": "Forked session: {{title}}",
     "captureGatePassed": "P0 zero-occlusion gate verified ({{ms}}ms)",
-    "copied": "Copied to clipboard"
+    "copied": "Copied to clipboard",
+    "copyFailed": "Failed to copy to clipboard"
   },
   "pluginsMarket": {
     "sidebarEntry": "Plugins",
@@ -778,10 +797,13 @@
     "storageFailureDetail": "Local storage could not be initialized by v{{currentVersion}}. Check storage access and free space, then retry.",
     "currentVersion": "Installed version: v{{version}}",
     "minCompatibleVersion": "Required version: v{{version}} or newer",
+    "minCompatibleVersionUnknown": "Required version: unknown (do not open with an older version)",
+    "verifiedCompatibleVersion": "Verified release: v{{version}}",
     "unknownVersion": "a newer compatible version",
     "checkAndDownloadCompatible": "Check and download compatible version",
     "checkReleaseNotes": "Check compatible version",
     "viewReleaseNotes": "View release notes",
+    "refreshReleaseCheck": "Refresh check",
     "retryStartup": "Retry",
     "exitStartup": "Quit",
     "preserveData": "Your existing data is untouched. DCC Buddy will not open or overwrite this profile.",
@@ -789,6 +811,7 @@
     "recoveryUnavailable": "A verified compatible package is not published yet.",
     "recoveryOffline": "Could not reach the official update feed. Check your connection and retry.",
     "releasesPage": "Official releases page",
+    "downloadReleaseUrl": "Download: {{url}}",
     "nativeRecoveryTitle": "DCC Buddy could not open this profile",
     "nativeRecoveryDetail": "Your user data requires a newer version of DCC Buddy. This version (v{{currentVersion}}) stopped before changing any files.",
     "waitingForService": "Waiting for the local CueMesh service",
@@ -935,7 +958,10 @@
     "allowOnce": "Allow once",
     "allowSession": "Allow for session",
     "decline": "Decline",
-    "pendingBadge": "Needs approval"
+    "pendingBadge": "Needs approval",
+    "unidentifiedTitle": "Unidentified runtime action",
+    "unidentifiedDetail": "The runtime did not identify the requested operation, target, or arguments.",
+    "unidentifiedHint": "The runtime did not identify the requested operation or arguments. Review the runtime trace before allowing."
   },
   "voiceSettings": {
     "modelsTitle": "Voice & Execution Models",

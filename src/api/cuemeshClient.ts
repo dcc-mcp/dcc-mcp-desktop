@@ -5,7 +5,15 @@ import { publicBotBindings } from '../lib/botBindingView.mjs';
 import type { SessionImage } from '../lib/conversationMedia';
 import type { PublishedImage } from '../vendor/conversation/images';
 import { assertEventCursor, eventPageLimit } from '../lib/cueMeshCursor';
+import { resolveApprovalDescription, type ApprovalToolContext } from '../lib/approvalDescription';
+import i18n from '../i18n';
 import { assertRunOwner, belongsToRun, withLiveExecution, type LiveRunOptions, type ToolEventData } from '../lib/assistantExecution';
+import {
+  parseRunCommandsResponse,
+  unsupportedReceiptCapability,
+  type RunCommandsResult,
+} from '../lib/commandReceipts';
+import { AcpIdleWatchdog } from '../lib/acpTurnTiming';
 import {
   resolveCueMeshOrigin,
   resolveLocalStudioBridgeOrigin,
@@ -244,6 +252,7 @@ export interface CueMeshPendingApproval {
   detail: string;
   expires_at?: string;
   options: CueMeshApprovalOption[];
+  call_id?: string;
 }
 
 export interface CueMeshRunRecord {
@@ -263,6 +272,10 @@ export interface CueMeshRunRecord {
 export interface CueMeshPromptEvent {
   seq: number;
   event_type: string;
+  /** EventRecord.created_at from CueMesh (ISO-8601 string), absent in older payloads. */
+  created_at?: string;
+  /** Legacy/alternate server event timestamp (ISO-8601 string or epoch ms). */
+  ts?: string | number;
   data: ToolEventData & {
     turn_id?: string;
     agent_request_id?: string;
@@ -278,6 +291,8 @@ export interface CueMeshPromptEvent {
     layers?: Record<string, unknown>;
     option_id?: string;
     expires_at?: string;
+    call_id?: string;
+    tool_call_id?: string;
     options?: CueMeshApprovalOption[];
   };
 }
@@ -366,6 +381,10 @@ export class CueMeshClient {
 
   getStudioBridgeUrl(): string {
     return this.studioBridgeUrl;
+  }
+
+  getAuthHeaders(): Record<string, string> {
+    return this.bearerToken ? { Authorization: `Bearer ${this.bearerToken}` } : {};
   }
 
   private preferenceAccount?: Promise<string | null>;
@@ -486,7 +505,15 @@ export class CueMeshClient {
     path: string,
     init?: RequestInit & { jsonBody?: unknown; extraHeaders?: Record<string, string> },
   ): Promise<{ data: T; etag: number | null }> {
-    const resp = await fetch(`${this.baseUrl}${path}`, {
+    return this.requestJsonAt<T>(`${this.baseUrl}${path}`, path, init);
+  }
+
+  private async requestJsonAt<T>(
+    url: string,
+    path: string,
+    init?: RequestInit & { jsonBody?: unknown; extraHeaders?: Record<string, string> },
+  ): Promise<{ data: T; etag: number | null }> {
+    const resp = await fetch(url, {
       method: init?.method ?? 'GET',
       credentials: 'include',
       headers: this.headers(init?.jsonBody !== undefined, init?.extraHeaders),
@@ -1277,6 +1304,29 @@ export class CueMeshClient {
     });
   }
 
+  /** Perform a native ACP option request for the workbench permission-mode sync. */
+  async requestAcpOptions<T>(
+    operation:
+      | { kind: 'session_acp_options'; session_id: string }
+      | { kind: 'set_session_acp_option'; session_id: string; config_id: string; value: string },
+    baseUrl?: string,
+  ): Promise<T> {
+    const path = `/api/v1/sessions/${encodeURIComponent(operation.session_id)}/acp-options`;
+    const requestJson = <R>(targetPath: string, init?: RequestInit & { jsonBody?: unknown; extraHeaders?: Record<string, string> }) =>
+      baseUrl && baseUrl.replace(/\/$/, '') !== this.baseUrl
+        ? this.requestJsonAt<R>(baseUrl.replace(/\/$/, '') + targetPath, targetPath, init)
+        : this.requestJson<R>(targetPath, init);
+    if (operation.kind === 'session_acp_options') {
+      const { data } = await requestJson<T>(path);
+      return data;
+    }
+    const { data } = await requestJson<T>(path, {
+      method: 'PUT',
+      jsonBody: { configId: operation.config_id, value: operation.value },
+    });
+    return data;
+  }
+
   async getSessionImage(sessionId: string, id: string, signal: AbortSignal): Promise<SessionImage> {
     const { data } = await this.requestJson<SessionImage>(
       `/api/v1/sessions/${encodeURIComponent(sessionId)}/images/${encodeURIComponent(id)}`,
@@ -1414,11 +1464,29 @@ export class CueMeshClient {
     };
   }
 
-  async listSessionApprovals(sessionId: string): Promise<CueMeshPendingApproval[]> {
+  async listSessionApprovals(
+    sessionId: string,
+    toolContext?: Pick<ApprovalToolContext, 'snapshot'>,
+  ): Promise<CueMeshPendingApproval[]> {
     const { data } = await this.requestJson<{ approvals?: CueMeshPendingApproval[] }>(
       `/api/v1/sessions/${encodeURIComponent(sessionId)}/approvals`,
     );
-    return Array.isArray(data?.approvals) ? data.approvals : [];
+    const approvals = Array.isArray(data?.approvals) ? data.approvals : [];
+    return approvals.map((approval) => {
+      const description = resolveApprovalDescription({
+        title: approval.title,
+        detail: approval.detail,
+        callId: approval.call_id,
+        events: toolContext?.snapshot(),
+        runId: approval.run_id,
+        t: (key, fallback) => i18n.t(key, fallback),
+      }, approval.options);
+      return {
+        ...approval,
+        title: description.title,
+        detail: description.detail,
+      };
+    });
   }
 
   async decideRunApproval(
@@ -1491,11 +1559,71 @@ export class CueMeshClient {
     return acknowledged;
   }
 
-  async getRun(runId: string): Promise<CueMeshRunRecord> {
+  async getRun(runId: string, signal?: AbortSignal): Promise<CueMeshRunRecord> {
     const { data } = await this.requestJson<CueMeshRunRecord>(
       `/api/v1/runs/${encodeURIComponent(runId)}`,
+      { signal },
     );
     return data;
+  }
+
+  /**
+   * Read-only lookup of structured command receipts for a run.
+   * Returns an explicit `unsupported` result on HTTP 404/501 without throwing
+   * fake failures or falling back to local execution.
+   */
+  async getRunCommands(
+    runId: string,
+    opts?: { commandId?: string; attempt?: number; signal?: AbortSignal },
+  ): Promise<RunCommandsResult> {
+    const qs = new URLSearchParams();
+    if (opts?.commandId !== undefined) qs.set('command_id', opts.commandId);
+    if (opts?.attempt !== undefined) qs.set('attempt', String(opts.attempt));
+    const suffix = qs.toString();
+    const path = `/api/v1/runs/${encodeURIComponent(runId)}/commands${suffix ? `?${suffix}` : ''}`;
+    const resp = await fetch(`${this.baseUrl}${path}`, {
+      method: 'GET',
+      credentials: 'include',
+      headers: this.headers(false),
+      signal: opts?.signal,
+    });
+    if (resp.status === 404 || resp.status === 501) {
+      const reason = `Server does not expose command receipts (HTTP ${resp.status})`;
+      return {
+        status: 'unsupported',
+        httpStatus: resp.status,
+        capability: unsupportedReceiptCapability(reason),
+        reason,
+      };
+    }
+    if (!resp.ok) {
+      let detail = '';
+      try {
+        const errBody = (await resp.json()) as { error?: string };
+        if (errBody?.error) detail = `: ${errBody.error}`;
+      } catch {
+        // Ignore non-JSON error body
+      }
+      throw new Error(`CueMesh HTTP ${resp.status} (${path})${detail}`);
+    }
+    const text = await resp.text();
+    let parsed: unknown = null;
+    try {
+      parsed = text ? JSON.parse(text) : null;
+    } catch {
+      parsed = null;
+    }
+    const data = parseRunCommandsResponse(parsed);
+    if (!data) {
+      const reason = 'Server returned an unsupported command receipts payload';
+      return {
+        status: 'unsupported',
+        httpStatus: resp.status,
+        capability: unsupportedReceiptCapability(reason),
+        reason,
+      };
+    }
+    return { status: 'ok', data };
   }
 
   async cancelRun(runId: string): Promise<void> {
@@ -1521,58 +1649,130 @@ export class CueMeshClient {
     onEvents: (events: CueMeshPromptEvent[], nextCursor: number) => void;
   }): Promise<CueMeshRunRecord> {
     return withLiveExecution(params, async (report) => {
+      const watchController = new AbortController();
+      const onCallerAbort = () => watchController.abort();
+      if (params.signal.aborted) watchController.abort();
+      else params.signal.addEventListener('abort', onCallerAbort, { once: true });
+      const idleWatchdog = new AcpIdleWatchdog(() => watchController.abort());
       let cursor = params.initialCursor;
       let terminalRun: CueMeshRunRecord | null = null;
       let tick = 0;
       let lastKnownRun: CueMeshRunRecord | null = null;
-      while (!params.signal.aborted) {
-        const sawTerminalBefore = terminalRun !== null;
-        const shouldCheckRun = tick % 3 === 0 || terminalRun !== null || lastKnownRun?.status !== 'running';
-        const [snapshot, page] = await Promise.all([
-          shouldCheckRun ? this.getRun(params.runId) : Promise.resolve(lastKnownRun!),
-          this.getSessionEvents(params.sessionId, cursor),
-        ]);
-        if (params.signal.aborted) break;
-        assertEventCursor(cursor, page);
-        const matching = page.events.filter(
-          (ev) => belongsToRun(ev, params.runId, params.sessionId),
-        );
-        // A cached running snapshot must not revive a late tool on a terminal run.
-        const needsConfirmation = !shouldCheckRun && matching.some(event =>
-          event.event_type === 'prompt.tool.started' || event.event_type === 'prompt.tool.updated');
-        const run = needsConfirmation ? await this.getRun(params.runId) : snapshot;
-        if (params.signal.aborted) break;
-        assertRunOwner(run, params.runId, params.sessionId);
-        lastKnownRun = run;
-        tick += 1;
-        cursor = page.next_after;
-        const catchingUp = page.events.length >= eventPageLimit;
-        report(matching, terminalRun?.status ?? run.status, catchingUp);
-        if (matching.length > 0) {
-          params.onEvents(matching, cursor);
+      const isAbortError = (error: unknown): boolean =>
+        error instanceof Error && error.name === 'AbortError';
+      // A HTTP abort can race with a freshly completed backend run; confirm the
+      // authoritative status before reporting a timeout or cancellation.
+      const confirmRunStatus = async (): Promise<CueMeshRunRecord | null> => {
+        try {
+          const run = await this.getRun(params.runId, AbortSignal.timeout(3000));
+          assertRunOwner(run, params.runId, params.sessionId);
+          return run;
+        } catch {
+          return null;
         }
-        if (run.status === 'completed' || run.status === 'failed' || run.status === 'cancelled') {
-          terminalRun = run;
+      };
+      const terminalStatus = (run: CueMeshRunRecord | null): CueMeshRunRecord | null =>
+        run && ['completed', 'failed', 'cancelled'].includes(run.status) ? run : null;
+      try {
+        while (!watchController.signal.aborted) {
+          const sawTerminalBefore = terminalRun !== null;
+          const shouldCheckRun = tick % 3 === 0 || terminalRun !== null || lastKnownRun?.status !== 'running';
+          let snapshot: CueMeshRunRecord | null = null;
+          let page: CueMeshEventPage | null = null;
+          try {
+            [snapshot, page] = await Promise.all([
+              shouldCheckRun ? this.getRun(params.runId, watchController.signal) : Promise.resolve(lastKnownRun!),
+              this.getSessionEvents(params.sessionId, cursor, watchController.signal),
+            ]);
+          } catch (error) {
+            if (!watchController.signal.aborted && !isAbortError(error)) throw error;
+            break;
+          }
+          if (watchController.signal.aborted) break;
+          if (!snapshot || !page) break;
+          assertEventCursor(cursor, page);
+          const matching = page.events.filter(
+            (ev) => belongsToRun(ev, params.runId, params.sessionId),
+          );
+          // A cached running snapshot must not revive a late tool on a terminal run.
+          const needsConfirmation = !shouldCheckRun && matching.some(event =>
+            event.event_type === 'prompt.tool.started' || event.event_type === 'prompt.tool.updated');
+          let run: CueMeshRunRecord;
+          try {
+            run = needsConfirmation
+              ? await this.getRun(params.runId, watchController.signal)
+              : snapshot;
+          } catch (error) {
+            if (!watchController.signal.aborted && !isAbortError(error)) throw error;
+            break;
+          }
+          if (watchController.signal.aborted) break;
+          assertRunOwner(run, params.runId, params.sessionId);
+          lastKnownRun = run;
+          tick += 1;
+          cursor = page.next_after;
+          const catchingUp = page.events.length >= eventPageLimit;
+          report(matching, terminalRun?.status ?? run.status, catchingUp);
+          if (matching.length > 0) {
+            idleWatchdog.observe(matching);
+            params.onEvents(matching, cursor);
+          }
+          if (!terminalRun && !catchingUp) idleWatchdog.arm();
+          if (run.status === 'completed' || run.status === 'failed' || run.status === 'cancelled') {
+            terminalRun = run;
+          }
+          if (catchingUp) continue;
+          if (terminalRun && sawTerminalBefore) {
+            return terminalRun;
+          }
+          if (terminalRun) {
+            continue;
+          }
+          if (watchController.signal.aborted) break;
+          await new Promise<void>((resolve) => {
+            const done = () => {
+              clearTimeout(timer);
+              watchController.signal.removeEventListener('abort', done);
+              resolve();
+            };
+            const timer = setTimeout(done, 70);
+            watchController.signal.addEventListener('abort', done, { once: true });
+          });
         }
-        if (catchingUp) continue;
-        if (terminalRun && sawTerminalBefore) {
-          return terminalRun;
+        // An explicit user stop stays cancelled; a watchdog expiry reconciles
+        // with the backend first so a racing completion is never reported as a
+        // timeout, and a still-running backend prompt is never auto-replayed.
+        const confirmed = await confirmRunStatus();
+        const confirmedTerminal = terminalStatus(confirmed);
+        if (confirmedTerminal) return confirmedTerminal;
+        if (params.signal.aborted && !idleWatchdog.expired) {
+          return { id: params.runId, session_id: params.sessionId, status: 'cancelled' };
         }
-        if (terminalRun) {
-          continue;
-        }
-        if (params.signal.aborted) break;
-        await new Promise<void>((resolve) => {
-          const done = () => {
-            window.clearTimeout(timer);
-            params.signal.removeEventListener('abort', done);
-            resolve();
+        if (confirmed && !['completed', 'failed', 'cancelled'].includes(confirmed.status)) {
+          if (!params.signal.aborted) {
+            try {
+              await this.cancelRun(params.runId);
+            } catch {
+              // Best-effort cancellation; the backend still owns the running prompt.
+            }
+          }
+          return {
+            id: params.runId,
+            session_id: params.sessionId,
+            status: 'failed',
+            error: 'needs_reconciliation: CueMesh prompt timed out after a period of inactivity; backend run status unconfirmed, inspect before continuing',
           };
-          const timer = window.setTimeout(done, 70);
-          params.signal.addEventListener('abort', done, { once: true });
-        });
+        }
+        return {
+          id: params.runId,
+          session_id: params.sessionId,
+          status: 'failed',
+          error: 'needs_reconciliation: CueMesh prompt timed out after a period of inactivity; backend run status unconfirmed, inspect before continuing',
+        };
+      } finally {
+        idleWatchdog.dispose();
+        params.signal.removeEventListener('abort', onCallerAbort);
       }
-      return { id: params.runId, session_id: params.sessionId, status: 'cancelled' };
     });
   }
 

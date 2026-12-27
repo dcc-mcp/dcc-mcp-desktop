@@ -1,0 +1,13 @@
+{
+  "name": "future schema must block an older desktop build",
+  "runningVersion": "0.2.0",
+  "nowMs": 1735862400000,
+  "storage": {
+    "dcc_desktop_storage_ledger": "{\"schemaVersion\":99,\"lastAppVersion\":\"9.0.0\",\"firstInstalledVersion\":\"0.2.0\",\"lastMigratedAtIso\":\"2026-01-01T00:00:00.000Z\",\"appliedMigrations\":[]}",
+    "dcc_desktop_workbench_prefs": "{\"chatSkin\":\"muse-calm\"}",
+    "dcc_desktop_update_channel": "stable"
+  },
+  "expect": {
+    "downgradeDetected": true
+  }
+}

@@ -22,6 +22,17 @@
     "readOnly": "表示のみ",
     "rejected": "操作の確認を受信できませんでした。",
     "pending": "タスクの確認を待っています…",
+    "liveBadge": "LIVE",
+    "replayBadge": "リプレイ",
+    "jumpToLive": "ライブへ",
+    "timelineLabel": "画面ステップ履歴",
+    "stepCounter": "{{current}} / {{total}}",
+    "expandStage": "画面を拡大",
+    "collapseStage": "画面を縮小",
+    "openScreen": "開く",
+    "openedWindows": "ウィンドウ",
+    "takeBack": "取り戻す",
+    "handoffPrompt": "隔離画面で現在の手順を完了してから、アシスタントに操作を戻してください。",
     "owners": { "agent": "アシスタントが操作中", "paused": "アシスタントが一時停止", "human": "あなたが操作中" },
     "states": {
       "connecting": "接続中",
@@ -361,6 +372,7 @@
     "typingLabel": "入力中…",
     "runFailedCompact": "実行に失敗しました。再試行してください",
     "copyReply": "コピー",
+    "copyMessage": "コピー",
     "quoteReply": "引用",
     "forkBranch": "Fork 分岐",
     "delegateBtn": "専門へ委譲",
@@ -389,6 +401,12 @@
       "timeoutHint": "再試行するか、新規コンテキストでセッションを再起動してください。",
       "dccCuaTitle": "DCC 制御がバインドされたウィンドウに接続できませんでした",
       "dccCuaHint": "対象 PID/HWND と残った DCC-CUA タスクリースを確認してから再試行してください。失敗レシートは確認用に保持されます。",
+      "idleTimeoutTitle": "応答がないためターンがタイムアウトしました",
+      "idleTimeoutHint": "エージェントが進捗を報告しなくなりました。再試行前に最後のツール結果を確認してください。ツールは自動再実行されません。",
+      "approvalTimeoutTitle": "承認待ちでタイムアウトしました",
+      "approvalTimeoutHint": "決定前に承認カードの有効期限が切れました。再試行前に対象操作を確認してください。ツールは自動再実行されません。",
+      "cancelledTitle": "エージェントの実行をキャンセルしました",
+      "cancelledHint": "ツールが再実行される前に停止しました。自動再試行は行われていません。",
       "genericTitle": "ターンを完了できませんでした",
       "genericHint": "再試行するか、セッションが不安定な場合は新規コンテキストをお試しください。"
     }
@@ -543,7 +561,8 @@
     "switchedLanguage": "表示言語を切り替えました：{{name}}",
     "forkedSession": "セッションを分岐しました：{{title}}",
     "captureGatePassed": "P0 非遮蔽ゲート検証完了 ({{ms}}ms)",
-    "copied": "クリップボードにコピーしました"
+    "copied": "クリップボードにコピーしました",
+    "copyFailed": "クリップボードにコピーできませんでした"
   },
   "pluginsMarket": {
     "sidebarEntry": "Plugins",
@@ -778,10 +797,13 @@
     "storageFailureDetail": "このバージョン（v{{currentVersion}}）はローカルストレージを初期化できませんでした。ストレージのアクセス権と空き容量を確認して再試行してください。",
     "currentVersion": "現在のバージョン: v{{version}}",
     "minCompatibleVersion": "必要なバージョン: v{{version}} 以降",
+    "minCompatibleVersionUnknown": "必要なバージョン: 不明（古いバージョンで開かないでください）",
+    "verifiedCompatibleVersion": "検証済み互換リリース: v{{version}}",
     "unknownVersion": "互換性のある新しいバージョン",
     "checkAndDownloadCompatible": "互換バージョンを確認してダウンロード",
     "checkReleaseNotes": "互換バージョンを確認",
     "viewReleaseNotes": "リリースノートを見る",
+    "refreshReleaseCheck": "再確認",
     "retryStartup": "再試行",
     "exitStartup": "終了",
     "preserveData": "既存データは変更されていません。このバージョンはプロファイルを開いたり上書きしたりしません。",
@@ -789,6 +811,7 @@
     "recoveryUnavailable": "検証済みの互換パッケージはまだ公開されていません。",
     "recoveryOffline": "公式の更新フィードに接続できません。接続を確認して再試行してください。",
     "releasesPage": "公式リリースページ",
+    "downloadReleaseUrl": "ダウンロード: {{url}}",
     "nativeRecoveryTitle": "DCC Buddy はこのプロファイルを開けませんでした",
     "nativeRecoveryDetail": "ユーザーデータにはより新しいバージョンの DCC Buddy が必要です。このバージョン（v{{currentVersion}}）はファイルを変更する前に起動を停止しました。",
     "waitingForService": "ローカルの CueMesh サービスを待機中",
@@ -935,7 +958,10 @@
     "allowOnce": "今回のみ許可",
     "allowSession": "このセッションで許可",
     "decline": "拒否",
-    "pendingBadge": "承認待ち"
+    "pendingBadge": "承認待ち",
+    "unidentifiedTitle": "特定できない操作",
+    "unidentifiedDetail": "ランタイムは要求された操作、対象、引数を特定できませんでした。",
+    "unidentifiedHint": "ランタイムは要求された操作または引数を特定できません。許可する前に実行トレースを確認してください。"
   },
   "voiceSettings": {
     "modelsTitle": "音声モデルと実行モデルの個別設定",

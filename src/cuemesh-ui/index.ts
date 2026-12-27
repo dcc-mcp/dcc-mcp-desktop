@@ -38,3 +38,16 @@ export {
   CueMeshKitWorkbench,
   CuePersonalAgentShell,
 } from './shells/CueProductShells';
+export {
+  AgentScreenCard,
+  type AgentScreenCardProps,
+} from '../components/viewport/AgentScreenCard';
+export type {
+  AgentScreenSnapshot,
+  ScreenChannelInfo,
+  ScreenCommand,
+  ScreenFrame,
+  ScreenScope,
+  ScreenTransport,
+  ScreenWindowSummary,
+} from '@dcc-mcp/agent-screen/types';

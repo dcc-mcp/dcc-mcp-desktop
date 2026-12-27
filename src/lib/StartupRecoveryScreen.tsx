@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { openExternalUrl } from '../api/workbenchCommands';
 import { quitApp } from '../api/tauriCommands';
 import { version as CURRENT_APP_VERSION } from '../../package.json';
+import { compareSimpleSemver } from './storageMigration';
 import {
   compareRecoveryVersions,
   probeCompatibleRelease,
@@ -20,7 +21,7 @@ export function probePlatformKey(): string | null {
   const arch = /arm64|aarch64/.test(userAgent) ? 'aarch64' : 'x86_64';
   if (userAgent.includes('windows')) return `windows-${arch}`;
   if (userAgent.includes('macintosh') || userAgent.includes('mac os x')) return `darwin-${arch}`;
-  if (userAgent.includes('linux')) return 'linux-x86_64';
+  if (userAgent.includes('linux')) return `linux-${arch}`;
   return null;
 }
 
@@ -30,6 +31,7 @@ export interface StartupRecoveryScreenProps {
   detail?: string | null;
   platformKey?: string | null;
   probe?: Awaited<ReturnType<typeof probeCompatibleRelease>> | null;
+  onRefresh?: () => void;
   onRetry?: () => void;
   onExit?: () => void;
   preWriteFailure?: boolean;
@@ -41,11 +43,13 @@ export function StartupRecoveryScreen({
   detail,
   platformKey,
   probe,
+  onRefresh,
   onRetry,
   onExit,
   preWriteFailure = true,
 }: StartupRecoveryScreenProps) {
   const { t } = useTranslation();
+  const [refreshNonce, setRefreshNonce] = useState(0);
   const [state, setState] = useState<{
     checked: boolean;
     loading: boolean;
@@ -66,7 +70,7 @@ export function StartupRecoveryScreen({
   }, []);
 
   useEffect(() => {
-    if (probe) return;
+    if (probe && refreshNonce === 0) return;
     let cancelled = false;
     setState((prev) => ({ ...prev, checked: false, loading: true }));
     void probeCompatibleRelease({
@@ -90,16 +94,37 @@ export function StartupRecoveryScreen({
         }
       });
     return () => { cancelled = true; };
-  }, [probe, requiredVersion, platformKey]);
+  }, [probe, requiredVersion, platformKey, refreshNonce]);
+
+  // Never guess the minimum required data version from a published release candidate.
+  const minVersion = requiredVersion?.trim() || null;
+  const release = state.release
+    && compareSimpleSemver(state.release.version, CURRENT_APP_VERSION) > 0
+    && compareRecoveryVersions(state.release.version, minVersion) >= 0
+    ? state.release
+    : null;
 
   const handleAction = async (action: RecoveryAction) => {
+    if (action === 'refresh') {
+      onRefresh?.();
+      setRefreshNonce((prev) => prev + 1);
+      return;
+    }
     if (action === 'retry') {
-      onRetry?.();
+      if (onRetry) onRetry();
+      else if (typeof window !== 'undefined') window.location.reload();
       return;
     }
     if (action === 'exit') {
-      if (onExit) onExit();
-      else await quitApp();
+      if (onExit) {
+        onExit();
+      } else {
+        try {
+          await quitApp();
+        } catch {
+          if (typeof window !== 'undefined') window.close();
+        }
+      }
       return;
     }
     await openExternalUrl(recoveryActionUrl(action, release));
@@ -107,11 +132,6 @@ export function StartupRecoveryScreen({
 
   const titleKey = reason === 'newerProfile' ? 'newerProfileTitle' : 'storageFailureTitle';
   const detailKey = reason === 'newerProfile' ? 'newerProfileDetail' : 'storageFailureDetail';
-  // The known data floor wins over a probe result that may still be too old.
-  const minVersion = requiredVersion ?? state.release?.version ?? null;
-  const release = state.release && compareRecoveryVersions(state.release.version, minVersion) >= 0
-    ? state.release
-    : null;
 
   return (
     <div
@@ -130,26 +150,30 @@ export function StartupRecoveryScreen({
       <p id="desktop-startup-recovery-detail" className="dcc-startup-recovery-detail">
         {detail || t(`lifecycle.${detailKey}`, {
           currentVersion: CURRENT_APP_VERSION,
-          minVersion: minVersion ?? t('lifecycle.unknownVersion'),
+          minVersion: minVersion ? `v${minVersion.replace(/^[vV]/, '')}` : t('lifecycle.unknownVersion'),
         })}
       </p>
       <p className="dcc-startup-recovery-meta">
         {t('lifecycle.currentVersion', { version: CURRENT_APP_VERSION })}
-        {minVersion ? ` · ${t('lifecycle.minCompatibleVersion', { version: minVersion })}` : ''}
+        {minVersion
+          ? ` · ${t('lifecycle.minCompatibleVersion', { version: minVersion.replace(/^[vV]/, '') })}`
+          : reason === 'newerProfile'
+            ? ` · ${t('lifecycle.minCompatibleVersionUnknown')}`
+            : ''}
+        {release ? ` · ${t('lifecycle.verifiedCompatibleVersion', { version: release.version })}` : ''}
       </p>
       {state.checked && !release && (
         <p className="dcc-startup-recovery-note" role="status">
           {t(state.offline ? 'lifecycle.recoveryOffline' : 'lifecycle.recoveryUnavailable')}
           {' '}
-          <a
-            href={recoveryActionUrl(RECOVERY_ACTIONS.releaseNotes, null)}
-            onClick={(event) => {
-              event.preventDefault();
-              void handleAction(RECOVERY_ACTIONS.releaseNotes);
-            }}
+          <button
+            type="button"
+            data-testid="startup-recovery-releases-link"
+            className="dcc-startup-recovery-inline-link"
+            onClick={() => void handleAction(RECOVERY_ACTIONS.releaseNotes)}
           >
             {t('lifecycle.releasesPage')}
-          </a>
+          </button>
         </p>
       )}
       <div className="dcc-startup-recovery-actions">
@@ -173,26 +197,33 @@ export function StartupRecoveryScreen({
         >
           {t('lifecycle.viewReleaseNotes')}
         </button>
-        {onRetry && (
+        {!release && (
           <button
             type="button"
-            data-testid="startup-recovery-retry"
-            onClick={() => void handleAction(RECOVERY_ACTIONS.retry)}
+            data-testid="startup-recovery-refresh"
+            disabled={state.loading}
+            onClick={() => void handleAction(RECOVERY_ACTIONS.refresh)}
             className="dcc-startup-recovery-button"
           >
-            {t('lifecycle.retryStartup')}
+            {t('lifecycle.refreshReleaseCheck')}
           </button>
         )}
-        {onExit && (
-          <button
-            type="button"
-            data-testid="startup-recovery-exit"
-            onClick={() => void handleAction(RECOVERY_ACTIONS.exit)}
-            className="dcc-startup-recovery-button"
-          >
-            {t('lifecycle.exitStartup')}
-          </button>
-        )}
+        <button
+          type="button"
+          data-testid="startup-recovery-retry"
+          onClick={() => void handleAction(RECOVERY_ACTIONS.retry)}
+          className="dcc-startup-recovery-button"
+        >
+          {t('lifecycle.retryStartup')}
+        </button>
+        <button
+          type="button"
+          data-testid="startup-recovery-exit"
+          onClick={() => void handleAction(RECOVERY_ACTIONS.exit)}
+          className="dcc-startup-recovery-button"
+        >
+          {t('lifecycle.exitStartup')}
+        </button>
       </div>
       <p className="dcc-startup-recovery-preserve">
         {t(preWriteFailure ? 'lifecycle.preserveData' : 'lifecycle.preserveDataMigration')}

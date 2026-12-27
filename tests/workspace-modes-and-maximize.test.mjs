@@ -215,6 +215,13 @@ test('WorkspaceModeSidebar renders Companion and unified Orca Bots + Projects St
               const file = sub === 'events' ? 'realtimeEvents.ts' : `${sub}.ts`;
               return { path: path.join(repoRoot, 'packages/live-call/src', file) };
             }
+            if (args.path === '@dcc-mcp/agent-screen') {
+              return { path: path.join(repoRoot, 'packages/agent-screen/src/index.ts') };
+            }
+            if (args.path.startsWith('@dcc-mcp/agent-screen/')) {
+              const sub = args.path.slice('@dcc-mcp/agent-screen/'.length);
+              return { path: path.join(repoRoot, 'packages/agent-screen/src', `${sub}.ts`) };
+            }
             if (args.kind === 'entry-point' || path.isAbsolute(args.path) || args.path.startsWith('@auroraview/agent-ui')) {
               return null;
             }

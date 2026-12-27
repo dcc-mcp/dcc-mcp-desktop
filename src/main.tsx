@@ -99,6 +99,11 @@ const renderStartupRecovery = (
           detail: options.detail ?? null,
           preWriteFailure: options.preWriteFailure ?? true,
           onRetry: () => window.location.reload(),
+          onExit: () => {
+            void import('./api/tauriCommands')
+              .then(({ quitApp }) => quitApp())
+              .catch(() => window.close());
+          },
         }),
       );
     })

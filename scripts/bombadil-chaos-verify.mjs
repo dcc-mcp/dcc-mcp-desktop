@@ -18,6 +18,7 @@
  */
 
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -26,6 +27,7 @@ import {
   CHAOS_VIEWPORTS,
   FUZZ_TEXT_CORPUS,
   createPrng,
+  evaluateChaosCoverage,
   isFatalConsoleError,
   selectNextChaosTarget,
 } from './lib/chaos-explorer.mjs';
@@ -509,29 +511,47 @@ async function main() {
 
       await waitMs(opts.ci ? 150 : 190);
       const stepOk = await checkState(step, actionDesc);
+      console.error(`[chaos] ${step}/${opts.steps} ${stepOk ? 'ok' : 'FAIL'} ${activeViewport.id} ${actionDesc}`);
       if (!stepOk && opts.failFast) break;
     }
 
+    const coverageSummary = {
+      railViews: [...coverage.railViews],
+      workspaceModes: [...coverage.workspaceModes],
+      viewports: [...coverage.viewports],
+      uniqueControlsClicked: coverage.uniqueControlsClicked.size,
+      uniqueInputsFuzzed: coverage.uniqueInputsFuzzed.size,
+      rangesDragged: coverage.rangesDragged,
+      shortcutsDispatched: coverage.shortcutsDispatched,
+      modalsEncountered: coverage.modalsEncountered,
+    };
+    const coverageEvaluation = evaluateChaosCoverage(coverageSummary, {
+      steps: opts.steps,
+      resize: opts.resize,
+      checkedStates: trace.length,
+    });
+    const traceDigest = createHash('sha256')
+      .update(JSON.stringify(trace.map(({ step, action, viewport, ok }) => ({ step, action, viewport, ok }))))
+      .digest('hex');
     const report = {
-      ok: pageErrors.length === 0 && fatalConsoleErrors.length === 0 && violations.length === 0,
+      ok: pageErrors.length === 0 &&
+        fatalConsoleErrors.length === 0 &&
+        violations.length === 0 &&
+        coverageEvaluation.adequate,
       engine: 'autonomous-cdp-chaos',
       seed: opts.seed,
       stepsRequested: opts.steps,
       checkedStates: trace.length,
       faultRate: opts.faultRate,
       injectedFaults: previewServer?.getInjectedFaultCount?.() ?? 0,
+      faultedRoutes: previewServer?.getInjectedFaultRoutes?.() ?? {},
       targetUrl,
       reproducer: buildReproducerCommand(opts, violations[0]?.step ?? opts.steps),
-      coverage: {
-        railViews: [...coverage.railViews],
-        workspaceModes: [...coverage.workspaceModes],
-        viewports: [...coverage.viewports],
-        uniqueControlsClicked: coverage.uniqueControlsClicked.size,
-        uniqueInputsFuzzed: coverage.uniqueInputsFuzzed.size,
-        rangesDragged: coverage.rangesDragged,
-        shortcutsDispatched: coverage.shortcutsDispatched,
-        modalsEncountered: coverage.modalsEncountered,
-      },
+      traceDigest,
+      coverage: coverageSummary,
+      coverageAdequate: coverageEvaluation.adequate,
+      coverageGaps: coverageEvaluation.gaps,
+      coverageAdvisories: coverageEvaluation.advisories,
       pageErrors,
       fatalConsoleErrors,
       violations,

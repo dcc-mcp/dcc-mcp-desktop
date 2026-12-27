@@ -1,0 +1,40 @@
+{
+  "name": "0.2.0 schema-3 storage on a later patch release",
+  "runningVersion": "0.2.1",
+  "nowMs": 1735776000000,
+  "expectedStepsThrough": 3,
+  "expectedStepsApplied": [],
+  "storage": {
+    "dcc_desktop_storage_ledger": "{\"schemaVersion\":3,\"lastAppVersion\":\"0.2.0\",\"firstInstalledVersion\":\"0.1.0\",\"lastMigratedAtIso\":\"2025-01-01T00:00:00.000Z\",\"appliedMigrations\":[{\"id\":1,\"name\":\"normalize_legacy_workbench_mode_and_endpoints\",\"introducedIn\":\"0.1.0\",\"fromAppVersion\":\"0.1.0-legacy\",\"toAppVersion\":\"0.2.0\",\"appliedAtIso\":\"2025-01-01T00:00:00.000Z\",\"summary\":\"migrated\"}]}",
+    "dcc_desktop_workbench_prefs": "{\"chatSkin\":\"graphite-dcc\",\"theme\":\"dark\"}",
+    "dcc_desktop_update_channel": "stable",
+    "dcc_desktop_update_interval_min": "60",
+    "dcc_desktop_skipped_version": "0.2.1",
+    "dcc_desktop_bootstrap_cache": "rebuildable-cache",
+    "dcc_buddy_run_traces_v1": "[\"completed local trace\"]",
+    "unrelated_extension_setting": "keep-me"
+  },
+  "expect": {
+    "finalValues": {
+      "dcc_desktop_workbench_prefs": "{\"chatSkin\":\"graphite-dcc\",\"theme\":\"dark\"}",
+      "dcc_desktop_update_channel": "stable",
+      "dcc_desktop_update_interval_min": "60",
+      "dcc_desktop_skipped_version": null,
+      "dcc_desktop_bootstrap_cache": null,
+      "dcc_buddy_run_traces_v1": "[\"completed local trace\"]",
+      "unrelated_extension_setting": "keep-me"
+    },
+    "backupIncluded": [
+      "dcc_desktop_workbench_prefs",
+      "dcc_desktop_update_channel",
+      "dcc_desktop_update_interval_min",
+      "dcc_desktop_skipped_version"
+    ],
+    "backupOmitted": [
+      "dcc_desktop_storage_ledger",
+      "dcc_desktop_bootstrap_cache",
+      "dcc_buddy_run_traces_v1",
+      "unrelated_extension_setting"
+    ]
+  }
+}
