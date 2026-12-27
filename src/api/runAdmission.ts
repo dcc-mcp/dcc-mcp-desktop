@@ -1,9 +1,36 @@
-// CueMesh deserializes RunOptions with deny_unknown_fields. Desktop preferences
-// such as orchestration and emulator settings must stay out of this object.
+// CueMesh deserializes RunOptions with deny_unknown_fields. Server capabilities are
+// discovered from /api/v1/runtime; desktop-only preferences such as orchestration
+// and emulator settings must stay out of this object.
+export interface CueMeshRunCapabilities {
+  persistent: boolean;
+}
+
+export type CueMeshRuntimeCapabilitiesSource = {
+  run_options?: Record<string, unknown> | null;
+  capabilities?: Record<string, unknown> | null;
+  features?: Record<string, unknown> | null;
+};
+
 const scalarOptions = ['model', 'effort', 'tier', 'permission_mode'] as const;
 
-export function cueMeshRunOptions(source?: Readonly<Record<string, unknown>>) {
-  const wire: Record<string, string | string[]> = {};
+/** Resolve the continuous-execution wire policy from runtime capabilities. */
+export function resolveRunCapabilities(
+  runtime?: CueMeshRuntimeCapabilitiesSource | null,
+): CueMeshRunCapabilities {
+  const options = runtime?.run_options;
+  const capability =
+    options?.persistent ??
+    runtime?.capabilities?.persistent ??
+    runtime?.features?.persistent;
+  return { persistent: capability === true };
+}
+
+/** Preserve permission rules and cancellation; only forward supported options. */
+export function cueMeshRunOptions(
+  source?: Readonly<Record<string, unknown>>,
+  capabilities: CueMeshRunCapabilities = { persistent: false },
+): Record<string, string | string[] | boolean> {
+  const wire: Record<string, string | string[] | boolean> = {};
   if (!source) return wire;
   for (const key of scalarOptions) {
     const value = source[key];
@@ -19,7 +46,20 @@ export function cueMeshRunOptions(source?: Readonly<Record<string, unknown>>) {
     }
     if (skills.length) wire.skill_ids = skills;
   }
+  if (capabilities.persistent && source.persistent != null) {
+    if (typeof source.persistent !== 'boolean') throw new RunInputError('options.persistent');
+    if (source.persistent) wire.persistent = true;
+  }
   return wire;
+}
+
+/** Explain the effective policy to the user without claiming unsupported behavior. */
+export function describeRunPolicy(
+  persistentMode: boolean,
+  capabilities: CueMeshRunCapabilities,
+): 'active' | 'unsupported' | 'standard' {
+  if (!persistentMode) return 'standard';
+  return capabilities.persistent ? 'active' : 'unsupported';
 }
 
 const runFields = new Set([

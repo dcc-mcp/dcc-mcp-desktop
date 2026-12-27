@@ -49,6 +49,11 @@ import {
   pickCompatibleModel,
   resolveExecutionBackend,
 } from '../lib/modelCompatibility';
+import {
+  describeRunPolicy,
+  resolveRunCapabilities,
+  type CueMeshRunCapabilities,
+} from '../api/runAdmission';
 import { buildRunOptions, resolveDispatchCatalog } from '../lib/runOptions';
 import {
   supportsNativePermissionMode,
@@ -1133,6 +1138,7 @@ export interface WorkbenchState {
   permissionMode: 'auto' | 'approval';
   persistentMode: boolean;
   composerStatusOpen: boolean;
+  runCapabilities: CueMeshRunCapabilities;
 
   // Specialist Agent Creator & IM Bot Bindings (Feishu / DingTalk / WeCom)
   specialistModalOpen: boolean;
@@ -2408,6 +2414,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     }
   })(),
   composerStatusOpen: false,
+  runCapabilities: { persistent: false },
 
   specialistModalOpen: false,
   botDrawerAgentId: null,
@@ -2879,10 +2886,13 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       // Ignore storage quota errors.
     }
     set({ persistentMode });
+    const policy = describeRunPolicy(persistentMode, get().runCapabilities);
+    if (policy === 'unsupported') {
+      get().showToast(i18n.t('chat.persistentUnsupportedHint'));
+    }
   },
 
   setComposerStatusOpen: (composerStatusOpen) => set({ composerStatusOpen }),
-
   showToast: (msg) => {
     set({ toastMessage: msg });
     if (typeof window !== 'undefined') {
@@ -2914,9 +2924,12 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     }
 
     // 1. Connect to REAL CueMesh server (http://127.0.0.1:7474)
+    let rosterRevision: number | null = null;
     try {
-      const rosterRevision = cuemeshClient.getConnectionRevision();
-      await cuemeshClient.getRuntime();
+      rosterRevision = cuemeshClient.getConnectionRevision();
+      const runtime = await cuemeshClient.getRuntime();
+      if (cuemeshClient.getConnectionRevision() !== rosterRevision) return;
+      set({ runCapabilities: resolveRunCapabilities(runtime) });
       const nativeBindings = await invokeNativeListBotBindings().catch(() => null);
       const [agents, runtimeData, rawSessions, botBindings, bots] = await Promise.all([
         cuemeshClient.listAgents(),
@@ -3043,9 +3056,12 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       set({ bootstrapPhase: 'ready' });
       if (selectedSession) void get().refreshSessionApprovals(selectedSession.cuemeshSessionId);
     } catch (err) {
+      const isCurrentConnection =
+        rosterRevision === null || cuemeshClient.getConnectionRevision() === rosterRevision;
       set({
         cuemeshOnline: false,
         cuemeshError: err instanceof Error ? err.message : String(err),
+        ...(isCurrentConnection ? { runCapabilities: { persistent: false } } : {}),
         bootstrapPhase: 'ready',
       });
     }
@@ -5107,13 +5123,18 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         images.map((image) => image.name).join(', ');
       const turnContextBlock = contextBlocks.join('\n\n');
 
+      const persistentMode = get().persistentMode;
+      const runCapabilities = get().runCapabilities;
       const runOptions = buildRunOptions({
         modelCatalog: currentCatalog,
         permissionMode: get().permissionMode,
-        persistentMode: get().persistentMode,
+        persistentMode: persistentMode && runCapabilities.persistent,
         orchestrationPolicy: loadOrchestrationPolicy(),
         emulatorPrefs: loadEmulatorPrefs(),
       });
+      if (describeRunPolicy(persistentMode, runCapabilities) === 'unsupported') {
+        get().showToast(i18n.t('chat.persistentUnsupportedHint'));
+      }
 
       // A newer inventory may have arrived during discovery, upload or setup.
       const latestInstances = get().instances;
@@ -5260,12 +5281,14 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
             dccLock: primaryMentionedDcc?.id,
             context: runContextPayload,
             options: runOptions,
+            capabilities: runCapabilities,
           })
         : await cuemeshClient.startSessionRun({
             sessionId,
             content: cleanUserPrompt,
             context: runContextPayload,
             options: runOptions,
+            capabilities: runCapabilities,
           });
       admitting.delete(turnId);
       if (admission.stopped) {
@@ -5790,10 +5813,12 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         settleOraPhase();
         return;
       }
+      const persistentMode = get().persistentMode;
+      const runCapabilities = get().runCapabilities;
       const runOptions = buildRunOptions({
         modelCatalog: currentCatalog,
         permissionMode: get().permissionMode,
-        persistentMode: get().persistentMode,
+        persistentMode: persistentMode && runCapabilities.persistent,
         orchestrationPolicy: loadOrchestrationPolicy(),
         emulatorPrefs: loadEmulatorPrefs(),
       });
@@ -5803,6 +5828,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         mode: effectiveMode,
         source: 'desktop',
         options: runOptions,
+        capabilities: runCapabilities,
       });
       accepted = true;
       if (effectiveMode === 'preempt') {

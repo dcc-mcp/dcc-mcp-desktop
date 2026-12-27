@@ -371,6 +371,7 @@
     "readReceipt": "已读",
     "typingLabel": "对方正在输入…",
     "runFailedCompact": "执行失败，请重试",
+    "persistentUnsupportedHint": "当前连接的后端不支持 Persistent 持续执行模式",
     "copyReply": "复制回复",
     "copyMessage": "复制消息",
     "quoteReply": "引用回复",

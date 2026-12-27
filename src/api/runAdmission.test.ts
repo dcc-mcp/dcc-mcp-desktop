@@ -1,4 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  cueMeshRunOptions,
+  describeRunPolicy,
+  resolveRunCapabilities,
+} from './runAdmission';
 import { CueMeshClient } from './cuemeshClient';
 
 const client = new CueMeshClient('http://127.0.0.1:1');
@@ -8,15 +13,49 @@ const options = {
   persistent: true, orchestration: { max_nesting_depth: 4 }, mobile_emulator: { enabled: true, sdk_path: 'private' },
 };
 const allowed = { model: 'sonnet', effort: 'medium', tier: 'standard', permission_mode: 'auto', skill_ids: ['inspect'] };
+const response = (body: unknown, status = 202) => Response.json(body, { status });
 
 afterEach(() => vi.unstubAllGlobals());
+
+describe('run capability resolution', () => {
+  it('enables persistent only on explicit server support', () => {
+    expect(resolveRunCapabilities(null)).toEqual({ persistent: false });
+    expect(resolveRunCapabilities({ run_options: { persistent: 'true' } })).toEqual({ persistent: false });
+    expect(resolveRunCapabilities({ capabilities: { persistent: false } })).toEqual({ persistent: false });
+    expect(resolveRunCapabilities({ run_options: { persistent: true } })).toEqual({ persistent: true });
+    expect(resolveRunCapabilities({ capabilities: { persistent: true } })).toEqual({ persistent: true });
+    expect(resolveRunCapabilities({ features: { persistent: true } })).toEqual({ persistent: true });
+  });
+
+  it('describes effective policy without overstating support', () => {
+    expect(describeRunPolicy(false, { persistent: true })).toBe('standard');
+    expect(describeRunPolicy(true, { persistent: true })).toBe('active');
+    expect(describeRunPolicy(true, { persistent: false })).toBe('unsupported');
+  });
+});
+
+describe('cueMeshRunOptions', () => {
+  it('omits persistent for legacy strict schemas and keeps scalar/skill rules', () => {
+    expect(cueMeshRunOptions(options)).toEqual(allowed);
+  });
+
+  it('forwards persistent only when a supported server declares it', () => {
+    expect(cueMeshRunOptions({ ...options, persistent: false }, { persistent: true })).toEqual(allowed);
+    expect(cueMeshRunOptions(options, { persistent: true })).toEqual({ ...allowed, persistent: true });
+  });
+
+  it('rejects invalid persistent values without mutating permissions', () => {
+    expect(() => cueMeshRunOptions({ persistent: 'yes' }, { persistent: true }))
+      .toThrow('options.persistent');
+  });
+});
 
 describe('CueMesh run admission', () => {
   it('uses the same strict options for personal, session and steer requests', async () => {
     const bodies: Record<string, unknown>[] = [];
     vi.stubGlobal('fetch', vi.fn(async (_: string, init: RequestInit) => {
       bodies.push(JSON.parse(String(init.body)));
-      return Response.json({ id: 'run-1', session_id: 'personal_lead', agent_id: 'lead', status: 'queued' }, { status: 202 });
+      return response({ id: 'run-1', session_id: 'personal_lead', agent_id: 'lead', status: 'queued' });
     }));
     await client.startPersonalRun({ agentId: 'lead', content: 'work', context, dccLock: 'instance-1', options });
     await client.startSessionRun({ sessionId: 'personal_lead', content: 'work', context, options });
@@ -28,8 +67,35 @@ describe('CueMesh run admission', () => {
     expect(JSON.stringify(bodies)).not.toContain('private');
   });
 
+  it('gates persistent consistently across personal, session, and steer routes', async () => {
+    const bodies: Record<string, unknown>[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (_: string, init: RequestInit) => {
+      bodies.push(JSON.parse(String(init.body)));
+      return response({ id: 'run-1', session_id: 'ses-1', agent_id: 'lead', status: 'queued' });
+    }));
+    const supported = { persistent: true };
+    const accepted = { ...allowed, persistent: true };
+    await client.startPersonalRun({ content: 'work', options, capabilities: supported });
+    await client.startSessionRun({ sessionId: 'ses-1', content: 'work', options, capabilities: supported });
+    await client.steerPersonalRun({ runId: 'run-1', note: 'adjust', options, capabilities: supported });
+    expect(bodies.map(body => body.options)).toEqual([accepted, accepted, accepted]);
+    expect(JSON.stringify(bodies)).not.toContain('private');
+  });
+
+  it('reads runtime capabilities conservatively', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => response({
+      product: 'cuemesh',
+      run_options: { persistent: true },
+    }, 200)));
+    await expect(client.getRunCapabilities()).resolves.toEqual({ persistent: true });
+
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('offline'); }));
+    await expect(client.getRunCapabilities()).resolves.toEqual({ persistent: false });
+  });
+
   it.each([
     ['Failed to deserialize the JSON body into the target type: options.orchestration: unknown field `orchestration`, expected `model`', 'options.orchestration'],
+    ['Failed to deserialize the JSON body into the target type: options.persistent: unknown field `persistent`', 'options.persistent'],
     ['Failed to deserialize the JSON body into the target type: options.model: invalid type: integer 7, expected a string', 'options.model'],
     [JSON.stringify({ detail: [{ loc: ['body', 'options', 'effort'], msg: 'private detail' }] }), 'options.effort'],
     [JSON.stringify({ error: { field: 'options.tier', message: 'private detail' } }), 'options.tier'],

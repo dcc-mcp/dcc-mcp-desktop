@@ -20,9 +20,14 @@ import {
   normalizeWorkspaceMediaUrl,
 } from '../platform/platformAdapter';
 import { loopbackAwareFetch as fetch } from './tauriLoopbackFetch';
-import { cueMeshRunOptions, RunInputError } from './runAdmission';
 import { isIncompatibleModelBackendPair, pickCompatibleModel } from '../lib/modelCompatibility';
 import { loadModelPreference, saveModelPreference } from '../lib/modelPreferences';
+import {
+  cueMeshRunOptions,
+  resolveRunCapabilities,
+  RunInputError,
+  type CueMeshRunCapabilities,
+} from './runAdmission';
 import {
   captureDccLiveFrameNative,
   discoverHostModelsNative,
@@ -90,6 +95,9 @@ export interface CueMeshRuntimeSummary {
   api_version?: string;
   database?: string;
   storage?: string;
+  run_options?: Record<string, unknown> | null;
+  capabilities?: Record<string, unknown> | null;
+  features?: Record<string, unknown> | null;
 }
 
 export function isUnsupportedSessionApiError(error: unknown): boolean {
@@ -543,6 +551,16 @@ export class CueMeshClient {
   async getRuntime(): Promise<CueMeshRuntimeSummary> {
     const { data } = await this.requestJson<CueMeshRuntimeSummary>('/api/v1/runtime');
     return data;
+  }
+
+  async getRunCapabilities(): Promise<CueMeshRunCapabilities> {
+    try {
+      const runtime = await this.getRuntime();
+      return resolveRunCapabilities(runtime);
+    } catch {
+      // Older strict schemas may not expose capability metadata; stay conservative.
+      return { persistent: false };
+    }
   }
 
   async listAgents(signal?: AbortSignal): Promise<CueMeshAgentProfile[]> {
@@ -1359,18 +1377,13 @@ export class CueMeshClient {
   async startSessionRun(params: {
     sessionId: string;
     content: string;
-    options?: {
-      model?: string;
-      effort?: string;
-      tier?: string;
-      permission_mode?: string;
-      skill_ids?: string[];
-    };
+    options?: Record<string, unknown>;
+    capabilities?: CueMeshRunCapabilities;
     context?: Record<string, unknown>;
   }): Promise<CueMeshRunRecord> {
     const body: Record<string, unknown> = {
       content: params.content,
-      options: cueMeshRunOptions(params.options),
+      options: cueMeshRunOptions(params.options, params.capabilities),
     };
     if (params.context) {
       body.context = params.context;
@@ -2704,6 +2717,7 @@ export class CueMeshClient {
     parentRunId?: string;
     context?: Record<string, unknown>;
     options?: Record<string, unknown>;
+    capabilities?: CueMeshRunCapabilities;
   }): Promise<CueMeshRunRecord & { personal_session_id?: string; lane_id?: string; dcc_lock?: string | null }> {
     const agentId = params.agentId || 'voxy-lead';
     const { data } = await this.requestJson<
@@ -2722,7 +2736,7 @@ export class CueMeshClient {
         ...(params.dccLock ? { dcc_lock: params.dccLock } : {}),
         ...(params.parentRunId ? { parent_run_id: params.parentRunId } : {}),
         context: params.context ?? { kind: 'other', app: params.source || 'desktop' },
-        options: cueMeshRunOptions(params.options),
+        options: cueMeshRunOptions(params.options, params.capabilities),
       },
     });
     return data;
@@ -2748,6 +2762,7 @@ export class CueMeshClient {
       mode?: 'preempt' | 'steer';
       source?: string;
       options?: Record<string, unknown>;
+      capabilities?: CueMeshRunCapabilities;
     },
     agentId = 'voxy-lead',
   ): Promise<
@@ -2773,7 +2788,7 @@ export class CueMeshClient {
           note: params.note,
           mode: params.mode || 'steer',
           source: params.source || 'desktop',
-          options: cueMeshRunOptions(params.options),
+          options: cueMeshRunOptions(params.options, params.capabilities),
         },
       },
     );

@@ -371,6 +371,7 @@
     "readReceipt": "Read",
     "typingLabel": "Typing…",
     "runFailedCompact": "Run failed — please retry",
+    "persistentUnsupportedHint": "Persistent is not supported by the connected backend",
     "copyReply": "Copy",
     "copyMessage": "Copy",
     "quoteReply": "Quote",
