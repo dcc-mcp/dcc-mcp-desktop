@@ -13,10 +13,14 @@ const canvasRemove = vi.fn();
 const renderMock = vi.fn();
 let throwOnRender = false;
 let throwOnRendererInit = false;
+let loadAsyncImpl: ((url: string) => Promise<{ image: { width: number; height: number }; dispose: () => void }>) | null = null;
 
 vi.mock('three/examples/jsm/loaders/RGBELoader.js', () => ({
   RGBELoader: class {
-    async loadAsync() {
+    async loadAsync(url: string) {
+      if (loadAsyncImpl) {
+        return loadAsyncImpl(url);
+      }
       return {
         image: { width: 512, height: 256 },
         dispose: textureDispose,
@@ -106,6 +110,7 @@ describe('UniversalAssetViewport HDR cleanup safety', () => {
     vi.clearAllMocks();
     throwOnRender = false;
     throwOnRendererInit = false;
+    loadAsyncImpl = null;
   });
 
   it('disposes the loaded texture and avoids stale capture when WebGLRenderer throws', async () => {
@@ -233,5 +238,129 @@ describe('UniversalAssetViewport HDR cleanup safety', () => {
     act(() => {
       renderer.unmount();
     });
+  });
+
+  it('disposes a late-resolving HDR texture after unmount', async () => {
+    const staleDispose = vi.fn();
+    let resolveLoad!: (tex: { image: { width: number; height: number }; dispose: () => void }) => void;
+    let markStarted!: () => void;
+    const loadStarted = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
+    loadAsyncImpl = () => {
+      markStarted();
+      return new Promise((resolve) => {
+        resolveLoad = resolve;
+      });
+    };
+
+    let renderer!: ReactTestRenderer;
+    act(() => {
+      renderer = create(
+        React.createElement(UniversalAssetViewport, {
+          file: makeHdrFile({ name: 'slow.hdr', path: 'hdri/slow.hdr' }),
+          studioOrigin: 'http://127.0.0.1:17475',
+          onOpenFile: vi.fn(),
+          onAskAgentToGenerate: vi.fn(),
+          onCaptureToChat: vi.fn(),
+        }),
+        { createNodeMock: () => makeContainer() },
+      );
+    });
+
+    await loadStarted;
+    act(() => {
+      renderer.unmount();
+    });
+
+    resolveLoad({
+      image: { width: 512, height: 256 },
+      dispose: staleDispose,
+    });
+    await waitForHdrSettled();
+
+    expect(staleDispose).toHaveBeenCalledTimes(1);
+    expect(rendererDispose).not.toHaveBeenCalled();
+  });
+
+  it('disposes a stale HDR texture that resolves after switching to another file', async () => {
+    const staleDispose = vi.fn();
+    const activeDispose = vi.fn();
+    const onCaptureToChat = vi.fn();
+    let resolveFirst!: (tex: { image: { width: number; height: number }; dispose: () => void }) => void;
+    let markFirstStarted!: () => void;
+    const firstStarted = new Promise<void>((resolve) => {
+      markFirstStarted = resolve;
+    });
+
+    loadAsyncImpl = (url: string) => {
+      if (url.includes('first.hdr')) {
+        markFirstStarted();
+        return new Promise((resolve) => {
+          resolveFirst = resolve;
+        });
+      }
+      return Promise.resolve({
+        image: { width: 512, height: 256 },
+        dispose: activeDispose,
+      });
+    };
+
+    let renderer!: ReactTestRenderer;
+    act(() => {
+      renderer = create(
+        React.createElement(UniversalAssetViewport, {
+          file: makeHdrFile({
+            name: 'first.hdr',
+            path: 'hdri/first.hdr',
+            mediaUrl: 'http://127.0.0.1:17475/api/workspace/raw?path=hdri/first.hdr',
+          }),
+          studioOrigin: 'http://127.0.0.1:17475',
+          onOpenFile: vi.fn(),
+          onAskAgentToGenerate: vi.fn(),
+          onCaptureToChat,
+        }),
+        { createNodeMock: () => makeContainer() },
+      );
+    });
+
+    await firstStarted;
+
+    act(() => {
+      renderer.update(
+        React.createElement(UniversalAssetViewport, {
+          file: makeHdrFile({
+            name: 'second.hdr',
+            path: 'hdri/second.hdr',
+            mediaUrl: 'http://127.0.0.1:17475/api/workspace/raw?path=hdri/second.hdr',
+          }),
+          studioOrigin: 'http://127.0.0.1:17475',
+          onOpenFile: vi.fn(),
+          onAskAgentToGenerate: vi.fn(),
+          onCaptureToChat,
+        }),
+      );
+    });
+    await waitForHdrSettled();
+
+    resolveFirst({
+      image: { width: 512, height: 256 },
+      dispose: staleDispose,
+    });
+    await waitForHdrSettled();
+
+    expect(staleDispose).toHaveBeenCalledTimes(1);
+    expect(activeDispose).not.toHaveBeenCalled();
+
+    act(() => {
+      renderer.root.findByType('button').props.onClick();
+    });
+    expect(onCaptureToChat).toHaveBeenCalledTimes(1);
+    expect(onCaptureToChat).toHaveBeenLastCalledWith('data:image/png;base64,hdr', 'second.hdr (EV 0)');
+
+    act(() => {
+      renderer.unmount();
+    });
+    expect(activeDispose).toHaveBeenCalledTimes(1);
   });
 });

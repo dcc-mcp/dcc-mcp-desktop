@@ -807,11 +807,11 @@ function HdrExrPreviewSurface({
                 new EXRLoader().loadAsync(url),
               ),
         ]);
-        tex = loadedTex;
         if (cancelled) {
-          disposeHdr();
+          loadedTex.dispose();
           return;
         }
+        tex = loadedTex;
 
         const nextRenderer = new THREE.WebGLRenderer({
           antialias: true,
