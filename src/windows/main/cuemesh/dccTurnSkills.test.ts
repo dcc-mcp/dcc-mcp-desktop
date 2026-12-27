@@ -108,7 +108,7 @@ describe('normalizeCatalog', () => {
 describe('namedDccSkill', () => {
   it('parses prefixes, dotted names, and sentence-ending periods', () => {
     expect(namedDccSkill('  $dcc:blender-camera check')).toBe('blender-camera');
-    expect(namedDccSkill('$Maya-Scene.v2.')).toBe('maya-scene.v2');
+    expect(namedDccSkill('$Maya-Scene.v2.')).toBe('maya-Scene.v2');
     expect(namedDccSkill('请使用技能：houdini-sim，检查')).toBe('houdini-sim');
     expect(namedDccSkill('use skill blender-camera. Next')).toBe('blender-camera');
     expect(namedDccSkill('normal message')).toBeUndefined();

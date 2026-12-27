@@ -3386,6 +3386,10 @@ test('a chosen DCC skill survives session creation and uncertain-send restore', 
     await act(async () => { resolvedCreateRun(); await sendPromise; await flushTasks(); });
     assert.ok(renderer.root.findAllByProps({ 'aria-label': '未确认的消息' }).length === 1,
       'the uncertain send should be shown');
+    const autoRadio = renderer.root.findAllByProps({ type: 'radio', name: 'dcc-turn-skill' })[0];
+    assert.ok(autoRadio, 'auto skill option radio should be rendered');
+    await act(async () => { autoRadio.props.onChange(); await flushTasks(); });
+    assert.equal(summary(), '自动选择', 'clearing the choice before restore should exercise restoration');
     await act(async () => {
       renderer.root.findAllByType('button').find((node) => node.children.join('') === '恢复到输入框').props.onClick();
       await flushTasks();

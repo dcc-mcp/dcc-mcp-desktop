@@ -667,6 +667,9 @@ impl Runtime {
         let picked = turn.skill_ids.first().map(String::as_str);
         let inspection_directive = super::skill_reads::is_inspection(host, named)
             || super::skill_reads::is_inspection(host, picked);
+        if super::skill_reads::is_inspection(host, named) && picked.is_none() {
+            return Err(Failure::SkillUnavailable);
+        }
         if named.is_some()
             && (picked.is_some() && picked != named
                 || turn.handoff_id.is_some()

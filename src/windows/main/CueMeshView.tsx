@@ -1223,7 +1223,7 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
     startConversation(id);
     setInstanceId(targetId);
     queueDraft({ cueMeshId: activeInstance.id, baseUrl: connection.baseUrl,
-      connectionScope: scopeKey, agentId: id, draft });
+      connectionScope: scopeKey, agentId: id, draft, dccSkill: undefined });
   }
 
   function askMainAgentForSpecialist() {
@@ -1455,7 +1455,9 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
       setReconnectingRun(false);
     }
     updateReferenceFile(undefined);
-    setInstanceId(undefined);
+    if (id !== previousSessionId) {
+      setInstanceId(undefined);
+    }
     setExternalDccSelection(undefined);
     if (!sessions.some((session) => session.id === id)) {
       indexRevision.current += 1;
@@ -2324,8 +2326,19 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
     }
     if (restoredDraftKey.current === visibleQueuedDraft.key) return;
     restoredDraftKey.current = visibleQueuedDraft.key;
-    if (visibleQueuedDraft.dccSkill) setSelectedDccSkill(visibleQueuedDraft.dccSkill);
-  }, [visibleQueuedDraft]);
+    const restoredSkill = visibleQueuedDraft.dccSkill;
+    if (restoredSkill) {
+      const target = supportsDcc
+        ? liveSkillTargets(instances).find((item) => item.id === restoredSkill.target.id
+          && item.app === restoredSkill.target.app
+          && item.pid === restoredSkill.target.pid)
+        : undefined;
+      setSelectedDccSkill(target ? restoredSkill : undefined);
+      setInstanceId(target?.id);
+    } else {
+      setSelectedDccSkill(undefined);
+    }
+  }, [visibleQueuedDraft, supportsDcc, instances]);
   const visibleDraftRestoreWarnings = draftRestoreWarnings.filter((warning) =>
     warning.cueMeshId === activeInstance?.id
     && (!warning.connectionScope || warning.connectionScope === scopeKey)

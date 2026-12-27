@@ -772,9 +772,14 @@ fn update_existing_record(
     reason: &str,
     now: &str,
 ) -> Result<DurableHandoffRecord, String> {
-    // Once expired or revoked, never silently promote to completed.
+    // Once expired or revoked, never silently promote to running or completed.
     let effective_status = if matches!(prev_status, HandoffStatus::Expired | HandoffStatus::Revoked)
-        && next_status.is_successful()
+        && (next_status.is_successful() || next_status == HandoffStatus::Running)
+    {
+        prev_status
+    } else if next_status == HandoffStatus::Running
+        && reason == "recipient_referenced_snapshot"
+        && prev_status != HandoffStatus::DeliveredToInbox
     {
         prev_status
     } else {

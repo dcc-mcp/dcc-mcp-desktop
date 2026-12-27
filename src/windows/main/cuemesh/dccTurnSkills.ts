@@ -57,7 +57,7 @@ export function normalizeCatalog(value: unknown, target: SkillTarget): BackendSk
 
 export function namedDccSkill(text: string) {
   const match = text.trimStart().match(/^(?:\$dcc:|\$|(?:请)?(?:使用|用|指定)(?:技能)?[\s：:]*|use (?:skill )?)((?:maya|blender|houdini|3dsmax|unreal)-[a-z0-9._-]+?)(?=\.(?:[\s，,:：。]|$)|[\s，,:：。]|$)/i);
-  if (match) return match[1].toLowerCase();
+  if (match) return match[1].replace(/^(maya|blender|houdini|3dsmax|unreal)-/i, (_, host: string) => `${host.toLowerCase()}-`);
   if (/^\$dcc:/i.test(text.trimStart())) throw new Error('请在 DCC 技能中选择完整的技能名称。');
   return undefined;
 }
