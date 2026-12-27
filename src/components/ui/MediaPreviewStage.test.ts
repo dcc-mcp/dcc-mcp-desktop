@@ -2,14 +2,20 @@ import { createElement as h } from 'react';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { openExternalUrlMock, openPathInOsMock } = vi.hoisted(() => ({
+const { openExternalUrlMock, openPathInOsMock, detectPlatformCapabilitiesMock } = vi.hoisted(() => ({
   openExternalUrlMock: vi.fn().mockResolvedValue(undefined),
   openPathInOsMock: vi.fn().mockResolvedValue(undefined),
+  detectPlatformCapabilitiesMock: vi.fn(() => ({ isTauri: true, isRemoteOrigin: false })),
 }));
 
 vi.mock('../../api/workbenchCommands', () => ({
   openExternalUrl: openExternalUrlMock,
   openPathInOs: openPathInOsMock,
+}));
+
+vi.mock('../../platform/platformAdapter', async (original) => ({
+  ...await original<typeof import('../../platform/platformAdapter')>(),
+  detectPlatformCapabilities: detectPlatformCapabilitiesMock,
 }));
 
 import { MediaPreviewStage } from './MediaPreviewStage';
@@ -32,6 +38,7 @@ function findButtonByText(renderer: ReactTestRenderer, label: string) {
 beforeEach(() => {
   openExternalUrlMock.mockClear();
   openPathInOsMock.mockClear();
+  detectPlatformCapabilitiesMock.mockReturnValue({ isTauri: true, isRemoteOrigin: false });
 });
 
 afterEach(() => {
@@ -43,6 +50,51 @@ afterEach(() => {
 });
 
 describe('MediaPreviewStage error handling and external open', () => {
+  it.each(['http://[', 'https://user@localhost/demo.mp4', 'https://:pass@localhost/demo.mp4', 'blob:demo'])(
+    'does not substitute a local file handler for an unusable source %s', url => {
+      act(() => {
+        ui = create(h(MediaPreviewStage, {
+          url, filePath: 'P:/ws/demo.mp4', title: 'demo.mp4', mediaKind: 'video', initialError: true,
+        }));
+      });
+      expect(findButtonByText(ui!, '外部打开')).toBeUndefined();
+      expect(openPathInOsMock).not.toHaveBeenCalled();
+      expect(openExternalUrlMock).not.toHaveBeenCalled();
+    });
+
+  it.each(['http://localhost:7474/demo.mp4', 'http://[::1]:7474/demo.mp4'])(
+    'keeps a local path on a verified loopback service %s', async url => {
+      openPathInOsMock.mockRejectedValueOnce('viewer unavailable');
+      act(() => {
+        ui = create(h(MediaPreviewStage, {
+          url, filePath: 'P:/ws/demo.mp4', title: 'demo.mp4', mediaKind: 'video', initialError: true,
+        }));
+      });
+      act(() => findButtonByText(ui!, '外部打开')!.props.onClick());
+      await flushMicrotasks();
+      expect(openPathInOsMock).toHaveBeenCalledWith('P:/ws/demo.mp4');
+      expect(JSON.stringify(ui!.toJSON())).toContain('viewer unavailable');
+    });
+
+  it('keeps a remote media URL independent of a same-named native file', () => {
+    const url = 'https://example.org/demo.mp4';
+    act(() => {
+      ui = create(h(MediaPreviewStage, {
+        url, filePath: 'P:/ws/demo.mp4', title: 'demo.mp4', mediaKind: 'video', initialError: true,
+      }));
+    });
+    act(() => findButtonByText(ui!, '外部打开')!.props.onClick());
+    expect(openExternalUrlMock).toHaveBeenCalledWith(url);
+    expect(openPathInOsMock).not.toHaveBeenCalled();
+    detectPlatformCapabilitiesMock.mockReturnValue({ isTauri: true, isRemoteOrigin: true });
+    act(() => {
+      ui!.update(h(MediaPreviewStage, {
+        filePath: 'P:/ws/demo.mp4', title: 'demo.mp4', mediaKind: 'video', initialError: true,
+      }));
+    });
+    expect(findButtonByText(ui!, '外部打开')).toBeUndefined();
+  });
+
   it('probes HTTP status on video error to distinguish 404 (missing) and 403 (access)', async () => {
     const fetchSpy = vi
       .spyOn(globalThis, 'fetch')
@@ -84,7 +136,7 @@ describe('MediaPreviewStage error handling and external open', () => {
     });
     await flushMicrotasks();
 
-    expect(ui!.root.findByProps({ role: 'alert' }).findAll((n) => n.children.includes('Access denied')).length).toBeGreaterThan(0);
+    expect(ui!.root.findByProps({ role: 'alert' }).findAll((n) => n.children.includes('Unable to access media file')).length).toBeGreaterThan(0);
   });
 
   it('uses openPathInOs for local file paths and openExternalUrl for HTTP URLs', async () => {
@@ -176,7 +228,7 @@ describe('MediaPreviewStage error handling and external open', () => {
       );
     });
 
-    expect(ui!.root.findByProps({ role: 'alert' }).findAll((n) => n.children.includes('Access denied')).length).toBeGreaterThan(0);
+    expect(ui!.root.findByProps({ role: 'alert' }).findAll((n) => n.children.includes('Unable to access media file')).length).toBeGreaterThan(0);
 
     act(() => {
       findButtonByText(ui!, '外部打开')!.props.onClick();
@@ -194,7 +246,7 @@ describe('MediaPreviewStage error handling and external open', () => {
       findButtonByText(ui!, '重试加载')!.props.onClick();
     });
     expect(onReload).toHaveBeenCalledWith('P:/ws/restricted.mp4');
-    expect(ui!.root.findByProps({ role: 'alert' }).findAll((n) => n.children.includes('Access denied')).length).toBeGreaterThan(0);
+    expect(ui!.root.findByProps({ role: 'alert' }).findAll((n) => n.children.includes('Unable to access media file')).length).toBeGreaterThan(0);
     expect(findButtonByText(ui!, '重试加载')).toBeDefined();
     expect(findButtonByText(ui!, '复制地址')).toBeDefined();
     expect(findButtonByText(ui!, '外部打开')).toBeDefined();
@@ -372,5 +424,49 @@ describe('MediaPreviewStage error handling and external open', () => {
     });
 
     expect(ui!.root.findAllByType('video')).toHaveLength(1);
+  });
+
+  it('hides local-only external open in browser mode and surfaces rejection feedback for HTTP URLs', async () => {
+    detectPlatformCapabilitiesMock.mockReturnValue({ isTauri: false, isRemoteOrigin: false });
+    openExternalUrlMock.mockRejectedValueOnce(new Error('blocked by host'));
+
+    act(() => {
+      ui = create(
+        h(MediaPreviewStage, {
+          filePath: 'P:/ws/renders/demo.mp4',
+          title: 'demo.mp4',
+          mediaKind: 'video',
+          initialError: true,
+          initialErrorStatus: 404,
+        }),
+      );
+    });
+    expect(findButtonByText(ui!, '外部打开')).toBeUndefined();
+
+    act(() => {
+      ui!.update(
+        h(MediaPreviewStage, {
+          url: 'https://example.com/demo.mp4',
+          filePath: 'P:/ws/renders/demo.mp4',
+          title: 'demo.mp4',
+          mediaKind: 'video',
+          initialError: true,
+          initialErrorStatus: 404,
+        }),
+      );
+    });
+    const externalBtn = findButtonByText(ui!, '外部打开');
+    expect(externalBtn).toBeDefined();
+    await act(async () => {
+      externalBtn!.props.onClick();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(openExternalUrlMock).toHaveBeenCalledWith('https://example.com/demo.mp4');
+    expect(
+      ui!.root.findByProps({ role: 'alert' }).findAll((n) =>
+        typeof n.children?.[0] === 'string' && n.children[0].includes('外部打开失败'),
+      ).length,
+    ).toBeGreaterThan(0);
   });
 });

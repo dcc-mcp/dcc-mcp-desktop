@@ -2110,14 +2110,19 @@ export class CueMeshClient {
       { signal },
     );
     // Packaged CueMesh serves media via Range even without the optional Studio metadata route.
-    if (resp.status === 404 && this.studioBridgeUrl === this.baseUrl && revision === this.getConnectionRevision()) {
+    const routeMissing = resp.status === 404 && !resp.headers.get('content-type')?.toLowerCase().includes('json');
+    if (routeMissing && this.studioBridgeUrl === this.baseUrl && revision === this.getConnectionRevision()) {
       const media = await probeWorkspaceMedia(this.baseUrl, filePath, signal);
       if (revision !== this.getConnectionRevision()) throw new Error('Workspace connection changed');
       if (media) return media;
     }
     if (!resp.ok) {
-      const err = new Error(`Read file HTTP ${resp.status}`) as Error & { status?: number };
+      const err = new Error(`Read file HTTP ${resp.status}`) as Error & {
+        status?: number;
+        routeMissing?: boolean;
+      };
       err.status = resp.status;
+      if (routeMissing) err.routeMissing = true;
       throw err;
     }
     const loaded = (await resp.json()) as LoadedWorkspaceFile;
@@ -2429,7 +2434,7 @@ export class CueMeshClient {
     return body;
   }
 
-  private hasDistinctStudioBridge(): boolean {
+  hasDistinctStudioBridge(): boolean {
     return Boolean(this.studioBridgeUrl) && this.studioBridgeUrl !== this.baseUrl;
   }
 

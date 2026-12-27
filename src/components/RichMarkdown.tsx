@@ -218,13 +218,6 @@ export function resolvePreviewableMediaUrl(
     const isAbsolute = /^[a-zA-Z]:\//.test(normalized) || normalized.startsWith('/');
     const kind = detectMediaKind(normalized, { isDecodedPath: true });
     if (isAbsolute && kind) {
-      if (normalized.toLowerCase().startsWith('p:/tmp/dcc_buddy_e2e/')) {
-        const base = normalized.split('/').pop()!;
-        return {
-          url: normalizeWorkspaceMediaUrl(`${LIVE_BRIDGE_HTTP}/artifacts/${encodeURIComponent(base)}`),
-          kind,
-        };
-      }
       return {
         url: normalizeWorkspaceMediaUrl(`${LIVE_BRIDGE_HTTP}/api/media?path=${encodeURIComponent(normalized)}`),
         kind,

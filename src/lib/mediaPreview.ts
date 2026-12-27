@@ -139,14 +139,18 @@ export function classifyVideoMediaError(
       detail: 'The media file could not be found at the resolved workspace path. Verify the file still exists or open it externally.',
     };
   }
-  if (httpStatus === 401 || httpStatus === 403) {
+  if (httpStatus === 401) {
     return {
       kind: 'access',
-      title: 'Access denied',
-      // The local stream returns 403 for a missing path as well as an unapproved root or extension.
-      detail: httpStatus === 403
-        ? 'Check that the file still exists in an approved workspace folder, its format is supported and you have read access.'
-        : 'Reconnect to the workspace and sign in before retrying this media file.',
+      title: 'Authentication required',
+      detail: 'Please sign in or reconnect to the local service to preview this media file.',
+    };
+  }
+  if (httpStatus === 403) {
+    return {
+      kind: 'access',
+      title: 'Unable to access media file',
+      detail: 'The server refused to read this media file. It may be missing, outside permitted workspace roots, unsupported, or unreadable.',
     };
   }
   // HTMLMediaElement error codes:

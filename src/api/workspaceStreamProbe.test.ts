@@ -13,6 +13,13 @@ const stream = (range = 'bytes 0-0/1291538', type = 'video/mp4', status = 206) =
 afterEach(() => send.mockReset());
 
 describe('single-port media without the Studio metadata service', () => {
+  it('preserves a JSON missing-file response without trying an alternative route', async () => {
+    const client = new CueMeshClient(base, base);
+    send.mockResolvedValueOnce(Response.json({ error: 'missing' }, { status: 404 }));
+    await expect(client.readWorkspaceFile(file)).rejects.toMatchObject({ status: 404 });
+    expect(send).toHaveBeenCalledOnce();
+  });
+
   it('requires range and MIME evidence from the same service before opening a video', async () => {
     const client = new CueMeshClient(base, base);
     send.mockResolvedValueOnce(new Response(null, { status: 404 })).mockResolvedValueOnce(stream());

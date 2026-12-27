@@ -248,11 +248,11 @@ describe('RichMarkdown stream', () => {
     expect(abs?.kind).toBe('video');
     expect(abs?.url).toContain(encodeURIComponent('C:/ws/demo.mp4#2.mp4'));
 
-    const artifact = resolvePreviewableMediaUrl('P:/tmp/dcc_buddy_e2e/shot%20A.png', {
+    const spaced = resolvePreviewableMediaUrl('/workspace/renders/shot%20A.png', {
       isDecodedPath: true,
     });
-    expect(artifact?.kind).toBe('image');
-    expect(artifact?.url).toContain('/artifacts/shot%2520A.png');
+    expect(spaced?.kind).toBe('image');
+    expect(spaced?.url).toContain(encodeURIComponent('/workspace/renders/shot%20A.png'));
 
     expect(resolvePreviewableMediaUrl('renders/clip.mp4', { isDecodedPath: true })).toBeNull();
     expect(resolvePreviewableMediaUrl('   ', { isDecodedPath: true })).toBeNull();
