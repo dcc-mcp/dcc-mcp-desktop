@@ -25,6 +25,7 @@ import {
 } from '../api/cuemeshClient';
 import { listMagpieArtifacts } from '../api/artifactsClient';
 import { getNeedsYouInbox } from '../api/cuemeshNextClient';
+import { acpEventTimeMs } from '../lib/acpTurnTiming';
 import {
   DEFAULT_WORKSPACE_MODE,
   normalizeWorkspaceModeId,
@@ -49,6 +50,48 @@ import {
   resolveExecutionBackend,
 } from '../lib/modelCompatibility';
 import { buildRunOptions, resolveDispatchCatalog } from '../lib/runOptions';
+import {
+  supportsNativePermissionMode,
+  type ApprovalPermissionMode,
+} from '../windows/main/cuemesh/permissionModes';
+import type { Agent, AgentRuntime } from '../windows/main/cuemesh/client';
+import { permissionModeSyncBlocksDispatch, syncPermissionMode } from '../windows/main/cuemesh/permissionModeSync';
+import { notifyWorkbenchPermissionMode } from './workbenchPermissionMode';
+
+/**
+ * Negotiate the native ACP permission mode before the desktop workbench
+ * dispatches a CodeBuddy turn. Approval requests still go through the existing
+ * approval UI; an unverified or unsupported Auto mode is reported by a toast
+ * rather than silently widening permissions.
+ */
+async function syncWorkbenchPermissionMode(params: {
+  sessionId: string;
+  agentId: string;
+  desired: ApprovalPermissionMode;
+  state: {
+    cuemeshAgents: CueMeshAgentProfile[];
+    cuemeshRuntimes: CueMeshRuntimeEntry[];
+  };
+}): Promise<boolean> {
+  const agent = params.state.cuemeshAgents.find((item) => item.id === params.agentId) as Agent | undefined;
+  const runtime = params.state.cuemeshRuntimes.find(
+    (item) => item.agent_id === params.agentId,
+  ) as AgentRuntime | undefined;
+  if (!supportsNativePermissionMode(agent, runtime)) return true;
+  const result = await syncPermissionMode({
+    connection: { baseUrl: cuemeshClient.getBaseUrl(), token: '' },
+    sessionId: params.sessionId,
+    desired: params.desired,
+    readOptions: (connection, operation) =>
+      cuemeshClient.requestAcpOptions(operation, connection.baseUrl),
+  });
+  if (result.negotiation.fallback) {
+    useWorkbenchStore.getState().showToast(result.negotiation.notice ?? '当前权限模式无法确认，权限请求仍会进入审批流程。');
+  }
+  return !permissionModeSyncBlocksDispatch(result, params.desired);
+}
+
+import { createApprovalToolContext, mergeApprovalSnapshotDescriptions, resolveApprovalDescription } from '../lib/approvalDescription';
 import { deferToIdle, runStages } from '../lib/stagedRefresh';
 import { endSpan, logTelemetry, startSpan } from '../lib/telemetryLogger';
 import { normalizeWorkspaceFileRequest } from '../lib/fileUri';
@@ -409,26 +452,34 @@ function formatClock(iso?: string): string {
 const METADATA_HEADER_RE =
   /^\[(?:Enabled Plugins|Target Live DCC Instances|DCC-MCP Live Online Instances|Explicitly Mentioned DCC Targets|STRICT DCC TARGET ROUTING|STRICT SKILL ROUTING|STRICT THREAD REFERENCE ROUTING|Official DCC-MCP Provisioning & Setup Diagnosis|Referenced Feed Item|Referenced Past Conversation|Requested Skills|Attached Workspace File|Uploaded Reference Image|Pinned DCC Target|Scheduled Automation|Target DCC|Proactive Check-In)[^\]]*\]/i;
 
+function stripLeadingSeparatorNewlines(value: string): string {
+  // Drop blank separator lines after a stripped metadata block while preserving
+  // leading indentation on the first remaining content line (e.g. code blocks).
+  return value.replace(/^(?:[ \t]*\r?\n)+/, '');
+}
+
 function extractPersistedTurnAttachments(raw: string): {
   cleanText: string;
   dccRefs: string[];
   feedRefs: AttachedFeedRef[];
 } {
-  let s = raw.trim();
+  let s = raw;
   const dccRefs: string[] = [];
   const feedRefs: AttachedFeedRef[] = [];
 
   for (let guard = 0; guard < 16; guard += 1) {
-    if (s.startsWith('> Quoted context:')) {
-      const nextDouble = s.indexOf('\n\n');
+    const view = s.trimStart();
+    if (!view) break;
+    if (view.startsWith('> Quoted context:')) {
+      const nextDouble = view.indexOf('\n\n');
       if (nextDouble < 0) break;
-      s = s.slice(nextDouble + 2).trim();
+      s = stripLeadingSeparatorNewlines(view.slice(nextDouble + 2));
       continue;
     }
-    if (!METADATA_HEADER_RE.test(s)) break;
-    const closeIdx = s.indexOf(']');
+    if (!METADATA_HEADER_RE.test(view)) break;
+    const closeIdx = view.indexOf(']');
     if (closeIdx < 0) break;
-    const header = s.slice(1, closeIdx);
+    const header = view.slice(1, closeIdx);
     if (/^Explicitly Mentioned DCC Targets:/i.test(header)) {
       const payload = header.replace(/^Explicitly Mentioned DCC Targets:\s*/i, '');
       for (const item of payload.split(';')) {
@@ -460,25 +511,25 @@ function extractPersistedTurnAttachments(raw: string): {
         summary: parts.summary || '',
       });
     }
-    s = s.slice(closeIdx + 1).trim();
+    s = stripLeadingSeparatorNewlines(view.slice(closeIdx + 1));
     if (/^Official DCC-MCP Provisioning & Setup Diagnosis/i.test(header)) {
       const nextDouble = s.indexOf('\n\n');
       if (nextDouble >= 0) {
-        s = s.slice(nextDouble + 2).trim();
+        s = stripLeadingSeparatorNewlines(s.slice(nextDouble + 2));
       } else {
-        s = s.replace(/^(?:-\s+[^\n]+\n?)+/, '').trim();
+        s = stripLeadingSeparatorNewlines(s.replace(/^(?:-\s+[^\n]+\n?)+/, ''));
       }
     }
     if (s.startsWith('```')) {
       const endFence = s.indexOf('```', 3);
       if (endFence >= 0) {
-        s = s.slice(endFence + 3).trim();
+        s = stripLeadingSeparatorNewlines(s.slice(endFence + 3));
       }
     }
   }
 
   return {
-    cleanText: s || raw.trim(),
+    cleanText: s.trim().length > 0 ? s : raw.trim(),
     dccRefs,
     feedRefs,
   };
@@ -645,12 +696,12 @@ export function parsePersistedMessagesToTurns(
 
 function deriveSessionTitle(raw: CueMeshRawSession, turns: ChatTurn[], fallbackTitle: string): string {
   if (raw.title && raw.title.trim()) {
-    const cleanRaw = stripLeadingMetadataBlocks(raw.title);
+    const cleanRaw = stripLeadingMetadataBlocks(raw.title).trim();
     if (cleanRaw) return cleanRaw.length > 38 ? `${cleanRaw.slice(0, 38)}…` : cleanRaw;
   }
   const firstUser = turns.find((t) => t.userText.trim().length > 0)?.userText.trim();
   if (firstUser) {
-    const stripped = stripLeadingMetadataBlocks(firstUser).replace(/^\[[^\]]+\]\s*/, '');
+    const stripped = stripLeadingMetadataBlocks(firstUser).replace(/^\[[^\]]+\]\s*/, '').trim();
     if (stripped) {
       return stripped.length > 38 ? `${stripped.slice(0, 38)}…` : stripped;
     }
@@ -1561,6 +1612,11 @@ export interface WorkbenchState {
 
 const initialPrefs = loadPrefs();
 
+/** Prefer the server EventRecord.created_at, then legacy ts, then client receipt time. */
+function cueMeshEventTimeMs(ev: CueMeshPromptEvent): number {
+  return acpEventTimeMs(ev);
+}
+
 function applyLiveCueMeshEventsToTurn(
   tr: ChatTurn,
   events: CueMeshPromptEvent[],
@@ -1572,9 +1628,38 @@ function applyLiveCueMeshEventsToTurn(
   let effortUsed = tr.effortUsed;
   let thought = tr.thoughtText;
   let steps: ExecutionStep[] = [...tr.steps];
+  let startedAtMs = tr.startedAtMs;
+  let lastProgressAtMs = tr.lastProgressAtMs;
+  let approvalRequestedAtMs = tr.approvalRequestedAtMs;
+  let approvalExpiresAtMs = tr.approvalExpiresAtMs;
 
   for (const ev of events) {
-    if (ev.event_type === 'prompt.started') agentRequestId = undefined;
+    const progressAtMs = cueMeshEventTimeMs(ev);
+    if (ev.event_type === 'prompt.started') {
+      agentRequestId = undefined;
+      startedAtMs = progressAtMs;
+      lastProgressAtMs = progressAtMs;
+      approvalRequestedAtMs = undefined;
+      approvalExpiresAtMs = undefined;
+    }
+    if (
+      ev.event_type === 'prompt.delta' ||
+      ev.event_type === 'prompt.thought.delta' ||
+      ev.event_type === 'prompt.tool.started' ||
+      ev.event_type === 'prompt.tool.updated' ||
+      ev.event_type === 'prompt.tool.completed' ||
+      ev.event_type === 'prompt.approval.requested'
+    ) {
+      lastProgressAtMs = progressAtMs;
+    }
+    if (ev.event_type === 'prompt.approval.requested') {
+      approvalRequestedAtMs = progressAtMs;
+      approvalExpiresAtMs = ev.data.expires_at ? Date.parse(ev.data.expires_at) || undefined : undefined;
+    } else if (ev.event_type === 'prompt.approval.resolved') {
+      approvalRequestedAtMs = undefined;
+      approvalExpiresAtMs = undefined;
+      lastProgressAtMs = progressAtMs;
+    }
     if (ev.event_type === 'prompt.delta' && ev.data.delta) {
       md += ev.data.delta;
     } else if (ev.event_type === 'prompt.thought.delta' && ev.data.delta) {
@@ -1819,9 +1904,15 @@ function applyLiveCueMeshEventsToTurn(
     thoughtText: thought,
     steps,
     thoughtDurationSec: elapsedSec ?? tr.thoughtDurationSec,
+    startedAtMs,
+    lastProgressAtMs,
+    approvalRequestedAtMs,
+    approvalExpiresAtMs,
   };
 }
 const approvalSessionEpochs = new Map<string, number>();
+const approvalToolContexts = new Map<string, ReturnType<typeof createApprovalToolContext>>();
+const MAX_APPROVAL_TOOL_CONTEXTS = 16;
 
 function getApprovalSessionEpoch(sessionId: string): number {
   return approvalSessionEpochs.get(sessionId) ?? 0;
@@ -1833,12 +1924,26 @@ function bumpApprovalSessionEpoch(sessionId: string): number {
   return next;
 }
 
+function getApprovalToolContext(sessionId: string) {
+  let context = approvalToolContexts.get(sessionId);
+  if (!context) {
+    if (approvalToolContexts.size >= MAX_APPROVAL_TOOL_CONTEXTS) {
+      const oldest = approvalToolContexts.keys().next().value;
+      if (oldest !== undefined) approvalToolContexts.delete(oldest);
+    }
+    context = createApprovalToolContext();
+    approvalToolContexts.set(sessionId, context);
+  }
+  return context;
+}
+
 function applyApprovalEventsToMap(
   current: Record<string, CueMeshPendingApproval[]>,
   sessionId: string,
   events: CueMeshPromptEvent[],
 ): Record<string, CueMeshPendingApproval[]> {
   let nextMap: Record<string, CueMeshPendingApproval[]> | null = null;
+  const toolContext = getApprovalToolContext(sessionId);
   const ensureList = () => {
     if (!nextMap) {
       nextMap = { ...current };
@@ -1847,6 +1952,7 @@ function applyApprovalEventsToMap(
   };
 
   for (const ev of events) {
+    toolContext.remember(ev);
     if (ev.event_type === 'prompt.approval.requested') {
       const approvalId = ev.data.approval_id?.trim();
       const runId = ev.data.run_id?.trim();
@@ -1857,14 +1963,23 @@ function applyApprovalEventsToMap(
               Boolean(opt && typeof opt.id === 'string' && typeof opt.label === 'string'),
           )
         : [];
+      const description = resolveApprovalDescription({
+        title: ev.data.title,
+        detail: ev.data.detail,
+        callId: ev.data.call_id ?? ev.data.tool_call_id,
+        events: toolContext.snapshot(),
+        runId,
+        t: (key, fallback) => i18n.t(key, fallback),
+      }, options);
       const item: CueMeshPendingApproval = {
         approval_id: approvalId,
         session_id: ev.data.session_id?.trim() || sessionId,
         run_id: runId,
-        title: ev.data.title?.trim() || 'Permission required',
-        detail: ev.data.detail?.trim() || '',
+        title: description.title,
+        detail: description.detail,
         expires_at: ev.data.expires_at,
         options,
+        ...(ev.data.call_id ?? ev.data.tool_call_id ? { call_id: ev.data.call_id ?? ev.data.tool_call_id } : {}),
       };
       const list = ensureList().filter((a) => a.approval_id !== approvalId);
       list.push(item);
@@ -1891,6 +2006,7 @@ function clearApprovalsForRun(
   sessionId: string,
   runId: string,
 ): Record<string, CueMeshPendingApproval[]> {
+  getApprovalToolContext(sessionId).forgetRun(runId);
   const existing = current[sessionId];
   if (!existing || !existing.some((a) => a.run_id === runId)) {
     return current;
@@ -2751,6 +2867,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   setPermissionMode: (permissionMode) => {
     savePrefs({ permissionMode });
     set({ permissionMode });
+    notifyWorkbenchPermissionMode(permissionMode);
   },
 
   setPersistentMode: (persistentMode) => {
@@ -3864,14 +3981,25 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     // Track per-session epoch so stale GET snapshots never overwrite newer live events or decisions.
     const requestEpoch = bumpApprovalSessionEpoch(clean);
     try {
-      const approvals = await cuemeshClient.listSessionApprovals(clean);
+      const approvals = await cuemeshClient.listSessionApprovals(clean, getApprovalToolContext(clean));
       if (getApprovalSessionEpoch(clean) !== requestEpoch) return;
-      set((s) => ({
-        pendingApprovalsBySession: {
-          ...s.pendingApprovalsBySession,
-          [clean]: approvals.filter(approval => !isSuppressed(approval.run_id)),
-        },
-      }));
+      set((s) => {
+        const current = (s.pendingApprovalsBySession[clean] ?? []).filter(
+          (approval) => !isSuppressed(approval.run_id),
+        );
+        // Preserve locally correlated descriptions unless the snapshot provides a resolved replacement.
+        const merged = mergeApprovalSnapshotDescriptions(
+          approvals.filter((approval) => !isSuppressed(approval.run_id)),
+          current,
+          (key, fallback) => i18n.t(key, fallback),
+        );
+        return {
+          pendingApprovalsBySession: {
+            ...s.pendingApprovalsBySession,
+            [clean]: merged,
+          },
+        };
+      });
     } catch {
       // Non-fatal: server might be offline or an older CueMesh build without /approvals.
     }
@@ -4378,6 +4506,9 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
                     streaming: false,
                     replyMarkdown: turn.replyMarkdown || finalRun.output || '',
                     errorText: finalRun.status === 'failed' ? finalRun.error || 'Run failed' : undefined,
+                    failedAtMs: finalRun.status === 'failed' || finalRun.status === 'cancelled'
+                      ? Date.now()
+                      : undefined,
                     steps: turn.steps.map((st) => ({
                       ...st,
                       status: finalRun.status === 'failed' ? 'failed' : 'done',
@@ -4714,6 +4845,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     const sessionId = thread.cuemeshSessionId;
     const agentId = thread.agentId;
 
+    const turnStartedAtMs = Date.now();
     const turnId = `turn_${Date.now()}_${++nextLocalTurn}`;
     const connection = cuemeshClient.getConnectionRevision();
     const admission: PendingTurn = { threadId: thread.id, sessionId, submitted: false, stopped: false };
@@ -4760,6 +4892,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       steeredNotes: [],
       replyMarkdown: '',
       streaming: true,
+      startedAtMs: turnStartedAtMs,
+      lastProgressAtMs: turnStartedAtMs,
       timestamp: formatClock(),
     };
 
@@ -5099,6 +5233,21 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       if (cuemeshClient.getConnectionRevision() !== connection) {
         throw new Error(i18n.t('conversationNav.connectionChanged'));
       }
+      const permissionAllowed = await syncWorkbenchPermissionMode({
+        sessionId, agentId, desired: get().permissionMode, state: get(),
+      }).catch(() => {
+        get().showToast('当前权限模式无法确认，权限请求仍会进入审批流程。');
+        return false;
+      });
+      if (admission.stopped) return;
+      if (cuemeshClient.getConnectionRevision() !== connection) {
+        throw new Error(i18n.t('conversationNav.connectionChanged'));
+      }
+      if (!permissionAllowed) {
+        withdrawTurn(admission.threadId, turnId);
+        endSpan(turnSpan.spanId, { status: 'error', meta: { permissionModeUnconfirmed: true } });
+        return;
+      }
       admission.submitted = true;
       const startCursor = thread.eventCursor;
       const isCanonicalPersonal = sessionId === 'personal_voxy-lead';
@@ -5291,6 +5440,10 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
                 finalRun.status === 'failed'
                   ? finalRun.error || 'CueMesh run failed'
                   : undefined,
+              failedAtMs:
+                finalRun.status === 'failed' || finalRun.status === 'cancelled'
+                  ? Date.now()
+                  : undefined,
               steps: finishedSteps,
             };
           });
@@ -5380,6 +5533,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
                     dccRun: retryDccRun,
                     streaming: false,
                     errorText: err instanceof Error ? err.message : String(err),
+                    failedAtMs: Date.now(),
                     steps: tr.steps.map((st) => ({ ...st, status: 'failed' })),
                   }
                 : tr,
@@ -5580,9 +5734,12 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       steeredNotes: [text],
       replyMarkdown: '',
       streaming: true,
+      startedAtMs: Date.now(),
+      lastProgressAtMs: Date.now(),
       timestamp: formatClock(),
     };
 
+    const settledTurnIds = new Set<string>();
     set((s) => ({
       threads: s.threads.map((t) => {
         if (t.id !== personalId) return t;
@@ -5590,11 +5747,13 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         // personal steer keeps background runs alive in place.
         const settledTurns =
           effectiveMode === 'preempt'
-            ? t.turns.map((tr) =>
-                tr.streaming && (!targetRunId || !tr.runId || tr.runId === targetRunId)
-                  ? { ...tr, streaming: false }
-                  : tr,
-              )
+            ? t.turns.map((tr) => {
+                if (tr.streaming && (!targetRunId || !tr.runId || tr.runId === targetRunId)) {
+                  settledTurnIds.add(tr.id);
+                  return { ...tr, streaming: false };
+                }
+                return tr;
+              })
             : t.turns;
         return updateThreadTurns(t, [...settledTurns, optimisticTurn]);
       }),
@@ -5603,6 +5762,34 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     let accepted = false;
     try {
       const currentCatalog = get().modelCatalog;
+      const steerSessionId = get().threads.find((t) => t.id === personalId)?.cuemeshSessionId
+        || resolvePersonalSessionId(get().threads, get().leadAgentId);
+      const steerAgentId = get().threads.find((t) => t.id === personalId)?.agentId
+        || get().activeAgentId || get().leadAgentId;
+      const steerAllowed = await syncWorkbenchPermissionMode({
+        sessionId: steerSessionId, agentId: steerAgentId, desired: get().permissionMode, state: get(),
+      }).catch(() => {
+        get().showToast('当前权限模式无法确认，权限请求仍会进入审批流程。');
+        return false;
+      });
+      if (!steerAllowed) {
+        if (effectiveMode === 'preempt') pendingStops.delete(targetRunId);
+        set((s) => ({
+          threads: s.threads.map((t) =>
+            t.id !== personalId
+              ? t
+              : updateThreadTurns(
+                  t,
+                  t.turns
+                    .filter((turn) => turn !== optimisticTurn)
+                    .map((turn) => settledTurnIds.has(turn.id) ? { ...turn, streaming: true } : turn),
+                ),
+          ),
+        }));
+        restoreOriginatingDraft();
+        settleOraPhase();
+        return;
+      }
       const runOptions = buildRunOptions({
         modelCatalog: currentCatalog,
         permissionMode: get().permissionMode,
@@ -7327,6 +7514,10 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
                       (finalRun.status === 'failed'
                         ? finalRun.error || 'Task execution failed'
                         : undefined),
+                    failedAtMs:
+                      finalRun.status === 'failed' || finalRun.status === 'cancelled'
+                        ? Date.now()
+                        : undefined,
                     thoughtDurationSec: totalSec,
                     steps: tr.steps.map((st) => ({
                       ...st,

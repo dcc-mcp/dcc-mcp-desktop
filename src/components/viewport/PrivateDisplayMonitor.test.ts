@@ -190,6 +190,96 @@ describe('PrivateDisplayMonitor control acknowledgement safety', () => {
     expect(pauseBtn().props.disabled).toBe(false);
     expect(ui!.root.findAllByProps({ role: 'status' }).some((n) => n.children.includes('displayMonitor.rejected'))).toBe(true);
   });
+
+  it('scrubs recorded replay frames and returns to live edge via jump button', async () => {
+    const info = makeInfo();
+    let seq = 1;
+    listMock.mockResolvedValue([info]);
+    frameMock.mockImplementation(async () =>
+      makeFrame({
+        seq,
+        stage: seq === 1 ? 'planning' : 'building',
+        progress: seq * 40,
+        sentMs: Date.now(),
+        jpeg: `/9j/step-${seq}`,
+      }),
+    );
+
+    await act(async () => {
+      ui = create(h(PrivateDisplayMonitor, { scope: SCOPE }));
+    });
+    await flush();
+
+    seq = 2;
+    await act(async () => {
+      vi.advanceTimersByTime(60);
+    });
+    await flush();
+
+    const slider = ui!.root.findByType('input');
+    await act(async () => {
+      slider.props.onInput({ currentTarget: { value: '0' } });
+    });
+
+    const stage = ui!.root.findByProps({ 'data-testid': 'dcc-live-viewport-stage' });
+    expect(stage.props['data-replaying']).toBe('true');
+
+    const jumpLive = ui!.root.findByProps({ 'data-testid': 'agent-screen-jump-live' });
+    await act(async () => {
+      jumpLive.props.onClick();
+    });
+    expect(ui!.root.findByProps({ 'data-testid': 'dcc-live-viewport-stage' }).props['data-replaying']).toBe('false');
+  });
+
+  it('renders opened windows and triggers take-back when an injected transport supports it', async () => {
+    const takeBackWindow = vi.fn(async () => {});
+    const transport = {
+      list: vi.fn(async () => [makeInfo({ sentMs: Date.now() })]),
+      frame: vi.fn(async () => makeFrame({ sentMs: Date.now() })),
+      control: vi.fn(async () => 'req-1'),
+      listWindows: vi.fn(async () => [{ id: 'w-1', title: 'Scene.blend', application: 'Blender', lent: true }]),
+      takeBackWindow,
+    };
+
+    await act(async () => {
+      ui = create(h(PrivateDisplayMonitor, { scope: SCOPE, transport }));
+    });
+    await flush();
+
+    const takeBackBtn = ui!.root.findByProps({ 'data-testid': 'take-back-w-1' });
+    await act(async () => {
+      takeBackBtn.props.onClick();
+    });
+    await flush();
+
+    expect(takeBackWindow).toHaveBeenCalledWith(SCOPE, INSTANCE, 'w-1');
+  });
+
+  it('preserves pending ack lock when parent passes a fresh equivalent scope object', async () => {
+    const info = makeInfo();
+    listMock.mockResolvedValue([info]);
+    frameMock.mockImplementation(async () => makeFrame({ sentMs: Date.now() }));
+    controlMock.mockResolvedValue('req-eq-1');
+
+    await act(async () => {
+      ui = create(h(PrivateDisplayMonitor, { scope: { ...SCOPE } }));
+    });
+    await flush();
+
+    const pauseBtn = () => ui!.root.findByType('button');
+    await act(async () => {
+      pauseBtn().props.onClick();
+    });
+    await flush();
+    expect(pauseBtn().props.disabled).toBe(true);
+
+    await act(async () => {
+      ui!.update(h(PrivateDisplayMonitor, { scope: { ...SCOPE } }));
+    });
+    await flush();
+    expect(pauseBtn().props.disabled).toBe(true);
+    expect(controlMock).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('PrivateDisplayMonitor fail-closed frame lifecycle', () => {
@@ -297,5 +387,49 @@ describe('PrivateDisplayMonitor fail-closed frame lifecycle', () => {
     // fails closed.
     await advancePoll();
     expect(ui!.root.findAllByType('img').length).toBe(0);
+  });
+
+  it('paints frames immediately at 25ms cadence while throttling metadata-unchanged React commits to 200ms', async () => {
+    const info = makeInfo();
+    let seq = 0;
+    listMock.mockResolvedValue([info]);
+    frameMock.mockImplementation(async () => {
+      seq += 1;
+      return makeFrame({
+        seq,
+        stage: 'building',
+        progress: 50,
+        jpeg: `/9j/frame-${seq}`,
+        sentMs: Date.now(),
+      });
+    });
+
+    const preview = { src: '', removeAttribute() { this.src = ''; } } as unknown as HTMLImageElement;
+    await act(async () => {
+      ui = create(h(PrivateDisplayMonitor, { scope: SCOPE }), {
+        createNodeMock: (element) => (element.type === 'img' ? preview : null),
+      });
+    });
+    await flush();
+    expect(preview.src).toBe('data:image/jpeg;base64,/9j/frame-1');
+
+    // Frame 2 crosses the replay timeline visibility threshold (1 -> 2), so it commits immediately.
+    await advancePoll(25);
+    expect(preview.src).toBe('data:image/jpeg;base64,/9j/frame-2');
+    const fillAfter2 = ui!.root.findByProps({ 'data-testid': 'agent-screen-timeline-fill' });
+    expect(ui!.root.findByType('input').props.max).toBe(1);
+    expect(fillAfter2.props.style.width).toBe('100%');
+
+    // Frames 3..5 arrive within the 200ms window with identical metadata:
+    // direct <img> src MUST update immediately, while React snapshot max stays throttled at 1.
+    await advancePoll(25);
+    await advancePoll(25);
+    await advancePoll(25);
+    expect(preview.src).toBe('data:image/jpeg;base64,/9j/frame-5');
+    expect(ui!.root.findByType('input').props.max).toBe(1);
+
+    // Once 200ms elapses from the last commit, the next frame commits the updated snapshot.
+    await advancePoll(125);
+    expect(ui!.root.findByType('input').props.max).toBeGreaterThanOrEqual(4);
   });
 });

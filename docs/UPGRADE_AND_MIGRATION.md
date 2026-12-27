@@ -2,6 +2,9 @@
 
 DCC Buddy (`dcc-mcp-desktop`) guarantees **direct multi-version upgrades** (for example, jumping straight from `v0.1.0` to `v0.2.0` after skipping multiple intermediate releases) without forcing users to install every intermediate release one by one.
 
+Release evidence, installed-upgrade qualification, and feed rollback rules are
+defined in [`RELEASE_QUALIFICATION.md`](RELEASE_QUALIFICATION.md).
+
 ## Architecture Overview
 
 Every upgrade traverses four coordinated layers:

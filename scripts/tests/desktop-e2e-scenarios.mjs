@@ -20,6 +20,7 @@
  *   node scripts/tests/desktop-e2e-scenarios.mjs --visual-check --out .e2e-output
  *   node scripts/tests/desktop-e2e-scenarios.mjs --update-baselines
  *   node scripts/tests/desktop-e2e-scenarios.mjs --cdp http://127.0.0.1:9333 --out .e2e-real
+ *   node scripts/tests/desktop-e2e-scenarios.mjs --allow-runtime-issues
  */
 
 import assert from 'node:assert/strict';
@@ -28,6 +29,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { launchHeadlessCdp } from '../lib/cdp-preview-harness.mjs';
+import { createRuntimeTripwire } from '../lib/e2e-runtime-tripwire.mjs';
 import { startDeterministicE2eFixture } from '../lib/e2e-fixture-server.mjs';
 import { comparePngBuffers } from '../lib/png-diff.mjs';
 
@@ -47,6 +49,7 @@ function parseArgs(argv) {
     outDir: path.join(REPO_ROOT, '.e2e-scenarios-output'),
     visualCheck: false,
     updateBaselines: false,
+    allowRuntimeIssues: false,
     maxDiffRatio: 0.02,
     port: 9244,
   };
@@ -56,6 +59,7 @@ function parseArgs(argv) {
     else if (a === '--out' && argv[i + 1]) opts.outDir = path.resolve(argv[++i]);
     else if (a === '--visual-check') opts.visualCheck = true;
     else if (a === '--update-baselines') opts.updateBaselines = true;
+    else if (a === '--allow-runtime-issues') opts.allowRuntimeIssues = true;
     else if (a === '--max-diff' && argv[i + 1]) opts.maxDiffRatio = Number(argv[++i]) || 0.02;
     else if (a === '--port' && argv[i + 1]) opts.port = Number(argv[++i]) || 9244;
   }
@@ -63,11 +67,11 @@ function parseArgs(argv) {
 }
 
 class LiveCdpHandle {
-  constructor(ws) {
+  constructor(ws, runtimeTripwire) {
     this.ws = ws;
     this.nextId = 1;
     this.pending = new Map();
-    this.pageErrors = [];
+    this.runtimeTripwire = runtimeTripwire;
     this.closed = false;
 
     const failAll = (reason) => {
@@ -84,15 +88,13 @@ class LiveCdpHandle {
     ws.addEventListener('error', () => failAll('Live WebView2 CDP socket errored'));
     ws.addEventListener('message', (ev) => {
       const msg = JSON.parse(String(ev.data));
+      this.runtimeTripwire?.observe(msg);
       if (msg.id && this.pending.has(msg.id)) {
         const { resolve, reject, timer } = this.pending.get(msg.id);
         clearTimeout(timer);
         this.pending.delete(msg.id);
         if (msg.error) reject(new Error(msg.error.message || JSON.stringify(msg.error)));
         else resolve(msg.result);
-      } else if (msg.method === 'Runtime.exceptionThrown') {
-        const details = msg.params?.exceptionDetails;
-        this.pageErrors.push(details?.exception?.description || details?.text || 'Uncaught exception');
       }
     });
   }
@@ -151,7 +153,7 @@ class LiveCdpHandle {
   }
 }
 
-async function connectToMainWindowCdp(cdpOrigin) {
+async function connectToMainWindowCdp(cdpOrigin, runtimeTripwire) {
   for (let i = 0; i < 40; i += 1) {
     let ws = null;
     try {
@@ -188,7 +190,7 @@ async function connectToMainWindowCdp(cdpOrigin) {
               { once: true },
             );
           });
-          const handle = new LiveCdpHandle(ws);
+          const handle = new LiveCdpHandle(ws, runtimeTripwire);
           await handle.send('Page.enable');
           await handle.send('Runtime.enable');
           return handle;
@@ -259,8 +261,11 @@ async function submitComposerPrompt(evalFn, promptText) {
   assert.ok(clicked, 'Send button or Enter submit must succeed');
 }
 
-async function run() {
-  const opts = parseArgs(process.argv.slice(2));
+async function runScenarios(argv) {
+  const opts = parseArgs(argv);
+  if (opts.updateBaselines && process.env.CI === 'true') {
+    throw new Error('Refusing to update visual baselines in CI; run the read-only --visual-check gate.');
+  }
   fs.mkdirSync(opts.outDir, { recursive: true });
 
   const report = {
@@ -268,9 +273,12 @@ async function run() {
     mode: opts.cdp ? 'real-window-cdp' : 'headless-fixture',
     scenarios: [],
     visualBaselines: [],
+    allowRuntimeIssues: opts.allowRuntimeIssues,
+    runtimeIssues: [],
     passed: false,
   };
 
+  const runtimeTripwire = createRuntimeTripwire();
   let fixture = null;
   let headless = null;
   let liveCdp = null;
@@ -286,29 +294,44 @@ async function run() {
 
   const runScenario = async (name, fn) => {
     const t0 = Date.now();
+    const issueMark = runtimeTripwire.mark();
     try {
       const detail = await fn();
+      if (!opts.allowRuntimeIssues) runtimeTripwire.assertClean(issueMark, name);
       const ms = Date.now() - t0;
-      report.scenarios.push({ name, status: 'pass', durationMs: ms, detail: detail ?? null });
+      report.scenarios.push({
+        name,
+        status: 'pass',
+        durationMs: ms,
+        detail: detail ?? null,
+        runtimeIssues: runtimeTripwire.issuesSince(issueMark),
+      });
       console.log(`  PASS  ${name} (${ms}ms)`);
     } catch (err) {
       const ms = Date.now() - t0;
       const snap = await evalJs('window.__DCC_CONTRACT__?.snapshot?.() ?? null').catch(() => null);
-      report.scenarios.push({
+      const failure = {
         name,
         status: 'fail',
         durationMs: ms,
         error: err instanceof Error ? err.message : String(err),
         snapshot: snap,
-      });
+        runtimeIssues: runtimeTripwire.issuesSince(issueMark),
+      };
+      if (err && typeof err === 'object' && Array.isArray(err.auditIssues)) {
+        failure.auditIssues = err.auditIssues;
+      }
+      report.scenarios.push(failure);
       console.error(`  FAIL  ${name} (${ms}ms): ${err instanceof Error ? err.message : err}`);
       throw err;
     }
   };
 
+  const suiteIssueMark = runtimeTripwire.mark();
+  let failure = null;
   try {
     if (opts.cdp) {
-      liveCdp = await connectToMainWindowCdp(opts.cdp);
+      liveCdp = await connectToMainWindowCdp(opts.cdp, runtimeTripwire);
     } else {
       fixture = await startDeterministicE2eFixture(path.join(REPO_ROOT, 'dist'));
       const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dcc-e2e-scenarios-profile-'));
@@ -317,6 +340,7 @@ async function run() {
         height: 900,
         port: opts.port,
         userDataDir: profileDir,
+        onEvent: (message) => runtimeTripwire.observe(message),
       });
       // Pin locale, guidance state, and wall-clock time before document scripts run
       // so visual baselines stay deterministic across CI runners and time zones.
@@ -638,7 +662,28 @@ async function run() {
       }
 
       const inv = await evalJs('window.__DCC_CONTRACT__.checkInvariants()');
-      assert.equal(inv.ok, true, `Contract invariants failed: ${JSON.stringify(inv.checks.filter((c) => !c.ok))}`);
+      if (!inv.ok) {
+        const auditDetails = await evalJs(`(() => {
+          try {
+            return window.__DCC_UI_AUDIT__.runFullAudit().issues
+              .filter((issue) => issue.severity === 'error')
+              .map((issue) => ({
+                rule: issue.rule,
+                selector: issue.selector,
+                message: issue.message,
+                rect: issue.rect,
+              }));
+          } catch (err) {
+            return [{ rule: 'audit-read-failed', message: String(err) }];
+          }
+        })()`);
+        const error = new Error(
+          `Contract invariants failed: ${JSON.stringify(inv.checks.filter((c) => !c.ok))}; ` +
+            `auditErrors=${JSON.stringify(auditDetails)}`,
+        );
+        error.auditIssues = auditDetails;
+        throw error;
+      }
       return { verifiedLiveViewportToggle: true };
     });
 
@@ -723,17 +768,48 @@ async function run() {
     }
 
     report.finishedAt = new Date().toISOString();
+    if (!opts.allowRuntimeIssues) runtimeTripwire.assertClean(suiteIssueMark, 'E2E suite');
     report.passed = true;
-    fs.writeFileSync(path.join(opts.outDir, 'scenarios-report.json'), JSON.stringify(report, null, 2));
     console.log(`\nALL ${report.scenarios.length} E2E SCENARIOS PASSED.`);
+  } catch (error) {
+    failure = error;
+    report.passed = false;
+    report.error = error instanceof Error ? error.message : String(error);
+    throw error;
   } finally {
-    liveCdp?.close();
-    await headless?.close?.();
-    await fixture?.close?.();
+    // Browser profile removal can briefly race Chrome exit on Windows. Cleanup
+    // is best-effort and must not hide a primary failure or a passing run.
+    try { liveCdp?.close(); } catch (error) { console.error('Cleanup warning (live CDP):', error); }
+    try { await headless?.close?.(); } catch (error) { console.error('Cleanup warning (headless browser):', error); }
+    try { await fixture?.close?.(); } catch (error) { console.error('Cleanup warning (preview fixture):', error); }
+    report.finishedAt = new Date().toISOString();
+    report.runtimeIssues = runtimeTripwire.issuesSince(suiteIssueMark);
+    let reportError = null;
+    try {
+      fs.mkdirSync(opts.outDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(opts.outDir, 'scenarios-report.json'),
+        JSON.stringify(report, null, 2),
+      );
+    } catch (error) {
+      reportError = error;
+      console.error('Failed to write scenarios-report.json:', error);
+    }
+    if (reportError && !failure) throw reportError;
+    if (reportError) {
+      console.error('Original E2E failure:', failure);
+      throw failure;
+    }
   }
 }
 
-run().catch((err) => {
-  console.error(err);
-  process.exit(1);
-});
+export async function run(argv = process.argv.slice(2)) {
+  return runScenarios(argv);
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  run().catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });
+}

@@ -138,3 +138,36 @@ export function isFatalConsoleError(text) {
   if (!text || typeof text !== 'string') return false;
   return FATAL_CONSOLE_PATTERNS.some((rx) => rx.test(text));
 }
+
+/**
+ * Minimum exploration breadth for a run to count as useful chaos evidence.
+ * Thresholds are intentionally below the long-standing 30-step baseline so
+ * timing variance is allowed, while an explorer that only clicks a few controls
+ * or never leaves one surface can no longer pass as full coverage.
+ */
+export function evaluateChaosCoverage(summary, { steps = 30, resize = true, checkedStates = 0 } = {}) {
+  const gaps = [];
+  const advisories = [];
+  if (checkedStates < steps + 1) gaps.push(`checkedStates ${checkedStates}/${steps + 1}`);
+  if (steps >= 20) {
+    const minimumControls = Math.min(25, Math.floor(steps / 2));
+    if (summary.uniqueControlsClicked < minimumControls) {
+      gaps.push(`uniqueControlsClicked ${summary.uniqueControlsClicked}/${minimumControls}`);
+    }
+    if (summary.uniqueInputsFuzzed < 1) gaps.push('uniqueInputsFuzzed 0/1');
+    const minimumShortcuts = Math.min(5, Math.max(3, Math.floor(steps / 10)));
+    if (summary.shortcutsDispatched < minimumShortcuts) {
+      gaps.push(`shortcutsDispatched ${summary.shortcutsDispatched}/${minimumShortcuts}`);
+    }
+    if (summary.modalsEncountered < 1) gaps.push('modalsEncountered 0/1');
+    if (summary.railViews.length < 2) gaps.push(`railViews ${summary.railViews.length}/2`);
+    if (resize && summary.viewports.length < 2) gaps.push(`viewports ${summary.viewports.length}/2`);
+  }
+  if (summary.rangesDragged === 0) advisories.push('no range control was dragged');
+  if (summary.workspaceModes.length < 2) advisories.push('only one workspace mode was visited');
+  if (summary.uniqueInputsFuzzed < 2) advisories.push('fewer than two unique inputs were fuzzed');
+  if (resize && summary.viewports.length < CHAOS_VIEWPORTS.length) {
+    advisories.push(`viewports visited ${summary.viewports.length}/${CHAOS_VIEWPORTS.length}`);
+  }
+  return { adequate: gaps.length === 0, gaps, advisories };
+}

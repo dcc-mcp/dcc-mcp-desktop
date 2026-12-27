@@ -1,0 +1,44 @@
+{
+  "name": "legacy 0.1.0 storage without a schema ledger",
+  "runningVersion": "0.2.0",
+  "nowMs": 1735689600000,
+  "expectedStepsThrough": 3,
+  "expectedStepsApplied": [1, 2, 3],
+  "storage": {
+    "dcc_desktop_workbench_mode": "gateway",
+    "cuemesh_base_url": "  http://127.0.0.1:7474///  ",
+    "dcc_desktop_workbench_prefs": "{\"chatSkin\":\"muse-calm\",\"theme\":\"dark\"}",
+    "dcc_desktop_update_channel": "beta",
+    "dcc_desktop_update_interval_min": "1",
+    "dcc_desktop_skipped_version": "0.2.0",
+    "dcc_desktop_bootstrap_cache": "rebuildable-cache",
+    "dcc_buddy_run_traces_v1": "[\"local run history must stay local\"]",
+    "unrelated_extension_setting": "keep-me"
+  },
+  "expect": {
+    "finalValues": {
+      "dcc_desktop_workbench_mode": "personal",
+      "cuemesh_base_url": "http://127.0.0.1:7474",
+      "dcc_desktop_workbench_prefs": "{\"chatSkin\":\"muse-calm\",\"theme\":\"dark\"}",
+      "dcc_desktop_update_channel": "stable",
+      "dcc_desktop_update_interval_min": "60",
+      "dcc_desktop_skipped_version": null,
+      "dcc_desktop_bootstrap_cache": null,
+      "dcc_buddy_run_traces_v1": "[\"local run history must stay local\"]",
+      "unrelated_extension_setting": "keep-me"
+    },
+    "backupIncluded": [
+      "dcc_desktop_workbench_mode",
+      "cuemesh_base_url",
+      "dcc_desktop_workbench_prefs",
+      "dcc_desktop_update_channel",
+      "dcc_desktop_update_interval_min",
+      "dcc_desktop_skipped_version"
+    ],
+    "backupOmitted": [
+      "dcc_desktop_bootstrap_cache",
+      "dcc_buddy_run_traces_v1",
+      "unrelated_extension_setting"
+    ]
+  }
+}

@@ -53,17 +53,36 @@ const waitFor = async (cdp, expression, timeoutMs = 15000) => {
   throw new Error(`Timed out waiting for ${expression}`);
 };
 
+const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+const [curMajor, curMinor, curPatch] = pkg.version.split('.').map(Number);
+const staleAboveRunningVersion = `${curMajor}.${curMinor}.${curPatch + 1}`;
+const requiredCompatibleVersion = `${curMajor}.${curMinor}.${curPatch + 2}`;
+
 const recoveryProbeScript = `
+  window.__DCC_OPENED_URLS__ = [];
+  window.__DCC_QUIT_COUNT__ = 0;
+  window.__DCC_PROBE_CALLS__ = 0;
   window.__TAURI_INTERNALS__ = {
-    invoke: async (command) => {
-      if (command === 'probe_compatible_release') return window.__DCC_RECOVERY_PROBE__;
+    invoke: async (command, args) => {
+      if (command === 'probe_compatible_release') {
+        window.__DCC_PROBE_CALLS__ += 1;
+        return window.__DCC_RECOVERY_PROBE__;
+      }
+      if (command === 'open_external_url') {
+        window.__DCC_OPENED_URLS__.push(args?.url ?? null);
+        return undefined;
+      }
+      if (command === 'quit_app') {
+        window.__DCC_QUIT_COUNT__ += 1;
+        return undefined;
+      }
       if (command === 'get_local_cuemesh_origin') return 'http://127.0.0.1:7474';
       return undefined;
     }
   };
 `;
 
-test('isolated frontend startup recovery keeps ledger intact, renders localized guidance, and links exact releases', async (t) => {
+test('isolated frontend startup recovery keeps ledger intact, renders localized guidance, supports refresh/keyboard/narrow viewports, and links exact releases', async (t) => {
   const build = run([vite, 'build']);
   assert.equal(build.status, 0, build.stderr);
   if (!findBrowserBinary()) {
@@ -89,7 +108,7 @@ test('isolated frontend startup recovery keeps ledger intact, renders localized 
 
     const newerLedger = JSON.stringify({
       schemaVersion: 9,
-      lastAppVersion: '0.1.18',
+      lastAppVersion: requiredCompatibleVersion,
       firstInstalledVersion: '0.1.0',
       lastMigratedAtIso: '2026-12-24T00:00:00.000Z',
       appliedMigrations: [],
@@ -97,15 +116,15 @@ test('isolated frontend startup recovery keeps ledger intact, renders localized 
     await cdp.send('Page.addScriptToEvaluateOnNewDocument', {
       source: `
         localStorage.setItem('dcc_desktop_storage_ledger', ${JSON.stringify(newerLedger)});
-        localStorage.setItem('dcc_buddy_locale_v1', 'zh-CN');
+        localStorage.setItem('dcc_buddy_locale_v1', new URLSearchParams(location.search).get('locale') || 'zh-CN');
         localStorage.setItem('dcc_desktop_workbench_mode', 'gateway');
         window.__DCC_RECOVERY_PROBE__ = JSON.parse(new URLSearchParams(location.search).get('probe') || 'null');
         ${recoveryProbeScript}
       `,
     });
 
-    const load = async (probe, expectedText) => {
-      const target = `${origin}/?probe=${encodeURIComponent(JSON.stringify(probe))}`;
+    const load = async (probe, expectedText, locale = 'zh-CN') => {
+      const target = `${origin}/?locale=${encodeURIComponent(locale)}&probe=${encodeURIComponent(JSON.stringify(probe))}`;
       await cdp.send('Page.navigate', { url: target });
       await waitFor(cdp, [
         'document.querySelector(\'[data-testid="startup-recovery"]\')',
@@ -122,7 +141,14 @@ test('isolated frontend startup recovery keeps ledger intact, renders localized 
     assert.match(offlineText, /请使用较新版本的 DCC Buddy 打开当前用户数据/);
     assert.match(offlineText, /检查兼容版本/);
     assert.match(offlineText, /无法连接官方更新源/);
+    assert.equal(await cdp.evalJs('document.activeElement?.getAttribute("data-testid")'), 'startup-recovery-primary');
+    assert.equal(await cdp.evalJs('Boolean(document.querySelector(\'[data-testid="startup-recovery-refresh"]\'))'), true);
     assert.equal(await cdp.evalJs('Boolean(document.querySelector(\'[data-testid="startup-recovery-retry"]\'))'), true);
+    assert.equal(await cdp.evalJs('Boolean(document.querySelector(\'[data-testid="startup-recovery-exit"]\'))'), true);
+    await cdp.evalJs('document.querySelector(\'[data-testid="startup-recovery-releases-link"]\').click()');
+    await waitFor(cdp, 'window.__DCC_OPENED_URLS__.includes("https://github.com/dcc-mcp/dcc-mcp-desktop/releases")');
+    await cdp.evalJs('document.querySelector(\'[data-testid="startup-recovery-exit"]\').click()');
+    await waitFor(cdp, 'window.__DCC_QUIT_COUNT__ === 1');
     assert.equal(
       await cdp.evalJs('localStorage.getItem("dcc_desktop_storage_ledger")'),
       newerLedger,
@@ -132,36 +158,79 @@ test('isolated frontend startup recovery keeps ledger intact, renders localized 
       'gateway',
     );
 
+    // Missing manifest (HTTP 404) transitions in-place to verified download via Refresh button.
     const unavailableText = await load(
-      { compatibleRelease: null, available: true, offline: false },
+      { compatibleRelease: null, available: false, offline: false },
       '官方尚未发布已验证的兼容安装包',
     );
     assert.match(unavailableText, /官方尚未发布已验证的兼容安装包/);
+    const exactReleaseUrl = `https://github.com/dcc-mcp/dcc-mcp-desktop/releases/tag/v${requiredCompatibleVersion}`;
+    await cdp.evalJs(`
+      window.__DCC_RECOVERY_PROBE__ = {
+        compatibleRelease: {
+          version: ${JSON.stringify(requiredCompatibleVersion)},
+          downloadUrl: ${JSON.stringify(exactReleaseUrl)},
+          notesUrl: ${JSON.stringify(exactReleaseUrl)}
+        },
+        available: true,
+        offline: false
+      };
+      document.querySelector('[data-testid="startup-recovery-refresh"]').click();
+    `);
+    await waitFor(cdp, 'document.querySelector(\'[data-testid="startup-recovery"]\').textContent.includes("检查并下载兼容版本")');
+    const refreshedText = await cdp.evalJs('document.querySelector(\'[data-testid="startup-recovery"]\').textContent');
+    assert.match(refreshedText, new RegExp(`最低兼容版本：v${requiredCompatibleVersion.replaceAll('.', '\\.')} 或更高`));
+    assert.match(refreshedText, new RegExp(`已验证兼容版本：v${requiredCompatibleVersion.replaceAll('.', '\\.')}`));
+    await cdp.evalJs('document.querySelector(\'[data-testid="startup-recovery-primary"]\').click()');
+    await waitFor(cdp, `window.__DCC_OPENED_URLS__.includes(${JSON.stringify(exactReleaseUrl)})`);
 
-    const verifiedText = await load({
-      compatibleRelease: {
-        version: '0.1.18',
-        downloadUrl: 'https://github.com/dcc-mcp/dcc-mcp-desktop/releases/tag/v0.1.18',
-        notesUrl: 'https://github.com/dcc-mcp/dcc-mcp-desktop/releases/tag/v0.1.18',
-      },
-      available: true,
-      offline: false,
-    }, '检查并下载兼容版本');
-    assert.match(verifiedText, /检查并下载兼容版本/);
-    assert.match(verifiedText, /最低兼容版本：v0\.1\.18 或更高/);
-
-    // A probe result below the known ledger floor must not offer a stale download.
+    // A release newer than the running binary but still below the ledger floor must be rejected.
+    const staleUrl = `https://github.com/dcc-mcp/dcc-mcp-desktop/releases/tag/v${staleAboveRunningVersion}`;
     const belowFloorText = await load({
       compatibleRelease: {
-        version: '0.1.17',
-        downloadUrl: 'https://github.com/dcc-mcp/dcc-mcp-desktop/releases/tag/v0.1.17',
-        notesUrl: 'https://github.com/dcc-mcp/dcc-mcp-desktop/releases/tag/v0.1.17',
+        version: staleAboveRunningVersion,
+        downloadUrl: staleUrl,
+        notesUrl: staleUrl,
       },
       available: true,
       offline: false,
-    }, '最低兼容版本：v0.1.18 或更高');
+    }, `最低兼容版本：v${requiredCompatibleVersion} 或更高`);
     assert.doesNotMatch(belowFloorText, /检查并下载兼容版本/);
     assert.match(belowFloorText, /检查兼容版本/);
+
+    // English locale parity and keyboard operability.
+    const englishText = await load({
+      compatibleRelease: {
+        version: requiredCompatibleVersion,
+        downloadUrl: exactReleaseUrl,
+        notesUrl: exactReleaseUrl,
+      },
+      available: true,
+      offline: false,
+    }, 'Check and download compatible version', 'en-US');
+    assert.match(englishText, /Open this profile with a newer version of DCC Buddy/);
+    assert.match(englishText, /View release notes/);
+    assert.match(englishText, /Retry/);
+    assert.match(englishText, /Quit/);
+    assert.equal(await cdp.evalJs('document.activeElement?.getAttribute("data-testid")'), 'startup-recovery-primary');
+    await cdp.evalJs('window.__DCC_OPENED_URLS__ = []');
+    await cdp.send('Input.dispatchKeyEvent', {
+      type: 'keyDown',
+      key: 'Enter',
+      code: 'Enter',
+      text: '\r',
+      unmodifiedText: '\r',
+      windowsVirtualKeyCode: 13,
+      nativeVirtualKeyCode: 13,
+    });
+    await cdp.send('Input.dispatchKeyEvent', {
+      type: 'keyUp',
+      key: 'Enter',
+      code: 'Enter',
+      windowsVirtualKeyCode: 13,
+      nativeVirtualKeyCode: 13,
+    });
+    await waitFor(cdp, `window.__DCC_OPENED_URLS__.includes(${JSON.stringify(exactReleaseUrl)})`);
 
     await cdp.send('Emulation.setDeviceMetricsOverride', {
       width: 360,
@@ -169,14 +238,23 @@ test('isolated frontend startup recovery keeps ledger intact, renders localized 
       deviceScaleFactor: 1,
       mobile: false,
     });
-    const box = await cdp.evalJs(`(() => {
-      const r = document.querySelector('[data-testid="startup-recovery-primary"]').getBoundingClientRect();
-      return { width: r.width, x: r.x };
+    const bounds = await cdp.evalJs(`(() => {
+      return Array.from(document.querySelectorAll('.dcc-startup-recovery-button')).map((btn) => {
+        const r = btn.getBoundingClientRect();
+        return { width: r.width, x: r.x, right: r.right };
+      });
     })()`);
-    assert.ok(box.width <= 360 && box.x >= 0, 'primary action must fit narrow viewports');
+    assert.ok(bounds.length >= 4);
+    for (const b of bounds) {
+      assert.ok(b.width <= 360 && b.x >= 0 && b.right <= 360.5, `recovery button must fit 360px viewport: ${JSON.stringify(b)}`);
+    }
     assert.equal(
       await cdp.evalJs('localStorage.getItem("dcc_desktop_storage_ledger")'),
       newerLedger,
+    );
+    assert.equal(
+      await cdp.evalJs('localStorage.getItem("dcc_desktop_workbench_mode")'),
+      'gateway',
     );
   } finally {
     session?.close();

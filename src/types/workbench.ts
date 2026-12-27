@@ -432,6 +432,16 @@ export interface ChatTurn {
   replyMarkdown: string;
   streaming: boolean;
   errorText?: string;
+  /** Epoch milliseconds when this turn started, used to bound the CueMesh ACP read loop. */
+  startedAtMs?: number;
+  /** Epoch milliseconds of the latest meaningful ACP progress event in this turn. */
+  lastProgressAtMs?: number;
+  /** Epoch milliseconds when this turn reached a terminal failed/cancelled state. */
+  failedAtMs?: number;
+  /** Epoch milliseconds when the currently pending approval was requested. */
+  approvalRequestedAtMs?: number;
+  /** Server-provided expiry for the currently pending approval card. */
+  approvalExpiresAtMs?: number;
   reaction?: string;
   timestamp: string;
 }

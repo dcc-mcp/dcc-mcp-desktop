@@ -40,6 +40,17 @@ const componentFixture = {
       external: true,
     }));
     builder.onResolve({ filter: /\.css$/ }, () => ({ path: 'css', namespace: 'auth-fixture' }));
+    builder.onLoad({ filter: /src[\\/]i18n[\\/]index\.ts$/ }, () => ({
+      loader: 'js',
+      contents: `import i18n from 'i18next';
+i18n.init({ lng: 'en-US', fallbackLng: ['en-US'] });
+export const DEFAULT_LOCALE = 'en-US';
+export const FALLBACK_LOCALE = 'en-US';
+export const normalizeLocaleCode = (code) => code || 'en-US';
+export const getLocaleMeta = (code) => ({ code, nativeName: 'English', shortLabel: 'EN', bcp47: code });
+export const setAppLocale = (code) => i18n.changeLanguage(code);
+export default i18n;`,
+    }));
     builder.onResolve({ filter: /^lucide-react$/ }, () => ({ path: 'icons', namespace: 'auth-fixture' }));
     builder.onResolve({ filter: /^@tauri-apps\/api\/core$/ }, () => ({ path: 'tauri-core', namespace: 'auth-fixture' }));
     builder.onResolve({ filter: /^\.\/client$/ }, () => ({ path: 'client', namespace: 'auth-fixture' }));

@@ -486,6 +486,7 @@ export interface PromptEvent {
   seq: number;
   event_type: string;
   data: ToolEventData & { message_id?: string; role?: string; title?: string; detail?: string; expires_at?: string;
+    call_id?: string; tool_call_id?: string;
     options?: Array<{ id: string; label: string; kind: string }>; ui?: unknown };
 }
 
@@ -497,6 +498,7 @@ export interface RunApproval {
   expires_at: string;
   options: Array<{ id: string; label: string; kind: string }>;
   ui?: unknown;
+  call_id?: string;
 }
 
 export interface SessionEventPage {
@@ -598,7 +600,7 @@ export function validateRunOptions(options: RunOptions): RunOptions {
 export interface RunOptionsCatalog { models: string[]; model_labels?: Record<string, string>; efforts: string[]; tiers: string[]; fast_models?: string[] }
 export type SubagentAssignmentOptions = Pick<RunOptions, 'model' | 'effort'>;
 export interface AcpOptionValue { value: string; name: string }
-export interface AcpOption { id: string; name: string; category: 'model' | 'thought_level'; currentValue?: string | null; options: Array<AcpOptionValue | { group?: string; name?: string; options: AcpOptionValue[] }> }
+export interface AcpOption { id: string; name: string; category: 'model' | 'thought_level' | 'mode'; currentValue?: string | null; options: Array<AcpOptionValue | { group?: string; name?: string; options: AcpOptionValue[] }> }
 
 export type Request =
   | { kind: 'team_workflows' | 'team_runs' }

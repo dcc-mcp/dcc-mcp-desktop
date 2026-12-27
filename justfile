@@ -24,9 +24,21 @@ test-frontend: install
     vx node node_modules/vitest/vitest.mjs run
     vx node scripts/check-locales.mjs
 
+# Run the full Vitest suite under V8 coverage and enforce the tracked per-file
+# ratchet. A new file must meet the new-file floor; an existing file may improve
+# but must not lose coverage on any metric.
+test-coverage: install
+    vx node node_modules/vitest/vitest.mjs run --coverage --no-cache
+    vx node scripts/ci/check-coverage-ratchet.mjs
+
+# Local-only platform baseline refresh. CI never rewrites these files.
+coverage-baseline: install
+    vx node node_modules/vitest/vitest.mjs run --coverage --no-cache
+    vx node scripts/ci/check-coverage-ratchet.mjs --write-baseline
+
 test-ai-ui-audit out=".audit-output": build-frontend
     vx node scripts/ai-ui-audit.mjs --serve-dist --fail-on-error --out "{{out}}"
-    vx node scripts/bombadil-chaos-verify.mjs --serve-dist --ci --seed 20261217 --steps 30 --out "{{out}}/bombadil-report.json"
+    vx node scripts/bombadil-chaos-verify.mjs --serve-dist --ci --seed 20261217 --steps 30 --fault-rate 0.08 --out "{{out}}/bombadil-report.json"
 
 # Local autonomous seeded chaos explorer (fresh seed every run, responsive resize + optional fault injection)
 test-chaos steps="45" seed="" fault_rate="0": build-frontend
@@ -73,7 +85,7 @@ test-rust target="x86_64-unknown-linux-gnu":
     just build-voice-bridge {{target}}
     vx cargo test --manifest-path src-tauri/Cargo.toml --workspace
 
-test target="x86_64-unknown-linux-gnu": test-frontend (test-rust target) check-versions
+test target="x86_64-unknown-linux-gnu": check-versions test-frontend (test-rust target)
 
 test-gateway:
     vx node scripts/tests/gateway-smoke.mjs
@@ -233,7 +245,7 @@ lint target="x86_64-unknown-linux-gnu": fmt-check (clippy target)
 
 build: build-frontend check-rust
 
-validate target="x86_64-unknown-linux-gnu": test-assistant-web build-frontend fmt-check (clippy target) test-frontend (test-rust target) check-versions check-rust
+validate target="x86_64-unknown-linux-gnu": check-versions test-assistant-web build-frontend fmt-check (clippy target) test-frontend (test-rust target) check-rust
 
 desktop-smoke target: install
     just fetch-sidecars {{target}}
@@ -263,6 +275,6 @@ verify-bundle platform target="":
 verify-macos-gatekeeper bundle_dir="" identifier="dev.dcc-mcp.desktop":
     vx node scripts/ci/verify-macos-gatekeeper.mjs "{{bundle_dir}}" "{{identifier}}"
 
-contract-check:
+contract-check: check-versions
     @vx just --list
     @vx node scripts/ci/check-repo-contract.mjs

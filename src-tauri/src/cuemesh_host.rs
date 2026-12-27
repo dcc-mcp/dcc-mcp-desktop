@@ -34,6 +34,31 @@ pub const CUEMESH_DEFAULT_PORT: u16 = 7474;
 pub const CUEMESH_PORT_ENV: &str = "DCC_BUDDY_CUEMESH_PORT";
 pub const CUEMESH_LAN_ENV: &str = "DCC_BUDDY_CUEMESH_LAN";
 pub const CUEMESH_EMBEDDED_VERSION: &str = env!("CUEMESH_EMBEDDED_VERSION");
+/// Generic ACP prompts in CueMesh default to a 300000 ms whole-read deadline
+/// with no activity-based renewal. Raise it for Desktop-hosted sessions so long
+/// tool runs and approval waits are not cut off at five minutes; Desktop's
+/// `watchSessionRun` enforces a separate idle/approval watchdog, while a fully
+/// silent backend prompt can still wait until this ceiling until upstream
+/// CueMesh implements activity-aware idle timeouts (dcc-mcp/cuemesh#183).
+pub const CUEMESH_ACP_PROMPT_TIMEOUT_ENV: &str = "CUEMESH_CLAUDE_TIMEOUT_MS";
+pub const CUEMESH_ACP_PROMPT_TIMEOUT_MS: &str = "7200000";
+
+/// Initialize the hosted CueMesh prompt ceiling only when the operator has not
+/// supplied a nonempty explicit override. Returns the effective value.
+fn ensure_acp_prompt_timeout_ceiling() -> String {
+    let configured = std::env::var(CUEMESH_ACP_PROMPT_TIMEOUT_ENV)
+        .ok()
+        .filter(|value| !value.is_empty());
+    let effective = configured
+        .as_ref()
+        .cloned()
+        .unwrap_or_else(|| CUEMESH_ACP_PROMPT_TIMEOUT_MS.to_string());
+    if configured.is_none() {
+        // SAFETY: one-time CueMesh ACP prompt ceiling initialization before AppState boots.
+        unsafe { std::env::set_var(CUEMESH_ACP_PROMPT_TIMEOUT_ENV, &effective) };
+    }
+    effective
+}
 
 #[tauri::command]
 pub async fn get_local_cuemesh_origin(
@@ -529,6 +554,7 @@ impl<R: Runtime> CueMeshHostManager<R> {
             // SAFETY: one-time default workspace path initialization when unset in host process.
             unsafe { std::env::set_var("CUEMESH_WORKSPACE", &workspace_dir) };
         }
+        ensure_acp_prompt_timeout_ceiling();
 
         let canonical_manifests =
             fs::canonicalize(&active_manifest_dir).unwrap_or_else(|_| active_manifest_dir.clone());
@@ -1183,6 +1209,44 @@ mod tests {
 
     static TEST_ENV_LOCK: Mutex<()> = Mutex::new(());
 
+    #[test]
+    fn hosted_acp_prompt_ceiling_defaults_without_overriding_operator_values() {
+        let _lock = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+
+        let _unset = ScopedEnv::remove(CUEMESH_ACP_PROMPT_TIMEOUT_ENV);
+        assert_eq!(
+            ensure_acp_prompt_timeout_ceiling(),
+            "7200000",
+            "unset timeout should receive the two-hour hosted ceiling"
+        );
+        assert_eq!(
+            std::env::var(CUEMESH_ACP_PROMPT_TIMEOUT_ENV).as_deref(),
+            Ok("7200000")
+        );
+
+        let _empty = ScopedEnv::set(CUEMESH_ACP_PROMPT_TIMEOUT_ENV, "");
+        assert_eq!(
+            ensure_acp_prompt_timeout_ceiling(),
+            "7200000",
+            "empty timeout should receive the hosted ceiling"
+        );
+        assert_eq!(
+            std::env::var(CUEMESH_ACP_PROMPT_TIMEOUT_ENV).as_deref(),
+            Ok("7200000")
+        );
+
+        let _explicit = ScopedEnv::set(CUEMESH_ACP_PROMPT_TIMEOUT_ENV, "180000");
+        assert_eq!(
+            ensure_acp_prompt_timeout_ceiling(),
+            "180000",
+            "explicit operator timeout must be preserved"
+        );
+        assert_eq!(
+            std::env::var(CUEMESH_ACP_PROMPT_TIMEOUT_ENV).as_deref(),
+            Ok("180000")
+        );
+    }
+
     struct ScopedEnv {
         key: &'static str,
         prev: Option<std::ffi::OsString>,
@@ -1193,6 +1257,13 @@ mod tests {
             let prev = std::env::var_os(key);
             // SAFETY: serialized by TEST_ENV_LOCK across tests in this module.
             unsafe { std::env::set_var(key, val) };
+            Self { key, prev }
+        }
+
+        fn remove(key: &'static str) -> Self {
+            let prev = std::env::var_os(key);
+            // SAFETY: serialized by TEST_ENV_LOCK across tests in this module.
+            unsafe { std::env::remove_var(key) };
             Self { key, prev }
         }
     }

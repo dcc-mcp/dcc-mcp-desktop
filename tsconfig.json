@@ -20,8 +20,14 @@
     "paths": {
       "@dcc-mcp/live-call": ["packages/live-call/src/index.ts"],
       "@dcc-mcp/live-call/*": ["packages/live-call/src/*"],
-      "@dcc-mcp/live-call/events": ["packages/live-call/src/realtimeEvents.ts"]
+      "@dcc-mcp/live-call/events": ["packages/live-call/src/realtimeEvents.ts"],
+      "@dcc-mcp/agent-screen": ["packages/agent-screen/src/index.ts"],
+      "@dcc-mcp/agent-screen/*": ["packages/agent-screen/src/*"],
+      "@dcc-mcp/agent-screen/types": ["packages/agent-screen/src/types.ts"],
+      "@dcc-mcp/agent-screen/protocol": ["packages/agent-screen/src/protocol.ts"],
+      "@dcc-mcp/agent-screen/replay": ["packages/agent-screen/src/replay.ts"],
+      "@dcc-mcp/agent-screen/machine": ["packages/agent-screen/src/machine.ts"]
     }
   },
-  "include": ["src", "packages/live-call/src", "vite.config.ts"]
+  "include": ["src", "packages/live-call/src", "packages/agent-screen/src", "vite.config.ts"]
 }

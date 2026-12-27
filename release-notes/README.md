@@ -52,6 +52,14 @@ Stable uses the exact release tag. `nightly` is a rolling **address**, not a ver
 
 For release engineering: `vx node scripts/ci/prepared-release-notes.mjs validate` checks all authored version directories. Use `prepare stable v0.2.0 prepared.json` with the same script **only in the matching clean release checkout**, not in an uncommitted translation PR. The workflow records the notes artifact ID, SHA-256 and source commit before platform builds; those internal details are not extra downloads for users. A failed readback blocks this workflow’s final publish step. It does not unpublish releases that were already public.
 
+### Retry a private stable release
+
+Release Please manages version PRs. Once a version PR merges, the workflow builds its merge commit and stages a private release only after all four builds, five signed updater targets and installer checksums pass. The same release ID becomes public after the uploaded assets and manifest pass readback. Until then the previous public release stays current.
+
+Retry the failed jobs while their artifacts are available. For a cancelled run or expired artifacts, dispatch **Release** from `main` with channel `stable` and the original version tag. The pending version PR identifies its commit even before a Git tag exists. A standalone tag uses the tagged commit. Retry a failed label update on its own. A public stable release cannot be replaced by this workflow. Investigate an already public incomplete release separately.
+
+If GitHub accepted the promotion but the `publish` job lost its response or was cancelled, the public release may exist while the version PR is still `autorelease: pending`. Rerun **Release** from `main`, a tag push, or a stable dispatch for that version: the plan detects a public stable release whose identity matches the pending PR commit (non-draft, non-prerelease, exact `target_commitish` and Git tag). The **Reconcile an accepted stable promotion** job then re-downloads the public assets, verifies their signatures, checksum set, digests and downloaded bytes against the verified manifest, and completes the label transition without republishing or modifying the release. An incomplete or mismatched public release fails verification instead of being labelled; such a release needs separate investigation.
+
 ### After publication: verify the feed users actually receive
 
 The terminal **Check the public Desktop update channel (read only)** job requests the same Stable/Nightly URL as Desktop, anonymously over HTTPS. Its expected SHA-256 comes from the independently verified release asset **before promotion**, not from the endpoint under test. The job summary records the version, digest, locales and platform count. This reads only the manifest, not an installer. For a manual check:

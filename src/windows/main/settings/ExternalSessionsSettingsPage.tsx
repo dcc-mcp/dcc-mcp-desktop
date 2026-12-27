@@ -17,6 +17,7 @@ import {
   normalizeExternalSourceId,
 } from '../../../components/ExternalSourceIcon';
 import { formatRelativeIso } from '../../../api/assayClient';
+import { supportsNativeResumeProvider } from '../../../api/externalSessionsClient';
 import {
   resolveExternalRefDraftKey,
   useExternalSessionsStore,
@@ -209,7 +210,9 @@ export function ExternalSessionsSettingsPage() {
                   key={src}
                   type="button"
                   data-testid={`settings-ext-filter-${src}`}
-                  title={`${externalSourceLabel(src)} (${cnt})`}
+                  title={`${externalSourceLabel(src)} (${cnt}) · ${
+                    supportsNativeResumeProvider(src) ? '支持原线续聊' : '只读引用/分叉'
+                  }`}
                   onClick={() => setSourceFilter(active ? 'all' : src)}
                   className={`relative grid h-[26px] w-[26px] place-items-center rounded-[7px] transition-colors ${
                     active
@@ -229,7 +232,7 @@ export function ExternalSessionsSettingsPage() {
           </div>
 
           <p className="text-[11px] leading-[1.45] text-[var(--dcc-muted)]">
-            在此查看或原线续聊；主对话只需输入 <span className="font-mono-tabular text-[var(--dcc-secondary)]">@</span> 即可引用上下文。
+            Codex 与 Claude Code 支持原线续聊；CodeBuddy、WorkBuddy、Antigravity 与 OpenMausBot 为只读引用/分叉。主对话输入 <span className="font-mono-tabular text-[var(--dcc-secondary)]">@</span> 即可只读引用。
           </p>
         </div>
 
@@ -296,8 +299,8 @@ export function ExternalSessionsSettingsPage() {
             <h2 className="text-[15px] font-semibold text-[var(--dcc-text)]">
               选择一个跨端会话继续对话
             </h2>
-            <p className="mt-1.5 max-w-[380px] text-[13px] leading-[1.6] text-[var(--dcc-muted)]">
-              支持查看 Codex、Claude Code、Antigravity、CodeBuddy 与 WorkBuddy 的实时对话记录，直接原线续聊或一键引用到主对话。
+            <p className="mt-1.5 max-w-[400px] text-[13px] leading-[1.6] text-[var(--dcc-muted)]">
+              Codex 与 Claude Code 支持原线续聊；CodeBuddy、WorkBuddy、Antigravity 与 OpenMausBot 支持只读查看、@ 引用及跨端分叉（Fork）。
             </p>
             {filtered[0] && (
               <button

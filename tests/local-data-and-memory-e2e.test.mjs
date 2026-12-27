@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
+import { readdirSync, readFileSync } from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
@@ -23,6 +24,31 @@ async function loadTsModule(entryPoint) {
       {
         name: 'externalize-node-modules',
         setup(builder) {
+          // Vite's import.meta.glob is unavailable in Node esbuild bundles; resolve
+          // the locale catalog statically so modules importing ../i18n can load.
+          builder.onLoad({ filter: /src[\\/]i18n[\\/]index\.ts$/ }, () => {
+            const localesDir = path.resolve('src/locales');
+            const entries = readdirSync(localesDir)
+              .filter((name) => name.endsWith('.json'))
+              .sort()
+              .map((name) => {
+                const code = name.replace(/\.json$/i, '');
+                const resource = JSON.parse(readFileSync(path.join(localesDir, name), 'utf8'));
+                return `${JSON.stringify(code)}:${JSON.stringify(resource)}`;
+              })
+              .join(',');
+            return {
+              loader: 'js',
+              contents: `
+                import i18n from 'i18next';
+                const resources = {${entries}};
+                i18n.init({ resources, lng: 'en-US', fallbackLng: ['en-US'] });
+                export default i18n;
+                export const DEFAULT_LOCALE = 'en-US';
+                export const FALLBACK_LOCALE = 'en-US';
+              `,
+            };
+          });
           builder.onResolve({ filter: /^[^./]/ }, (args) => {
             if (args.kind === 'entry-point' || path.isAbsolute(args.path) || args.path.startsWith('@auroraview/agent-ui')) {
               return null;
