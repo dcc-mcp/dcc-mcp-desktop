@@ -35,7 +35,31 @@ describe('htmlPreviewSandbox', () => {
     expect(isSafeHtmlPreviewUrl(undefined)).toBe(false);
   });
 
-  it('prefers sandboxed src when a safe mediaUrl exists so CSP and relative assets work', () => {
+  it.each([
+    'https://user@reports.invalid/report.html', 'blob:javascript:alert(1)', 'blob:file:///report.html',
+    'blob:null/', 'blob:invalid', 'blob:nodedata:invalid', 'blob:https://user@site.invalid/test',
+    'blob:https://example.org/', 'http:invalid', 'https:report.html',
+  ])('rejects a malformed or credential-bearing document URL %s', mediaUrl => {
+    expect(resolveHtmlPreviewBinding({ mediaUrl })).toMatchObject({ mode: 'blocked', reason: 'unsafe-url' });
+    expect(resolveHtmlPreviewBinding({ mediaUrl, content: '<p>Local report</p>' })).toMatchObject({
+      mode: 'srcDoc', srcDoc: '<p>Local report</p>', sandbox: 'allow-scripts', referrerPolicy: 'no-referrer',
+    });
+  });
+
+  it('supports the object URLs used by local imports in the browser, embedded shell and fixture host', () => {
+    expect(isSafeHtmlPreviewUrl('blob:null/qa-resource')).toBe(true);
+    expect(isSafeHtmlPreviewUrl('blob:tauri://localhost/qa-resource')).toBe(true);
+    const mediaUrl = URL.createObjectURL(new Blob(['<p>Review</p>'], { type: 'text/html' }));
+    try {
+      expect(resolveHtmlPreviewBinding({ content: '<p>Review</p>', mediaUrl })).toMatchObject({
+        mode: 'src', src: mediaUrl, sandbox: 'allow-scripts', referrerPolicy: 'no-referrer',
+      });
+    } finally {
+      URL.revokeObjectURL(mediaUrl);
+    }
+  });
+
+  it('prefers a validated URL even for a complete static report', () => {
     const binding = resolveHtmlPreviewBinding({
       content: '<!doctype html><h1>Delivery Report</h1>',
       mediaUrl: 'http://127.0.0.1:17475/api/workspace/raw?path=report.html',
@@ -46,6 +70,22 @@ describe('htmlPreviewSandbox', () => {
       src: 'http://127.0.0.1:17475/api/workspace/raw?path=report.html',
       sandbox: 'allow-scripts',
       referrerPolicy: 'no-referrer',
+    });
+  });
+
+  it.each([
+    '<img src="./frame.png">',
+    '<link href="../report.css" rel="stylesheet">',
+    '<script>draw()</script>',
+    '<button onclick="next()">Next</button>',
+    '<style>body { background: url(frame.png) }</style>',
+  ])('keeps a validated document URL for resources or interactive content %s', content => {
+    const mediaUrl = '/reports/board.html';
+    expect(resolveHtmlPreviewBinding({ content, mediaUrl })).toEqual({
+      mode: 'src', src: mediaUrl, sandbox: 'allow-scripts', referrerPolicy: 'no-referrer',
+    });
+    expect(resolveHtmlPreviewBinding({ content, mediaUrl: 'file:///report.html' })).toMatchObject({
+      mode: 'srcDoc', srcDoc: content, sandbox: 'allow-scripts', referrerPolicy: 'no-referrer',
     });
   });
 

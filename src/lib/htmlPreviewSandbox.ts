@@ -55,7 +55,15 @@ export function isSafeHtmlPreviewUrl(rawUrl?: string | null): boolean {
   }
   try {
     const parsed = new URL(trimmed);
-    return ALLOWED_PROTOCOLS.has(parsed.protocol.toLowerCase());
+    if (!ALLOWED_PROTOCOLS.has(parsed.protocol) || parsed.username || parsed.password) return false;
+    if (parsed.protocol === 'blob:') {
+      // Object URL identifiers are host-specific, including opaque origins.
+      if (/^null\/.+/i.test(parsed.pathname) || /^nodedata:[\da-f-]{36}$/i.test(parsed.pathname)) return true;
+      const owner = new URL(parsed.pathname);
+      return /^(?:https?|tauri):\/\//i.test(parsed.pathname) && !!owner.hostname &&
+        !owner.username && !owner.password && owner.pathname.length > 1;
+    }
+    return /^https?:\/\//i.test(trimmed);
   } catch {
     return false;
   }
@@ -64,17 +72,15 @@ export function isSafeHtmlPreviewUrl(rawUrl?: string | null): boolean {
 /**
  * Resolve safe iframe binding attributes for HTML previews.
  *
- * Prefers a validated `mediaUrl` via `src` whenever available so interactive reports keep
- * working under the packaged Desktop CSP (which blocks inline scripts inside `about:srcdoc`)
- * and resolve relative asset URLs against the bridge origin rather than the Desktop shell.
- * Falls back to opaque-origin `srcDoc` when textual HTML content is present without a safe
- * `mediaUrl`.
+ * Prefer the validated document URL so scripts, relative resources and full
+ * report contents load from the intended origin. Use inline HTML only if the
+ * URL is missing or rejected. Both paths use the same opaque sandbox.
  */
 export function resolveHtmlPreviewBinding(source: HtmlPreviewSource): HtmlPreviewBinding {
-  const hasContent = typeof source.content === 'string' && source.content.trim().length > 0;
+  const content = typeof source.content === 'string' ? source.content : '';
   const trimmedUrl = typeof source.mediaUrl === 'string' ? source.mediaUrl.trim() : '';
 
-  if (trimmedUrl && isSafeHtmlPreviewUrl(trimmedUrl)) {
+  if (isSafeHtmlPreviewUrl(trimmedUrl)) {
     return {
       mode: 'src',
       src: trimmedUrl,
@@ -83,10 +89,10 @@ export function resolveHtmlPreviewBinding(source: HtmlPreviewSource): HtmlPrevie
     };
   }
 
-  if (hasContent) {
+  if (content.trim()) {
     return {
       mode: 'srcDoc',
-      srcDoc: source.content as string,
+      srcDoc: content,
       sandbox: HTML_PREVIEW_SANDBOX,
       referrerPolicy: HTML_PREVIEW_REFERRER_POLICY,
     };

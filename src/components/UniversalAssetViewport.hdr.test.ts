@@ -97,12 +97,12 @@ function makeContainer() {
   };
 }
 
-async function waitForHdrSettled() {
-  for (let i = 0; i < 20; i += 1) {
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 10));
-    });
-  }
+async function waitForHdrSettled(check: () => void) {
+  // Module loading can finish after the first few paints on a busy worker.
+  // Synchronize on the observable render or disposal, never a fixed delay.
+  await act(async () => {
+    await vi.waitFor(check, { timeout: 4000, interval: 10 });
+  });
 }
 
 describe('UniversalAssetViewport HDR cleanup safety', () => {
@@ -130,7 +130,7 @@ describe('UniversalAssetViewport HDR cleanup safety', () => {
         { createNodeMock: () => makeContainer() },
       );
     });
-    await waitForHdrSettled();
+    await waitForHdrSettled(() => expect(textureDispose).toHaveBeenCalledTimes(1));
 
     expect(textureDispose).toHaveBeenCalledTimes(1);
     expect(rendererDispose).not.toHaveBeenCalled();
@@ -164,7 +164,7 @@ describe('UniversalAssetViewport HDR cleanup safety', () => {
         { createNodeMock: () => makeContainer() },
       );
     });
-    await waitForHdrSettled();
+    await waitForHdrSettled(() => expect(textureDispose).toHaveBeenCalledTimes(1));
 
     expect(geomDispose).toHaveBeenCalledTimes(1);
     expect(matDispose).toHaveBeenCalledTimes(1);
@@ -205,7 +205,7 @@ describe('UniversalAssetViewport HDR cleanup safety', () => {
         { createNodeMock: () => makeContainer() },
       );
     });
-    await waitForHdrSettled();
+    await waitForHdrSettled(() => expect(renderMock).toHaveBeenCalledTimes(1));
 
     const captureBtn = renderer.root.findByType('button');
     act(() => {
@@ -226,7 +226,7 @@ describe('UniversalAssetViewport HDR cleanup safety', () => {
         }),
       );
     });
-    await waitForHdrSettled();
+    await waitForHdrSettled(() => expect(textureDispose).toHaveBeenCalledTimes(2));
 
     act(() => {
       renderer.root.findByType('button').props.onClick();
@@ -277,7 +277,7 @@ describe('UniversalAssetViewport HDR cleanup safety', () => {
       image: { width: 512, height: 256 },
       dispose: staleDispose,
     });
-    await waitForHdrSettled();
+    await waitForHdrSettled(() => expect(staleDispose).toHaveBeenCalledTimes(1));
 
     expect(staleDispose).toHaveBeenCalledTimes(1);
     expect(rendererDispose).not.toHaveBeenCalled();
@@ -341,13 +341,13 @@ describe('UniversalAssetViewport HDR cleanup safety', () => {
         }),
       );
     });
-    await waitForHdrSettled();
+    await waitForHdrSettled(() => expect(renderMock).toHaveBeenCalledTimes(1));
 
     resolveFirst({
       image: { width: 512, height: 256 },
       dispose: staleDispose,
     });
-    await waitForHdrSettled();
+    await waitForHdrSettled(() => expect(staleDispose).toHaveBeenCalledTimes(1));
 
     expect(staleDispose).toHaveBeenCalledTimes(1);
     expect(activeDispose).not.toHaveBeenCalled();
