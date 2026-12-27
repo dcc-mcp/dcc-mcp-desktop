@@ -1,4 +1,5 @@
 import { ComposerSnow, SnowPreference } from './ComposerSnow';
+import { buildVoiceControlContext, VoiceControlButton } from '../../components/VoiceControlButton';
 import { ConversationGallery } from '../../components/ConversationGallery';
 import { AgentVoiceModalityPill } from '@auroraview/agent-ui/composer-controls';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -3567,6 +3568,11 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
                 >
                   <Mic size={14.5} strokeWidth={1.65} />
                 </button>
+
+                <VoiceControlButton
+                  disabled={voiceListening || isLiveCallActive(livePhase)}
+                  context={() => buildVoiceControlContext(activeThread, useWorkbenchStore.getState)}
+                />
 
                 {/* Live call: CueMesh owns the upstream realtime session and
                     delegates every spoken utterance into the active thread. */}

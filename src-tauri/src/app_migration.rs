@@ -1110,6 +1110,8 @@ struct CueMeshGuard {
     app_version: String,
     schema_version: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    cuemesh_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pending_owner: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pending_id: Option<String>,
@@ -1157,6 +1159,14 @@ impl CueMeshGuard {
 }
 
 fn migrate(paths: &MigrationRuntimePaths, report: &mut MigrationRunReport) -> Result<(), String> {
+    migrate_with_cuemesh_version(paths, env!("CUEMESH_EMBEDDED_VERSION"), report)
+}
+
+fn migrate_with_cuemesh_version(
+    paths: &MigrationRuntimePaths,
+    running_cuemesh: &str,
+    report: &mut MigrationRunReport,
+) -> Result<(), String> {
     let running = &report.current_app_version;
     let version = SimpleSemver::parse(running).ok_or("Invalid application version")?;
     let lpath = ledger_path(&paths.dcc_buddy_home);
@@ -1224,6 +1234,29 @@ fn migrate(paths: &MigrationRuntimePaths, report: &mut MigrationRunReport) -> Re
         return Ok(());
     }
     report.upgraded_across_versions = version > previous;
+    let current_cuemesh = SimpleSemver::parse(running_cuemesh);
+    let previous_cuemesh = shared
+        .as_ref()
+        .and_then(|g| g.cuemesh_version.as_deref())
+        .and_then(|raw| SimpleSemver::parse(raw).map(|parsed| (raw.to_owned(), parsed)));
+    let has_cuemesh_db = database_source(paths).map_err(|e| e.to_string())?.is_some()
+        || paths
+            .cuemesh_home
+            .join("cue.db")
+            .try_exists()
+            .map_err(|e| e.to_string())?;
+    let cuemesh_upgraded = has_cuemesh_db
+        && match (&previous_cuemesh, &current_cuemesh) {
+            (Some((_, prev)), Some(cur)) => cur > prev,
+            (None, _) => true,
+            _ => false,
+        };
+    let recorded_cuemesh_version = match (&previous_cuemesh, &current_cuemesh) {
+        (Some((prev_raw, prev)), Some(cur)) if prev > cur => Some(prev_raw.clone()),
+        (_, Some(_)) => Some(running_cuemesh.to_owned()),
+        (Some((prev_raw, _)), None) => Some(prev_raw.clone()),
+        (None, None) => None,
+    };
     let owner = paths
         .dcc_buddy_home
         .canonicalize()
@@ -1248,6 +1281,7 @@ fn migrate(paths: &MigrationRuntimePaths, report: &mut MigrationRunReport) -> Re
     let mut guard = CueMeshGuard {
         app_version: running.clone(),
         schema_version: CURRENT_DISK_SCHEMA_VERSION,
+        cuemesh_version: recorded_cuemesh_version,
         pending_owner: None,
         pending_id: None,
     };
@@ -1270,6 +1304,7 @@ fn migrate(paths: &MigrationRuntimePaths, report: &mut MigrationRunReport) -> Re
     }
     if ledger.schema_version == CURRENT_DISK_SCHEMA_VERSION
         && !report.upgraded_across_versions
+        && !cuemesh_upgraded
         && pending.is_none()
         && shared_version.as_ref().is_none_or(|v| v >= &version)
         && shared
@@ -2462,5 +2497,114 @@ mod tests {
         assert_eq!(explicit.source.as_deref(), Some("native-error"));
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn cuemesh_version_upgrade_creates_backup_even_when_app_version_is_unchanged() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = fixture(root.path());
+        let data = paths.cuemesh_home.join("data");
+        fs::create_dir_all(&data).unwrap();
+        let db_path = data.join("cuemesh.db");
+        let db = rusqlite::Connection::open(&db_path).unwrap();
+        db.execute_batch("CREATE TABLE sessions(id TEXT); INSERT INTO sessions VALUES('v1');")
+            .unwrap();
+        drop(db);
+
+        let run_with_cuemesh = |app_ver: &str, cuemesh_ver: &str| {
+            let mut report = MigrationRunReport {
+                current_app_version: app_ver.to_string(),
+                previous_app_version: None,
+                previous_schema_version: 0,
+                current_schema_version: 0,
+                is_first_install: false,
+                upgraded_across_versions: false,
+                downgrade_detected: false,
+                backup_dir: None,
+                steps_applied: Vec::new(),
+                warnings: Vec::new(),
+                error: None,
+            };
+            let res = migrate_with_cuemesh_version(&paths, cuemesh_ver, &mut report);
+            assert!(res.is_ok(), "migration failed: {res:?}");
+            report
+        };
+
+        // Initial upgrade to app 0.1.17 with embedded CueMesh 0.14.1.
+        let initial = run_with_cuemesh("0.1.17", "0.14.1");
+        let initial_backup = initial.backup_dir.expect("initial backup");
+        let guard_path = paths.cuemesh_home.join(CUEMESH_GUARD_FILE);
+        assert_eq!(
+            CueMeshGuard::read(&guard_path)
+                .unwrap()
+                .unwrap()
+                .cuemesh_version
+                .as_deref(),
+            Some("0.14.1")
+        );
+
+        // Mutate DB after 0.14.1 started, then launch same app version with CueMesh 0.17.0.
+        let db = rusqlite::Connection::open(&db_path).unwrap();
+        db.execute("INSERT INTO sessions VALUES('v2')", []).unwrap();
+        drop(db);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+
+        let upgraded = run_with_cuemesh("0.1.17", "0.17.0");
+        assert!(!upgraded.upgraded_across_versions);
+        assert!(upgraded.steps_applied.is_empty());
+        let upgrade_backup = upgraded.backup_dir.expect("backup for CueMesh upgrade");
+        assert_ne!(upgrade_backup, initial_backup);
+        let snapshot = rusqlite::Connection::open_with_flags(
+            PathBuf::from(&upgrade_backup).join("cuemesh-data/cuemesh.db"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap();
+        assert_eq!(
+            snapshot
+                .query_row("SELECT COUNT(*) FROM sessions", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            2
+        );
+        assert_eq!(
+            CueMeshGuard::read(&guard_path)
+                .unwrap()
+                .unwrap()
+                .cuemesh_version
+                .as_deref(),
+            Some("0.17.0")
+        );
+
+        // Re-opening with the same CueMesh version does not take another backup.
+        let steady = run_with_cuemesh("0.1.17", "0.17.0");
+        assert_eq!(steady.backup_dir.as_deref(), Some(upgrade_backup.as_str()));
+
+        // Opening with an older CueMesh version neither snapshots nor lowers the guard.
+        let older = run_with_cuemesh("0.1.17", "0.14.1");
+        assert_eq!(older.backup_dir.as_deref(), Some(upgrade_backup.as_str()));
+        assert_eq!(
+            CueMeshGuard::read(&guard_path)
+                .unwrap()
+                .unwrap()
+                .cuemesh_version
+                .as_deref(),
+            Some("0.17.0")
+        );
+
+        // Legacy guard written without cuemeshVersion also triggers a snapshot.
+        let mut legacy_guard = CueMeshGuard::read(&guard_path).unwrap().unwrap();
+        legacy_guard.cuemesh_version = None;
+        write_json_atomic(&guard_path, &legacy_guard).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let legacy = run_with_cuemesh("0.1.17", "0.17.0");
+        let legacy_backup = legacy.backup_dir.expect("backup for legacy guard");
+        assert_ne!(legacy_backup, upgrade_backup);
+        assert_eq!(
+            CueMeshGuard::read(&guard_path)
+                .unwrap()
+                .unwrap()
+                .cuemesh_version
+                .as_deref(),
+            Some("0.17.0")
+        );
     }
 }
