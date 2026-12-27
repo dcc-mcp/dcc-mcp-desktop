@@ -25,7 +25,7 @@ import StructuredApproval from './cuemesh/StructuredApproval.tsx';
 import TurnSkillPicker, { MAX_TURN_SKILLS } from './cuemesh/TurnSkillPicker';
 import { useTurnSkills } from './cuemesh/useTurnSkills';
 import { DccSkillPicker } from './cuemesh/DccSkillPicker';
-import { confirmDccSkill, liveSkillTargets, resolveDccChoice, type DccChoice } from './cuemesh/dccTurnSkills';
+import { confirmDccSkill, liveSkillTargets, resolveDccChoice, sameTarget, type DccChoice } from './cuemesh/dccTurnSkills';
 import { ForkRetries } from './cuemesh/forkRetries';
 import CueMeshThread, { type PendingTurn } from './cuemesh/Thread';
 import { applyApprovalEvents } from './cuemesh/approvalEvents';
@@ -314,6 +314,7 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
   const [acpOptionsRevision, setAcpOptionsRevision] = useState(0);
   const [acpMutationRevision, setAcpMutationRevision] = useState(0);
   const [instances, setInstances] = useState<DccInstance[]>([]);
+  const [instancesLoaded, setInstancesLoaded] = useState(false);
   const [instanceId, setInstanceId] = useState<string>();
   const [selectedDccSkill, setSelectedDccSkill] = useState<DccChoice>();
   const restoredDraftKey = useRef<string | undefined>(undefined);
@@ -881,12 +882,16 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
     runsLoaded, runStatusError, sessionRunning, acpOptionsRevision, filterSessionOptions]);
 
   useEffect(() => {
-    if (!connection) return;
+    if (!connection) {
+      setInstancesLoaded(false);
+      return;
+    }
     let active = true;
+    setInstancesLoaded(false);
     const refreshInstances = () => {
       void read<unknown>(connection, { kind: 'dcc_instances' })
-        .then((payload) => { if (active) setInstances(mapDccInventory(payload)); })
-        .catch(() => { if (active) setInstances([]); });
+        .then((payload) => { if (active) { setInstances(mapDccInventory(payload)); setInstancesLoaded(true); } })
+        .catch(() => { if (active) { setInstances([]); setInstancesLoaded(true); } });
     };
     refreshInstances();
     window.addEventListener('focus', refreshInstances);
@@ -2325,20 +2330,19 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
       return;
     }
     if (restoredDraftKey.current === visibleQueuedDraft.key) return;
-    restoredDraftKey.current = visibleQueuedDraft.key;
     const restoredSkill = visibleQueuedDraft.dccSkill;
+    if (restoredSkill && supportsDcc && !instancesLoaded) return;
+    restoredDraftKey.current = visibleQueuedDraft.key;
     if (restoredSkill) {
       const target = supportsDcc
-        ? liveSkillTargets(instances).find((item) => item.id === restoredSkill.target.id
-          && item.app === restoredSkill.target.app
-          && item.pid === restoredSkill.target.pid)
+        ? liveSkillTargets(instances).find((item) => sameTarget(item, restoredSkill.target))
         : undefined;
       setSelectedDccSkill(target ? restoredSkill : undefined);
       setInstanceId(target?.id);
     } else {
       setSelectedDccSkill(undefined);
     }
-  }, [visibleQueuedDraft, supportsDcc, instances]);
+  }, [visibleQueuedDraft, supportsDcc, instances, instancesLoaded]);
   const visibleDraftRestoreWarnings = draftRestoreWarnings.filter((warning) =>
     warning.cueMeshId === activeInstance?.id
     && (!warning.connectionScope || warning.connectionScope === scopeKey)
