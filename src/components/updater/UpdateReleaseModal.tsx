@@ -6,7 +6,7 @@ import { useOverlayOcclusion } from '../../lib/useOverlayOcclusion';
 import { useDesktopUpdaterStore } from '../../services/desktopUpdater';
 import { ReleaseIndex } from './ReleaseIndex';
 import { selectReleaseNotes } from './selectReleaseNotes';
-import { InstallButton, UpdateStatus } from './UpdateStatus';
+import { desktopInstallBlockerKey, InstallButton, UpdateStatus } from './UpdateStatus';
 
 // Match the two GitHub routes produced by the native migration planner.
 function officialReleaseLink(url: string | null, route: 'compare' | 'releases/tag') {
@@ -297,6 +297,13 @@ export function UpdateReleaseModal() {
                   className="inline-flex min-h-8 shrink-0 items-center justify-center whitespace-nowrap rounded-md border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-3 py-1.5 text-[11.5px] font-medium text-[var(--dcc-secondary)] transition-colors hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]"
                 >
                   {t('desktopUpdate.remindLater')}
+                </button>
+              )}
+              {phase === 'error' && desktopInstallBlockerKey(state.errorMessage) && (
+                <button type="button" data-testid="desktop-update-recheck"
+                  onClick={() => void state.checkForUpdate({ silentAutoInstall: false })}
+                  className="inline-flex min-h-8 shrink-0 items-center whitespace-nowrap rounded-md bg-[var(--dcc-ink-btn)] px-3 text-xs font-medium text-[var(--dcc-ink-btn-fg)] hover:opacity-90 focus-visible:outline-offset-2 [@media(pointer:coarse)]:min-h-11">
+                  {t('desktopUpdate.checkNow')}
                 </button>
               )}
               {phase === 'available' && directUpgradeSupported && (

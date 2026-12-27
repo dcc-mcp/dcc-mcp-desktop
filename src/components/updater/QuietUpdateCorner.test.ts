@@ -2,6 +2,8 @@ import { act, createElement } from 'react';
 import { create } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { checkEcosystemUpdatesNow } from '../../api/ecosystemClient';
+import i18n from '../../i18n';
+import { useDesktopUpdaterStore } from '../../services/desktopUpdater';
 import { useProactiveAgentStore } from '../../stores/useProactiveAgentStore';
 import { QuietUpdateCorner } from './QuietUpdateCorner';
 
@@ -25,6 +27,7 @@ vi.mock('../../platform/platformAdapter', async (importOriginal) => {
 });
 
 const initialProactive = useProactiveAgentStore.getState();
+const initialDesktop = useDesktopUpdaterStore.getState();
 
 let view: ReturnType<typeof create> | undefined;
 
@@ -61,11 +64,25 @@ afterEach(() => {
   });
   view = undefined;
   useProactiveAgentStore.setState(initialProactive, true);
+  useDesktopUpdaterStore.setState(initialDesktop, true);
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
 describe('QuietUpdateCorner structured diagnostics', () => {
+  it('explains a blocked background install without exposing native diagnostics', () => {
+    useProactiveAgentStore.setState({ ecosystemComponents: [] });
+    useDesktopUpdaterStore.setState({ phase: 'error', errorMessage: 'DCC_BUDDY_CUA_BUSY' });
+    act(() => { view = create(createElement(QuietUpdateCorner)); });
+    const trigger = view!.root.findByProps({ 'data-testid': 'quiet-update-corner-action' });
+    expect(trigger.props.title).toBe(i18n.t('desktopUpdate.cuaBusy'));
+    act(() => { trigger.props.onClick(); });
+    expect(JSON.stringify(view!.toJSON())).toContain('dcc-cua.exe');
+    act(() => { useDesktopUpdaterStore.setState({ errorMessage: 'private-path' }); });
+    expect(trigger.props.title).toBe(i18n.t('desktopUpdate.status.error'));
+    expect(JSON.stringify(view!.toJSON())).not.toContain('private-path');
+  });
+
   it('renders route, component error, and retry action for failed component refreshes', async () => {
     act(() => {
       view = create(createElement(QuietUpdateCorner, { expanded: true }));

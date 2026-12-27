@@ -6,127 +6,15 @@ $cueMesh = Join-Path $PSScriptRoot 'cuemesh.exe'
 $launcherLock = [Threading.Mutex]::new($false, 'Local\DccMcpDesktopPreviewLauncher')
 $ownsLock = $false
 $profileReservations = [Collections.Generic.List[IO.FileStream]]::new()
+$gate = $null
 $service = $null
 $application = $null
 $failed = $false
-$cueMeshJob = [IntPtr]::Zero
-$ownedJobAvailable = $false
+$cueMeshJob = $null
+$desktopJob = $null
+$previousIsolation = $env:DCC_MCP_DESKTOP_ISOLATED
 $cloudEnvironmentPrefix = 'CUEMESH_WORKBUDDY_CLOUD_'
 $privateCloudEnvironment = [Collections.Hashtable]::new([StringComparer]::OrdinalIgnoreCase)
-
-try {
-    Add-Type -TypeDefinition @'
-using System;
-using System.Runtime.InteropServices;
-
-namespace DccMcpPreview
-{
-    public static class OwnedJob
-    {
-        private const uint PROCESS_TERMINATE = 0x0001;
-        private const uint PROCESS_SET_QUOTA = 0x0100;
-        private const int JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9;
-        private const uint JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000;
-
-        [StructLayout(LayoutKind.Sequential)]
-        private struct BasicLimitInformation
-        {
-            internal long PerProcessUserTimeLimit;
-            internal long PerJobUserTimeLimit;
-            internal uint LimitFlags;
-            internal UIntPtr MinimumWorkingSetSize;
-            internal UIntPtr MaximumWorkingSetSize;
-            internal uint ActiveProcessLimit;
-            internal UIntPtr Affinity;
-            internal uint PriorityClass;
-            internal uint SchedulingClass;
-        }
-
-        [StructLayout(LayoutKind.Sequential)]
-        private struct IoCounters
-        {
-            internal ulong ReadOperationCount;
-            internal ulong WriteOperationCount;
-            internal ulong OtherOperationCount;
-            internal ulong ReadTransferCount;
-            internal ulong WriteTransferCount;
-            internal ulong OtherTransferCount;
-        }
-
-        [StructLayout(LayoutKind.Sequential)]
-        private struct ExtendedLimitInformation
-        {
-            internal BasicLimitInformation BasicLimitInformation;
-            internal IoCounters IoInfo;
-            internal UIntPtr ProcessMemoryLimit;
-            internal UIntPtr JobMemoryLimit;
-            internal UIntPtr PeakProcessMemoryUsed;
-            internal UIntPtr PeakJobMemoryUsed;
-        }
-
-        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-        private static extern IntPtr CreateJobObject(IntPtr attributes, string name);
-
-        [DllImport("kernel32.dll", SetLastError = true)]
-        private static extern bool SetInformationJobObject(
-            IntPtr job,
-            int informationClass,
-            ref ExtendedLimitInformation information,
-            uint informationLength);
-
-        [DllImport("kernel32.dll", SetLastError = true)]
-        private static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
-
-        [DllImport("kernel32.dll", SetLastError = true)]
-        private static extern IntPtr OpenProcess(uint access, bool inheritHandle, int processId);
-
-        [DllImport("kernel32.dll", SetLastError = true)]
-        private static extern bool CloseHandle(IntPtr handle);
-
-        public static IntPtr Attach(int processId)
-        {
-            IntPtr job = CreateJobObject(IntPtr.Zero, null);
-            if (job == IntPtr.Zero) return IntPtr.Zero;
-            var information = new ExtendedLimitInformation();
-            information.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-            if (!SetInformationJobObject(
-                job,
-                JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
-                ref information,
-                (uint)Marshal.SizeOf(typeof(ExtendedLimitInformation))))
-            {
-                CloseHandle(job);
-                return IntPtr.Zero;
-            }
-            if (!Assign(job, processId))
-            {
-                CloseHandle(job);
-                return IntPtr.Zero;
-            }
-            return job;
-        }
-
-        public static bool Assign(IntPtr job, int processId)
-        {
-            if (job == IntPtr.Zero) return false;
-            IntPtr process = OpenProcess(PROCESS_TERMINATE | PROCESS_SET_QUOTA, false, processId);
-            if (process == IntPtr.Zero) return false;
-            bool assigned = AssignProcessToJobObject(job, process);
-            CloseHandle(process);
-            return assigned;
-        }
-
-        public static void Close(IntPtr job)
-        {
-            if (job != IntPtr.Zero) CloseHandle(job);
-        }
-    }
-}
-'@ -ErrorAction Stop
-    $ownedJobAvailable = $true
-} catch {
-    # The exact process-tree fallback remains available on restricted hosts.
-}
 
 function Remove-CloudEnvironmentVariables {
     $cloudVariables = @(Get-ChildItem Env: | Where-Object {
@@ -152,42 +40,6 @@ function Restore-CloudEnvironmentVariables {
     }
 }
 
-function Stop-OwnedProcessTree {
-    param([Diagnostics.Process]$Process)
-
-    if ($null -eq $Process) { return }
-    try {
-        $Process.Refresh()
-        if ($Process.HasExited) { return }
-    } catch {
-        return
-    }
-
-    $descendants = [Collections.Generic.List[int]]::new()
-    $pending = [Collections.Generic.Queue[int]]::new()
-    $pending.Enqueue($Process.Id)
-    while ($pending.Count -gt 0) {
-        $parentId = $pending.Dequeue()
-        $children = @(Get-CimInstance Win32_Process -Filter "ParentProcessId = $parentId" -ErrorAction SilentlyContinue)
-        foreach ($child in $children) {
-            $childId = [int]$child.ProcessId
-            $descendants.Add($childId)
-            $pending.Enqueue($childId)
-        }
-    }
-    $descendantIds = $descendants.ToArray()
-    [Array]::Reverse($descendantIds)
-    foreach ($childId in $descendantIds) {
-        Stop-Process -Id $childId -Force -ErrorAction SilentlyContinue
-    }
-    try {
-        $Process.Kill()
-        $Process.WaitForExit(5000) | Out-Null
-    } catch {
-        # The process tree already exited between the identity check and cleanup.
-    }
-}
-
 try {
     try { $ownsLock = $launcherLock.WaitOne(0) }
     catch [Threading.AbandonedMutexException] { $ownsLock = $true }
@@ -201,7 +53,18 @@ try {
         throw 'The portable bundle is incomplete. Extract the whole ZIP before starting Desktop.'
     }
 
+    # Refuse to start any child if this host cannot guarantee process ownership.
+    if (!('DccBuddy.Preview.OwnedJob' -as [type])) {
+        $jobSource = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'preview-job.cs'))
+        Add-Type -TypeDefinition $jobSource -ErrorAction Stop
+    }
+    $desktopJob = [DccBuddy.Preview.OwnedJob]::new()
+    $cueMeshJob = [DccBuddy.Preview.OwnedJob]::new()
+
     $previewRoot = [IO.Path]::GetFullPath($DataDirectory)
+    # The launcher mutex elects the preview. Never delegate to the installed
+    # client, and let Desktop create and clean its own temporary WebView2 profile.
+    $env:DCC_MCP_DESKTOP_ISOLATED = '1'
     $env:DCC_BUDDY_HOME = $previewRoot
     $env:CUEMESH_HOME = Join-Path $previewRoot 'CueMesh'
     $env:CUEMESH_DIR = Join-Path $env:CUEMESH_HOME 'manifests'
@@ -219,8 +82,8 @@ try {
     $recoveryPath = Join-Path ([IO.Path]::GetTempPath()) ("dcc-buddy-portable-recovery-$PID-$([Guid]::NewGuid().ToString('N')).txt")
     $env:DCC_BUDDY_PORTABLE_RECOVERY_FILE = $recoveryPath
     try {
-        $gate = Start-Process -FilePath $desktop -ArgumentList '--prepare-portable-profile' `
-            -WorkingDirectory $PSScriptRoot -WindowStyle Hidden -Wait -PassThru
+        $gate = $desktopJob.Start($desktop, '--prepare-portable-profile', $PSScriptRoot, '')
+        $gate.WaitForExit()
     } finally {
         Remove-Item Env:DCC_BUDDY_PORTABLE_RESERVATION -ErrorAction SilentlyContinue
         Remove-Item Env:DCC_BUDDY_PORTABLE_RECOVERY_FILE -ErrorAction SilentlyContinue
@@ -276,16 +139,10 @@ try {
     $endpointFile = Join-Path $env:CUEMESH_HOME 'run/cuemesh.endpoint.json'
     try {
         Restore-CloudEnvironmentVariables
-        $service = Start-Process -FilePath $cueMesh -ArgumentList @('serve','--mode','local','--bind','127.0.0.1:0') `
-            -WorkingDirectory $PSScriptRoot -WindowStyle Hidden -PassThru `
-            -RedirectStandardOutput (Join-Path $previewRoot 'cuemesh.stdout.log') `
-            -RedirectStandardError (Join-Path $previewRoot 'cuemesh.stderr.log')
+        $service = $cueMeshJob.Start($cueMesh, 'serve --mode local --bind 127.0.0.1:0', $PSScriptRoot, $previewRoot)
     } finally {
         Remove-CloudEnvironmentVariables
         $privateCloudEnvironment.Clear()
-    }
-    if ($ownedJobAvailable) {
-        $cueMeshJob = [DccMcpPreview.OwnedJob]::Attach($service.Id)
     }
     Remove-Item Env:CUEMESH_TOKEN
     Remove-Item Env:CUEMESH_SUPERVISOR_PID
@@ -320,32 +177,38 @@ try {
     $env:DCC_MCP_DESKTOP_CUEMESH_TOKEN = $token
     $env:DCC_BUDDY_PORTABLE_RESERVATION = $previewRoot
     try {
-        $application = Start-Process -FilePath $desktop -WorkingDirectory $PSScriptRoot -PassThru
+        $application = $desktopJob.Start($desktop, '', $PSScriptRoot, '')
     } finally {
         Remove-Item Env:DCC_MCP_DESKTOP_CUEMESH_TOKEN
         Remove-Item Env:DCC_BUDDY_PORTABLE_RESERVATION -ErrorAction SilentlyContinue
     }
-    if ($cueMeshJob -ne [IntPtr]::Zero) {
-        [DccMcpPreview.OwnedJob]::Assign($cueMeshJob, $application.Id) | Out-Null
-    }
     Write-Host 'Desktop is running. Keep this launcher open until you quit Desktop.'
     $application.WaitForExit()
+    # Desktop can delegate profile cleanup to a worker for up to 12 seconds.
+    # Keep the mutex and both profile reservations through that worker's exit.
+    $cleanup = [Diagnostics.Stopwatch]::StartNew()
+    while (!$desktopJob.IsEmpty() -and $cleanup.Elapsed.TotalSeconds -lt 15) {
+        Start-Sleep -Milliseconds 100
+    }
 } catch {
     $failed = $true
     $errorMessage = $_.Exception.Message
     [Console]::Error.WriteLine($errorMessage)
 } finally {
     try {
-        Stop-OwnedProcessTree $application
-        Stop-OwnedProcessTree $service
-    } finally {
-        if ($cueMeshJob -ne [IntPtr]::Zero) {
-            [DccMcpPreview.OwnedJob]::Close($cueMeshJob)
-            $cueMeshJob = [IntPtr]::Zero
+        if ($null -ne $desktopJob) { $desktopJob.Dispose() }
+        if ($null -ne $cueMeshJob) { $cueMeshJob.Dispose() }
+        foreach ($child in @($application, $service, $gate)) {
+            if ($null -ne $child) {
+                $child.WaitForExit(5000) | Out-Null
+                $child.Dispose()
+            }
         }
+    } finally {
         Remove-CloudEnvironmentVariables
         $privateCloudEnvironment.Clear()
         foreach ($reservation in $profileReservations) { $reservation.Dispose() }
+        $env:DCC_MCP_DESKTOP_ISOLATED = $previousIsolation
         if ($ownsLock) { $launcherLock.ReleaseMutex() }
         $launcherLock.Dispose()
     }

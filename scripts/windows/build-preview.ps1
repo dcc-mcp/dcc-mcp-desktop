@@ -63,6 +63,7 @@ try {
         'Launch DCC-MCP Desktop.cmd',
         'Launch DCC-MCP Desktop.vbs',
         'start-preview.ps1',
+        'preview-job.cs',
         'prepare-monica.ps1',
         'prepare-preview-manifests.ps1',
         'preview.cuemesh.yaml',

@@ -696,6 +696,8 @@
       "web-mode": "Open the desktop app to check for and install desktop updates.",
       "error": "The update could not be completed. Check your connection and try “Check now” again."
     },
+    "cuaBusy": "The bundled dcc-cua.exe is in use. Finish active DCC-CUA sessions, quit the host for this installation, then select “Check now”.",
+    "cuaAccess": "DCC Buddy couldn’t verify write access to dcc-cua.exe. Check the installation and file permissions, then select “Check now”.",
     "unconfirmed": "DCC Buddy is still running v{{current}} after restart. The update to v{{target}} was not confirmed. Check for updates and retry.",
     "ecosystemVerified": "Installed version verified",
     "ecosystemScope": "Manage tool and runtime updates here. The desktop app uses its own update settings.",

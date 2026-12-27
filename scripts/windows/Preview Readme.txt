@@ -74,7 +74,14 @@ required by the service. The deployed Monica streaming format must match the
 CueMesh contract.
 
 The launcher opens a private CueMesh gateway on loopback and starts Desktop.
-Use Quit in the tray to exit.
+Only one portable preview runs at a time per Windows session, including when
+you select another data directory. A second launch leaves that preview and
+the installed DCC Buddy client alone. Each preview gets a temporary WebView2
+profile. Use Quit in the tray and allow up to 15 seconds for profile cleanup
+before restarting. Ending the launcher also ends its Desktop, WebView2 and
+private gateway processes, but a forced exit can leave temporary files.
+The launcher never deletes old profiles based only on their directory names.
+If Windows cannot bind the child processes to the launcher, startup stops.
 CueMesh conversations and Agent settings persist in the preview's local
 app-data directory across launches. Your existing CueMesh service is separate.
 The launcher checks the profile before preparing manifests or starting CueMesh.
