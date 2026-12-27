@@ -80,6 +80,8 @@ describe('mediaPreview helpers', () => {
   it('classifies missing, access, network, and unsupported media errors', () => {
     expect(classifyVideoMediaError(null, 404).kind).toBe('missing');
     expect(classifyVideoMediaError(null, 403).kind).toBe('access');
+    expect(classifyVideoMediaError(null, 403).detail).toMatch(/still exists.*approved workspace.*format.*read access/);
+    expect(classifyVideoMediaError(null, 401).detail).toContain('sign in');
     expect(classifyVideoMediaError(2).kind).toBe('network');
     expect(classifyVideoMediaError(null, 503).kind).toBe('network');
     expect(classifyVideoMediaError(3).kind).toBe('unsupported');

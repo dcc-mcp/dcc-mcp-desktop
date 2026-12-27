@@ -143,7 +143,10 @@ export function classifyVideoMediaError(
     return {
       kind: 'access',
       title: 'Access denied',
-      detail: 'The app does not have permission to read this media file. Check file permissions or open it externally.',
+      // The local stream returns 403 for a missing path as well as an unapproved root or extension.
+      detail: httpStatus === 403
+        ? 'Check that the file still exists in an approved workspace folder, its format is supported and you have read access.'
+        : 'Reconnect to the workspace and sign in before retrying this media file.',
     };
   }
   // HTMLMediaElement error codes:
