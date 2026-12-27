@@ -7,6 +7,11 @@ import type { BackendSkill, DccChoice, SkillTarget } from './dccTurnSkills';
 const listDccSkillsMock = vi.hoisted(() => vi.fn());
 const useOverlayOcclusionMock = vi.hoisted(() => vi.fn());
 
+vi.mock('./client', () => ({
+  mapDccInventory: (data: { instances?: DccInstance[] }) => data.instances ?? [],
+  read: vi.fn(),
+}));
+
 vi.mock('../../../lib/useOverlayOcclusion', () => ({
   useOverlayOcclusion: (open: boolean) => useOverlayOcclusionMock(open),
 }));
