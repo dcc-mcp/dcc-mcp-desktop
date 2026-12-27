@@ -64,18 +64,26 @@ export function isSafeHtmlPreviewUrl(rawUrl?: string | null): boolean {
 /**
  * Resolve safe iframe binding attributes for HTML previews.
  *
- * Prefers `srcDoc` when complete textual HTML content is available so same-origin loopback
- * file URLs never share an origin with the Desktop shell. When content appears truncated
- * (matching the Studio Bridge prefix limit) and a safe `mediaUrl` exists, loads the full
- * document via sandboxed `src` instead of silently truncating the report.
+ * Prefers a validated `mediaUrl` via `src` whenever available so interactive reports keep
+ * working under the packaged Desktop CSP (which blocks inline scripts inside `about:srcdoc`)
+ * and resolve relative asset URLs against the bridge origin rather than the Desktop shell.
+ * Falls back to opaque-origin `srcDoc` when textual HTML content is present without a safe
+ * `mediaUrl`.
  */
 export function resolveHtmlPreviewBinding(source: HtmlPreviewSource): HtmlPreviewBinding {
   const hasContent = typeof source.content === 'string' && source.content.trim().length > 0;
   const trimmedUrl = typeof source.mediaUrl === 'string' ? source.mediaUrl.trim() : '';
-  const isTruncatedPrefix =
-    typeof source.content === 'string' && source.content.length >= HTML_PREVIEW_TRUNCATED_PREFIX_LEN;
 
-  if (hasContent && !(isTruncatedPrefix && trimmedUrl && isSafeHtmlPreviewUrl(trimmedUrl))) {
+  if (trimmedUrl && isSafeHtmlPreviewUrl(trimmedUrl)) {
+    return {
+      mode: 'src',
+      src: trimmedUrl,
+      sandbox: HTML_PREVIEW_SANDBOX,
+      referrerPolicy: HTML_PREVIEW_REFERRER_POLICY,
+    };
+  }
+
+  if (hasContent) {
     return {
       mode: 'srcDoc',
       srcDoc: source.content as string,
@@ -84,27 +92,9 @@ export function resolveHtmlPreviewBinding(source: HtmlPreviewSource): HtmlPrevie
     };
   }
 
-  if (!trimmedUrl) {
-    return {
-      mode: 'blocked',
-      reason: 'empty',
-      sandbox: HTML_PREVIEW_SANDBOX,
-      referrerPolicy: HTML_PREVIEW_REFERRER_POLICY,
-    };
-  }
-
-  if (!isSafeHtmlPreviewUrl(trimmedUrl)) {
-    return {
-      mode: 'blocked',
-      reason: 'unsafe-url',
-      sandbox: HTML_PREVIEW_SANDBOX,
-      referrerPolicy: HTML_PREVIEW_REFERRER_POLICY,
-    };
-  }
-
   return {
-    mode: 'src',
-    src: trimmedUrl,
+    mode: 'blocked',
+    reason: trimmedUrl ? 'unsafe-url' : 'empty',
     sandbox: HTML_PREVIEW_SANDBOX,
     referrerPolicy: HTML_PREVIEW_REFERRER_POLICY,
   };

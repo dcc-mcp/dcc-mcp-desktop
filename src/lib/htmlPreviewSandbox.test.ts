@@ -35,15 +35,41 @@ describe('htmlPreviewSandbox', () => {
     expect(isSafeHtmlPreviewUrl(undefined)).toBe(false);
   });
 
-  it('prefers isolated srcDoc when HTML content is present even if mediaUrl exists', () => {
+  it('prefers sandboxed src when a safe mediaUrl exists so CSP and relative assets work', () => {
     const binding = resolveHtmlPreviewBinding({
       content: '<!doctype html><h1>Delivery Report</h1>',
       mediaUrl: 'http://127.0.0.1:17475/api/workspace/raw?path=report.html',
     });
 
     expect(binding).toEqual({
+      mode: 'src',
+      src: 'http://127.0.0.1:17475/api/workspace/raw?path=report.html',
+      sandbox: 'allow-scripts',
+      referrerPolicy: 'no-referrer',
+    });
+  });
+
+  it('falls back to isolated srcDoc when mediaUrl is absent or unsafe', () => {
+    expect(
+      resolveHtmlPreviewBinding({
+        content: '<!doctype html><h1>Inline Report</h1>',
+        mediaUrl: '',
+      }),
+    ).toEqual({
       mode: 'srcDoc',
-      srcDoc: '<!doctype html><h1>Delivery Report</h1>',
+      srcDoc: '<!doctype html><h1>Inline Report</h1>',
+      sandbox: 'allow-scripts',
+      referrerPolicy: 'no-referrer',
+    });
+
+    expect(
+      resolveHtmlPreviewBinding({
+        content: '<!doctype html><h1>Inline Report</h1>',
+        mediaUrl: 'javascript:alert(1)',
+      }),
+    ).toEqual({
+      mode: 'srcDoc',
+      srcDoc: '<!doctype html><h1>Inline Report</h1>',
       sandbox: 'allow-scripts',
       referrerPolicy: 'no-referrer',
     });

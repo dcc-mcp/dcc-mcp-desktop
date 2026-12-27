@@ -23,7 +23,7 @@ function makeHtmlFile(overrides: Partial<LoadedWorkspaceFile> = {}): LoadedWorks
 }
 
 describe('UniversalAssetViewport HTML sandbox isolation', () => {
-  it('renders HTML previews in an opaque allow-scripts sandbox with no-referrer and prefers srcDoc', () => {
+  it('renders HTML previews in an opaque allow-scripts sandbox with no-referrer and prefers safe src', () => {
     let renderer!: ReactTestRenderer;
     act(() => {
       renderer = create(
@@ -40,8 +40,10 @@ describe('UniversalAssetViewport HTML sandbox isolation', () => {
     expect(iframe.props.sandbox).toBe('allow-scripts');
     expect(String(iframe.props.sandbox)).not.toContain('allow-same-origin');
     expect(iframe.props.referrerPolicy).toBe('no-referrer');
-    expect(iframe.props.srcDoc).toContain('<h1>Voxy Report</h1>');
-    expect(iframe.props.src).toBeUndefined();
+    expect(iframe.props.src).toBe(
+      'http://127.0.0.1:17475/api/workspace/raw?path=reports/voxy-4dcc-delivery-report.html',
+    );
+    expect(iframe.props.srcDoc).toBeUndefined();
 
     const badge = renderer.root.findByProps({ 'data-testid': 'html-sandbox-badge' });
     expect(badge).toBeTruthy();
