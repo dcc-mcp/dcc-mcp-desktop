@@ -87,11 +87,46 @@ impl Gateway {
 }
 
 fn registered_pid(row: &Value) -> Option<u32> {
-    row["host_pid"]
-        .as_u64()
-        .or_else(|| row.pointer("/lifecycle/host_pid")?.as_u64())
-        .or_else(|| row["pid"].as_u64())
-        .and_then(|pid| u32::try_from(pid).ok())
+    // The service PID may belong to a sidecar. Only use it for legacy
+    // registrations that have no host identity in either projection.
+    let mut declared = [&row["host_pid"], &row["lifecycle"]["host_pid"]]
+        .into_iter()
+        .filter(|pid| !pid.is_null());
+    let host = match declared.next() {
+        Some(pid) => pid,
+        None if row["lifecycle"]["role"] == "per-dcc-sidecar"
+            || row["metadata"]["dcc_mcp_role"] == "per-dcc-sidecar"
+            || row["lifecycle"]["host_bound"] == true
+            || row["lifecycle"]["sidecar_pid"] == row["pid"] =>
+        {
+            return None
+        }
+        None => &row["pid"],
+    };
+    if declared.any(|pid| pid != host) {
+        return None;
+    }
+    u32::try_from(host.as_u64()?).ok().filter(|pid| *pid != 0)
+}
+
+fn local_route(value: &Value) -> bool {
+    // Legacy registrations can omit one or both HTTP endpoints. A supplied
+    // route must stay local, including the separate skill discovery endpoint.
+    if value.is_null() || value == "" {
+        return true;
+    }
+    value
+        .as_str()
+        .and_then(|url| reqwest::Url::parse(url).ok())
+        .is_some_and(|url| {
+            matches!(url.scheme(), "http" | "https")
+                && url.host_str().is_some_and(loopback_host)
+                && url.port() != Some(0)
+                && url.username().is_empty()
+                && url.password().is_none()
+                && url.query().is_none()
+                && url.fragment().is_none()
+        })
 }
 
 fn select_instance(rows: &[Value], instance: &Instance) -> Result<Value, Failure> {
@@ -104,6 +139,8 @@ fn select_instance(rows: &[Value], instance: &Instance) -> Result<Value, Failure
         || row["stale"] != false
         || !matches!(row["status"].as_str(), Some("available" | "busy"))
         || !loopback_host(host)
+        || !local_route(&row["mcp_url"])
+        || !local_route(&row["discovery_mcp_url"])
         || registered_pid(row) != Some(instance.pid)
     {
         return Err(Failure::InstanceUnavailable);
@@ -594,6 +631,55 @@ fn project_studio_output(value: &mut Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sidecar_cannot_override_the_host_or_route_a_local_grant_elsewhere() {
+        let instance = Instance {
+            dcc_type: "blender".into(),
+            instance_id: "deadbeef-1111-4111-8111-111111111111".parse().unwrap(),
+            pid: 111,
+        };
+        let mut row = json!({
+            "instance_id":instance.instance_id, "instance_short":"deadbeef", "dcc_type":"blender",
+            "status":"busy", "stale":false, "host":"127.0.0.1", "pid":222,
+            "host_pid":111, "lifecycle":{"host_pid":111},
+            "mcp_url":"http://127.0.0.1:6001/mcp", "discovery_mcp_url":"http://[::1]:6002/mcp"
+        });
+        let resolve = |row: &Value| select_instance(std::slice::from_ref(row), &instance);
+        assert!(resolve(&row).is_ok());
+        for field in ["mcp_url", "discovery_mcp_url"] {
+            for invalid in [
+                json!("https://example.invalid/mcp"),
+                json!("http://127.0.0.1:6001/mcp?key=ignored"),
+                json!("http://user@127.0.0.1/mcp"),
+                json!("file:///mcp"),
+                json!(false),
+            ] {
+                let mut changed = row.clone();
+                changed[field] = invalid;
+                assert_eq!(resolve(&changed), Err(Failure::InstanceUnavailable));
+            }
+        }
+        row["lifecycle"]["host_pid"] = json!(222);
+        assert_eq!(resolve(&row), Err(Failure::InstanceUnavailable));
+        row["pid"] = json!(111);
+        row["lifecycle"]["host_pid"] = Value::Null;
+        row["host_pid"] = json!("invalid");
+        assert_eq!(resolve(&row), Err(Failure::InstanceUnavailable));
+        row["host_pid"] = Value::Null;
+        assert!(resolve(&row).is_ok());
+        for lifecycle in [
+            json!({"role":"per-dcc-sidecar"}),
+            json!({"sidecar_pid":111}),
+            json!({"host_bound":true}),
+        ] {
+            row["lifecycle"] = lifecycle;
+            assert_eq!(resolve(&row), Err(Failure::InstanceUnavailable));
+        }
+        row["lifecycle"] = Value::Null;
+        row["metadata"] = json!({"dcc_mcp_role":"per-dcc-sidecar"});
+        assert_eq!(resolve(&row), Err(Failure::InstanceUnavailable));
+    }
 
     #[test]
     fn changed_discovery_routes_reject_the_current_read() {

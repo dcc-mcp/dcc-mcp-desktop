@@ -95,7 +95,7 @@ impl Recorder {
             .route(
                 "/api/v1/sessions",
                 get(|| async { Json(json!({"sessions":[]})) }).post(|| async {
-                    Json(json!({"id": format!("offline_{}", Uuid::new_v4().simple())}))
+                    Json(json!({"id": format!("offline_{}", Uuid::new_v4().simple()), "agent_id":AGENT_ID}))
                 }),
             )
             .route(
@@ -109,7 +109,8 @@ impl Recorder {
                      Path(session): Path<String>,
                      Json(body): Json<Value>| async move {
                         r.runs.lock().unwrap().push((session.clone(), body));
-                        Json(json!({"session_id":session,"id":Uuid::new_v4(),"status":"queued"}))
+                        Json(json!({"session_id":session,"id":Uuid::new_v4(),"status":"queued",
+                            "kind":"prompt","agent_id":AGENT_ID}))
                     },
                 ),
             )
@@ -164,7 +165,7 @@ impl Recorder {
             expiry: Instant::now() + Duration::from_secs(90),
             revoked: Arc::new(AtomicBool::new(false)),
         };
-        let runtime = Runtime::start_private(client, &scope).await.unwrap();
+        let runtime = Runtime::unscheduled(client, &scope).await.unwrap();
         let g = Arc::new(Grant {
             dictation: Default::default(),
             scope,

@@ -667,6 +667,7 @@ fn preview_error(error: Failure) -> &'static str {
             "Start Desktop's local DCC-MCP Gateway and register the selected process."
         }
         Failure::RuntimeMissing => "Install and sign in to Claude Code.",
+        Failure::RuntimeIncompatible | Failure::UpgradeRequired => super::RUNTIME_HELP,
         _ => "The scoped Assistant operation could not complete.",
     }
 }
@@ -784,6 +785,16 @@ mod tests {
             .header("x-dcc-assistant-preview", "1")
             .body(data.to_string().into_bytes())
             .unwrap()
+    }
+
+    #[test]
+    fn preview_distinguishes_a_missing_runner_from_an_incompatible_runtime() {
+        assert!(preview_error(Failure::RuntimeMissing).contains("Claude Code"));
+        for failure in [Failure::RuntimeIncompatible, Failure::UpgradeRequired] {
+            let help = preview_error(failure);
+            assert!(help.contains("Update DCC Buddy"));
+            assert!(help.contains("API v1"));
+        }
     }
 
     #[test]
@@ -972,7 +983,7 @@ mod tests {
                 expiry: Instant::now() + Duration::from_secs(60),
                 revoked: Arc::new(AtomicBool::new(false)),
             };
-            let runtime = Runtime::start_private(gateway.client.clone(), &scope)
+            let runtime = Runtime::unscheduled(gateway.client.clone(), &scope)
                 .await
                 .unwrap();
             let assistant = Arc::new(Assistant {

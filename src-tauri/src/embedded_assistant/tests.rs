@@ -1,6 +1,7 @@
 use super::*;
 use axum::routing::get;
 use reqwest::Client;
+use std::sync::atomic::AtomicU32;
 
 const A: &str = "23456789-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const B: &str = "23456789-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
@@ -37,6 +38,7 @@ fn registration(id: &str, pid: u32) -> Value {
 struct CoreFixture {
     calls: Mutex<Vec<String>>,
     a_stale: AtomicBool,
+    host_pid: AtomicU32,
 }
 
 impl CoreFixture {
@@ -44,7 +46,8 @@ impl CoreFixture {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let app = Router::new().route("/v1/instances", get(|State(core): State<Arc<Self>>| async move {
-            let mut a = registration(A, std::process::id());
+            let pid = core.host_pid.load(Ordering::Acquire);
+            let mut a = registration(A, if pid == 0 { std::process::id() } else { pid });
             a["stale"] = json!(core.a_stale.load(Ordering::Acquire));
             Json(json!({"instances": [registration(B, std::process::id()), a]}))
         })).route("/v1/call", post(|State(core): State<Arc<Self>>, Json(input): Json<Value>| async move {
@@ -107,6 +110,26 @@ async fn run_input_lost_grant_withholds_receipt_without_inviting_replay() {
             }})
         );
     }
+}
+
+#[test]
+fn a_native_grant_requires_one_unambiguous_bearer_header() {
+    let mut headers = HeaderMap::new();
+    assert_eq!(bearer_grant(&headers), Err(Failure::Unauthorized));
+    for invalid in [
+        "Basic ignored",
+        "Bearer ",
+        "Bearer  grant",
+        "Bearer one,two",
+        "Bearer one\ttwo",
+    ] {
+        headers.insert(header::AUTHORIZATION, invalid.parse().unwrap());
+        assert_eq!(bearer_grant(&headers), Err(Failure::Unauthorized));
+    }
+    headers.insert(header::AUTHORIZATION, "Bearer one".parse().unwrap());
+    assert_eq!(bearer_grant(&headers), Ok("one"));
+    headers.append(header::AUTHORIZATION, "Bearer two".parse().unwrap());
+    assert_eq!(bearer_grant(&headers), Err(Failure::Unauthorized));
 }
 
 #[test]
@@ -371,201 +394,289 @@ fn exact_routes_remain_scoped_through_expiry_revocation_and_staleness() {
     });
 }
 
-#[test]
-fn host_tokens_and_conversations_are_isolated_and_native_only() {
-    tauri::async_runtime::block_on(async {
-        let core = Arc::new(CoreFixture::default());
-        let gateway = core.listen().await;
-        let deadline = Instant::now() + Duration::from_secs(30);
+struct NativeFixture {
+    assistant: Arc<Assistant>,
+    _server: gateway::ScopedListener,
+}
+
+impl NativeFixture {
+    async fn new(core: &Arc<CoreFixture>) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let host = listener.local_addr().unwrap().to_string();
         let assistant = Arc::new(Assistant {
-            host: host.clone(),
-            gateway: gateway.clone(),
+            host: listener.local_addr().unwrap().to_string(),
+            gateway: core.listen().await,
             pairing: tokio::sync::Mutex::new(()),
             grants: Grants::default(),
         });
-        for (token, mut binding) in [
-            ("token-a", scope(&gateway, A, std::process::id(), deadline)),
-            ("token-b", scope(&gateway, B, std::process::id(), deadline)),
-            (
-                "expired-token",
-                scope(&gateway, A, std::process::id(), Instant::now()),
-            ),
-        ] {
-            binding.archive = assistant.grants.archive.clone();
-            let runtime = Runtime::start_private(gateway.client.clone(), &binding)
-                .await
-                .unwrap();
-            let grant = Arc::new(Grant {
-                dictation: Default::default(),
-                peer: Default::default(),
-                progress: Default::default(),
-                scope: binding,
-                runtime: tokio::sync::Mutex::new(runtime),
-                expires_at: String::new(),
-            });
-            assistant
-                .grants
-                .entries
-                .lock()
-                .unwrap()
-                .insert(token.into(), grant);
-        }
         let router = Router::new()
             .route(ROUTE, post(handle))
-            .with_state(Arc::clone(&assistant));
-        tokio::spawn(async move {
+            .layer(DefaultBodyLimit::max(composer::MAX_COMPOSER_REQUEST))
+            .with_state(assistant.clone());
+        let server = gateway::ScopedListener(tokio::spawn(async move {
             axum::serve(
                 listener,
                 router.into_make_service_with_connect_info::<SocketAddr>(),
             )
             .await
-            .unwrap()
-        });
-        let send = |token: Option<&str>, id: &str, pid: u32, operation: &str, payload: Value| {
-            let request = gateway
-                .client
-                .post(format!("http://{host}{ROUTE}"))
-                .json(&json!({
-                    "version": 1, "operation": operation, "instance": {
-                        "instanceId": id, "dccType": "maya", "pid": pid
-                    }, "payload": payload
-                }));
-            token.map_or_else(
-                || request.try_clone().unwrap(),
-                |token| request.try_clone().unwrap().bearer_auth(token),
-            )
-        };
-        let browser =
-            send(None, A, std::process::id(), "bootstrap", json!({})).header("Origin", "null");
-        assert_eq!(
-            browser.send().await.unwrap().status(),
-            StatusCode::UNAUTHORIZED
-        );
-        let spoofed = send(
-            None,
-            A,
-            std::process::id().wrapping_add(1),
-            "status",
-            json!({}),
-        )
-        .send()
-        .await
-        .unwrap();
-        assert_eq!(spoofed.status(), StatusCode::UNAUTHORIZED);
-        let native = send(None, A, std::process::id(), "status", json!({}))
-            .send()
-            .await
-            .unwrap()
-            .json::<Value>()
-            .await
             .unwrap();
-        assert_eq!(native["data"]["state"], "pairingRequired");
-        let created = send(
-            Some("token-a"),
-            A,
-            std::process::id(),
-            "create",
-            json!({"agentId": AGENT_ID}),
-        )
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json::<Value>()
-        .await
-        .unwrap();
-        let id = created["data"]["sessionId"].as_str().unwrap();
-        let opened = send(
-            Some("token-a"),
-            A,
-            std::process::id(),
-            "open",
-            json!({"sessionId": id}),
-        )
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json::<Value>()
-        .await
-        .unwrap();
-        assert_eq!(opened["data"]["sessionId"], id);
-        assert!(opened["data"]["composer"]["skills"].is_array());
-        let events = send(
-            Some("token-a"),
-            A,
-            std::process::id(),
-            "events",
-            json!({"sessionId": id}),
-        )
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json::<Value>()
-        .await
-        .unwrap();
-        assert_eq!(events["data"]["events"][0]["type"], "session.created");
-        let wrong_grant = send(Some("token-a"), B, std::process::id(), "status", json!({}))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(wrong_grant.status(), StatusCode::UNAUTHORIZED);
-        let wrong_session = send(
-            Some("token-b"),
-            B,
-            std::process::id(),
-            "open",
-            json!({"sessionId": id}),
-        )
-        .send()
-        .await
-        .unwrap();
-        assert_eq!(wrong_session.status(), StatusCode::NOT_FOUND);
-        let expired = send(
-            Some("expired-token"),
-            A,
-            std::process::id(),
-            "status",
-            json!({}),
-        )
-        .send()
-        .await
-        .unwrap();
-        assert_eq!(
-            expired.json::<Value>().await.unwrap()["error"]["code"],
-            "grant_expired"
-        );
-        assert!(
-            send(Some("token-a"), A, std::process::id(), "revoke", json!({}))
-                .send()
-                .await
-                .unwrap()
-                .status()
-                .is_success()
-        );
-        assert_eq!(
-            send(Some("token-a"), A, std::process::id(), "status", json!({}))
-                .send()
-                .await
-                .unwrap()
-                .status(),
-            StatusCode::UNAUTHORIZED
-        );
-        assert!(
-            send(Some("token-b"), B, std::process::id(), "status", json!({}))
-                .send()
-                .await
-                .unwrap()
-                .status()
-                .is_success()
-        );
+        }));
+        Self {
+            assistant,
+            _server: server,
+        }
+    }
+
+    fn request(&self, id: &str, operation: &str, payload: Value) -> reqwest::RequestBuilder {
+        self.assistant
+            .gateway
+            .client
+            .post(format!("http://{}{ROUTE}", self.assistant.host))
+            .json(&json!({
+                "version": VERSION, "operation":operation,
+                "instance":{"instanceId":id,"dccType":"maya","pid": std::process::id()},
+                "payload":payload
+            }))
+    }
+
+    async fn bootstrap(&self, id: &str) -> String {
+        let result = success(self.request(id, "bootstrap", json!({}))).await;
+        let token = result["grant"].as_str().unwrap();
+        assert_eq!(token.len(), 64);
+        assert!(token.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        let expires =
+            chrono::DateTime::parse_from_rfc3339(result["expiresAt"].as_str().unwrap()).unwrap();
+        let seconds = (expires.to_utc() - chrono::Utc::now()).num_seconds();
+        assert!((1700..=1800).contains(&seconds));
+        token.into()
+    }
+}
+
+async fn success(request: reqwest::RequestBuilder) -> Value {
+    let response = request.send().await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    let mut body = response.json::<Value>().await.unwrap();
+    assert_eq!(body["version"], VERSION);
+    assert_eq!(body["ok"], true);
+    body["data"].take()
+}
+
+async fn rejected(request: reqwest::RequestBuilder, status: StatusCode, code: &str) {
+    let response = request.send().await.unwrap();
+    assert_eq!(response.status(), status);
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    let body = response.json::<Value>().await.unwrap();
+    assert_eq!(body["error"]["code"], code);
+    assert!(body.get("data").is_none());
+}
+
+#[tokio::test]
+async fn native_bootstrap_rejects_spoofed_peers_and_ambient_authority() {
+    let fixture = NativeFixture::new(&Arc::new(CoreFixture::default())).await;
+    let probe = || fixture.request(A, "status", json!({}));
+    let launch = || fixture.request(A, "bootstrap", json!({}));
+    let spoofed = json!({
+        "version":VERSION,"operation":"bootstrap","payload":{},
+        "instance":{"instanceId":A,"dccType":"maya","pid":std::process::id().wrapping_add(1)}
     });
+    let token = fixture.bootstrap(A).await;
+    let client = &fixture.assistant.gateway.client;
+    let url = format!("http://{}{ROUTE}", fixture.assistant.host);
+    for request in [
+        client.post(&url).json(&spoofed),
+        launch().header(header::ORIGIN, "null"),
+        launch().header(header::COOKIE, "test=1"),
+        launch().header("Sec-Fetch-Site", "same-origin"),
+        probe().header(header::AUTHORIZATION, "Basic ignored"),
+        probe().bearer_auth(&token).bearer_auth("another"),
+        client.post(format!("{url}?probe=1")).json(&json!({})),
+    ] {
+        rejected(request, StatusCode::UNAUTHORIZED, "unauthorized").await;
+    }
+    rejected(
+        launch().bearer_auth(&token),
+        StatusCode::BAD_REQUEST,
+        "invalid_request",
+    )
+    .await;
+    let mut incompatible = spoofed;
+    incompatible["instance"]["pid"] = json!(std::process::id());
+    incompatible["version"] = json!(2);
+    rejected(
+        client.post(url).json(&incompatible),
+        StatusCode::BAD_REQUEST,
+        "upgrade_required",
+    )
+    .await;
+    assert_eq!(success(probe()).await["state"], "pairingRequired");
+    assert_eq!(fixture.assistant.grants.entries.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn host_tokens_and_conversations_are_isolated_and_native_only() {
+    let core = Arc::new(CoreFixture::default());
+    let fixture = NativeFixture::new(&core).await;
+    let (a, b) = tokio::join!(fixture.bootstrap(A), fixture.bootstrap(B));
+    assert!(a != b);
+    let on_a = |op: &str, data: Value| fixture.request(A, op, data).bearer_auth(&a);
+    let on_b = |op: &str, data: Value| fixture.request(B, op, data).bearer_auth(&b);
+    rejected(
+        fixture.request(B, "status", json!({})).bearer_auth(&a),
+        StatusCode::UNAUTHORIZED,
+        "unauthorized",
+    )
+    .await;
+    let created = success(on_a("create", json!({"agentId":AGENT_ID}))).await;
+    let id = created["sessionId"].as_str().unwrap();
+    let selection = json!({"sessionId":id});
+    let opened = success(on_a("open", selection.clone())).await;
+    assert_eq!(opened["sessionId"], id);
+    assert!(opened["composer"]["skills"].is_array());
+    rejected(
+        on_b("open", selection.clone()),
+        StatusCode::NOT_FOUND,
+        "conversation_unavailable",
+    )
+    .await;
+    let events = success(on_a("events", selection)).await;
+    assert_eq!(events["events"][0]["type"], "session.created");
+    let input =
+        json!({"sessionId":id,"text":"Describe this test instance","requestId":Uuid::new_v4()});
+    let receipt = success(on_a("send", input.clone())).await;
+    assert_eq!(receipt["sessionId"], id);
+    assert_eq!(receipt["status"], "queued");
+    let run = receipt["runKey"].as_str().unwrap();
+    let replay = success(on_a("send", input.clone())).await;
+    assert_eq!(replay["runKey"], run);
+    let cancel = json!({"sessionId":id,"runKey":run});
+    rejected(
+        on_b("cancel", cancel.clone()),
+        StatusCode::NOT_FOUND,
+        "conversation_unavailable",
+    )
+    .await;
+    core.a_stale.store(true, Ordering::Release);
+    rejected(
+        on_a("cancel", cancel.clone()),
+        StatusCode::CONFLICT,
+        "instance_unavailable",
+    )
+    .await;
+    rejected(
+        on_a("send", input),
+        StatusCode::CONFLICT,
+        "instance_unavailable",
+    )
+    .await;
+    assert_eq!(success(on_b("status", json!({}))).await["state"], "ready");
+    core.a_stale.store(false, Ordering::Release);
+    let cancelled = success(on_a("cancel", cancel)).await;
+    assert_eq!(cancelled["sessionId"], id);
+    assert_eq!(cancelled["runKey"], run);
+    assert_eq!(cancelled["status"], "cancelled");
+    let page = success(on_a(
+        "events",
+        json!({"sessionId":id,"after":events["after"]}),
+    ))
+    .await;
+    let phases: Vec<_> = page["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|event| event["data"]["runKey"] == run && event["type"] != "message.created")
+        .map(|event| event["type"].as_str().unwrap())
+        .collect();
+    assert_eq!(phases, ["prompt.queued", "prompt.cancelled"]);
+    assert!(!page.to_string().contains(&a));
+    assert!(core.calls.lock().unwrap().is_empty());
+
+    // Teardown still works when registration has already gone stale.
+    core.a_stale.store(true, Ordering::Release);
+    assert_eq!(success(on_a("revoke", json!({}))).await["state"], "revoked");
+    rejected(
+        on_a("status", json!({})),
+        StatusCode::UNAUTHORIZED,
+        "unauthorized",
+    )
+    .await;
+    assert_eq!(success(on_b("status", json!({}))).await["state"], "ready");
+    {
+        let mut grants = fixture.assistant.grants.entries.lock().unwrap();
+        Arc::get_mut(grants.get_mut(&b).unwrap())
+            .unwrap()
+            .scope
+            .expiry = Instant::now();
+    }
+    rejected(
+        on_b("status", json!({})),
+        StatusCode::UNAUTHORIZED,
+        "grant_expired",
+    )
+    .await;
+}
+
+/// Exercise the SDK's actual native transport, Windows socket identity,
+/// Desktop archive verifier and CueMesh admission without launching a DCC.
+#[tokio::test]
+#[ignore = "requires a trusted Host SDK checkout, its exact web ZIP and a Python interpreter"]
+async fn pinned_host_sdk_and_desktop_exchange_one_unscheduled_turn() {
+    use std::path::PathBuf;
+    use std::process::Stdio;
+    use tokio::io::AsyncWriteExt;
+
+    let path = |name: &str| {
+        PathBuf::from(std::env::var_os(name).unwrap_or_else(|| panic!("Set {name}")))
+            .canonicalize()
+            .unwrap()
+    };
+    let zip = path("DCC_BUDDY_ASSISTANT_PREVIEW_ZIP");
+    let sdk = path("DCC_BUDDY_ASSISTANT_HOST_SOURCE");
+    let python = path("DCC_BUDDY_ASSISTANT_TEST_PYTHON");
+    let assets = preview_assets::PreviewAssets::open(&zip).unwrap();
+    assert!(assets.files.contains_key("/host.js"));
+    let home = tempfile::tempdir().unwrap();
+    let core = Arc::new(CoreFixture::default());
+    let fixture = NativeFixture::new(&core).await;
+    let _publication = discovery::prepare(&home.path().join("run"), &fixture.assistant.host)
+        .await
+        .unwrap()
+        .unwrap()
+        .publish()
+        .unwrap();
+
+    // Register the OS-created process before the host reads discovery. The
+    // test driver passes no credentials, URLs or host claims on the pipe.
+    let mut child = tokio::process::Command::new(python)
+        .creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW)
+        .args(["-I", "-B"])
+        .arg(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../scripts/tests/embedded_assistant_host_probe.py"),
+        )
+        .arg(A)
+        .env("CUEMESH_HOME", home.path())
+        .env("DCC_BUDDY_AUTOSTART", "0")
+        .env("DCC_BUDDY_ASSISTANT_PREVIEW_ZIP", zip)
+        .env("DCC_BUDDY_ASSISTANT_HOST_SOURCE", sdk)
+        .stdin(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    core.host_pid.store(child.id().unwrap(), Ordering::Release);
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"ready\n")
+        .await
+        .unwrap();
+    let status = tokio::time::timeout(Duration::from_secs(60), child.wait())
+        .await
+        .expect("Host SDK probe timed out")
+        .unwrap();
+    assert!(status.success());
+    assert!(fixture.assistant.grants.entries.lock().unwrap().is_empty());
+    assert!(core.calls.lock().unwrap().is_empty());
 }
 
 /// Exercise the complete Axum listener and its handoff, not just the file
