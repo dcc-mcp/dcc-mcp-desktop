@@ -1191,7 +1191,7 @@ pub async fn cuemesh_workbench_fetch(
     for (name, value) in resp.headers() {
         if matches!(
             name.as_str(),
-            "content-type" | "etag" | "cache-control" | "x-request-id"
+            "content-type" | "content-range" | "etag" | "cache-control" | "x-request-id"
         ) {
             if let Ok(text) = value.to_str() {
                 out_headers.insert(name.as_str().to_string(), text.to_string());

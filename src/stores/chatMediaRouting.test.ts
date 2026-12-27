@@ -69,6 +69,46 @@ afterEach(() => {
 });
 
 describe('chat relative media link routing to right pane', () => {
+  it('does not guess the originating project from ambiguous or partial matches', async () => {
+    useWorkbenchStore.setState({
+      threads: [], activeThreadId: '', draftProjectDir: '',
+      workspaceFiles: [makeFile('P:/a/take.mp4', 'take.mp4'), makeFile('P:/b/take.mp4', 'take.mp4')],
+    });
+    const read = vi.spyOn(cuemeshClient, 'readWorkspaceFile');
+    for (const link of ['take.mp4', 'absent.mp4', 'renders/demo.mp4']) {
+      await useWorkbenchStore.getState().openFileInRightPane(link);
+    }
+    expect(read).not.toHaveBeenCalled();
+    expect(useWorkbenchStore.getState().rightTabs).toEqual([]);
+  });
+
+  it('recovers in place after a missing media response and a transport outage', async () => {
+    const path = 'P:/ws/renders/demo.mp4';
+    vi.spyOn(cuemeshClient, 'readWorkspaceFile')
+      .mockResolvedValueOnce({ ...makeLoaded(path), exists: false })
+      .mockRejectedValueOnce(new Error('Read file HTTP 503'))
+      .mockResolvedValueOnce(makeLoaded(path))
+      .mockRejectedValueOnce(new Error('Read file HTTP 403'));
+    const { openFileInRightPane } = useWorkbenchStore.getState();
+    await openFileInRightPane('renders/demo.mp4');
+    const { activeRightTabId } = useWorkbenchStore.getState();
+    expect(useWorkbenchStore.getState().rightTabs[0]?.mediaErrorStatus).toBe(404);
+    await openFileInRightPane(path);
+    expect(useWorkbenchStore.getState().rightTabs[0]?.mediaErrorStatus).toBe(503);
+    await openFileInRightPane(path);
+    const state = useWorkbenchStore.getState();
+    expect(state.rightTabs).toHaveLength(1);
+    expect(state.activeRightTabId).toBe(activeRightTabId);
+    expect(state.rightTabs[0].url).toContain('/api/v1/files/stream?');
+    expect(state.rightTabs[0].mediaErrorStatus).toBeUndefined();
+    expect(state.rightTabs[0].mediaError).toBeUndefined();
+    await openFileInRightPane(path);
+    expect(useWorkbenchStore.getState().rightTabs).toHaveLength(1);
+    expect(useWorkbenchStore.getState().rightTabs[0]).toMatchObject({
+      id: activeRightTabId, mediaError: true, mediaErrorStatus: 403,
+    });
+  });
+
   it('resolves renders/demo.mp4 against the active workspace root instead of picking an earlier suffix match', async () => {
     const readSpy = vi
       .spyOn(cuemeshClient, 'readWorkspaceFile')
@@ -103,7 +143,9 @@ describe('chat relative media link routing to right pane', () => {
   it('rejects relative media traversal paths before calling readWorkspaceFile', async () => {
     const readSpy = vi.spyOn(cuemeshClient, 'readWorkspaceFile');
 
-    await useWorkbenchStore.getState().openFileInRightPane('../../secret.mp4');
+    for (const link of ['../../secret.mp4', '%2froot.mp4', 'C%3A%2fsecret.mp4', 'demo/%2e%2e/%2e%2e/secret.mp4']) {
+      await useWorkbenchStore.getState().openFileInRightPane(link);
+    }
 
     expect(readSpy).not.toHaveBeenCalled();
     expect(useWorkbenchStore.getState().rightTabs).toHaveLength(0);
