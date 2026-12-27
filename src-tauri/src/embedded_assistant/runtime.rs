@@ -399,6 +399,19 @@ impl Runtime {
         matches!(failure, Failure::Unavailable | Failure::RuntimeIncompatible)
     }
 
+    /// Returns `true` when `request_id` is still retained in the session's
+    /// `pending` map, indicating that `POST /sessions/{id}/runs` was attempted
+    /// and failed ambiguously (or returned a malformed receipt).
+    pub(super) fn has_pending_request(&self, session_id: &str, request_id: &str) -> bool {
+        let Ok(request_uuid) = uuid::Uuid::parse_str(request_id) else {
+            return false;
+        };
+        let key = request_uuid.to_string();
+        self.sessions
+            .get(session_id)
+            .is_some_and(|session| session.pending.contains_key(&key))
+    }
+
     pub(super) async fn require_idle(&self, id: &str) -> Result<(), Failure> {
         let session = self.session(id)?;
         if !session.pending.is_empty() {
@@ -1468,6 +1481,87 @@ mod tests {
             .unwrap();
         assert_eq!(retry["runKey"], "run-1");
         assert_eq!(calls.load(Ordering::SeqCst), 2);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn has_pending_request_distinguishes_pre_post_and_ambiguous_failures() {
+        use axum::{routing::get, routing::post, Json, Router};
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let app = Router::new()
+            .route(
+                "/runs/{run}",
+                get(|| async {
+                    (
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        Json(json!({"error": "upstream unavailable"})),
+                    )
+                }),
+            )
+            .route(
+                "/sessions/{id}/runs",
+                post(|| async { (StatusCode::OK, Json(json!({"status": "queued"}))) }),
+            );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let gateway_stub = tokio::spawn(async { std::future::pending::<()>().await });
+
+        let client = Client::builder().no_proxy().build().unwrap();
+        let (stop, _stopped) = oneshot::channel();
+        let mut runtime = Runtime {
+            client: client.clone(),
+            base,
+            bearer: "test-bearer".into(),
+            gateway_url: "http://127.0.0.1:1/internal-gateway".into(),
+            _shutdown: stop,
+            _gateway: ScopedListener(gateway_stub),
+            preference_database: None,
+            sessions: BTreeMap::new(),
+            inspections: Default::default(),
+            skills: Default::default(),
+        };
+        let scope = Scope {
+            archive: cuemesh_persist::context_index::ContextIndex::open_memory().unwrap(),
+            gateway: Gateway {
+                client: client.clone(),
+                base: "http://127.0.0.1:1/internal-gateway".into(),
+            },
+            instance: Instance {
+                dcc_type: "maya".into(),
+                pid: 100,
+                instance_id: uuid::Uuid::new_v4(),
+            },
+            registration: Value::Null,
+            expiry: Instant::now() + Duration::from_secs(30),
+            revoked: Arc::new(AtomicBool::new(false)),
+        };
+        let id = "session-1";
+        let pre_post_key = uuid::Uuid::new_v4().to_string();
+        let mut conversation = Conversation::default();
+        conversation
+            .runs
+            .insert(pre_post_key.clone(), "run-existing".into());
+        runtime.sessions.insert(id.to_owned(), conversation);
+
+        // Pre-POST failure (`GET /runs/{run}` returning 503) must NOT leave the request pending.
+        let pre_err = runtime
+            .send_with_context(&scope, id, "Inspect", &pre_post_key, None)
+            .await;
+        assert!(Runtime::ambiguous_post_failure(pre_err.unwrap_err()));
+        assert!(!runtime.has_pending_request(id, &pre_post_key));
+
+        // Ambiguous POST failure (malformed 200 receipt missing `id`) MUST retain the request in pending,
+        // and lookup must normalize UUID casing.
+        let post_key = uuid::Uuid::new_v4().to_string();
+        let post_err = runtime
+            .send_with_context(&scope, id, "Inspect", &post_key, None)
+            .await;
+        assert!(Runtime::ambiguous_post_failure(post_err.unwrap_err()));
+        assert!(runtime.has_pending_request(id, &post_key));
+        assert!(runtime.has_pending_request(id, &post_key.to_uppercase()));
+        assert!(!runtime.has_pending_request(id, "not-a-uuid"));
+
         server.abort();
     }
 

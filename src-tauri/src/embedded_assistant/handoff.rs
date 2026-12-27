@@ -500,7 +500,10 @@ impl Grants {
         if let Some(id) = referenced_handoff {
             let should_mark_running = match &outcome {
                 Ok(_) => true,
-                Err(failure) => Runtime::ambiguous_post_failure(*failure),
+                Err(failure) => {
+                    Runtime::ambiguous_post_failure(*failure)
+                        && runtime.has_pending_request(&message.session_id, &message.request_id)
+                }
             };
             if should_mark_running {
                 // Transition the durable ledger from `delivered_to_inbox` to `running`
@@ -512,9 +515,9 @@ impl Grants {
                 } else {
                     "recipient_referenced_snapshot_ambiguous"
                 };
-                let _ = self
-                    .ledger
-                    .transition(&id.to_string(), HandoffStatus::Running, reason, None);
+                let _ =
+                    self.ledger
+                        .transition(&id.to_string(), HandoffStatus::Running, reason, None);
             }
         }
         outcome

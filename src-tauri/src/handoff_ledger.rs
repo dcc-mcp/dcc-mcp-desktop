@@ -777,7 +777,10 @@ fn update_existing_record(
         if (matches!(prev_status, HandoffStatus::Expired | HandoffStatus::Revoked)
             && (next_status.is_successful() || next_status == HandoffStatus::Running))
             || (next_status == HandoffStatus::Running
-                && reason == "recipient_referenced_snapshot"
+                && matches!(
+                    reason,
+                    "recipient_referenced_snapshot" | "recipient_referenced_snapshot_ambiguous"
+                )
                 && prev_status != HandoffStatus::DeliveredToInbox)
         {
             prev_status
@@ -1092,5 +1095,40 @@ mod tests {
         let rec = ledger.get("hf-exp").unwrap().unwrap();
         assert_eq!(rec.status, HandoffStatus::Expired);
         assert!(!rec.is_successful());
+    }
+
+    #[test]
+    fn referenced_snapshot_reasons_do_not_overwrite_non_delivered_status() {
+        for reason in [
+            "recipient_referenced_snapshot",
+            "recipient_referenced_snapshot_ambiguous",
+        ] {
+            for prev_status in [
+                HandoffStatus::Completed,
+                HandoffStatus::Failed,
+                HandoffStatus::Cancelled,
+                HandoffStatus::WaitingForInput,
+                HandoffStatus::Queued,
+            ] {
+                let ledger = HandoffLedger::open_memory().unwrap();
+                let future = (Utc::now() + ChronoDuration::minutes(10)).to_rfc3339();
+                let id = format!("hf-{reason}-{}", prev_status.as_str());
+                ledger
+                    .record_cross_host_delivery(sample_cross_host(&id, future, "req-guard"))
+                    .unwrap();
+                ledger
+                    .transition(&id, prev_status, "test_setup", None)
+                    .unwrap();
+
+                let after = ledger
+                    .transition(&id, HandoffStatus::Running, reason, None)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(
+                    after.status, prev_status,
+                    "reason {reason} must not overwrite {prev_status:?} with Running"
+                );
+            }
+        }
     }
 }
