@@ -50,7 +50,8 @@ afterEach(() => {
 });
 
 describe('MediaPreviewStage error handling and external open', () => {
-  it.each(['http://[', 'https://user@localhost/demo.mp4', 'https://:pass@localhost/demo.mp4', 'blob:demo'])(
+  it.each(['http://[', 'http://[invalid-host/demo.mp4', 'https://user@localhost/demo.mp4',
+    'https://:pass@localhost/demo.mp4', 'blob:demo'])(
     'does not substitute a local file handler for an unusable source %s', url => {
       act(() => {
         ui = create(h(MediaPreviewStage, {
@@ -468,5 +469,61 @@ describe('MediaPreviewStage error handling and external open', () => {
         typeof n.children?.[0] === 'string' && n.children[0].includes('外部打开失败'),
       ).length,
     ).toBeGreaterThan(0);
+  });
+
+  it('distinguishes remote and loopback URLs in Tauri mode and formats non-Error failures', async () => {
+    detectPlatformCapabilitiesMock.mockReturnValue({ isTauri: true, isRemoteOrigin: false });
+
+    // Remote HTTPS URL with filePath should use openExternalUrl, not openPathInOs.
+    act(() => {
+      ui = create(
+        h(MediaPreviewStage, {
+          url: 'https://cdn.example.com/demo.mp4',
+          filePath: '/workspace/renders/demo.mp4',
+          title: 'demo.mp4',
+          mediaKind: 'video',
+          initialError: true,
+          initialErrorStatus: 404,
+        }),
+      );
+    });
+    openExternalUrlMock.mockRejectedValueOnce('string denial');
+    await act(async () => {
+      findButtonByText(ui!, '外部打开')!.props.onClick();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(openExternalUrlMock).toHaveBeenCalledWith('https://cdn.example.com/demo.mp4');
+    expect(openPathInOsMock).not.toHaveBeenCalled();
+    expect(
+      ui!.root.findByProps({ role: 'alert' }).findAll((n) =>
+        typeof n.children?.[0] === 'string' && n.children[0].includes('外部打开失败：string denial'),
+      ).length,
+    ).toBeGreaterThan(0);
+
+    // Only a verified loopback origin can delegate a local path to the OS.
+    for (const url of [
+      'http://localhost:7474/api/v1/files/stream?path=demo.mp4',
+      'http://[::1]:7474/api/v1/files/stream?path=demo.mp4',
+    ]) {
+      openPathInOsMock.mockClear();
+      act(() => {
+        ui!.update(
+          h(MediaPreviewStage, {
+            url,
+            filePath: '/workspace/renders/demo.mp4',
+            title: 'demo.mp4',
+            mediaKind: 'video',
+            initialError: true,
+            initialErrorStatus: 404,
+          }),
+        );
+      });
+      await act(async () => {
+        findButtonByText(ui!, '外部打开')!.props.onClick();
+        await Promise.resolve();
+      });
+      expect(openPathInOsMock).toHaveBeenCalledWith('/workspace/renders/demo.mp4');
+    }
   });
 });
