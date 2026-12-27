@@ -36,6 +36,18 @@ describe('telemetryLogger', () => {
     expect((cleaned.nested as Record<string, unknown>).safe).toBe('ok');
   });
 
+  it('redacts preview destinations in requests, error strings and nested metadata', () => {
+    const path = 'C:/private/hero#2.mjs';
+    const request = '/api/v1/files/stream?path=' + encodeURIComponent(path);
+    expect(sanitizeUrl(request)).toBe('/api/v1/files/stream?path=%5BREDACTED%5D');
+    expect(sanitizeUrl('http://[/invalid?path=' + encodeURIComponent(path))).not.toContain('private');
+    expect(sanitizeMessage('Failed GET ' + request)).not.toContain('private');
+    const log = sanitizeMeta({ path, file_path: path, requestedPath: path, resolved_path: path,
+      nested: { normalizedPath: path, error: new Error(request) }, pathCount: 5 });
+    expect(JSON.stringify(log)).not.toContain('private');
+    expect(log).toMatchObject({ pathCount: 5, path: '[REDACTED]' });
+  });
+
   it('redacts credentials embedded in free-form error messages', () => {
     expect(sanitizeMessage('Request failed: https://example.invalid/?token=review-secret')).toBe(
       'Request failed: https://example.invalid/?token=[REDACTED]',

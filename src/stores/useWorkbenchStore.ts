@@ -6181,8 +6181,6 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         category: 'ui',
         action: 'file.open_request',
         meta: {
-          raw: filePath,
-          normalizedPath: trimmed,
           line: normalizedReq.line,
         },
       });
@@ -6225,8 +6223,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         void cuemeshClient.postTraceLog({
           category: 'file',
           action: 'file.opened_in_container',
-          summary: `Opened ${displayName} (${requestedMediaKind}) via CueMesh media stream`,
-          data: { requestedPath: trimmed, resolvedPath: trimmed, mediaKind: requestedMediaKind },
+          summary: 'Opened file via CueMesh media stream',
+          data: { mediaKind: requestedMediaKind },
         });
         get().openMediaInRightPane(streamUrl, displayName, requestedMediaKind, trimmed);
         return;
@@ -6240,8 +6238,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       void cuemeshClient.postTraceLog({
         category: 'file',
         action: 'file.opened_in_container',
-        summary: `Opened ${loaded.name} (${loaded.mediaKind || loaded.ext || 'text'}) in right container`,
-        data: { requestedPath: trimmed, resolvedPath: loaded.path, mediaKind: loaded.mediaKind },
+        summary: 'Opened file in right container',
+        data: { mediaKind: loaded.mediaKind || 'text' },
       });
 
       if (
@@ -6499,8 +6497,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     void cuemeshClient.postTraceLog({
       category: 'presentation',
       action: 'presentation.preview_opened',
-      summary: `Opened presentation "${displayTitle}" in right container`,
-      data: { url: resolvedUrl },
+      summary: 'Opened presentation in right container',
     });
   },
 
@@ -6552,8 +6549,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     void cuemeshClient.postTraceLog({
       category: 'media',
       action: 'media.preview_opened',
-      summary: `Opened ${inferredKind} "${displayTitle}" in right container`,
-      data: { url: resolvedUrl, mediaKind: inferredKind },
+      summary: 'Opened media in right container',
+      data: { mediaKind: inferredKind },
     });
   },
 

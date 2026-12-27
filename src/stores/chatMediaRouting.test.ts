@@ -69,6 +69,16 @@ afterEach(() => {
 });
 
 describe('chat relative media link routing to right pane', () => {
+  it.each([false, true])('keeps private filenames and locations out of preview traces (bridge=%s)', async distinct => {
+    vi.spyOn(cuemeshClient, 'hasDistinctStudioBridge').mockReturnValue(distinct);
+    vi.spyOn(cuemeshClient, 'readWorkspaceFile').mockImplementation(async path => makeLoaded(path));
+    await useWorkbenchStore.getState().openFileInRightPane('private-take.mp4');
+    expect(cuemeshClient.postTraceLog).toHaveBeenCalledWith(expect.objectContaining({
+      action: 'file.opened_in_container', data: { mediaKind: 'video' },
+    }));
+    expect(JSON.stringify(vi.mocked(cuemeshClient.postTraceLog).mock.calls)).not.toMatch(/private-take|P:\/ws/);
+  });
+
   it.each(['response', 'missing-route', 'denial'])('drops a late %s after the originating worktree changes', async phase => {
     vi.spyOn(cuemeshClient, 'hasDistinctStudioBridge').mockReturnValue(true);
     const read = vi.spyOn(cuemeshClient, 'readWorkspaceFile').mockImplementationOnce(async path => {

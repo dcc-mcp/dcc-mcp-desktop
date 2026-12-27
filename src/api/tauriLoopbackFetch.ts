@@ -1,5 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
-import { createTraceId, logTelemetry, sanitizeUrl } from '../lib/telemetryLogger';
+import { createTraceId, logTelemetry, sanitizeMessage, sanitizeUrl } from '../lib/telemetryLogger';
 
 interface NativeLoopbackHttpResponse {
   status: number;
@@ -103,7 +103,7 @@ export async function loopbackAwareFetch(
         transport: useNative ? 'tauri-loopback' : 'browser-fetch',
         method,
         url: safeUrl,
-        error: err instanceof Error ? err.message : String(err),
+        error: sanitizeMessage(err instanceof Error ? err.message : String(err)),
       },
     });
     throw err;

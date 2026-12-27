@@ -90,7 +90,7 @@ const MAX_BUFFER_SIZE = 600;
 const MAX_SPANS = 300;
 const SLOW_HTTP_MS = 2000;
 const SENSITIVE_KEY_RE =
-  /(?:authorization|cookie|token|secret|api[_-]?key|password|passwd|credential|bearer|sdp)/i;
+  /(?:authorization|cookie|token|secret|api[_-]?key|password|passwd|credential|bearer|sdp|^(?:(?:file|requested|resolved|normalized)[_-]?)?path$)/i;
 
 let nextSeq = 1;
 let nextSpanSeq = 1;
@@ -117,7 +117,7 @@ export function sanitizeUrl(rawUrl: string): string {
       ? u.toString()
       : `${u.pathname}${u.search}`;
   } catch {
-    return rawUrl.slice(0, 240);
+    return sanitizeMessage(rawUrl).slice(0, 240);
   }
 }
 
@@ -158,7 +158,7 @@ export function sanitizeMeta(
   }
   if (typeof value === 'number' || typeof value === 'boolean') return value;
   if (value instanceof Error) {
-    return { name: value.name, message: value.message.slice(0, 320) };
+    return { name: value.name, message: sanitizeMessage(value.message) };
   }
   if (depth >= 3) return '[max-depth]';
   if (Array.isArray(value)) {
