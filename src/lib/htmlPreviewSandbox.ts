@@ -57,8 +57,11 @@ export function isSafeHtmlPreviewUrl(rawUrl?: string | null): boolean {
     const parsed = new URL(trimmed);
     if (!ALLOWED_PROTOCOLS.has(parsed.protocol) || parsed.username || parsed.password) return false;
     if (parsed.protocol === 'blob:') {
-      // Opaque-origin documents can issue blob:null URLs. Do not accept another active scheme.
-      return /^(?:https?:\/\/[^/]+|null)\/.+/i.test(parsed.pathname);
+      // Object URL identifiers are host-specific, including opaque origins.
+      if (/^null\/.+/i.test(parsed.pathname) || /^nodedata:[\da-f-]{36}$/i.test(parsed.pathname)) return true;
+      const owner = new URL(parsed.pathname);
+      return /^(?:https?|tauri):\/\//i.test(parsed.pathname) && !!owner.hostname &&
+        !owner.username && !owner.password && owner.pathname.length > 1;
     }
     return /^https?:\/\//i.test(trimmed);
   } catch {

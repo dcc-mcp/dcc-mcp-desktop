@@ -37,7 +37,8 @@ describe('htmlPreviewSandbox', () => {
 
   it.each([
     'https://user@reports.invalid/report.html', 'blob:javascript:alert(1)', 'blob:file:///report.html',
-    'blob:null/', 'http:invalid', 'https:report.html',
+    'blob:null/', 'blob:invalid', 'blob:nodedata:invalid', 'blob:https://user@site.invalid/test',
+    'blob:https://example.org/', 'http:invalid', 'https:report.html',
   ])('rejects a malformed or credential-bearing document URL %s', mediaUrl => {
     expect(resolveHtmlPreviewBinding({ mediaUrl })).toMatchObject({ mode: 'blocked', reason: 'unsafe-url' });
     expect(resolveHtmlPreviewBinding({ mediaUrl, content: '<p>Local report</p>' })).toMatchObject({
@@ -45,8 +46,17 @@ describe('htmlPreviewSandbox', () => {
     });
   });
 
-  it('supports object URLs created by an opaque origin', () => {
+  it('supports the object URLs used by local imports in the browser, embedded shell and fixture host', () => {
     expect(isSafeHtmlPreviewUrl('blob:null/qa-resource')).toBe(true);
+    expect(isSafeHtmlPreviewUrl('blob:tauri://localhost/qa-resource')).toBe(true);
+    const mediaUrl = URL.createObjectURL(new Blob(['<p>Review</p>'], { type: 'text/html' }));
+    try {
+      expect(resolveHtmlPreviewBinding({ content: '<p>Review</p>', mediaUrl })).toMatchObject({
+        mode: 'src', src: mediaUrl, sandbox: 'allow-scripts', referrerPolicy: 'no-referrer',
+      });
+    } finally {
+      URL.revokeObjectURL(mediaUrl);
+    }
   });
 
   it('prefers a validated URL even for a complete static report', () => {
