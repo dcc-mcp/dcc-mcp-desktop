@@ -773,18 +773,17 @@ fn update_existing_record(
     now: &str,
 ) -> Result<DurableHandoffRecord, String> {
     // Once expired or revoked, never silently promote to running or completed.
-    let effective_status = if matches!(prev_status, HandoffStatus::Expired | HandoffStatus::Revoked)
-        && (next_status.is_successful() || next_status == HandoffStatus::Running)
-    {
-        prev_status
-    } else if next_status == HandoffStatus::Running
-        && reason == "recipient_referenced_snapshot"
-        && prev_status != HandoffStatus::DeliveredToInbox
-    {
-        prev_status
-    } else {
-        next_status
-    };
+    let effective_status =
+        if (matches!(prev_status, HandoffStatus::Expired | HandoffStatus::Revoked)
+            && (next_status.is_successful() || next_status == HandoffStatus::Running))
+            || (next_status == HandoffStatus::Running
+                && reason == "recipient_referenced_snapshot"
+                && prev_status != HandoffStatus::DeliveredToInbox)
+        {
+            prev_status
+        } else {
+            next_status
+        };
 
     let result_ref_json = result_ref
         .map(serde_json::to_string)
