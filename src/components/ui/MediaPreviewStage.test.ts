@@ -358,8 +358,8 @@ describe('MediaPreviewStage error handling and external open', () => {
     await flushMicrotasks();
     expect(fetchSpy).not.toHaveBeenCalled();
 
-    // Update without onVideoFrameChange to cover optional callback guards, null error code, and non-40x HEAD status.
-    fetchSpy.mockResolvedValueOnce({ status: 500 } as Response);
+    // Update without onVideoFrameChange to cover optional callback guards, null error code, and non-error HEAD status.
+    fetchSpy.mockResolvedValueOnce({ status: 200 } as Response);
     act(() => {
       ui!.update(
         h(MediaPreviewStage, {
@@ -525,5 +525,33 @@ describe('MediaPreviewStage error handling and external open', () => {
       });
       expect(openPathInOsMock).toHaveBeenCalledWith('/workspace/renders/demo.mp4');
     }
+  });
+
+  it('reports a server read failure when the video status probe returns 503', async () => {
+    const sourceUrl = 'http://localhost:7474/api/v1/files/stream?path=%2Fproject%2Fclip.mp4';
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, { status: 503 }));
+    act(() => {
+      ui = create(
+        h(MediaPreviewStage, {
+          title: 'clip.mp4',
+          filePath: '/project/clip.mp4',
+          url: sourceUrl,
+          mediaKind: 'video',
+        }),
+      );
+    });
+    await act(async () => {
+      ui!.root.findByType('video').props.onError({ currentTarget: { error: { code: 4 } } });
+    });
+    expect(fetchSpy).toHaveBeenCalledWith(sourceUrl, expect.objectContaining({ method: 'HEAD' }));
+    const alert = ui!.root
+      .findByProps({ role: 'alert' })
+      .findAll(
+        (n) =>
+          n.children.includes('Unsupported media format') ||
+          n.children.includes('Network or read error'),
+      )
+      .map((n) => n.children[0]);
+    expect(alert).toEqual(['Network or read error']);
   });
 });

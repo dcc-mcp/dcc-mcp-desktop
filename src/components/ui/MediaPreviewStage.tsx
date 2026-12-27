@@ -104,7 +104,13 @@ export const MediaPreviewStage = memo(function MediaPreviewStage({
     void fetch(sourceUrl, { method: 'HEAD', signal: ac.signal })
       .then((res) => {
         if (ac.signal.aborted) return;
-        if (res.status === 401 || res.status === 403 || res.status === 404 || res.status === 410) {
+        if (
+          res.status === 401 ||
+          res.status === 403 ||
+          res.status === 404 ||
+          res.status === 410 ||
+          res.status >= 500
+        ) {
           setVideoError(classifyVideoMediaError(code, res.status));
         }
       })

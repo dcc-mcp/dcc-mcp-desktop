@@ -432,4 +432,53 @@ describe('chat relative media link routing to right pane', () => {
     expect(tab?.mediaError).toBe(true);
     expect(tab?.mediaErrorStatus).toBe(404);
   });
+
+  it('keeps a recovered video when a previous retry fails late', async () => {
+    const path = '/project/clip.mp4';
+    const loaded = {
+      path,
+      name: 'clip.mp4',
+      ext: '.mp4',
+      exists: true,
+      sizeBytes: 2000,
+      mediaKind: 'video' as const,
+      mediaUrl: 'http://localhost:7474/api/v1/files/stream?path=%2Fproject%2Fclip.mp4',
+      updatedAt: '',
+      content: '',
+      language: 'binary',
+    };
+    let fail!: (err: Error) => void;
+    const delayed = new Promise<typeof loaded>((_, reject) => {
+      fail = reject;
+    });
+    const unavailable = Object.assign(new Error('HTTP 503'), { status: 503 });
+    vi.spyOn(cuemeshClient, 'hasDistinctStudioBridge').mockReturnValue(true);
+    vi.spyOn(cuemeshClient, 'readWorkspaceFile')
+      .mockRejectedValueOnce(unavailable)
+      .mockReturnValueOnce(delayed)
+      .mockResolvedValueOnce(loaded);
+    useWorkbenchStore.setState({
+      activeThreadId: null,
+      threads: [],
+      draftWorktreePath: '',
+      draftProjectDir: '/project',
+      rightTabs: [],
+      activeRightTabId: '',
+    });
+
+    const open = () =>
+      useWorkbenchStore.getState().openFileInRightPane(path, undefined, { isDecodedPath: true });
+    await open();
+    expect(useWorkbenchStore.getState().rightTabs[0].mediaErrorStatus).toBe(503);
+
+    const older = open();
+    await open();
+    const recovered = useWorkbenchStore.getState().rightTabs[0];
+    expect(recovered.url).toBe(loaded.mediaUrl);
+    expect(recovered.mediaError).toBeUndefined();
+
+    fail(unavailable);
+    await older;
+    expect(useWorkbenchStore.getState().rightTabs).toEqual([recovered]);
+  });
 });

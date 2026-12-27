@@ -2357,6 +2357,9 @@ function magpieLauncherTab(): RightTab {
   };
 }
 
+let nextMediaRequestToken = 0;
+const latestMediaRequestByPath = new Map<string, number>();
+
 export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   railView: 'home',
   navHistory: initialNav.entries,
@@ -6086,6 +6089,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   openFileInRightPane: async (filePath, title, options) => {
     let requestedMediaPath = '';
     let requestedMediaKind: 'image' | 'video' | null = null;
+    let mediaRequestToken = 0;
     const isDecodedPath = Boolean(options?.isDecodedPath);
     const revision = cuemeshClient.getConnectionRevision();
     const mediaOrigin = (state: WorkbenchState) => {
@@ -6098,8 +6102,14 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     const origin = mediaOrigin(get());
     const currentMedia = () => {
       const current = mediaOrigin(get());
-      return revision === cuemeshClient.getConnectionRevision() && current.id === origin.id &&
-        current.session === origin.session && current.agent === origin.agent && current.root === origin.root;
+      return (
+        (!mediaRequestToken || latestMediaRequestByPath.get(requestedMediaPath) === mediaRequestToken) &&
+        revision === cuemeshClient.getConnectionRevision() &&
+        current.id === origin.id &&
+        current.session === origin.session &&
+        current.agent === origin.agent &&
+        current.root === origin.root
+      );
     };
     try {
       const rawInput = filePath.trim();
@@ -6194,6 +6204,10 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       requestedMediaKind =
         detectMediaKind(rawInput, { isDecodedPath }) ??
         detectMediaKind(trimmed, { isDecodedPath });
+      if (requestedMediaKind && requestedMediaPath) {
+        mediaRequestToken = ++nextMediaRequestToken;
+        latestMediaRequestByPath.set(requestedMediaPath, mediaRequestToken);
+      }
 
       const isAbsoluteResolvedPath = /^(?:[a-zA-Z]:\/|\/)/.test(trimmed);
       // Built-in CueMesh serves media via `/api/v1/files/stream` (Range-capable, auth-guarded)
@@ -6397,6 +6411,13 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         return;
       }
       get().showToast(message);
+    } finally {
+      if (
+        mediaRequestToken &&
+        latestMediaRequestByPath.get(requestedMediaPath) === mediaRequestToken
+      ) {
+        latestMediaRequestByPath.delete(requestedMediaPath);
+      }
     }
   },
 
