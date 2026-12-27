@@ -178,6 +178,16 @@ export async function getMobileNetworkStatus(): Promise<MobileNetworkStatus> {
   return fetchCueMeshJson<MobileNetworkStatus>('/api/v1/web-auth/network');
 }
 
+function isValidPairingUrl(value: unknown): value is string {
+  return typeof value === 'string' && /^https?:\/\//i.test(value) && URL.canParse(value);
+}
+
+function isTruncatedIpv6LanUrl(value: unknown, lanHosts: string[]): boolean {
+  if (typeof value !== 'string') return false;
+  const match = value.match(/^https?:\/\/(\[[^:/?#\]]*)(?::\d+)?(?:[/?#]|$)/i);
+  return Boolean(match && lanHosts.includes(match[1]));
+}
+
 export async function createMobilePairingTicket(label?: string): Promise<MobilePairTicketPayload> {
   const payload = await fetchCueMeshJson<MobilePairTicketPayload>('/api/v1/web-auth/pair', {
     method: 'POST',
@@ -189,13 +199,56 @@ export async function createMobilePairingTicket(label?: string): Promise<MobileP
       !payload.lan_hosts.every(host => typeof host === 'string')) {
     throw new Error('Invalid pairing response');
   }
-  for (const url of [...payload.redeem_urls, payload.primary_redeem_url, payload.relay_redeem_url]) {
+
+  let droppedMalformedLan = false;
+  const validRedeemUrls: string[] = [];
+  const validLanHosts: string[] = [];
+  const alignLanHosts = payload.lan_hosts.length === payload.redeem_urls.length;
+
+  for (let i = 0; i < payload.redeem_urls.length; i += 1) {
+    const url = payload.redeem_urls[i];
     if (url == null || url === '') continue;
-    if (typeof url !== 'string' || !/^https?:\/\//i.test(url) || !URL.canParse(url)) {
+    if (isValidPairingUrl(url)) {
+      validRedeemUrls.push(url);
+      if (alignLanHosts) validLanHosts.push(payload.lan_hosts[i]);
+    } else if (isTruncatedIpv6LanUrl(url, payload.lan_hosts)) {
+      droppedMalformedLan = true;
+    } else {
       throw new Error('Invalid pairing link');
     }
   }
-  return payload;
+
+  const relayUrl = payload.relay_redeem_url;
+  if (relayUrl != null && relayUrl !== '' && !isValidPairingUrl(relayUrl)) {
+    throw new Error('Invalid pairing link');
+  }
+
+  let primaryUrl = payload.primary_redeem_url;
+  if (primaryUrl != null && primaryUrl !== '' && !isValidPairingUrl(primaryUrl)) {
+    if (isTruncatedIpv6LanUrl(primaryUrl, payload.lan_hosts)) {
+      droppedMalformedLan = true;
+      primaryUrl = isValidPairingUrl(relayUrl) ? relayUrl : validRedeemUrls[0] ?? null;
+    } else {
+      throw new Error('Invalid pairing link');
+    }
+  }
+
+  if (validRedeemUrls.length === 0 && !isValidPairingUrl(primaryUrl) && !isValidPairingUrl(relayUrl)) {
+    throw new Error('Invalid pairing link');
+  }
+
+  if (!droppedMalformedLan) {
+    return payload;
+  }
+
+  return {
+    ...payload,
+    lan_hosts: alignLanHosts
+      ? validLanHosts
+      : payload.lan_hosts.filter(host => !host.startsWith('[') || host.includes(']')),
+    redeem_urls: validRedeemUrls,
+    primary_redeem_url: primaryUrl,
+  };
 }
 
 // ============================================================================

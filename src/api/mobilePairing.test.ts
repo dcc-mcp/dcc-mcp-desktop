@@ -26,3 +26,54 @@ it('does not publish a partial or expired QR ticket while the user is switching 
   request.mockResolvedValueOnce(Response.json(valid));
   await expect(createMobilePairingTicket('Desktop')).resolves.toEqual(valid);
 });
+
+it('drops truncated IPv6 LAN candidates while keeping a valid relay link', async () => {
+  const request = vi.mocked(loopbackAwareFetch);
+  const relay = 'https://relay.example.invalid/r/demo/api/v1/web-auth/pair/redeem?ticket=qa-only';
+  const badLan = 'http://[:7474/api/v1/web-auth/pair/redeem?ticket=qa-only';
+  const expiresAt = Math.floor(Date.now() / 1000) + 60;
+
+  request.mockResolvedValueOnce(Response.json({
+    ticket: 'qa-only',
+    expires_at: expiresAt,
+    lan_hosts: ['['],
+    primary_redeem_url: badLan,
+    relay_redeem_url: relay,
+    redeem_urls: [badLan, relay],
+  }));
+
+  await expect(createMobilePairingTicket('Desktop')).resolves.toEqual({
+    ticket: 'qa-only',
+    expires_at: expiresAt,
+    lan_hosts: [],
+    primary_redeem_url: relay,
+    relay_redeem_url: relay,
+    redeem_urls: [relay],
+  });
+});
+
+it('rejects a pairing response when no usable redeem destination remains', async () => {
+  const request = vi.mocked(loopbackAwareFetch);
+  const expiresAt = Math.floor(Date.now() / 1000) + 60;
+
+  request.mockResolvedValueOnce(Response.json({
+    ticket: 'qa-only',
+    expires_at: expiresAt,
+    lan_hosts: [],
+    primary_redeem_url: null,
+    relay_redeem_url: null,
+    redeem_urls: [],
+  }));
+  await expect(createMobilePairingTicket('Desktop')).rejects.toThrow('Invalid pairing link');
+
+  const badLan = 'http://[:7474/api/v1/web-auth/pair/redeem?ticket=qa-only';
+  request.mockResolvedValueOnce(Response.json({
+    ticket: 'qa-only',
+    expires_at: expiresAt,
+    lan_hosts: ['['],
+    primary_redeem_url: badLan,
+    relay_redeem_url: null,
+    redeem_urls: [badLan],
+  }));
+  await expect(createMobilePairingTicket('Desktop')).rejects.toThrow('Invalid pairing link');
+});
