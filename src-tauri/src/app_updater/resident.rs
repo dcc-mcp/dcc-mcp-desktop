@@ -4,6 +4,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::ErrorKind;
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
+use std::sync::{Arc, Mutex, PoisonError};
 use windows_sys::Win32::Foundation::{ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION};
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT,
@@ -12,6 +13,22 @@ use windows_sys::Win32::Storage::FileSystem::{
 // Stable command errors are translated by the updater without exposing OS paths.
 const ACCESS_ERROR: &str = "DCC_BUDDY_CUA_ACCESS";
 const BUSY_ERROR: &str = "DCC_BUDDY_CUA_BUSY";
+
+/// Shared reservation handle released inside Tauri's `on_before_exit` hook so the
+/// bundled `dcc-cua.exe` image stays protected through verify and extract until
+/// immediately before the OS installer is launched.
+#[derive(Clone, Default)]
+pub(super) struct ReservationSlot(Arc<Mutex<Option<File>>>);
+
+impl ReservationSlot {
+    pub(super) fn store(&self, file: Option<File>) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = file;
+    }
+
+    pub(super) fn release(&self) {
+        let _ = self.0.lock().unwrap_or_else(PoisonError::into_inner).take();
+    }
+}
 
 /// The installer replaces the sibling sidecar, regardless of which CUA is on PATH.
 /// Keep the non-truncating handle through shutdown so the image cannot start again
@@ -114,6 +131,53 @@ mod tests {
         assert!(independent.unwrap().is_some());
         assert!(running);
         assert!(reserve_at(&desktop).unwrap().is_some());
+        assert_eq!(fs::read(image).unwrap(), fs::read(fixture).unwrap());
+    }
+
+    #[test]
+    fn reservation_slot_blocks_relaunches_until_before_exit_release() {
+        let root = tempfile::tempdir().unwrap();
+        let desktop = root.path().join("dcc-mcp-desktop.exe");
+        let image = root.path().join("dcc-cua.exe");
+        let windows = std::env::var_os("SystemRoot").unwrap();
+        let fixture = Path::new(&windows).join("System32/cmd.exe");
+        fs::copy(&fixture, &image).unwrap();
+
+        let slot = ReservationSlot::default();
+        let hook_slot = slot.clone();
+        slot.store(reserve_at(&desktop).unwrap());
+
+        // While held across verify and extract, launching the image fails with a
+        // sharing violation (ERROR_SHARING_VIOLATION = 32).
+        let blocked_launch = Command::new(&image)
+            .args(["/D", "/Q", "/C", "exit 0"])
+            .env_clear()
+            .env("SystemRoot", &windows)
+            .current_dir(root.path())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn();
+        assert_eq!(
+            blocked_launch.unwrap_err().raw_os_error(),
+            Some(ERROR_SHARING_VIOLATION as i32)
+        );
+
+        // Releasing from the cloned hook handle immediately lifts the reservation.
+        hook_slot.release();
+        let status = Command::new(&image)
+            .args(["/D", "/Q", "/C", "exit 0"])
+            .env_clear()
+            .env("SystemRoot", &windows)
+            .current_dir(root.path())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .status()
+            .unwrap();
+        assert!(status.success());
         assert_eq!(fs::read(image).unwrap(), fs::read(fixture).unwrap());
     }
 }
