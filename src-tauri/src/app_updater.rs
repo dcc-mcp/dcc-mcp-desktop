@@ -4,9 +4,11 @@
 //! - Runtime switching between `stable` (`latest.json`) and `nightly` (`latest-nightly.json`)
 //!   GitHub Releases signed update streams.
 //! - Real-time byte-accurate download progress events (`desktop://updater-progress`).
+//! - Windows checks the bundled DCC-CUA image before download and after verification.
+//!   A busy host stays running and the user can recheck after its sessions finish.
 //! - Graceful pre-install shutdown of managed sidecars (`dcc-mcp-server`, `agent-buddy-daemon`,
 //!   ACP agent sessions, native voice) before Windows NSIS/MSI or macOS/Linux bundle replacement
-//!   so open child binary handles never block installer file replacement.
+//!   to release managed child binary handles before replacement.
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -15,6 +17,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Url, Wry};
 use tauri_plugin_updater::UpdaterExt;
 
+#[cfg(windows)]
+mod resident;
 mod stable_manifest;
 
 pub const STABLE_UPDATER_ENDPOINT: &str =
@@ -301,6 +305,7 @@ fn build_channel_updater(
     app: &AppHandle<Wry>,
     channel: ReleaseChannel,
     restart_after_install: bool,
+    #[cfg(windows)] cua_reservation_slot: resident::ReservationSlot,
 ) -> Result<tauri_plugin_updater::Updater, String> {
     let endpoint = channel.endpoint_url();
     let app_for_exit = app.clone();
@@ -313,6 +318,10 @@ fn build_channel_updater(
         .on_before_exit(move || {
             shutdown_managed_subsystems(&app_for_exit);
             app_for_exit.cleanup_before_exit();
+            // Release the non-truncating sidecar reservation only after verify
+            // and extract finish, immediately before the installer launches.
+            #[cfg(windows)]
+            cua_reservation_slot.release();
         });
 
     if channel == ReleaseChannel::Nightly {
@@ -343,7 +352,13 @@ pub async fn check_desktop_app_update(
     let endpoint = parsed_channel.endpoint_url().to_string();
     let current_version = app.package_info().version.to_string();
 
-    let updater = match build_channel_updater(&app, parsed_channel, true) {
+    let updater = match build_channel_updater(
+        &app,
+        parsed_channel,
+        true,
+        #[cfg(windows)]
+        resident::ReservationSlot::default(),
+    ) {
         Ok(u) => u,
         Err(err) => {
             return DesktopUpdateCheckResult {
@@ -460,7 +475,15 @@ pub async fn install_desktop_app_update(
 ) -> Result<DesktopUpdateInstallResult, String> {
     let parsed_channel = ReleaseChannel::parse(channel.as_deref());
     let should_restart = restart_after_install.unwrap_or(true);
-    let updater = build_channel_updater(&app, parsed_channel, should_restart)?;
+    #[cfg(windows)]
+    let cua_reservation_slot = resident::ReservationSlot::default();
+    let updater = build_channel_updater(
+        &app,
+        parsed_channel,
+        should_restart,
+        #[cfg(windows)]
+        cua_reservation_slot.clone(),
+    )?;
 
     let Some(update) = check_channel(&updater, parsed_channel).await? else {
         return Err("No update is currently available on the selected channel.".to_string());
@@ -486,6 +509,11 @@ pub async fn install_desktop_app_update(
             update.version
         ));
     }
+    // Avoid downloading a full installer when a resident image is already busy.
+    // Do not keep a write handle open across network I/O.
+    #[cfg(windows)]
+    drop(resident::reserve_bundled_cua()?);
+
     let target_version = update.version.clone();
     let mut downloaded: u64 = 0;
     let emit_app = app.clone();
@@ -502,8 +530,6 @@ pub async fn install_desktop_app_update(
         },
     );
 
-    let finish_app = app.clone();
-    let finish_ver = target_version.clone();
     let verified_bytes = update
         .download(
             move |chunk_len, content_length| {
@@ -523,21 +549,17 @@ pub async fn install_desktop_app_update(
                     },
                 );
             },
-            move || {
-                let _ = finish_app.emit(
-                    UPDATER_PROGRESS_EVENT,
-                    DesktopUpdateProgressPayload {
-                        phase: "installing".to_string(),
-                        version: finish_ver,
-                        downloaded_bytes: 0,
-                        total_bytes: None,
-                        percent: 98,
-                    },
-                );
-            },
+            || {},
         )
         .await
         .map_err(|e| e.to_string())?;
+
+    // A resident host can start during the download and is not necessarily ours.
+    // Reject before recording a handoff, arming a restart, or stopping any work.
+    // Keep the reservation stored in the updater's `on_before_exit` slot so it
+    // stays held through signature verification and extraction.
+    #[cfg(windows)]
+    cua_reservation_slot.store(resident::reserve_bundled_cua()?);
 
     // Persist a post-update handoff marker so the relaunched client immediately
     // re-syncs Gateway, CueMesh, and already-running DCC instances.
@@ -546,6 +568,17 @@ pub async fn install_desktop_app_update(
         .map_err(|_| {
             "Cannot save update progress. Check disk space and permissions, then retry.".to_owned()
         })?;
+
+    let _ = app.emit(
+        UPDATER_PROGRESS_EVENT,
+        DesktopUpdateProgressPayload {
+            phase: "installing".to_string(),
+            version: target_version.clone(),
+            downloaded_bytes: 0,
+            total_bytes: None,
+            percent: 98,
+        },
+    );
 
     // On Windows, arm a detached relaunch watchdog before tearing down and invoking
     // the OS installer so both NSIS passive and WiX MSI upgrades reliably reopen the app.
@@ -564,6 +597,8 @@ pub async fn install_desktop_app_update(
     shutdown_managed_subsystems(&app);
 
     if let Err(err) = update.install(verified_bytes) {
+        #[cfg(windows)]
+        cua_reservation_slot.release();
         return Err(format!("Failed to apply verified update: {err}"));
     }
 
@@ -600,8 +635,11 @@ pub async fn install_desktop_app_update(
 }
 
 #[tauri::command]
-pub fn prepare_for_desktop_update(app: AppHandle<Wry>) {
+pub fn prepare_for_desktop_update(app: AppHandle<Wry>) -> Result<(), String> {
+    #[cfg(windows)]
+    let _cua_reservation = resident::reserve_bundled_cua()?;
     shutdown_managed_subsystems(&app);
+    Ok(())
 }
 
 #[cfg(test)]

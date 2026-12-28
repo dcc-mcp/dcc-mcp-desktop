@@ -199,7 +199,8 @@ describe('history dispatch input policy', () => {
       undefined,
       { preservePendingInputs: true },
     );
-    // The posted message's own prompt never clears the user's pending images.
-    expect(useWorkbenchStore.getState().pendingImages.some((i) => i.id === 'kept')).toBe(true);
+    // The source draft keeps its images without exposing them to the new thread.
+    expect(useWorkbenchStore.getState().pendingImages).toEqual([]);
+    expect(useWorkbenchStore.getState().attachmentDrafts.thread_a.images).toEqual([img]);
   });
 });

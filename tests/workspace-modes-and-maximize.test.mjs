@@ -161,7 +161,7 @@ test('BotGeometricAvatar renders deterministic matte SVG emblems and running ind
 
   const dotsHtml = renderToStaticMarkup(React.createElement(BotActivityDots));
   assert.match(dotsHtml, /role="img" aria-label="运行中"/);
-  assert.match(dotsHtml, /class="dc-activity-dots" data-size="regular" aria-hidden="true">(<span><\/span>){3}/);
+  assert.match(dotsHtml, /class="av-agent-dots" data-variant="regular" aria-hidden="true"/);
 });
 
 test('WorkspaceModeSettingsCard renders unified 2 modes (muse + Orca Bots & Projects studio) and granular switches', async () => {

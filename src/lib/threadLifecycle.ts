@@ -200,7 +200,7 @@ export function classifyTurnFailure(
       defaultTitle: 'Previous turn was interrupted before finishing',
       hintKey: 'chat.failure.reconciliationHint',
       defaultHint:
-        'Click Retry to continue cleanly, or Start Fresh to reset the engine session while keeping messages above.',
+        'Check the result of the previous run before deciding whether to retry.',
       rawDetail: detail,
       canRetry: true,
       suggestFreshStart: true,

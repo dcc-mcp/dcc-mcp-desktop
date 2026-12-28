@@ -10,6 +10,9 @@ pub(super) enum FrameRead {
 #[derive(Default)]
 pub(super) struct WgcFrameSlot {
     jpeg: Option<Vec<u8>>,
+    // Overwrite the timing and JPEG together under the same session lock.
+    #[cfg(all(windows, test))]
+    pub(super) sample: Option<super::benchmark::Sample>,
 }
 
 impl WgcFrameSlot {

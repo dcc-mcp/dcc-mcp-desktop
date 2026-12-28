@@ -167,7 +167,7 @@ describe('workbench DCC dispatch', () => {
   });
 
   it('retains the exact instance on retry without consuming a new chip', async () => {
-    vi.spyOn(cuemeshClient, 'reconcileSessionUncertainRuns').mockResolvedValue(0);
+    vi.spyOn(cuemeshClient, 'getUnresolvedRuns').mockResolvedValue([]);
     state().togglePendingDccRef(second.id);
     await state().sendPrompt('Check this scene');
     state().togglePendingDccRef(first.id);
@@ -266,7 +266,7 @@ describe('workbench DCC dispatch', () => {
   });
 
   it('pins a host first discovered during the original send, even on failed submission', async () => {
-    vi.spyOn(cuemeshClient, 'reconcileSessionUncertainRuns').mockResolvedValue(0);
+    vi.spyOn(cuemeshClient, 'getUnresolvedRuns').mockResolvedValue([]);
     useWorkbenchStore.setState({ instances: [] });
     state().togglePendingDccRef('dcc-target:maya');
     discover.mockResolvedValue([second]);

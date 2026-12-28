@@ -74,8 +74,9 @@ test('ActivityTraceDisclosure stays collapsed by default in minimal mode even wh
       displayMode: 'minimal',
     }),
   );
-  assert.match(streamingHtml, /正在运行 blender_execute_python/);
-  assert.match(streamingHtml, /class="dc-activity-dots" data-size="compact" aria-hidden="true"/);
+  assert.match(streamingHtml, /blender_execute_python/);
+  assert.match(streamingHtml, /av-agent-streaming-card/);
+  assert.match(streamingHtml, /aria-expanded="false"/);
   assert.doesNotMatch(streamingHtml, /Internal secret chain-of-thought/);
   assert.doesNotMatch(streamingHtml, /#1/);
 
@@ -90,11 +91,12 @@ test('ActivityTraceDisclosure stays collapsed by default in minimal mode even wh
       displayMode: 'minimal',
     }),
   );
-  assert.match(doneHtml, /已执行 2 项操作/);
-  assert.doesNotMatch(doneHtml, /dc-activity-dots/);
+  assert.match(doneHtml, /data-status="done"/);
+  assert.match(doneHtml, /aria-expanded="false"/);
+  assert.doesNotMatch(doneHtml, /av-agent-dots/);
   assert.doesNotMatch(doneHtml, /Internal secret chain-of-thought/);
 
-  // 3. `expanded` debug mode -> auto-expands steps and reasoning without `#1` card clutter
+  // Expanded mode exposes public steps only.
   const expandedHtml = renderToStaticMarkup(
     React.createElement(ActivityTraceDisclosure, {
       thoughtText: internalThought,
@@ -106,7 +108,8 @@ test('ActivityTraceDisclosure stays collapsed by default in minimal mode even wh
     }),
   );
   assert.match(expandedHtml, /inspect_live_scenes/);
-  assert.match(expandedHtml, /Internal secret chain-of-thought/);
+  assert.match(expandedHtml, /av-agent-activity-card/);
+  assert.doesNotMatch(expandedHtml, /Internal secret chain-of-thought/);
   assert.doesNotMatch(expandedHtml, /#1/);
 });
 

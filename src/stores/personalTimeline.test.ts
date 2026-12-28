@@ -4,8 +4,9 @@ import i18n from '../i18n';
 import { cuemeshClient } from '../api/cuemeshClient';
 import * as commands from '../api/workbenchCommands';
 import { parsePersistedMessagesToTurns, useWorkbenchStore as store } from './useWorkbenchStore';
-import { mergeTimelinePages } from '../lib/personalTimeline';
+import { mergeTimelinePages, updateLiveHistory } from '../lib/personalTimeline';
 import { selectWorkbenchAppearance } from '../components/WorkbenchAvatar';
+import { publishedCatalog } from './modelCatalog.fixture';
 
 const initial = store.getState();
 const lead = 'voxy-lead';
@@ -64,6 +65,233 @@ afterEach(() => {
 });
 
 describe('personal timeline windows', () => {
+  it('keeps deltas beyond a polled snapshot even if other events advanced the session cursor', async () => {
+    const run = 'live-delta';
+    const question = prompt(run);
+    const row = { ...messages[1], run_id: run, id: 'plan', content: 'A', images: [{ ...picture, id: 'preview' }] };
+    const request = setup().mockResolvedValue(page([question], false));
+    vi.mocked(cuemeshClient.listPersonalLanes).mockResolvedValue({ active: [lane(run)], recent: [] });
+    const watch = pendingWatch();
+    await store.getState().syncPersonalTimeline();
+    const { onEvents } = watch.mock.calls[0][0];
+    const reply = () => store.getState().threads[0].turns[0];
+    const snapshot = (seq: number) => ({
+      id: 'event-' + seq, session_id: id, seq, event_type: 'message.created',
+      data: { role: 'assistant', message_id: row.id, run_id: run, attempt: 1 },
+    });
+    const delta = (seq: number, text: string) => ({
+      id: 'event-' + seq, session_id: id, seq, event_type: 'prompt.delta',
+      data: { delta: text, run_id: run, attempt: 1 },
+    });
+    try {
+      onEvents([snapshot(601)], 601, [row]);
+      request.mockResolvedValue(page([question, row], false, 602));
+      const poll = store.getState().syncPersonalTimeline();
+      onEvents([delta(602, 'B')], 602);
+      await poll;
+      expect(reply()).toMatchObject({
+        replyMarkdown: 'AB', replyPictures: [{ id: 'preview' }], streaming: true,
+        replySource: { assistantMessageId: row.id, event: { seq: 602 }, attempt: 1 },
+      });
+      request.mockResolvedValue(page([question, row], false, 620));
+      await store.getState().syncPersonalTimeline();
+      onEvents([delta(602, 'B'), delta(603, 'C')], 603);
+      expect(reply().replyMarkdown).toBe('ABC');
+      expect(store.getState().threads[0].eventCursor).toBe(620);
+      onEvents([snapshot(604)], 604, [{ ...row, content: 'corrected', images: [] }]);
+      expect(reply().replyMarkdown).toBe('corrected');
+      expect(reply().replyPictures).toEqual([]);
+      expect(reply().replySource?.event?.seq).toBe(604);
+      await store.getState().syncPersonalTimeline();
+      expect(reply().replyMarkdown).toBe('corrected');
+      expect(reply().replyPictures).toEqual([]);
+      const replacement = { ...row, id: 'finished', content: 'published', seq: 3 };
+      request.mockResolvedValue(page([question, replacement], false, 621));
+      await store.getState().syncPersonalTimeline();
+      expect(reply()).toMatchObject({
+        replyMarkdown: 'published', streaming: true,
+        replySource: { assistantMessageId: 'finished', event: { seq: 604 } },
+      });
+      request.mockResolvedValue(page([question, row], false, 622));
+      await store.getState().syncPersonalTimeline();
+      expect(reply()).toMatchObject({ seq: 3, replyMarkdown: 'published', replySource: { assistantMessageId: 'finished' } });
+      expect(store.getState().threads[0].eventCursor).toBe(622);
+      expect(watch).toHaveBeenCalledOnce();
+    } finally {
+      confirmCancel();
+      await store.getState().cancelLaneRun(run);
+    }
+  });
+
+  it('discards a pending retry if a poll replaces the prompt ID but keeps the same text and run', async () => {
+    const row = { ...prompt('replacement-prompt'), session_id: id, context: { attrs: {
+      desktop_file_refs: [{ id: 'note', name: 'note.txt', size: 3 }],
+    } } };
+    setup().mockResolvedValue(page([{ ...row, id: 'replacement' }], false));
+    const failed = { ...parse([row])[0], errorText: 'Failed', failedAtMs: 100 };
+    const sendPrompt = vi.fn();
+    store.setState({
+      threads: [{ ...store.getState().threads[0], turns: [failed] }], modelCatalog: publishedCatalog(), sendPrompt,
+    });
+    let finish!: (value: string[]) => void;
+    vi.spyOn(cuemeshClient, 'getUnresolvedRuns')
+      .mockImplementation(() => new Promise<string[]>(resolve => { finish = resolve; }));
+    const retry = store.getState().retryFailedTurn(failed.id);
+    await store.getState().syncPersonalTimeline();
+    finish([]);
+    await retry;
+    expect(sendPrompt).not.toHaveBeenCalled();
+  });
+
+  it('retries once across a poll that rebuilds an unchanged failure with attachments', async () => {
+    const run = 'failed-with-attachments';
+    const imageId = 'b'.repeat(32);
+    const row = { ...prompt(run), session_id: id, context: { attrs: {
+      desktop_image_ids: [imageId], desktop_file_refs: [{ id: 'note', name: 'note.txt', size: 3 }],
+    } } };
+    setup().mockResolvedValue(page([row], false));
+    const failed = { ...parse([row])[0], errorText: 'Failed', failedAtMs: 100, replySource: { attempt: 2 } };
+    const sendPrompt = vi.fn();
+    store.setState({
+      threads: [{ ...store.getState().threads[0], turns: [failed] }], modelCatalog: publishedCatalog(), sendPrompt,
+    });
+    const read = vi.spyOn(cuemeshClient, 'getSessionImage').mockResolvedValue({
+      id: imageId, name: 'preview.png', mime_type: 'image/png', data: picture.data,
+    });
+    let finish!: (value: string[]) => void;
+    const gate = new Promise<string[]>(resolve => { finish = resolve; });
+    const reconcile = vi.spyOn(cuemeshClient, 'getUnresolvedRuns').mockReturnValue(gate);
+    const retry = store.getState().retryFailedTurn(failed.id);
+    await vi.waitFor(() => expect(reconcile).toHaveBeenCalledOnce());
+    await store.getState().syncPersonalTimeline();
+    const refreshed = store.getState().threads[0].turns[0];
+    expect(refreshed).not.toBe(failed);
+    finish([]);
+    await retry;
+    expect(read).toHaveBeenCalledOnce();
+    expect(reconcile).toHaveBeenCalledOnce();
+    expect(sendPrompt).toHaveBeenCalledExactlyOnceWith(row.content, expect.objectContaining({
+      imageRefs: [expect.objectContaining({ uploadedImageId: imageId, uploadedSessionId: id })],
+      fileRefs: [expect.objectContaining({ id: 'note', metadataOnly: true })],
+    }));
+    expect(refreshed.failedAtMs).toBe(100);
+    expect(store.getState().threads[0].turns[0].errorText).toBeUndefined();
+  });
+
+  it('does not recover withdrawn files and pictures by matching the same text or run', async () => {
+    const request = setup();
+    const oldId = 'a'.repeat(32);
+    const newId = 'b'.repeat(32);
+    const row = { ...prompt('same-run'), content: '' };
+    const original = { ...row, context: { attrs: {
+      desktop_image_ids: [oldId], desktop_file_refs: [{ id: 'old', name: 'old.txt', size: 4 }],
+    } } };
+    const replacement = { ...row, context: { attrs: {
+      desktop_image_ids: [newId], desktop_file_refs: [{ id: 'new', name: 'new.txt', size: 3 }],
+    } } };
+    const [turn] = parse([original]);
+    turn.imageRefs = [{
+      id: 'local', uploadedImageId: oldId, uploadedSessionId: id, name: 'old.png', mimeType: 'image/png',
+      base64Data: picture.data, dataUrl: 'data:image/png;base64,' + picture.data, kind: 'upload',
+    }];
+    const existing = store.getState().threads[0];
+    store.setState({ personalTotalMessages: 110, threads: [{ ...existing, turns: [turn] }] });
+    for (const cursor of [500, 501]) {
+      request.mockResolvedValueOnce(page([replacement], false, cursor));
+      await store.getState().syncPersonalTimeline();
+      expect(store.getState().threads[0].turns).toMatchObject([{
+        id: row.id, fileRefs: [{ id: 'new', metadataOnly: true }], referenceImageIds: [newId], imageRefs: [],
+      }]);
+    }
+    const [overlap] = mergeTimelinePages([turn], parse([replacement]));
+    expect(overlap.fileRefs.map(file => file.id)).toEqual(['new']);
+    expect(overlap.referenceImageIds).toEqual([newId]);
+    expect(overlap.imageRefs).toEqual([]);
+  });
+
+  it('never carries local selections into another connection with matching file and run IDs', () => {
+    const file = { id: 'shared', name: 'notes.txt', size: 4, mime: 'text/plain' };
+    const row = { ...prompt('same-run'), session_id: id, context: { attrs: { desktop_file_refs: [file] } } };
+    const revision = vi.spyOn(cuemeshClient, 'getConnectionRevision').mockReturnValue(1);
+    const [live] = parse([row]);
+    live.fileRefs[0] = { ...live.fileRefs[0], metadataOnly: false, localFile: new File(['data'], file.name) };
+    revision.mockReturnValue(2);
+    const [newOwner] = parse([row]);
+    const result = updateLiveHistory(live, newOwner);
+    expect(result.fileRefs[0].metadataOnly).toBe(true);
+    expect(result.fileRefs[0].localFile).toBeUndefined();
+    expect(result.inputOwner).toEqual(newOwner.inputOwner);
+  });
+
+  it('ignores previous-session history returned after the connection changes', async () => {
+    setup();
+    const before = store.getState().threads[0];
+    const revision = vi.spyOn(cuemeshClient, 'getConnectionRevision').mockReturnValue(1);
+    const sync = store.getState().syncPersonalTimeline();
+    revision.mockReturnValue(2);
+    await sync;
+    expect(store.getState().threads[0]).toBe(before);
+  });
+
+  it('does not revive a promoted reply or a previous attempt during a stale timeline poll', async () => {
+    const run = 'retry-live';
+    const row = { ...messages[1], id: 'old', run_id: run, images: [picture] };
+    const request = setup().mockResolvedValue(page([prompt(run), row], false));
+    vi.mocked(cuemeshClient.listPersonalLanes).mockResolvedValue({ active: [lane(run)], recent: [] });
+    const watch = pendingWatch();
+    await store.getState().syncPersonalTimeline();
+    const { onEvents } = watch.mock.calls[0][0];
+    const reply = () => store.getState().threads[0].turns[0];
+    try {
+      onEvents([{ seq: 601, event_type: 'prompt.reply.promote_to_thought', data: { run_id: run, attempt: 1 } }], 601);
+      request.mockResolvedValue(page([prompt(run), row], false, 601));
+      await store.getState().syncPersonalTimeline();
+      expect(reply().replyMarkdown).toBe('');
+      expect(reply().replyPictures).toBeUndefined();
+      onEvents([{ seq: 602, event_type: 'prompt.delta', data: { run_id: run, attempt: 2, delta: 'New' } }], 602);
+      request.mockResolvedValue(page([prompt(run), row], false, 602));
+      await store.getState().syncPersonalTimeline();
+      expect(reply().replyMarkdown).toBe('New');
+      expect(reply().replyPictures).toBeUndefined();
+    } finally {
+      confirmCancel();
+      await store.getState().cancelLaneRun(run);
+    }
+  });
+
+  it('replaces a repeated item by message ID without resetting a running sibling or its cursor', () => {
+    const row = { ...messages[1], id: 'plan', content: 'A\nA\n' };
+    const [live] = parse([messages[0], row]);
+    const [snapshot] = parsePersistedMessagesToTurns([
+      messages[0], row, { ...row, content: 'A\nB\n', images: [{ ...picture, id: 'picture' }] },
+    ], lead);
+    expect(snapshot.replyMarkdown).toBe('A\nB\n');
+    const result = updateLiveHistory({ ...live, id: 'optimistic', streaming: true,
+      replySource: { event: { seq: 33, id: 'event-33' } },
+    }, snapshot);
+    expect(result).toMatchObject({
+      id: 'optimistic', streaming: true, replyMarkdown: 'A\nB\n',
+      replySource: { event: { seq: 33, id: 'event-33' }, assistantMessageId: 'plan' },
+      replyPictures: [{ id: 'picture' }],
+    });
+    expect(updateLiveHistory(result, result)).toBe(result);
+    expect(updateLiveHistory(result, parse([messages[0]])[0]).replyPictures).toEqual(result.replyPictures);
+  });
+
+  it('keeps newer streamed deltas when a timeline poll returns an older snapshot of the same message', () => {
+    const row = { ...messages[1], id: 'm1', content: 'A' };
+    const [persisted] = parse([messages[0], row]);
+    const live = {
+      ...persisted,
+      streaming: true,
+      replyMarkdown: 'AB',
+      replySource: { assistantMessageId: 'm1', event: { seq: 40, id: 'event-40' } },
+    };
+    const merged = updateLiveHistory(live, persisted);
+    expect(merged.replyMarkdown).toBe('AB');
+    expect(merged.replySource?.assistantMessageId).toBe('m1');
+  });
+
   it('keeps parallel prompts in their original positions even when replies arrive in reverse order', () => {
     const rows = [messages[0], messages[2], messages[3], messages[1]]
       .map((message, i) => ({ ...message, seq: i + 1 }));

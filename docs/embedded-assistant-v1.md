@@ -1,11 +1,33 @@
 # DCC Buddy embedded assistant v1
 
-See [web 0.1.6](embedded-assistant-0.1.6.md) for the shared preferences, native broker handoff and verification steps.
+This is the Windows native contract for [Desktop #32](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/32).
+See [web 0.1.6](embedded-assistant-0.1.6.md) for the shared preferences and broker handoff.
 
 This Windows preview exposes a Personal Agent conversation for one registered DCC
 process. Register the host with a running local DCC-MCP Gateway and set
 `DCC_MCP_GATEWAY_PORT` to its port (default 9765). Install and sign in to Claude
 Code for the preview's read-only CueMesh Studio runner.
+
+## What is actually pinned
+
+| Consumer | Source and boundary |
+| --- | --- |
+| [Desktop v0.1.18](https://github.com/dcc-mcp/dcc-mcp-desktop/blob/v0.1.18/docs/assistant-build-pin.json) and this checkout | The [build record](assistant-build-pin.json) and [public asset inventory](../src-tauri/src/embedded_assistant/preview-current.json) identify a staged main build from [CI run 51216754418](https://github.com/dcc-mcp/dcc-assistant/actions/runs/51216754418), commit `a2e8340c957df5700e5bf29a17ae6cdba9dd6208`, Agent UI 0.7.0. The opt-in preview loads the ZIP. The main workbench uses shared conversation sources. |
+| [Host SDK integration lock](https://github.com/dcc-mcp/dcc-assistant-host/blob/40a225c213aeeab5d512e4bcbf4cd822838c64cb/integration-lock.json) | The 0.1.6 workspace variant and [LINKED reader](https://github.com/dcc-mcp/dcc-assistant-host/blob/40a225c213aeeab5d512e4bcbf4cd822838c64cb/src/dcc_assistant_host/motion_archive.py) select the same archive. The stock SDK wheel still pins 0.1.0. Use the [workspace build](https://github.com/dcc-mcp/dcc-assistant-host/blob/40a225c213aeeab5d512e4bcbf4cd822838c64cb/docs/build.md#build-the-unified-agent-ui) and its matching adapters. A standalone host entry point does not establish package parity. |
+| [Native dependencies](../src-tauri/Cargo.toml) | The broker uses CueMesh 0.17.0 at `b045a0f7b375b9b7b7822c80c59e0b3366cd63a9` and Core v0.22.6 at `18df7eda1ec40bf37ebe65e0f862aec99cf4102b`. Check the deployed Gateway registration and runtime responses independently. |
+
+Use `dcc-assistant-web-0.1.6.zip`, **19,887,579 bytes**, SHA-256
+`a2ac5e8b8977a4d7b725f7b0d23a842dea64330e5878e9e6d2276ee7c07ee3b1`.
+The inner ZIP has 112 files and expands to 21,773,274 bytes. Desktop serves
+105 verified public files. The outer Actions download has its own digest.
+Another ZIP has the same version. Never select by filename or version alone.
+
+## Authority boundaries
+
+- The [workbench client](../src/api/cuemeshClient.ts) uses the configured CueMesh session, admission, event and approval APIs. Its privileged Tauri commands stay in Desktop.
+- [Mobile pairing](../src/api/artifactsClient.ts) uses `/api/v1/web-auth/pair` and the mobile session cookie. It cannot authorize a DCC process.
+- The [native Host SDK](https://github.com/dcc-mcp/dcc-assistant-host/blob/40a225c213aeeab5d512e4bcbf4cd822838c64cb/src/dcc_assistant_host/desktop.py) holds the short-lived grant. The [shared frontend](https://github.com/dcc-mcp/dcc-assistant/blob/a2e8340c957df5700e5bf29a17ae6cdba9dd6208/docs/embedded-hosts.md) sees public state and typed intents. The [Desktop preview](../src-tauri/src/embedded_assistant/preview.rs) dispatches internally for an explicitly selected registration, rejects native invoke and serves the verified document through a restricted local scheme.
+- No provider credential, owner token, private Gateway route or grant belongs in URLs, message text, WebView storage, static assets, diagnostics or a page bridge. Protect the local profile directory. The descriptor is discovery information and cannot authenticate its reader. The native process and same Windows user are the local trust boundary.
 
 ## Choose the broker owner
 
@@ -49,8 +71,8 @@ service exits or idles out, Desktop publishes its own endpoint. Waiting never
 launches a DCC or submits a pending tool call. On shutdown the owner removes
 only its own descriptor. A stale closed endpoint can be replaced. Changing
 the owner requires a fresh native grant for the original DCC registration.
-Conversation data in this preview lives inside its grant. A broker restart
-starts a new session scope.
+The live session list belongs to the grant. A broker restart starts a new
+session scope. The separate bounded records described below can outlive it.
 
 When running alongside an installed Desktop, launch the preview with
 `DCC_MCP_DESKTOP_ISOLATED=1`. An isolated Windows process uses its own temporary
@@ -67,7 +89,10 @@ stale descriptor allows an opted-in client to start its packaged service. Verify
 the exact version, literal loopback host and route. Use a direct connection with
 redirects and proxies disabled. Treat the descriptor as discovery only.
 
-The native host sends a JSON POST to that URL. For example
+The originating native process sends a UTF-8 JSON POST to that exact URL,
+with one matching `Host: 127.0.0.1:<port>` and one `Content-Type: application/json`.
+The maximum request body is 2 MiB. Do not send `Origin`, `Cookie`,
+`Sec-Fetch-Site`, a query or bootstrap authorization. A typical first request is
 
 ```json
 {
@@ -82,23 +107,22 @@ The native host sends a JSON POST to that URL. For example
 }
 ```
 
-Obtain the full UUID of this registered process from the host's Core integration.
-Use the same UUID, process ID and DCC type for every request. Bootstrap runs
-off the host UI thread and connects without a confirmation dialog. The broker
-verifies the socket's owning process and Windows user against the native
-caller, and checks the supplied identity against the Core registration. On success,
-`data` contains an opaque `grant` and an RFC 3339 `expiresAt`. The host retains the
-grant in native memory and passes it in the `Authorization: Bearer <grant>`
-header. Discard it on panel teardown or expired/unauthorized responses. The
-embedded page receives only view state and the four conversation actions.
+1. Obtain the full nonzero UUID and DCC type from the host's Core integration. Use the originating editor PID, never the renderer, sidecar or foreground window. Keep this tuple unchanged for every operation. The SDK uses the current process ID. Run the exchange off the UI thread.
+2. Optionally send `status` with an empty payload and no authorization. `pairingRequired` confirms a registered peer only. The SDK can bootstrap directly on its first read. A malformed or duplicate authorization header is rejected.
+3. On **every** native call Desktop checks the exact established IPv4 loopback socket in the Windows owner table and compares the process token SID to its own. Bootstrap requires exactly one live `GET /v1/instances` match by full UUID, DCC type, host PID and expected short ID. Available and busy are accepted. Conflicting host PIDs, stale entries and nonlocal MCP or discovery routes are rejected. A legacy in-process registration may supply only its service PID. A declared sidecar cannot use its PID as a substitute for a missing host binding.
+4. Before issuing a grant Desktop checks the registration again, starts a private in-memory Studio runtime, verifies authenticated `GET /api/v1/runtime` (local CueMesh, API v1) and `GET /api/v1/runtimes` (one configured, available `dcc-assistant` ACP command using `claude-cli`), then rechecks the same launch. Authorized `status` repeats both readiness reads. This checks compatibility and executable availability. Login, CLI flag support and successful provider execution still require a real turn.
+5. A successful bootstrap returns `data.grant` (64 lowercase hex characters), RFC 3339 `expiresAt` and `handoffVersion: 1`. Retain the opaque grant only in native memory. Supply exactly one `Authorization: Bearer <grant>` header thereafter. Recheck descriptor identity before use. On replacement, PID change, expiry or authorization loss, clear the old grant and selections. Never forward the old bearer to a new listener, even on a reused port.
+6. On panel teardown cancel any owned recording, send `revoke` with the original identity and an empty object if still connected, and discard the grant even if the response is lost. Revocation works after Gateway unregistration. Closing one panel never requests shutdown of Core, shared CueMesh, Desktop or another grant. Headless MCP automation can continue without this listener or any panel.
 
 The response envelope is `{version:1,ok:true,data}` or
 `{version:1,ok:false,error:{code,message}}`. Errors return an HTTP error status.
-Use `status` without a grant to check a registration before connecting.
+Successful native replies are HTTP 200. Broker replies use `Cache-Control: no-store`.
+Check the response version and envelope before reading data. Treat transport
+errors and malformed replies as unconfirmed. The SDK limits replies to 4 MiB.
 
 | Operation | Payload | Data |
 | --- | --- | --- |
-| `bootstrap` | `{}` | `{grant,expiresAt}` after native peer and registration verification |
+| `bootstrap` | `{}` | `{grant,expiresAt,handoffVersion}` after native peer, registration and runtime verification |
 | `status` | `{}` | `{state:"pairingRequired"}` or `{state:"ready",agentId,expiresAt}` |
 | `getSnapshot` | `{sessionId?}` | Session list and, with a session ID, its messages and latest run |
 | `open` | `{sessionId}` | Same snapshot as for a selected session |
@@ -108,6 +132,13 @@ Use `status` without a grant to check a registration before connecting.
 | `cancel` | `{sessionId,runKey}` | `{sessionId,runKey,status}` |
 | `revoke` | `{}` | `{state:"revoked"}` |
 
+The default read path uses `getSnapshot`. The SDK maps `openSession` to `open`
+and `createSession` to `create`. Keep optional capabilities separate. The
+broker also recognizes `postRunInput`, `selectModel`, `chooseWorkspace`,
+`clearWorkspace`, `dictation`, `searchContexts` and `readContext`. They do not
+provide generic HTTP, shell or approval access. Supply `handoffVersion: 1` on
+snapshot selection only after negotiation. See [handoffs](embedded-assistant-handoffs.md).
+
 Snapshots contain `agent` (`id`, `name`), `sessions` (`id`, `agent_id`,
 `updated_at`), `sessionId` (nullable), `messages` (`id`, `role`, `content`,
 `created_at`), `after`, and `runs`. The snapshot cursor and history use
@@ -115,8 +146,18 @@ CueMesh's replay ordering. Begin initial event polling at `-1` or resume from
 the last cursor. Events carry `{seq,type,data}`. Use `prompt.delta` for text
 updates, `prompt.queued`, `prompt.started`, `prompt.completed`, `prompt.failed`
 and `prompt.cancelled` for run state, and `message.created` to refresh
-history. Await or poll after cancel for the terminal receipt. The host supplies
-a UUID as `requestId` and keeps that UUID on a retry of the same send.
+history. For a harmless turn, create a session, open its snapshot, send
+`{"sessionId":"<selected>","text":"Describe this test instance.","requestId":"d923af47-73a4-4cd7-a8e4-0aa4b3778bd5"}`,
+then poll `events` for the returned run key. Use a new UUID per intentional
+send. Never automatically replay an interrupted write. An explicit retry of
+the identical send under the same grant and session must retain its UUID.
+Changing the text or context under that UUID conflicts.
+
+Cancel only with the selected session and returned run key. An accepted
+`cancel_requested` is pending. Check the terminal event or snapshot.
+The broker verifies prompt kind, agent, session, run identity and status
+before publishing a receipt. An inconsistent admission stays unconfirmed
+and cannot authorize cancellation of another run.
 
 The optional snapshot `composer` advertises the limits and scoped Skill
 catalog for the shared input. `send` may include a `context` with
@@ -127,10 +168,17 @@ reference up to 1 MiB; Desktop forwards it through CueMesh's session image
 endpoint and supplies its ID to the run. Text files contribute bounded UTF-8
 excerpts, matching the existing Workbench input behavior.
 
+`upgrade_required` asks the operator to match Desktop and Host SDK contract
+versions. `unauthorized` or `grant_expired` requires a fresh native connection.
 `gateway_unavailable` asks the operator to start or update the configured local
 Gateway. `instance_unavailable` asks the host to confirm its registration.
 `runtime_missing` means the Studio runner is unavailable. `runtime_incompatible`
-means Desktop cannot initialize the supported isolated runtime. CueMesh sync,
+means Desktop cannot verify the supported isolated runtime or its response.
+Update DCC Buddy and check the local profile before reconnecting. A failed
+turn with `invalid_cli_option` calls for a compatible Claude Code installation.
+The SDK revision above handles rejected HTTP status codes and can show a
+generic failure. Detailed recovery text is available on the native error
+envelope. CueMesh sync,
 relay, and a shared `CUEMESH_PERSONAL_DIR` are outside this preview. The runtime
 checks Claude Code availability at bootstrap. Sign-in and provider errors can
 still surface as failed runs.
@@ -145,8 +193,14 @@ them returns `instance_unavailable` while the registration differs. This also
 applies to cancellation. An unconfirmed cancellation must not be reported as a
 stopped run. Check the original instance before retrying any operation.
 
-Each issued grant lasts 30 minutes and is scoped to one live Core registration
-and its own CueMesh session history. A new grant starts a new conversation list.
+Each issued grant lasts up to 30 minutes and is scoped to one live Core
+registration and its own CueMesh session history. A new grant starts a new
+conversation list. The broker permits eight grants, 16 sessions per grant and
+128 distinct send keys per session. The private CueMesh context index at
+`CUEMESH_HOME/context/embedded-v1.sqlite3` may retain message excerpts,
+terminal runs and tool records under a server-selected registration partition.
+Revocation ends access via that grant. It does not erase indexed records or
+authorize a new grant to resume the previous live session.
 Revoke when the panel closes. Expiry and revoke end the isolated runtime and
 disable its DCC connection. Desktop's shared CueMesh and Core services continue
 running. The listener rejects WebView origins, cookies and URL query parameters.
@@ -164,7 +218,56 @@ search, skill loading and tool calls. It rejects missing or changed registration
 and receipts for any other instance. Scene changes continue to require the
 existing trusted approval flow. This contract has no scene approval method.
 
-## Acceptance before default enablement
+## Offline verification and release gate
+
+Use a trusted checkout of the [Host SDK revision](https://github.com/dcc-mcp/dcc-assistant-host/tree/40a225c213aeeab5d512e4bcbf4cd822838c64cb)
+and a verified copy of the inner ZIP. Run from the Desktop root on Windows.
+The paths below assume the checkout is adjacent and the archive is under
+`release-input`. The probe imports Python from that checkout. Use an isolated
+test shell and a disposable `CUEMESH_HOME`. On a library-only checkout without
+staged Tauri sidecars, set `$env:TAURI_CONFIG = '{"bundle":{"externalBin":[]}}'`
+in that shell only. Never use that override for packaging.
+
+```powershell
+$env:DCC_BUDDY_ASSISTANT_HOST_SOURCE = (Resolve-Path ../dcc-assistant-host).Path
+$env:DCC_BUDDY_ASSISTANT_PREVIEW_ZIP = (Resolve-Path release-input/dcc-assistant-web-0.1.6.zip).Path
+$env:DCC_BUDDY_ASSISTANT_TEST_PYTHON = (vx python -I -B -c 'import sys; print(sys.executable)' | Select-Object -First 1)
+vx just test-assistant-web
+vx cargo test --manifest-path src-tauri/Cargo.toml --locked --lib host_tokens_and_conversations_are_isolated_and_native_only
+vx cargo test --manifest-path src-tauri/Cargo.toml --locked --lib preview_serves_the_pinned_mount_and_uses_the_native_broker
+vx cargo test --manifest-path src-tauri/Cargo.toml --locked --lib pinned_host_sdk_and_desktop_exchange_one_unscheduled_turn -- --ignored
+```
+
+The [cross-process test](../scripts/tests/embedded_assistant_host_probe.py)
+uses the Host SDK's ZIP reader and Desktop's native verifier on the same bytes.
+The actual Python process is registered in a synthetic Gateway. Its SDK reads
+the isolated descriptor, bootstraps, creates, sends, observes, cancels and
+revokes through the Windows peer check and real CueMesh HTTP routes. The
+fixture supplies declared runner availability and disables provider execution
+and model discovery. The preview test verifies the served public assets.
+Neither check renders the web app or authenticates a provider.
+
+On 2026-12-27 both verifiers accepted the archive above on Windows. The
+Host SDK transport modules and integration lock came from `40a225c2`.
+The test observed one queued prompt and one cancellation at attempt zero.
+CueMesh writes the first user message when it prepares an attempt, so the
+queue-only check uses the submitted session title and matching run events.
+It does not manufacture transcript content. The paired registration test
+separately exercised two full UUIDs sharing a short ID, rejected a stale
+target and a foreign session, then revoked one grant while the other stayed ready.
+
+### Required installed-candidate replay
+
+The existing normal Windows listener remains separate from preview opt-in.
+Keep the shared frontend cutover gated. For an isolated Windows candidate set
+`DCC_MCP_DESKTOP_ISOLATED=1`, `DCC_BUDDY_EMBEDDED_ASSISTANT=1`, the ZIP above,
+`DCC_BUDDY_ASSISTANT_PREVIEW_DCC_TYPE`, `DCC_BUDDY_ASSISTANT_PREVIEW_INSTANCE_ID`
+and `DCC_BUDDY_ASSISTANT_PREVIEW_PID` to the exact registered test target.
+Use the same isolated profile and Gateway port for Desktop and the installed
+host kit. Confirm which process owns discovery. Record candidate and SDK
+revisions, archive digest, instance receipts, run transitions and teardown.
+Bind DCC-CUA to each authorized window and capture continuous StageCut video
+of the trigger, progress and result. Never record credentials.
 
 Use the same released or staged frontend package in Desktop and the embedded
 host. Pair a Maya panel, submit a read-only query about its registered instance,
@@ -178,7 +281,7 @@ The opt-in `bound_dcc_run_completes_through_the_provider` test uses a real
 registered Maya, Houdini, 3ds Max, or Unreal instance and the local Claude runtime. Set
 `DCC_ASSISTANT_SMOKE_GATEWAY_PORT`, `DCC_ASSISTANT_SMOKE_HOST_PID` and
 `DCC_ASSISTANT_SMOKE_INSTANCE_ID` to the exact isolated test registration. Run
-it with `cargo test --manifest-path src-tauri/Cargo.toml bound_dcc_run_completes_through_the_provider -- --ignored`.
+it with `vx cargo test --manifest-path src-tauri/Cargo.toml --locked --lib bound_dcc_run_completes_through_the_provider -- --ignored`.
 Set `DCC_ASSISTANT_SMOKE_HOST_TYPE` to `maya`, `houdini`, `3dsmax`, or `unreal`.
 Maya requires a completed run and a successful `list_scene_objects` event
 matching that instance. The other hosts require a receipt from the bound
@@ -226,6 +329,6 @@ archive. The native preview serves only the pinned local entries, with no
 additional navigation or invoke permission.
 
 Set `DCC_BUDDY_ASSISTANT_PREVIEW_ZIP` to the verified ZIP path when running
-`cargo test --manifest-path src-tauri/Cargo.toml --locked --lib embedded_assistant` on Windows to exercise the
+`vx cargo test --manifest-path src-tauri/Cargo.toml --locked --lib embedded_assistant` on Windows to exercise the
 packaged routes with a local fixture. The separate ignored provider test
 requires an isolated registered editor and an explicitly configured runtime.

@@ -28,6 +28,9 @@ import { DccSkillPicker } from './cuemesh/DccSkillPicker';
 import { confirmDccSkill, liveSkillTargets, resolveDccChoice, sameTarget, type DccChoice } from './cuemesh/dccTurnSkills';
 import { ForkRetries } from './cuemesh/forkRetries';
 import CueMeshThread, { type PendingTurn } from './cuemesh/Thread';
+import { attachmentName } from '../../lib/chatAttachments';
+import { sessionImageIds } from '../../lib/conversationMedia';
+import { advanceReply, sessionMessages } from '../../lib/chatTranscript';
 import { applyApprovalEvents } from './cuemesh/approvalEvents';
 import i18n from '../../i18n';
 import { createApprovalToolContext } from '../../lib/approvalDescription';
@@ -655,14 +658,19 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
     && supportsSessionOptionCategory(agentRuntime, 'thought_level', agent, 'session');
   const restoredRunId = !pending && sessionRuns.length === 1 ? sessionRuns[0].id : undefined;
   const restoredUser = restoredRunId && recoveredRun?.runId === restoredRunId
-    ? messages.find((message) => message.id === recoveredRun.userMessageId && message.role === 'user') : undefined;
+    ? messages.find((message) => message.id === recoveredRun.userMessageId && message.role === 'user'
+      && (!message.run_id || message.run_id === restoredRunId)) : undefined;
   const restoredPending: PendingTurn | undefined = restoredUser && recoveredRun
-    ? { key: `recovered-${restoredRunId}`, input: restoredUser.content, text: recoveredRun.text, source: restoredUser.context?.app } : undefined;
+    ? { key: `recovered-${restoredRunId}`, input: restoredUser.content, text: recoveredRun.text,
+        source: restoredUser.context?.app, inputMessage: restoredUser,
+        images: recoveredRun.images, replySource: recoveredRun.replySource } : undefined;
   // A live turn is rendered optimistically; replay can concurrently load the
   // same persisted messages. Reconcile by the backend run identity, never by
   // text, so a previous identical user message remains visible.
   const optimisticRunId = pending && activeRun ? activeRun : undefined;
   const displayedMessages = messages.filter((message) => message.id !== restoredUser?.id
+    && message.id !== restoredPending?.replySource?.assistantMessageId
+    && message.id !== restoredPending?.replySource?.supersededMessageId
     && !(optimisticRunId && message.run_id === optimisticRunId
       && (message.role === 'user' || message.role === 'assistant')));
   const visibleUncertainSends = uncertainSends.filter((item) => item.scope === scopeKey
@@ -1471,7 +1479,7 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
     setAgentId(target.agent_id);
     if (id !== previousSessionId) setConversationRevision((revision) => revision + 1);
     setSessionId(id);
-    setMessages(result.messages);
+    setMessages(sessionMessages(result.messages, id));
     setTab('chat');
     setPanel('conversation');
   }
@@ -1614,11 +1622,16 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
         const data = await readReference(reference);
         assertCurrent();
         const image = await read<{ id: string }>(request, {
-          kind: 'upload_image', session_id: id, name: reference.name, mime_type: reference.type,
+          kind: 'upload_image', session_id: id, name: attachmentName(reference.name), mime_type: reference.type,
           data,
         });
         assertCurrent();
+        if (!sessionImageIds({ reference_image_id: image?.id }).length) {
+          throw new Error(i18n.t('chat.attachments.uploadFailed'));
+        }
         context.attrs = { ...context.attrs, reference_image_id: image.id };
+        const inputMessage = { context: { ...context, attrs: { reference_image_id: image.id } } };
+        setPending(current => current?.key === key ? { ...current, inputMessage } : current);
       }
       const origin = await read<MessageHistory>(request, { kind: 'messages', session_id: id });
       assertCurrent();
@@ -1655,9 +1668,10 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
           read<Run>(request, { kind: 'run', id: queued.id }),
           read<SessionEventPage>(request, { kind: 'events', session_id: id, after: cursor }),
         ]),
+        readHistory: () => read<MessageHistory>(request, { kind: 'messages', session_id: id }),
         onDisconnect: () => { if (inConversation()) { setReconnectingRun(true); setError('连接暂时中断，正在恢复当前会话…'); } },
         onReconnect: () => { if (inConversation()) { setReconnectingRun(false); setError(''); } },
-        onEvents: (events) => {
+        onEvents: (events, snapshots) => {
           if (!inConversation()) return;
           if (events.some(({ event_type }) => event_type.startsWith('prompt.approval.'))) {
             liveApprovalGeneration.current += 1;
@@ -1667,12 +1681,10 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
           if (events.some(({ event_type }) => event_type === 'prompt.approval.resolved')) setApprovalPending(false);
           if (events.length) setPending((current) => {
             if (!current || current.key !== key) return current;
-            let text = current.text;
-            for (const event of events) {
-              if (event.event_type === 'prompt.started') text = '';
-              if (event.event_type === 'prompt.delta') text += event.data.delta ?? '';
-            }
-            return { ...current, text };
+            const reply = advanceReply({
+              text: current.text, source: current.replySource, images: current.images,
+            }, events, snapshots);
+            return { ...current, text: reply.text, images: reply.images, replySource: reply.source };
           });
         },
       });
@@ -1691,7 +1703,7 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
         if (inConversation()) setAcpOptionsRevision((revision) => revision + 1);
         if (inConversation()) {
           const result = await read<{ messages: Message[] }>(request, { kind: 'messages', session_id: id });
-          if (inConversation()) setMessages(result.messages);
+          if (inConversation()) setMessages(sessionMessages(result.messages, id));
         }
         const next = inConversation()
           ? await read<{ sessions: Session[] }>(request, { kind: 'sessions' }).catch(() => undefined) : undefined;
@@ -1711,7 +1723,7 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
       }
       if (id && stillCurrent) {
         const result = await read<{ messages: Message[] }>(request, { kind: 'messages', session_id: id }).catch(() => undefined);
-        if (result && inConversation()) setMessages(result.messages);
+        if (result && inConversation()) setMessages(sessionMessages(result.messages, id));
       }
       const runMayContinue = serverRunMayContinue || (!!acceptedRunId && !terminalRunObserved);
       if (runMayContinue) rememberUncertainSend();
@@ -2694,6 +2706,7 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
           </div>
         </div>}
         {tab === 'chat' && connection && !workbuddyLocal && (agent || sessionId) && <CueMeshThread key={`${scopeKey}:${agentId}:${conversationRevision}`} messages={displayedMessages} pending={pending ?? restoredPending}
+          pendingPhase={reconnectingRun ? 'idle' : runApproval ? 'waiting' : restoredPending ? 'thinking' : personaState}
           renderAuthor={agent ? (running) => <span className="inline-flex min-w-0 items-center gap-2">
             <AgentAvatar avatar={agent.avatar} identity={agent} size={running ? 36 : 28} animate={running && isMainAgent} state={personaState} history={!running} />
             <span className="min-w-0 truncate">{agent.name || agent.id}</span>

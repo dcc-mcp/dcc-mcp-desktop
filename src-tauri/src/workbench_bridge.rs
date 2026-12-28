@@ -1147,6 +1147,27 @@ fn validate_loopback_http_url(raw: &str) -> Result<(Url, String), String> {
     Ok((parsed, base_origin))
 }
 
+// Keep a missing or ignored Range from buffering a complete workspace file
+// in the native HTTP bridge. Media playback uses the streaming URL directly.
+async fn read_preview_range(mut response: reqwest::Response) -> Result<String, String> {
+    const MAX_PREVIEW_BYTES: usize = 1024 * 1024;
+    if response.status() != reqwest::StatusCode::PARTIAL_CONTENT {
+        return Ok(String::new());
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| "Could not read preview range".to_string())?
+    {
+        if chunk.len() > MAX_PREVIEW_BYTES - bytes.len() {
+            return Err("Workspace preview range exceeds the preview limit".into());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
 #[tauri::command]
 pub async fn cuemesh_workbench_fetch(
     url: String,
@@ -1163,6 +1184,12 @@ pub async fn cuemesh_workbench_fetch(
     let req_method = reqwest::Method::from_bytes(verb.as_bytes())
         .map_err(|_| format!("Unsupported HTTP method: {verb}"))?;
 
+    let workspace_file = parsed_url.path() == "/api/workspace/file";
+    let preview_range = req_method == reqwest::Method::GET
+        && parsed_url.path() == "/api/v1/files/stream"
+        && headers
+            .as_ref()
+            .is_some_and(|values| values.keys().any(|key| key.eq_ignore_ascii_case("range")));
     let mut req = workbench_http_client().request(req_method, parsed_url);
     let mut has_auth = false;
     if let Some(hdrs) = headers {
@@ -1187,21 +1214,32 @@ pub async fn cuemesh_workbench_fetch(
         .await
         .map_err(|error| format!("Loopback HTTP request failed: {error}"))?;
     let status = resp.status().as_u16();
+    if workspace_file
+        && status == 404
+        && (resp.headers().contains_key("www-authenticate")
+            || resp.headers().contains_key("location"))
+    {
+        return Err("The workspace file request was refused".into());
+    }
     let mut out_headers = BTreeMap::new();
     for (name, value) in resp.headers() {
         if matches!(
             name.as_str(),
             "content-type" | "content-range" | "etag" | "cache-control" | "x-request-id"
-        ) {
+        ) || (preview_range && name.as_str() == "content-length")
+        {
             if let Ok(text) = value.to_str() {
                 out_headers.insert(name.as_str().to_string(), text.to_string());
             }
         }
     }
-    let text = resp
-        .text()
-        .await
-        .map_err(|error| format!("Failed reading loopback HTTP response body: {error}"))?;
+    let text = if preview_range {
+        read_preview_range(resp).await?
+    } else {
+        resp.text()
+            .await
+            .map_err(|error| format!("Failed reading loopback HTTP response body: {error}"))?
+    };
 
     Ok(WorkbenchLoopbackHttpResponse {
         status,
@@ -2192,6 +2230,45 @@ mod tests {
         assert!(rejected.is_none());
 
         let _ = server_task.await;
+    }
+
+    #[tokio::test]
+    async fn workspace_previews_preserve_range_receipts_and_refuse_masked_denials() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let service = tokio::spawn(async move {
+            for fixture in [
+                "206 Partial Content\r\nContent-Range: bytes 0-2/3\r\nContent-Length: 3\r\n\r\nabc",
+                "200 OK\r\nContent-Length: 3\r\n\r\nabc",
+                "404 Not Found\r\nWWW-Authenticate: Bearer\r\nContent-Length: 0\r\n\r\n",
+            ] {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut buf = [0; 2048];
+                assert!(socket.read(&mut buf).await.unwrap() > 0);
+                let response = format!("HTTP/1.1 {fixture}");
+                socket.write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+        let stream = format!("http://{address}/api/v1/files/stream?path=sample.txt");
+        let range = BTreeMap::from([("Range".to_string(), "bytes=0-2".to_string())]);
+        let partial = cuemesh_workbench_fetch(stream.clone(), None, Some(range.clone()), None)
+            .await
+            .unwrap();
+        assert_eq!(partial.headers["content-range"], "bytes 0-2/3");
+        assert_eq!(partial.headers["content-length"], "3");
+        assert_eq!(partial.body, "abc");
+        let ignored = cuemesh_workbench_fetch(stream, None, Some(range), None)
+            .await
+            .unwrap();
+        assert_eq!(ignored.status, 200);
+        assert!(ignored.body.is_empty());
+        let file = format!("http://{address}/api/workspace/file?path=sample.txt");
+        let refused = cuemesh_workbench_fetch(file, None, None, None).await;
+        assert!(refused.is_err());
+        service.await.unwrap();
     }
 
     #[test]

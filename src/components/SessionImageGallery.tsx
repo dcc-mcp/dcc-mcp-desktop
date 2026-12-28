@@ -4,6 +4,7 @@ import { cuemeshClient } from '../api/cuemeshClient';
 import { sessionPictures } from '../lib/conversationMedia';
 import type { Picture } from '../vendor/conversation/images';
 import { ConversationGallery } from './ConversationGallery';
+import { ImageDownload } from './chat/ChatAttachments';
 
 interface Props {
   sessionId: string;
@@ -18,19 +19,25 @@ export const SessionImageGallery = memo(function SessionImageGallery({ sessionId
   const [pictures, setPictures] = useState<Picture[]>();
   const [retry, setRetry] = useState(0);
   const key = ids.join(',');
+  const loaded = useRef(new Map<string, Picture>());
   useEffect(() => {
+    loaded.current.clear();
     setPictures(undefined);
+  }, [sessionId, key]);
+  useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
     let started = false;
     const load = async () => {
       if (started || signal.aborted) return;
       started = true;
-      const images = await Promise.allSettled(key.split(',').map((id) =>
+      const ids = key.split(',');
+      const images = await Promise.allSettled(ids.filter(id => !loaded.current.has(id)).map(id =>
         cuemeshClient.getSessionImage(sessionId, id, signal)));
-      if (!signal.aborted) {
-        setPictures(sessionPictures(images.flatMap((image) => image.status === 'fulfilled' ? [image.value] : [])));
-      }
+      if (signal.aborted) return;
+      const ready = sessionPictures(images.flatMap(image => image.status === 'fulfilled' ? [image.value] : []));
+      for (const picture of ready) if (picture.id) loaded.current.set(picture.id, picture);
+      setPictures(ids.flatMap(id => loaded.current.get(id) ?? []));
     };
     if (!retry && typeof IntersectionObserver !== 'undefined' && container.current) {
       const observer = new IntersectionObserver((entries) => {
@@ -56,10 +63,15 @@ export const SessionImageGallery = memo(function SessionImageGallery({ sessionId
 
   return <div ref={container} className="min-w-0">
     {pictures ? <>
-      <ConversationGallery pictures={pictures} actions={({ src, alt }) =>
-        <button type="button" onClick={() => compare(src, alt)}>{t('chat.compareImage')}</button>} />
-      {pictures.length < ids.length && <button type="button" className="text-[12px] text-[var(--dcc-link)]"
-        onClick={() => setRetry((n) => n + 1)}>{t('chat.retryImages')}</button>}
+      <ConversationGallery pictures={pictures} actions={({ src, alt }) => <>
+        <ImageDownload src={src} name={alt} />
+        <button type="button" className="shrink-0 whitespace-nowrap" onClick={() => compare(src, alt)}>{t('chat.compareImage')}</button>
+      </>} />
+      {pictures.length < ids.length && <>
+        <span role="status" className="text-xs text-[var(--dcc-secondary)]">{t('chat.attachments.unavailable')}</span>
+        <button type="button" className="shrink-0 whitespace-nowrap px-2 text-xs text-[var(--dcc-link)]"
+          onClick={() => setRetry((n) => n + 1)}>{t('chat.retryImages')}</button>
+      </>}
     </> : <span className="text-[12px] text-[var(--dcc-muted)]">{t('chat.loadingImages')}</span>}
   </div>;
 });

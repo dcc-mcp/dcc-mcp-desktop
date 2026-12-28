@@ -67,6 +67,13 @@ unverified result and requires a refresh.
 
 ## Source and environment lock
 
+Discovery never downloads VX. An explicit managed install first reuses a verified
+managed copy or a matching local binary. On Windows x64, macOS arm64/x64 and
+Linux x64 GNU, a missing or mismatched binary triggers a bounded download from
+the official vx-org/vx release. Both the archive and the expected executable
+must match their pinned digests before atomic publication. Other targets still
+require a matching local binary. A failed download leaves local tools unchanged.
+
 The local VX validation used version `0.9.38` with platform-specific SHA-256
 digests verified per OS, architecture, and libc target in
 `src-tauri/src/agent_install.rs` (for example, Windows x64 `vx.exe`:

@@ -292,6 +292,7 @@ export default function MainWorkbench() {
   const isMobileHttpLayout = platformCaps.isMobileWeb;
   const mobileConversation = isMobileHttpLayout && mobileTab === 'chat' && railView !== 'memory' && railView !== 'automations';
   const surfaceSidebarCollapsed = isMobileHttpLayout ? !(mobileConversation && mobileThreads) : sidebarCollapsed;
+  const surfaceRightCollapsed = isMobileHttpLayout ? mobileTab !== 'artifacts' || !rightTabs.length : rightPaneCollapsed;
 
   const surfaceSnapshotPayload = useMemo<ClientSurfaceSnapshotPayload>(
     () => ({
@@ -303,7 +304,7 @@ export default function MainWorkbench() {
       activeSessionId: activeThreadId || null,
       activeAgentId: activeAgentId || leadAgentId || null,
       sidebarCollapsed: surfaceSidebarCollapsed,
-      rightPaneCollapsed,
+      rightPaneCollapsed: surfaceRightCollapsed,
       openTabs: rightTabs.slice(0, 20).map((tab) => ({
         id: tab.id,
         kind: tab.kind,
@@ -354,7 +355,7 @@ export default function MainWorkbench() {
       activeAgentId,
       leadAgentId,
       surfaceSidebarCollapsed,
-      rightPaneCollapsed,
+      surfaceRightCollapsed,
       rightTabs,
       instances,
       feedItems,
@@ -1120,7 +1121,7 @@ export default function MainWorkbench() {
         queuedPromptsCount: st.queuedPrompts.length,
         allQueuedThreadsValid,
         liveCallState: useLiveCallStore.getState().phase ?? 'idle',
-        rightPaneCollapsed: st.rightPaneCollapsed,
+        rightPaneCollapsed: isMobileHttpLayout ? surfaceRightCollapsed : st.rightPaneCollapsed,
         activeRightTabKind: activeRight?.kind ?? null,
         activeRightTabDcc: activeRight?.dccApp ?? null,
         autoFollowDccViewport: st.autoFollowDccViewport,
@@ -1130,7 +1131,7 @@ export default function MainWorkbench() {
       };
     });
     return () => registerAppContractReader(null);
-  }, []);
+  }, [isMobileHttpLayout, surfaceRightCollapsed]);
 
   const compactRailFallbackPx =
     !host.isEmbeddedDcc && sidebarCollapsed && !showIconRail && !isFullWidthCanvasView && railView !== 'settings' && railView !== 'plugins'

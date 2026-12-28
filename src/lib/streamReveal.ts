@@ -4,7 +4,7 @@
  * Separates visual reveal cadence from React commit frequency:
  * - Advances the virtual cursor smoothly each animation frame using a
  *   low-pass filtered velocity proportional to remaining backlog.
- * - Quantizes React state commits to `MIN_EMIT_INTERVAL_MS` (~25 commits/s)
+ * - Quantizes React state commits to MIN_EMIT_INTERVAL_MS (20 commits/s)
  *   so 120Hz displays do not re-render growing markdown trees every 8ms.
  * - Snaps cuts cleanly to word / grapheme boundaries so words, URLs, and
  *   combining characters never tear mid-frame.
@@ -18,7 +18,7 @@ export const DRAIN_WINDOW_SECONDS = 0.08;
 export const MAX_CHARS_PER_SECOND = 8000;
 export const VELOCITY_LERP = 0.15;
 export const MAX_FRAME_SECONDS = 0.05;
-export const MIN_EMIT_INTERVAL_MS = 32;
+export const MIN_EMIT_INTERVAL_MS = 50;
 export const STALE_FRAME_MS = 250;
 export const SMALL_DELTA_CHARS = 24;
 
@@ -123,7 +123,11 @@ export function stepSmoothReveal(
     return { emitCount: caughtUp, done: true };
   }
 
-  // Flush immediately if returning from a backgrounded tab or on tiny steady deltas.
+  // Flush the first small update immediately. Coalesce further arrivals until
+  // the next presentation slot, even if the previous burst fully drained.
+  if (state.velocity === 0 && state.lastEmitAt > 0 && nowMs - state.lastEmitAt < MIN_EMIT_INTERVAL_MS) {
+    return { emitCount: null, done: false };
+  }
   if (rawDeltaMs > STALE_FRAME_MS || (backlog <= SMALL_DELTA_CHARS && state.velocity === 0)) {
     state.shown = targetLength;
     state.velocity = 0;

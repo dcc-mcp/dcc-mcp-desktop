@@ -3,6 +3,10 @@ fn launcher_checks_the_effective_profile_before_starting_writers() {
     let script = include_str!("../../scripts/windows/start-preview.ps1");
     let gate = script.find("--prepare-portable-profile").unwrap();
     let checked = script.find("if ($gate.ExitCode -ne 0)").unwrap();
+    let packaging = include_str!("../../scripts/windows/build-preview.ps1");
+    assert!(packaging.contains("'preview-job.cs'"));
+    assert!(script.find("$launcherLock.WaitOne(0)").unwrap() < gate);
+    assert!(script.find("$env:DCC_MCP_DESKTOP_ISOLATED = '1'").unwrap() < gate);
     assert!(script.find("$env:DCC_BUDDY_HOME = $previewRoot").unwrap() < gate);
     assert!(script.find("$env:CUEMESH_DATABASE_URL =").unwrap() < gate);
     assert!(gate < checked);
@@ -10,7 +14,7 @@ fn launcher_checks_the_effective_profile_before_starting_writers() {
         "New-Item -ItemType Directory",
         "prepare-monica.ps1",
         "prepare-preview-manifests.ps1",
-        "Start-Process -FilePath $cueMesh",
+        "$cueMeshJob.Start($cueMesh",
     ] {
         assert!(checked < script.find(writer).unwrap(), "{writer}");
     }

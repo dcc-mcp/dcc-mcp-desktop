@@ -12,6 +12,12 @@ test('desktop Agent UI consumes canonical try-auroraview/auroraview-agent-ui rel
   const lock = JSON.parse(await readFile('package-lock.json', 'utf8'));
   const depSpec = manifest.dependencies['@auroraview/agent-ui'];
   const lockEntry = lock.packages['node_modules/@auroraview/agent-ui'];
+  const embedded = JSON.parse(await readFile('docs/assistant-build-pin.json', 'utf8')).shared_component;
+  const installed = JSON.parse(await readFile('node_modules/@auroraview/agent-ui/package.json', 'utf8'));
+  assert.equal(embedded.name, installed.name);
+  assert.equal(embedded.version, installed.version);
+  assert.equal(embedded.resolved, depSpec);
+  assert.equal(lockEntry?.version, installed.version);
 
   assert.equal(existsSync('vendor/auroraview-agent-ui'), false, 'legacy vendor/auroraview-agent-ui snapshot must stay removed');
   assert.equal(existsSync('try-auroraview/auroraview-agent-ui'), false, 'in-repo try-auroraview/auroraview-agent-ui mirror must stay removed');
@@ -31,8 +37,10 @@ test('desktop Agent UI consumes canonical try-auroraview/auroraview-agent-ui rel
 
   const bundle = await build({
     stdin: {
-      contents: `import { AgentAvatar, AgentThread, AgentWorkspace } from '@auroraview/agent-ui';
-      export { AgentAvatar, AgentThread, AgentWorkspace };`,
+      contents: `export { AgentAvatar, AgentThread, AgentWorkspace, AgentAttachmentCard, AgentAttachmentList,
+        AgentActivityList, AgentDiffPreview, CompositionBoundary } from '@auroraview/agent-ui';
+      export { AgentActivityDots, AgentStreamingCard, AgentSourcesCard } from '@auroraview/agent-ui/streaming-cards';
+      export { splitMarkdownBlocks } from '@auroraview/agent-ui/performance';`,
       resolveDir: process.cwd(),
       loader: 'tsx',
     },

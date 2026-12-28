@@ -7,7 +7,7 @@ import { bucketThreadsByRecency, resolvePersonalSessionId } from '../../config/w
 import { isProactiveThread } from '../../lib/autonomy';
 import { isBusyActivity } from '../../lib/assistantExecution';
 import { useOverlayOcclusion } from '../../lib/useOverlayOcclusion';
-import { ActivityDots } from '../../vendor/conversation/ActivityDots';
+import { AgentActivityDots } from '@auroraview/agent-ui/streaming-cards';
 import { AssistantAvatar } from '../AssistantAvatar';
 import { selectThreadActivity, useWorkbenchAppearance } from '../WorkbenchAvatar';
 
@@ -65,7 +65,7 @@ function MobileThreadDrawer({ id, close }: { id: string; close: () => void }) {
                 aria-current={thread.id === activeThreadId ? 'page' : undefined}>
                 <span className="min-w-0 flex-1 truncate">{thread.title}</span>
                 {phase === 'waiting' ? <span className="shrink-0">{t('personaStatus.waiting')}</span> : phase === 'failed' ? <span className="shrink-0">{t('personaStatus.failed')}</span> : thread.running && isBusyActivity(phase) &&
-                  <><ActivityDots size="compact" /><span className="sr-only">{t('sidebar.running')}</span></>}
+                  <AgentActivityDots variant="compact" label={t(`personaStatus.${phase}`)} />}
               </button>;
             })}
           </section>)}

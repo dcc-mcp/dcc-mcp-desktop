@@ -192,12 +192,14 @@ test('shows only live approvals for the child session and opens it for the expli
   }
 });
 
-test('expires a waiting approval without another network refresh', async () => {
+test('expires a waiting approval without another network refresh', async (context) => {
   const previousAct = globalThis.IS_REACT_ACT_ENVIRONMENT;
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   const SubagentActivity = await loadComponent();
   let renderer;
   try {
+    // Preserve both deadlines even when other Windows test workers delay React's first render.
+    context.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.UTC(2026, 0, 1) });
     const props = {
       state: {
         proposal: null,
@@ -227,13 +229,13 @@ test('expires a waiting approval without another network refresh', async () => {
     await act(async () => { renderer = create(React.createElement(SubagentActivity, props)); });
     let badge = renderer.root.findByProps({ 'data-testid': 'subagent-pending-approval' });
     assert.match(textContent(badge), /等待审批 · 2/);
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 80)); });
+    await act(async () => { context.mock.timers.tick(25); });
     badge = renderer.root.findByProps({ 'data-testid': 'subagent-pending-approval' });
     assert.match(textContent(badge), /^等待审批$/,
       'the nearest expiry must recompute the count without waiting for another network refresh');
     assert.match(badge.props.title, /long-follow-up/);
     assert.doesNotMatch(badge.props.title, /short-follow-up/);
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 300)); });
+    await act(async () => { context.mock.timers.tick(275); });
     assert.equal(renderer.root.findAllByProps({ 'data-testid': 'subagent-pending-approval' }).length, 0,
       'the component clock must remove an expired approval even when the network request stays pending');
   } finally {

@@ -1,4 +1,4 @@
-import { ActivityDots } from '../vendor/conversation/ActivityDots';
+import { AgentActivityDots } from '@auroraview/agent-ui/streaming-cards';
 import { resolveBotEmblemStyle, type BotGeometricShape } from '../config/workspaceModes';
 
 export function BotGeometricAvatar({
@@ -109,7 +109,7 @@ export function BotActivityDots({ className = '' }: { className?: string }) {
   return (
     <span role="img" aria-label="运行中" title="运行中"
       className={`inline-flex items-center text-[var(--dcc-secondary)] ${className}`}>
-      <ActivityDots />
+      <AgentActivityDots />
     </span>
   );
 }

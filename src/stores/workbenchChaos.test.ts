@@ -275,11 +275,11 @@ const cases = {
     const failed = { id: 'previous', userText: 'failed in a', errorText: 'rejected' };
     a.turns = [failed as WorkbenchThread['turns'][number]];
     store.setState({ threads: [a, thread('b')] });
-    const gate = deferred<Awaited<ReturnType<typeof client.reconcileSessionUncertainRuns>>>();
-    vi.spyOn(client, 'reconcileSessionUncertainRuns').mockReturnValue(gate.promise);
+    const gate = deferred<Awaited<ReturnType<typeof client.getUnresolvedRuns>>>();
+    vi.spyOn(client, 'getUnresolvedRuns').mockReturnValue(gate.promise);
     const retry = get().retryFailedTurn('previous');
     store.setState({ activeThreadId: 'b', activeAgentId: 'agent-b', composerText: 'draft in b', modelCatalog: catalog('model-b') });
-    gate.resolve(0);
+    gate.resolve([]);
     await retry;
     expect(sent).toEqual([]);
     expect(get().composerText).toBe('draft in b');

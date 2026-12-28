@@ -23,6 +23,12 @@ use super::{
     run_input, secret, Failure, AGENT_ID,
 };
 
+pub(super) type Launch = for<'a> fn(
+    &'a Scope,
+) -> std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<Runtime, Failure>> + Send + 'a>,
+>;
+
 pub(super) struct Runtime {
     client: Client,
     base: String,
@@ -92,7 +98,7 @@ impl Runtime {
     pub async fn start(client: Client, scope: &Scope) -> Result<Self, Failure> {
         // The preview has its own ephemeral database and must not join a
         // configured CueMesh sync or relay deployment. Keep environment checks
-        // in the production entry point so fixtures using start_private are
+        // in the production entry point so unscheduled test fixtures are
         // independent of the developer's preview configuration.
         for key in [
             "CUEMESH_SYNC_NODES_FILE",
@@ -106,17 +112,29 @@ impl Runtime {
                 return Err(Failure::RuntimeIncompatible);
             }
         }
-        let mut runtime = Self::start_private(client, scope).await?;
+        let mut runtime = Self::with_server(client, scope, |listener, state, stopped| async move {
+            let _ = cuemesh_server::serve_until(listener, state, async move {
+                let _ = stopped.await;
+            })
+            .await;
+        })
+        .await?;
         runtime.preference_database = Some(
             crate::resolve_cuemesh_home()
                 .join("data")
                 .join("cuemesh.db"),
         );
-        runtime.wait_until_ready().await?;
         Ok(runtime)
     }
 
-    pub(super) async fn start_private(client: Client, scope: &Scope) -> Result<Self, Failure> {
+    async fn with_server<F>(
+        client: Client,
+        scope: &Scope,
+        serve: impl FnOnce(TcpListener, cuemesh_server::AppState, oneshot::Receiver<()>) -> F,
+    ) -> Result<Self, Failure>
+    where
+        F: std::future::Future<Output = ()> + Send + 'static,
+    {
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
             .map_err(|_| Failure::Unavailable)?;
@@ -130,11 +148,9 @@ impl Runtime {
         let (state, _) =
             app_state(&gateway_url, workspace.path(), &addr.to_string(), &bearer).await?;
         let (stop, stopped) = oneshot::channel();
+        let server = serve(listener, state, stopped);
         tokio::spawn(async move {
-            let _ = cuemesh_server::serve_until(listener, state, async move {
-                let _ = stopped.await;
-            })
-            .await;
+            server.await;
             drop(workspace);
         });
         Ok(Self {
@@ -151,25 +167,18 @@ impl Runtime {
         })
     }
 
-    async fn wait_until_ready(&self) -> Result<(), Failure> {
+    pub(super) async fn wait_until_ready(&self) -> Result<(), Failure> {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
         tokio::time::timeout_at(deadline, async {
             loop {
-                if let Ok(value) = self.request(Method::GET, "/runtimes", None, None).await {
-                    let agents = value["runtimes"]
-                        .as_array()
-                        .ok_or(Failure::RuntimeIncompatible)?;
-                    return agents
-                        .iter()
-                        .any(|agent| {
-                            agent["agent_id"] == AGENT_ID
-                                && agent.pointer("/entrypoints/acp/available")
-                                    == Some(&Value::Bool(true))
-                        })
-                        .then_some(())
-                        .ok_or(Failure::RuntimeMissing);
+                // Only transient startup failures merit another read. Never
+                // issue a grant on the strength of a catalog entry alone.
+                match self.verify_ready().await {
+                    Err(Failure::Unavailable) => {
+                        tokio::time::sleep(Duration::from_millis(50)).await
+                    }
+                    result => return result,
                 }
-                tokio::time::sleep(Duration::from_millis(50)).await;
             }
         })
         .await
@@ -177,11 +186,42 @@ impl Runtime {
     }
 
     pub async fn verify_ready(&self) -> Result<(), Failure> {
-        let value = self.request(Method::GET, "/runtime", None, None).await?;
-        if value["api_version"] != "v1" {
+        let runtime = self.readiness_document("/runtime").await?;
+        if runtime["product"] != "CueMesh"
+            || runtime["api_version"] != "v1"
+            || runtime["mode"] != "local"
+        {
             return Err(Failure::RuntimeIncompatible);
         }
-        Ok(())
+        let catalog = self.readiness_document("/runtimes").await?;
+        let mut agents = catalog["runtimes"]
+            .as_array()
+            .ok_or(Failure::RuntimeIncompatible)?
+            .iter()
+            .filter(|agent| agent["agent_id"] == AGENT_ID);
+        let agent = agents.next().ok_or(Failure::RuntimeMissing)?;
+        let runner = &agent["entrypoints"]["acp"];
+        if agents.next().is_some()
+            || runner["protocol"] != "claude-cli"
+            || runner["transport"] != "command"
+            || runner["configured"] != true
+        {
+            return Err(Failure::RuntimeIncompatible);
+        }
+        match runner["available"].as_bool() {
+            Some(true) => Ok(()),
+            Some(false) => Err(Failure::RuntimeMissing),
+            None => Err(Failure::RuntimeIncompatible),
+        }
+    }
+
+    async fn readiness_document(&self, path: &str) -> Result<Value, Failure> {
+        self.request(Method::GET, path, None, None)
+            .await
+            .map_err(|error| match error {
+                Failure::Unavailable => error,
+                _ => Failure::RuntimeIncompatible,
+            })
     }
 
     async fn request(
@@ -310,6 +350,9 @@ impl Runtime {
             )
             .await?;
         let id = identifier(&result["id"])?;
+        if result["agent_id"] != AGENT_ID || self.sessions.contains_key(id) {
+            return Err(Failure::RuntimeIncompatible);
+        }
         self.sessions.insert(
             id.to_owned(),
             Conversation {
@@ -412,18 +455,24 @@ impl Runtime {
             .is_some_and(|session| session.pending.contains_key(&key))
     }
 
+    async fn read_run(&self, session: &str, key: &str) -> Result<Value, Failure> {
+        let run = self
+            .request(Method::GET, &format!("/runs/{key}"), None, None)
+            .await?;
+        prompt_key(&run, session, Some(key))?;
+        Ok(run)
+    }
+
     pub(super) async fn require_idle(&self, id: &str) -> Result<(), Failure> {
         let session = self.session(id)?;
         if !session.pending.is_empty() {
             return Err(Failure::Conflict);
         }
         if let Some(run_key) = &session.latest_run {
-            let run = self
-                .request(Method::GET, &format!("/runs/{run_key}"), None, None)
-                .await?;
+            let run = self.read_run(id, run_key).await?;
             if !matches!(
                 run["status"].as_str(),
-                Some("completed" | "failed" | "cancelled" | "canceled" | "succeeded")
+                Some("completed" | "failed" | "cancelled")
             ) {
                 return Err(Failure::Conflict);
             }
@@ -479,9 +528,7 @@ impl Runtime {
             // Reversing the order could show a stale terminal snapshot whose
             // message list has not caught up, hiding the answer for one read.
             if let Some(run_key) = &session.latest_run {
-                let run = self
-                    .request(Method::GET, &format!("/runs/{run_key}"), None, None)
-                    .await?;
+                let run = self.read_run(id, run_key).await?;
                 let mut row = run_receipt(&run);
                 if session.pending.is_empty() && run_input::permitted(&run, id, run_key) {
                     row["canSubmitInput"] = json!(true);
@@ -575,9 +622,7 @@ impl Runtime {
             }
         }
         if let Some(run) = session.runs.get(&key) {
-            let existing = self
-                .request(Method::GET, &format!("/runs/{run}"), None, None)
-                .await?;
+            let existing = self.read_run(id, run).await?;
             return Ok(run_receipt(&existing));
         }
         // Reuse a composed body retained from an earlier ambiguous attempt so
@@ -631,7 +676,9 @@ impl Runtime {
                 return Err(failure);
             }
         };
-        let run = identifier(&receipt["id"])?;
+        // A mismatched success response is ambiguous. Keep the pending
+        // fingerprint and never grant cancellation rights to a foreign run.
+        let run = prompt_key(&receipt, id, None)?;
         let title: String = self
             .public_text(text)
             .trim()
@@ -887,6 +934,7 @@ impl Runtime {
         let value = self
             .request(Method::POST, &format!("/runs/{run_key}/cancel"), None, None)
             .await?;
+        prompt_key(&value, id, Some(run_key))?;
         Ok(run_receipt(&value))
     }
 
@@ -1045,6 +1093,34 @@ fn identifier(value: &Value) -> Result<&str, Failure> {
         .ok_or(Failure::RuntimeIncompatible)
 }
 
+fn prompt_key<'a>(
+    run: &'a Value,
+    session: &str,
+    expected: Option<&str>,
+) -> Result<&'a str, Failure> {
+    let key = identifier(&run["id"])?;
+    if expected.is_some_and(|id| id != key)
+        || run["session_id"] != session
+        || run["agent_id"] != AGENT_ID
+        || run["kind"] != "prompt"
+        || !matches!(
+            run["status"].as_str(),
+            Some(
+                "queued"
+                    | "running"
+                    | "retry_wait"
+                    | "cancel_requested"
+                    | "cancelled"
+                    | "completed"
+                    | "failed"
+            )
+        )
+    {
+        return Err(Failure::RuntimeIncompatible);
+    }
+    Ok(key)
+}
+
 fn run_receipt(value: &Value) -> Value {
     let mut receipt = json!({ "runKey": value["id"], "sessionId": value["session_id"], "status": value["status"] });
     if let Some(number) = attempt(&value["attempts"]) {
@@ -1065,6 +1141,43 @@ mod tests {
     use crate::embedded_assistant::{gateway::Gateway, Instance};
     use std::sync::atomic::AtomicBool;
     use std::time::Instant;
+
+    impl Runtime {
+        /// Use CueMesh's authenticated routes and store without a scheduler,
+        /// provider process, model discovery or any shared profile.
+        pub(in crate::embedded_assistant) async fn unscheduled(
+            client: Client,
+            scope: &Scope,
+        ) -> Result<Self, Failure> {
+            Self::with_server(client, scope, |listener, state, stopped| async move {
+                use axum::{routing::get, Json, Router};
+                let app = Router::new()
+                    .route(
+                        "/api/v1/runtimes",
+                        get(|| async {
+                            Json(
+                                json!({"runtimes":[{"agent_id":AGENT_ID, "entrypoints":{"acp":{
+                                    "protocol":"claude-cli", "transport":"command",
+                                    "configured":true, "available":true
+                                }}}]}),
+                            )
+                        }),
+                    )
+                    .route(
+                        "/api/v1/agents/{agent}/run-options",
+                        get(|| async { Json(json!({"models": []})) }),
+                    )
+                    .fallback_service(cuemesh_server::router(state));
+                axum::serve(listener, app)
+                    .with_graceful_shutdown(async move {
+                        let _ = stopped.await;
+                    })
+                    .await
+                    .unwrap();
+            })
+            .await
+        }
+    }
 
     #[tokio::test]
     async fn studio_reads_objects_through_the_filtered_editor_inventory() {
@@ -1124,7 +1237,7 @@ mod tests {
             expiry: Instant::now() + Duration::from_secs(60),
             revoked: Arc::new(AtomicBool::new(false)),
         };
-        let runtime = Runtime::start_private(client, &scope).await.unwrap();
+        let runtime = Runtime::unscheduled(client, &scope).await.unwrap();
         runtime.wait_until_ready().await.unwrap();
         let items = runtime
             .request(
@@ -1203,6 +1316,7 @@ mod tests {
                 revoked: Arc::new(AtomicBool::new(false)),
             };
             let mut runtime = Runtime::start(client, &scope).await.unwrap();
+            runtime.wait_until_ready().await.unwrap();
             let session = runtime.create(AGENT_ID).await.unwrap();
             let id = session["sessionId"].as_str().unwrap();
             let expected_model = std::env::var("DCC_ASSISTANT_SMOKE_EXPECTED_MODEL").ok();
@@ -1430,7 +1544,8 @@ mod tests {
                             (
                                 StatusCode::OK,
                                 Json(json!({
-                                    "id": "run-1", "session_id": "s",
+                                    "id": "run-1", "session_id": "session-1",
+                                    "agent_id": AGENT_ID, "kind": "prompt",
                                     "status": "queued", "attempts": 0
                                 })),
                             )

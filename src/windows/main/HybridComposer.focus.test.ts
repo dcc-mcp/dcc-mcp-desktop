@@ -3,6 +3,7 @@ import { create } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
 import { HybridComposer } from './HybridComposer';
+import * as clipboard from '../../api/clipboardClient';
 
 vi.mock('../../api/voiceClient', () => ({ startVoiceDictation: vi.fn() }));
 vi.mock('../../lib/uiSounds', () => ({ playUiSound: vi.fn() }));
@@ -70,6 +71,125 @@ afterEach(() => {
 });
 
 describe('Muse draft composer focus', () => {
+  it('never submits a candidate or the Return immediately following an IME commit', async () => {
+    const sendPrompt = vi.fn();
+    useWorkbenchStore.setState({ composerText: 'Character', sendPrompt });
+    mountComposer(vi.fn());
+    const input = view!.root.findByProps({ 'data-testid': 'composer-input' }).props;
+    const key = (timeStamp: number, composing = false) => ({
+      key: 'Enter', nativeEvent: { key: 'Enter', timeStamp, isComposing: composing },
+      preventDefault: vi.fn(), stopPropagation: vi.fn(),
+    });
+    const commit = key(110);
+    act(() => {
+      input.onCompositionStart();
+      input.onKeyDown(key(90, true));
+      input.onKeyDown(key(99));
+      input.onCompositionEnd({ timeStamp: 100 });
+      input.onKeyDown(commit);
+      input.onKeyUp();
+    });
+    expect(commit.preventDefault).toHaveBeenCalledOnce();
+    expect(sendPrompt).not.toHaveBeenCalled();
+    await act(async () => input.onKeyDown(key(200)));
+    expect(sendPrompt).toHaveBeenCalledOnce();
+  });
+
+  it('keeps both same-name screenshots from one paste and never reads the duplicate item list', () => {
+    const attachNativeFileList = vi.fn();
+    useWorkbenchStore.setState({ attachNativeFileList });
+    mountComposer(vi.fn());
+    const input = view!.root.findByProps({ 'data-testid': 'composer-input' }).props;
+    const files = [new File(['a'], 'screen.png'), new File(['b'], 'screen.png')];
+    const preventDefault = vi.fn();
+    act(() => input.onPaste({ preventDefault, clipboardData: { files, getData: () => '',
+      items: files.map(file => ({ kind: 'file', getAsFile: () => file })) } }));
+    expect(preventDefault).toHaveBeenCalledOnce();
+    expect(attachNativeFileList).toHaveBeenCalledExactlyOnceWith(files);
+  });
+
+  it('disables sending during a read and exposes retry and removal by attachment identity', () => {
+    const retryPendingFile = vi.fn(), removePendingFile = vi.fn();
+    const file = { id: 'source', name: 'scene.py', path: '', relativePath: '', ext: '.py', sizeBytes: 8,
+      language: 'py', readState: 'failed' as const };
+    useWorkbenchStore.setState({ pendingFiles: [file], retryPendingFile, removePendingFile, composerText: 'Describe' });
+    mountComposer(vi.fn());
+    const send = () => view!.root.findByProps({ 'data-dcc-slot': 'send' });
+    expect(send().props.disabled).toBe(true);
+    const card = view!.root.findByProps({ 'data-attachment-state': 'failed' });
+    const [retry, remove] = card.findAllByType('button');
+    act(() => retry.props.onClick());
+    act(() => remove.props.onClick());
+    expect(retryPendingFile).toHaveBeenCalledWith(file.id);
+    expect(removePendingFile).toHaveBeenCalledWith(file.id);
+    act(() => useWorkbenchStore.setState({ pendingFiles: [{ ...file, readState: undefined }] }));
+    expect(send().props.disabled).toBe(false);
+  });
+
+  it('keeps attachment-only queue and upload actions available without a text-only steer', async () => {
+    const sendPrompt = vi.fn(), enqueueComposerPrompt = vi.fn(), steerActiveTurn = vi.fn();
+    const images = ['a', 'b'].map(id => ({ id, name: 'same.png', mimeType: 'image/png', kind: 'upload' as const,
+      base64Data: 'iVBORw0KGgo=', dataUrl: 'data:image/png;base64,iVBORw0KGgo=' }));
+    useWorkbenchStore.setState({
+      sendPrompt, enqueueComposerPrompt, steerActiveTurn, pendingImages: images,
+      activeThreadId: 'live', threads: [{ ...makeThread('live', false), running: true }],
+    });
+    mountComposer(vi.fn());
+    expect(view!.root.findAllByProps({ 'data-attachment-state': 'ready' })).toHaveLength(2);
+    const input = view!.root.findByProps({ 'data-testid': 'composer-input' }).props;
+    const enter = (modifiers: object) => ({ key: 'Enter', ...modifiers, preventDefault: vi.fn(), stopPropagation: vi.fn(),
+      nativeEvent: { key: 'Enter', ...modifiers, timeStamp: 500 } });
+    act(() => input.onKeyDown(enter({ altKey: true })));
+    expect(enqueueComposerPrompt).toHaveBeenCalledOnce();
+    await act(async () => input.onKeyDown(enter({ ctrlKey: true })));
+    expect(steerActiveTurn).not.toHaveBeenCalled();
+    expect(sendPrompt).toHaveBeenCalledOnce();
+    act(() => useWorkbenchStore.setState({ pendingImages: [{ ...images[0], uploadState: 'uploading' }] }));
+    expect(view!.root.findAllByProps({ 'data-dcc-slot': 'send' })).toHaveLength(0);
+  });
+
+  it('never attaches a delayed native paste to a different draft and handles item-only pastes', async () => {
+    const attachNativeFileList = vi.fn(), attachNativeFilePaths = vi.fn();
+    useWorkbenchStore.setState({ attachNativeFileList, attachNativeFilePaths });
+    mountComposer(vi.fn());
+    const input = view!.root.findByProps({ 'data-testid': 'composer-input' }).props;
+    const file = new File(['text'], 'local.txt');
+    const paste = (items: object[], text = '') => input.onPaste({
+      preventDefault: vi.fn(), clipboardData: { files: [], items, getData: () => text },
+    });
+    act(() => paste([{ kind: 'file', getAsFile: () => file }], 'caption'));
+    expect(attachNativeFileList).toHaveBeenCalledExactlyOnceWith([file]);
+    expect(useWorkbenchStore.getState().composerText).toBe('caption');
+    const result = { files: [{ name: 'clip.wav', path: 'clip.wav', sizeBytes: 6 }], rejected: [] };
+    const read = vi.spyOn(clipboard, 'readNativeClipboardFiles').mockResolvedValue(result);
+    Object.assign(window, { __TAURI_INTERNALS__: {} });
+    await act(async () => { paste([], 'C:/private/clip.wav'); });
+    expect(useWorkbenchStore.getState().composerText).toBe('caption');
+    expect(attachNativeFilePaths).toHaveBeenCalledExactlyOnceWith(result.files);
+    await act(async () => {
+      paste([], 'stale');
+      useWorkbenchStore.setState({ activeThreadId: 'other', composerText: 'new draft' });
+    });
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(attachNativeFilePaths).toHaveBeenCalledOnce();
+    expect(useWorkbenchStore.getState().composerText).toBe('new draft');
+  });
+
+  it('does not paste rejected native paths into chat as plain text', async () => {
+    const showToast = vi.fn();
+    useWorkbenchStore.setState({ showToast });
+    mountComposer(vi.fn());
+    const input = view!.root.findByProps({ 'data-testid': 'composer-input' }).props;
+    vi.spyOn(clipboard, 'readNativeClipboardFiles').mockResolvedValue({ files: [], rejected: ['Access denied'] });
+    Object.assign(window, { __TAURI_INTERNALS__: {} });
+    await act(async () => input.onPaste({
+      preventDefault: vi.fn(), clipboardData: { files: [], items: [], getData: () => 'C:/private/secret.exe' },
+    }));
+    expect(useWorkbenchStore.getState().composerText).toBe('');
+    expect(showToast).toHaveBeenCalledOnce();
+    expect(JSON.stringify(showToast.mock.calls)).not.toContain('private');
+  });
+
   it('focuses the composer textarea when a draft becomes active and when New Chat reuses it', async () => {
     const focus = vi.fn();
     mountComposer(focus);

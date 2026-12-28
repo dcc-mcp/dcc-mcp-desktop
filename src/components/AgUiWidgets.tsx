@@ -19,6 +19,8 @@ import {
   PanelRightOpen,
 } from 'lucide-react';
 import type { AttachedFileRef } from '../types/workbench';
+import { publicFileLabel } from '../lib/chatAttachments';
+import { FileAttachment } from './chat/ChatAttachments';
 export { ActivityTraceDisclosure as ProgressiveThoughtDisclosure } from './chat/ActivityTraceDisclosure';
 
 function inferDocBadgeMeta(nameOrExt: string): {
@@ -215,14 +217,7 @@ export function AttachedFileCardList({
   return (
     <div className={`flex flex-wrap gap-2 ${alignRight ? 'justify-end' : 'justify-start'}`}>
       {files.map((f) => (
-        <DocumentPreviewCard
-          key={f.id}
-          name={f.name}
-          path={f.path}
-          previewText={f.previewContent}
-          sizeBytes={f.sizeBytes}
-          onOpen={onOpenFile}
-        />
+        <FileAttachment key={f.id} file={f} onOpenFile={onOpenFile} />
       ))}
     </div>
   );
@@ -349,8 +344,8 @@ export function AgUiInteractiveCard({
 
   if (normalizedType === 'changed-files' && Array.isArray(spec.files) && spec.files.length > 0) {
     const sharedFiles: AgentChangedFile[] = spec.files.map((file, idx) => ({
-      id: `${file.path}-${idx}`,
-      path: file.path,
+      id: String(idx),
+      path: publicFileLabel(file.path),
       additions: file.added,
       deletions: file.removed,
     }));
@@ -359,7 +354,7 @@ export function AgUiInteractiveCard({
         files={sharedFiles}
         title={spec.title || `已关联 ${spec.files.length} 个文件`}
         defaultExpanded
-        onOpenFile={onOpenFile ? (file) => onOpenFile(file.path) : undefined}
+        onOpenFile={onOpenFile ? file => onOpenFile(spec.files![Number(file.id)].path) : undefined}
         labels={{
           openFile: '查看变更',
           showFiles: '展开文件列表',

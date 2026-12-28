@@ -1,6 +1,7 @@
 import { memo } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ActivityDots, useVisibleActivity } from '../../vendor/conversation/ActivityDots';
+import { AgentActivityDots } from '@auroraview/agent-ui/streaming-cards';
+import { useVisibleActivity } from '../../vendor/conversation/ActivityDots';
 import { WorkbenchAvatar } from '../WorkbenchAvatar';
 import { useOverlayOcclusion } from '../../lib/useOverlayOcclusion';
 import {
@@ -56,7 +57,7 @@ export const AppLifecycleOverlay = memo(function AppLifecycleOverlay() {
         DCC Buddy
         <div className="dcc-startup-detail">
           <span>{t('lifecycle.restoringWorkspace')}</span>
-          {showActivity && <ActivityDots />}
+          {showActivity && <AgentActivityDots variant="compact" />}
         </div>
       </div>
     );
@@ -70,7 +71,7 @@ export const AppLifecycleOverlay = memo(function AppLifecycleOverlay() {
         className="pointer-events-none fixed left-1/2 top-[44px] z-[45] -translate-x-1/2"
       >
         <div className="inline-flex items-center gap-2 rounded-full border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] px-3 py-1 text-[11px] text-[var(--dcc-secondary)] shadow-md">
-          {showActivity && <ActivityDots />}
+          {showActivity && <AgentActivityDots variant="compact" />}
           <span className="whitespace-nowrap">
             {t('lifecycle.syncingBanner', 'Syncing latest sessions & workspace…')}
           </span>

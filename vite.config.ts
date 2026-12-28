@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import react from '@vitejs/plugin-react';
 import { defineConfig } from 'vite';
 import { assayDevBridgePlugin } from './scripts/assayDevBridge.mjs';
+import { resolveManualChunk } from './scripts/build/viteManualChunks.mjs';
 
 const projectDir = dirname(fileURLToPath(import.meta.url));
 
@@ -55,6 +56,9 @@ export default defineConfig({
       input: {
         main: resolve(projectDir, 'index.html'),
         tray: resolve(projectDir, 'tray.html'),
+      },
+      output: {
+        manualChunks: resolveManualChunk,
       },
     },
   },

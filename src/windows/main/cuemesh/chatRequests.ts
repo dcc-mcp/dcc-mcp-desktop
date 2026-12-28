@@ -62,6 +62,22 @@ export function supportsRuntimeProviderFeature(runtime: AgentRuntime | undefined
   return resolveRuntimeProvider(runtime)?.capabilities?.[feature] === true;
 }
 
+/** A provider's explicit policy takes priority over legacy ACP adapter capabilities. */
+export function referenceImageDelivery(runtime?: AgentRuntime): 'model' | 'adapter' | 'session' {
+  const provider = resolveRuntimeProvider(runtime);
+  if (provider) {
+    return provider.registered === true && provider.availability?.can_submit !== false &&
+      provider.capabilities?.prompt === true && provider.capabilities.reference_images === true ? 'model' : 'session';
+  }
+  const acp = runtime?.entrypoints?.acp;
+  if (!acp || acp.available === false || acp.configured === false) return 'session';
+  if (acp.image_input !== undefined) return acp.image_input === 'supported' ? 'model' : 'session';
+  // CueMesh 0.17 reports the adapter protocol, not an image_input property.
+  // These two native adapters forward a scoped image block. The model can still reject it.
+  return acp.transport === 'command' && acp.available === true && acp.configured === true &&
+    (acp.protocol === 'claude-cli' || acp.protocol === 'codex-app-server') ? 'adapter' : 'session';
+}
+
 export type SessionOptionCategory = 'model' | 'thought_level';
 export type SessionOptionSource = 'catalog' | 'session';
 

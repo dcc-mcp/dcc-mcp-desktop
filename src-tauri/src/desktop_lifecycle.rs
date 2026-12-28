@@ -600,10 +600,89 @@ pub fn perform_graceful_app_exit<R: Runtime>(app: &AppHandle<R>, exit_code: i32)
     app.exit(exit_code);
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
+#[derive(Debug, Clone, Deserialize)]
+struct LegacyPeerCandidate {
+    pid: u32,
+    session_id: Option<u32>,
+    path: Option<String>,
+    file_version: Option<String>,
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn normalize_windows_exe_path(path: &str) -> String {
+    let trimmed = path.trim();
+    let without_verbatim = trimmed.strip_prefix(r"\\?\").unwrap_or(trimmed);
+    without_verbatim.replace('/', "\\").to_ascii_lowercase()
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn parse_semver_triplet(raw: &str) -> Option<(u64, u64, u64)> {
+    let mut parts = raw.trim().split('.');
+    let major = parts.next()?.trim().parse::<u64>().ok()?;
+    let minor = parts.next()?.trim().parse::<u64>().ok()?;
+    let patch_raw = parts.next()?.trim();
+    let patch_digits: String = patch_raw
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
+    if patch_digits.is_empty() {
+        return None;
+    }
+    let patch = patch_digits.parse::<u64>().ok()?;
+    Some((major, minor, patch))
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn is_legacy_pre_sidecarkit_peer(
+    candidate: &LegacyPeerCandidate,
+    self_pid: u32,
+    self_session_id: u32,
+    current_exe_path: &str,
+) -> bool {
+    if candidate.pid == 0 || candidate.pid == self_pid {
+        return false;
+    }
+    if candidate.session_id != Some(self_session_id) {
+        return false;
+    }
+    let Some(path) = candidate.path.as_deref().filter(|p| !p.trim().is_empty()) else {
+        return false;
+    };
+    if normalize_windows_exe_path(path) != normalize_windows_exe_path(current_exe_path) {
+        return false;
+    }
+    let Some(version) = candidate.file_version.as_deref() else {
+        return false;
+    };
+    let Some(triplet) = parse_semver_triplet(version) else {
+        return false;
+    };
+    triplet < (0, 1, 3)
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn select_legacy_pre_sidecarkit_peers(
+    candidates: &[LegacyPeerCandidate],
+    self_pid: u32,
+    self_session_id: u32,
+    current_exe_path: &str,
+) -> Vec<u32> {
+    candidates
+        .iter()
+        .filter(|candidate| {
+            is_legacy_pre_sidecarkit_peer(candidate, self_pid, self_session_id, current_exe_path)
+        })
+        .map(|candidate| candidate.pid)
+        .collect()
+}
+
 /// On Windows, pre-`0.1.3` clients lacked `sidecarkit` and hid invisibly on window close without
 /// holding `dcc-mcp-desktop-v1.lock`. When the real `dcc-mcp-desktop.exe` binary wins the global
-/// `sidecarkit` session lock (`SIDECARKIT_RUNTIME_DIR` unset), any other `dcc-mcp-desktop.exe`
-/// PID in the current user session is guaranteed to be a legacy pre-`sidecarkit` zombie.
+/// `sidecarkit` session lock (`SIDECARKIT_RUNTIME_DIR` unset), only evict another process when we
+/// can confirm it belongs to the same user session, runs from the exact same executable path, and
+/// reports a pre-`sidecarkit` version (`< 0.1.3`). Isolated portable previews and unreadable peers
+/// are never terminated.
 fn evict_legacy_pre_sidecarkit_peers() {
     #[cfg(windows)]
     {
@@ -625,8 +704,19 @@ fn evict_legacy_pre_sidecarkit_peers() {
         }
 
         let self_pid = std::process::id();
+        let current_exe_str = current_exe.to_string_lossy().into_owned();
         let script = format!(
-            "Get-Process -Name 'dcc-mcp-desktop' -ErrorAction SilentlyContinue | Where-Object {{ $_.Id -ne {self_pid} }} | Select-Object -ExpandProperty Id"
+            "$self = Get-Process -Id {self_pid} -ErrorAction SilentlyContinue; \
+if ($null -eq $self) {{ exit 0 }}; \
+$items = @(Get-Process -Name 'dcc-mcp-desktop' -ErrorAction SilentlyContinue | \
+Where-Object {{ $_.Id -ne $self.Id }} | \
+ForEach-Object {{ \
+$path = $null; $ver = $null; \
+try {{ $path = $_.Path }} catch {{}}; \
+try {{ $vi = $_.MainModule.FileVersionInfo; if ($null -ne $vi) {{ $ver = if ($vi.FileVersion) {{ $vi.FileVersion }} else {{ $vi.ProductVersion }} }} }} catch {{}}; \
+[pscustomobject]@{{ pid = [uint32]$_.Id; session_id = [uint32]$_.SessionId; path = $path; file_version = $ver }} \
+}}); \
+[pscustomobject]@{{ self_session_id = [uint32]$self.SessionId; candidates = $items }} | ConvertTo-Json -Depth 3 -Compress"
         );
         let Ok(output) = std::process::Command::new("powershell.exe")
             .args([
@@ -644,15 +734,31 @@ fn evict_legacy_pre_sidecarkit_peers() {
         if !output.status.success() {
             return;
         }
+
+        #[derive(Deserialize)]
+        struct ProbeResult {
+            self_session_id: u32,
+            candidates: Vec<LegacyPeerCandidate>,
+        }
+
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let trimmed = stdout.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let Ok(probe) = serde_json::from_str::<ProbeResult>(trimmed) else {
+            return;
+        };
+
         let mut evicted_any = false;
-        for line in String::from_utf8_lossy(&output.stdout).lines() {
-            if let Ok(legacy_pid) = line.trim().parse::<u32>() {
-                if legacy_pid != 0
-                    && legacy_pid != self_pid
-                    && sidecarkit::terminate_process_tree(legacy_pid).unwrap_or(false)
-                {
-                    evicted_any = true;
-                }
+        for legacy_pid in select_legacy_pre_sidecarkit_peers(
+            &probe.candidates,
+            self_pid,
+            probe.self_session_id,
+            &current_exe_str,
+        ) {
+            if sidecarkit::terminate_process_tree(legacy_pid).unwrap_or(false) {
+                evicted_any = true;
             }
         }
         if evicted_any {
@@ -879,5 +985,100 @@ mod tests {
         let disabled = state.startup_snapshot();
         assert_eq!(disabled.phase, StartupPhase::Ready.as_str());
         assert!(!disabled.daemon_ready);
+    }
+
+    #[test]
+    fn legacy_peer_eviction_skips_portable_previews_and_unknown_owners() {
+        let installed = r"C:\Program Files\DCC Buddy\dcc-mcp-desktop.exe";
+        let candidates = vec![
+            // Self PID must never be selected.
+            LegacyPeerCandidate {
+                pid: 100,
+                session_id: Some(1),
+                path: Some(installed.into()),
+                file_version: Some("0.1.2".into()),
+            },
+            // Portable preview from another folder (preview started before installed client).
+            LegacyPeerCandidate {
+                pid: 201,
+                session_id: Some(1),
+                path: Some(r"D:\Downloads\preview\dcc-mcp-desktop.exe".into()),
+                file_version: Some("0.1.18".into()),
+            },
+            // Portable preview even if it carried an older version number.
+            LegacyPeerCandidate {
+                pid: 202,
+                session_id: Some(1),
+                path: Some(r"D:\Downloads\old-preview\dcc-mcp-desktop.exe".into()),
+                file_version: Some("0.1.2".into()),
+            },
+            // Isolated preview launched from the exact same modern binary.
+            LegacyPeerCandidate {
+                pid: 203,
+                session_id: Some(1),
+                path: Some(installed.into()),
+                file_version: Some("0.1.18.0".into()),
+            },
+            // Different user session.
+            LegacyPeerCandidate {
+                pid: 204,
+                session_id: Some(2),
+                path: Some(installed.into()),
+                file_version: Some("0.1.2".into()),
+            },
+            // Unreadable path or version (fail closed).
+            LegacyPeerCandidate {
+                pid: 205,
+                session_id: Some(1),
+                path: None,
+                file_version: Some("0.1.2".into()),
+            },
+            LegacyPeerCandidate {
+                pid: 206,
+                session_id: Some(1),
+                path: Some(installed.into()),
+                file_version: None,
+            },
+            LegacyPeerCandidate {
+                pid: 207,
+                session_id: Some(1),
+                path: Some(installed.into()),
+                file_version: Some("unknown".into()),
+            },
+            // Same installation, same session, pre-sidecarkit version (legacy zombie).
+            LegacyPeerCandidate {
+                pid: 301,
+                session_id: Some(1),
+                path: Some(r"\\?\c:/program files/dcc buddy/dcc-mcp-desktop.exe".into()),
+                file_version: Some("0.1.2.0".into()),
+            },
+            LegacyPeerCandidate {
+                pid: 302,
+                session_id: Some(1),
+                path: Some(installed.into()),
+                file_version: Some("0.1.0-beta.1".into()),
+            },
+            // Exact boundary: 0.1.3 introduced sidecarkit and must not be force-evicted.
+            LegacyPeerCandidate {
+                pid: 303,
+                session_id: Some(1),
+                path: Some(installed.into()),
+                file_version: Some("0.1.3".into()),
+            },
+        ];
+
+        assert_eq!(
+            select_legacy_pre_sidecarkit_peers(&candidates, 100, 1, installed),
+            vec![301, 302]
+        );
+    }
+
+    #[test]
+    fn parse_semver_triplet_handles_windows_file_version_strings() {
+        assert_eq!(parse_semver_triplet("0.1.2"), Some((0, 1, 2)));
+        assert_eq!(parse_semver_triplet("0.1.2.0"), Some((0, 1, 2)));
+        assert_eq!(parse_semver_triplet("0.1.18-nightly.1"), Some((0, 1, 18)));
+        assert_eq!(parse_semver_triplet("0.1"), None);
+        assert_eq!(parse_semver_triplet("not-a-version"), None);
     }
 }

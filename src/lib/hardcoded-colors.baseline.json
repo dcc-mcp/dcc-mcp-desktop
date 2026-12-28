@@ -6,7 +6,6 @@
   "components/ThreadContextMenu.tsx": 2,
   "components/UniversalAssetViewport.tsx": 17,
   "components/artifacts/MagpieArtifactSurface.tsx": 2,
-  "components/chat/ActivityTraceDisclosure.tsx": 2,
   "components/editor/RightMarkdownEditorSurface.tsx": 1,
   "components/updater/releaseNotesMarkdown.css": 5,
   "cuemesh-ui/components/CueModals.tsx": 94,

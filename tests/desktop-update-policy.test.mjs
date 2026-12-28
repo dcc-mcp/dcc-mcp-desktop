@@ -156,6 +156,65 @@ test('a rejected or wrong installer receipt cannot show ready and a retry must b
   }
 });
 
+test('Windows checks the bundled image before download and holds the reservation until on_before_exit', () => {
+  const native = readFileSync(new URL('../src-tauri/src/app_updater.rs', import.meta.url), 'utf8');
+  const builder = native.slice(native.indexOf('fn build_channel_updater('),
+    native.indexOf('async fn check_channel('));
+  assert.ok(
+    builder.indexOf('cleanup_before_exit()') < builder.indexOf('cua_reservation_slot.release()'),
+    'Reservation must be released in on_before_exit after cleanup_before_exit',
+  );
+  const install = native.slice(native.indexOf('pub async fn install_desktop_app_update('),
+    native.indexOf('pub fn prepare_for_desktop_update('));
+  const steps = [
+    'require_previewed_version(',
+    'drop(resident::reserve_bundled_cua()?);',
+    '.download(',
+    'cua_reservation_slot.store(resident::reserve_bundled_cua()?);',
+    'write_update_handoff_marker(',
+    'phase: "installing"',
+    'spawn_windows_post_update_relaunch_helper(',
+    'shutdown_managed_subsystems(&app)',
+    'update.install(verified_bytes)',
+  ];
+  let previous = -1;
+  for (const step of steps) {
+    const index = install.indexOf(step);
+    assert.ok(index > previous, 'Out of order or missing step: ' + step);
+    previous = index;
+  }
+  assert.equal(
+    install.includes('drop(cua_reservation'),
+    false,
+    'Reservation must not be dropped before update.install runs verify and extract',
+  );
+});
+
+test('blocked native preflight keeps the release and requires a manual recheck before retry', async () => {
+  const { api, get } = session(new Map([['dcc_desktop_auto_update', 'true']]));
+  const events = [];
+  api.__setUpdaterInvokeForTests(async (cmd, args) => {
+    events.push(cmd);
+    if (cmd === CHECK) return release('stable');
+    if (cmd === INSTALL && events.length === 2) return Promise.reject('DCC_BUDDY_CUA_BUSY');
+    if (cmd === INSTALL) return { installed: true, version: args.expectedVersion };
+    throw new Error('unexpected operation');
+  });
+  await get().checkForUpdate({ silentAutoInstall: true });
+  assert.equal(get().phase, 'error');
+  assert.equal(get().errorMessage, 'DCC_BUDDY_CUA_BUSY');
+  assert.equal(get().availableVersion, '2.0.0');
+  await get().checkForUpdate({ silentAutoInstall: true });
+  await get().installUpdate();
+  assert.deepEqual(events, [CHECK, INSTALL]);
+  await get().checkForUpdate({ silentAutoInstall: false });
+  assert.equal(get().phase, 'available');
+  assert.equal(get().errorMessage, null);
+  await get().installUpdate();
+  assert.equal(get().phase, 'ready');
+  assert.deepEqual(events, [CHECK, INSTALL, CHECK, INSTALL]);
+});
+
 test('an unreadable restart record blocks automatic installation but permits manual recovery', async () => {
   const { get, api } = session(new Map([['dcc_desktop_auto_update', 'true']]));
   const calls = [];

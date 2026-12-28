@@ -119,6 +119,16 @@ describe('appContract invariant evaluator (Bombadil property contract)', () => {
     expect(checks.every((c) => c.ok)).toBe(true);
   });
 
+  it('allows the project picker before a binding only while the user explicitly requests it', () => {
+    const request = baseSnapshot({
+      workspaceMode: 'muse', boundProjectDir: null,
+      projectContextBarVisible: true, projectContextExplicitlyExpanded: true,
+    });
+    expect(evaluateContractInvariants(request).every(check => check.ok)).toBe(true);
+    const stale = evaluateContractInvariants({ ...request, projectContextExplicitlyExpanded: false });
+    expect(stale.find(check => check.id === 'personal_mode_hides_dev_project_bar')?.ok).toBe(false);
+  });
+
   it('flags live_viewport_tab_mounts_stage when right viewport tab is active but unmounted', () => {
     const checks = evaluateContractInvariants(
       baseSnapshot({

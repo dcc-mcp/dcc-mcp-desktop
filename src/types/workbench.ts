@@ -1,3 +1,4 @@
+import type { ReplySource } from '../lib/chatTranscript';
 import type { Picture } from '../vendor/conversation/images';
 import type { PersonaState } from '../vendor/conversation/Persona';
 
@@ -317,6 +318,11 @@ export interface AttachedFileRef {
   ext: string;
   sizeBytes: number;
   language: string;
+  mimeType?: string;
+  /** Only a locally selected File grants access to bytes, never restored metadata. */
+  localFile?: File;
+  metadataOnly?: boolean;
+  readState?: 'reading' | 'failed';
   previewContent?: string;
 }
 
@@ -339,6 +345,9 @@ export interface AttachedImageRef {
   dataUrl: string;
   base64Data: string;
   uploadedImageId?: string;
+  uploadedSessionId?: string;
+  uploadedConnection?: number;
+  uploadState?: 'uploading' | 'ready' | 'failed';
   kind: 'anatomy' | 'viewport' | 'upload';
 }
 
@@ -373,6 +382,8 @@ export interface ExecutionStep {
   /** Canonical MCP/runtime tool identifier when emitted by CueMesh events. */
   toolName?: string;
   toolKind?: 'mcp' | 'cua' | 'image_gen' | 'native';
+  command?: { exitCode?: number; output?: string };
+  cancelled?: boolean;
   dccApp?: string;
   durationMs?: string;
   generatedImage?: GeneratedImageStepMeta;
@@ -413,7 +424,9 @@ export interface ChatTurn {
   source?: string;
   inputModality?: InputModality;
   userText: string;
+  inputOwner?: ChatInputOwner;
   quotedText?: string;
+  threadRefs?: AttachedThreadRef[];
   fileRefs: AttachedFileRef[];
   imageRefs: AttachedImageRef[];
   referenceImageIds?: string[];
@@ -430,6 +443,9 @@ export interface ChatTurn {
   steps: ExecutionStep[];
   steeredNotes: string[];
   replyMarkdown: string;
+  replySource?: ReplySource;
+  interrupted?: boolean;
+  reconnecting?: boolean;
   streaming: boolean;
   errorText?: string;
   /** Epoch milliseconds when this turn started, used to bound the CueMesh ACP read loop. */
@@ -458,6 +474,8 @@ export interface AttachedThreadRef {
 export interface WorkbenchThread {
   id: string;
   cuemeshSessionId: string;
+  /** Ephemeral review prompt after CueMesh explicitly refused a new submission. */
+  runReview?: ChatInputOwner;
   /** True for an unmaterialized blank New Chat draft (never shown as an empty sidebar row). */
   isDraft?: boolean;
   /** True when the server-reported title was missing or a raw internal `ses_...` ID before display normalization. */
@@ -489,13 +507,27 @@ export interface WorkbenchThread {
   turns: ChatTurn[];
 }
 
+/** Local draft ownership only. Never serialize this as a transport credential. */
+export interface ChatInputOwner {
+  sessionId: string;
+  agentId: string;
+  connection: number;
+}
+
 export interface QueuedPrompt {
   id: string;
+  inputOwner?: ChatInputOwner;
+  quotedText?: string;
+  threadRefs?: AttachedThreadRef[];
+  feedRefs?: AttachedFeedRef[];
+  skillChips?: string[];
   threadId?: string;
   text: string;
   dccRun?: DccRunIntent;
   createdAt: string;
   thumbnailUrl?: string;
+  fileRefs?: AttachedFileRef[];
+  imageRefs?: AttachedImageRef[];
 }
 
 export type RightTabKind =
@@ -794,6 +826,7 @@ export interface DirectoryPreviewEntry {
 
 export interface LoadedWorkspaceFile {
   exists?: boolean;
+  readOnly?: boolean;
   path: string;
   name: string;
   ext: string;

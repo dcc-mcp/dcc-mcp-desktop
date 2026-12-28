@@ -47,7 +47,7 @@ interface TurnPropertyInput {
   replyPictures: ChatTurn['replyPictures'];
   errorText: string | undefined;
   thoughtText: string;
-  steps: Array<{ id: string; status: 'running' | 'done' | 'failed'; text: string }>;
+  steps: ChatTurn['steps'];
 }
 
 function turnFrom(input: TurnPropertyInput): ChatTurn {
@@ -130,6 +130,21 @@ describe('assistant turn presentation properties', () => {
       ),
       { numRuns: 100, seed: 0x5eed1235 },
     );
+  });
+
+  it.each(['running', 'failed', 'done'] as const)('checks a standalone %s file edit without a live outcome', status => {
+    const turn = turnFrom({
+      streaming: false, appearanceState: 'idle', outcome: undefined, reasoningDisplayMode: 'hidden',
+      replyMarkdown: '', replyPictures: undefined, errorText: undefined, thoughtText: '',
+      steps: [{ id: 'write', text: 'Write mesh', status,
+        file: { id: 'mesh', path: 'src/mesh.ts', name: 'mesh.ts', tag: '</>' } }],
+    });
+    const presentation = resolveAssistantTurnPresentation({
+      turn, appearanceState: 'idle', reasoningDisplayMode: 'hidden',
+    });
+    expect(presentation.showReply).toBe(false);
+    expect(presentation.showFailureCard).toBe(status === 'failed');
+    expect(presentation.hasAssistantBody).toBe(status !== 'running');
   });
 
   it('keeps restored internal failure evidence visible with recovery in hidden mode', () => {

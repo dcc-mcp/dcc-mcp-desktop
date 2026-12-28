@@ -1,0 +1,105 @@
+import type { AgentActivity, AgentSourceItem, AgentStreamingStatus } from '@auroraview/agent-ui';
+import type { CueMeshPromptEvent } from '../api/cuemeshClient';
+import type { ExecutionStep } from '../types/workbench';
+import type { PersonaState } from '../vendor/conversation/Persona';
+import { isBusyActivity } from './assistantExecution';
+import { parseCommandReceipt } from './commandReceipts';
+
+export function visibleActivitySteps(steps: readonly ExecutionStep[]) {
+  return steps.filter(step => !step.id.startsWith('step_cuemesh_') &&
+    step.id !== 'step_mem_layers' && !/^(?:5-Layer Personal Context|CueMesh Run)/i.test(step.text));
+}
+
+export function activityStatus(
+  phase: PersonaState, streaming: boolean, steps: readonly ExecutionStep[], interrupted = false,
+): AgentStreamingStatus {
+  if (phase === 'waiting' || interrupted) return 'paused';
+  if (phase === 'failed') return 'error';
+  if (streaming) {
+    if (!isBusyActivity(phase)) return 'paused';
+    return phase === 'thinking' ? 'thinking' : phase === 'speaking' ? 'streaming' : 'running';
+  }
+  if (steps.some(step => step.status === 'failed' && !step.cancelled)) return 'error';
+  return steps.some(step => step.status === 'running' || step.cancelled) ? 'paused' : 'done';
+}
+
+/** Only public labels and the bounded receipt summary. Never arguments, log grants or reasoning. */
+export function publicActivityText(value: string) {
+  if (typeof value !== 'string') return '';
+  return value.slice(0, 1024)
+    .replace(/^(?:dcc-studio-bridge\s*·\s*|mcp__[^_]+__)/i, '')
+    .replace(/https?:\/\/[^\s<>"']+/gi, '')
+    .replace(/(?:file:\/\/|[a-z]:[\\/]|\\\\|~[\\/]|(?<![\w.])\/(?=[\w.-]+\/))[^\r\n]*/gi, '…')
+    .replace(/(?:authorization|bearer|(?:read[_-]?)?token|api[_-]?key|password|secret)["']?[\s:=]+[^\r\n]*/gi, '…')
+    .trim();
+}
+
+export function commandSummary(event: CueMeshPromptEvent): ExecutionStep['command'] {
+  const receipt = parseCommandReceipt(event.data.command_receipt);
+  if (!receipt || receipt.run_id !== event.data.run_id ||
+      (event.data.attempt != null && receipt.attempt !== event.data.attempt)) return;
+  return { exitCode: receipt.exit_code, output: receipt.output_summary && publicActivityText(receipt.output_summary) };
+}
+
+export function publicActivities(steps: readonly ExecutionStep[], active: boolean): AgentActivity[] {
+  return steps.map(step => {
+    const status = step.cancelled ? 'cancelled' : step.status === 'done' ? 'completed'
+      : step.status === 'failed' ? 'failed' : active ? 'running' : 'pending';
+    const title = publicActivityText(step.text) || '…';
+    return step.command
+      ? { id: step.id, kind: 'command', status, command: title,
+          exitCode: step.command.exitCode, output: step.command.output && publicActivityText(step.command.output) }
+      : { id: step.id, kind: 'tool', status, name: title, output: step.durationMs };
+  });
+}
+
+/** Preserve paired delimiters in paths and IPv6 hosts while trimming surrounding prose. */
+function trimCitationUrl(raw: string) {
+  let parentheses = 0;
+  let brackets = 0;
+  let end = 0;
+  for (let i = 0; i < raw.length; i++) {
+    const char = raw[i];
+    if (char === '(') parentheses++;
+    if (char === '[') brackets++;
+    if (char === ')') {
+      if (!parentheses) continue;
+      parentheses--;
+    }
+    if (char === ']') {
+      if (!brackets) continue;
+      brackets--;
+    }
+    if (!'.,;:!?'.includes(char)) end = i + 1;
+  }
+  return raw.slice(0, end);
+}
+
+export function activitySources(steps: readonly ExecutionStep[]): AgentSourceItem[] {
+  const sources = new Map<string, AgentSourceItem>();
+  for (const step of steps) {
+    for (const [raw] of step.text.matchAll(/https?:\/\/[^\s<>"']+/gi)) {
+      try {
+        const url = new URL(trimCitationUrl(raw));
+        if (url.username || url.password || url.search || url.hash || url.href.length > 2048) continue;
+        sources.set(url.href, { id: url.href, title: url.hostname, url: url.href });
+        if (sources.size === 12) return [...sources.values()];
+      } catch {
+        // Incomplete URLs are not actionable.
+      }
+    }
+  }
+  return [...sources.values()];
+}
+
+export function settledSteps(steps: ExecutionStep[], status: string): ExecutionStep[] {
+  return steps.map(step => {
+    if (step.status !== 'running') return step;
+    const failed = status === 'failed' || status === 'cancelled';
+    return {
+      ...step, status: failed ? 'failed' : 'done', cancelled: status === 'cancelled',
+      generatedImage: step.generatedImage?.status === 'generating'
+        ? { ...step.generatedImage, status: failed ? 'failed' : 'done' } : step.generatedImage,
+    };
+  });
+}

@@ -1,13 +1,15 @@
+import { sessionMessages } from '../../../lib/chatTranscript.ts';
 import { applyApprovalEvents } from './approvalEvents.ts';
 import { applyRecoveredRunEvents, type RecoveredRun } from './recoverRun.ts';
 import type { MessageHistory, PromptEvent, Run, RunApproval, SessionEventPage } from './client';
-import { assertEventCursor, eventPageLimit } from './eventCursor.ts';
+import { eventPageLimit, readEventPage } from './eventCursor.ts';
 import { createApprovalToolContext, type ApprovalDescriptionTranslate } from '../../../lib/approvalDescription.ts';
 
 export interface ReplayState {
   cursor: number;
   initialized: boolean;
   restoring: boolean;
+  consecutiveReplays?: number;
   recovered?: RecoveredRun;
   approval?: RunApproval;
   toolContext?: ReturnType<typeof createApprovalToolContext>;
@@ -24,9 +26,17 @@ export async function prepareSessionReplayPage(
   now = Date.now(),
   t?: ApprovalDescriptionTranslate,
 ) {
-  assertEventCursor(state.cursor, page);
-  const recovered = state.recovered && page.events.length
-    ? applyRecoveredRunEvents(state.recovered, page.events) : state.recovered;
+  const fullPage = page.events.length >= eventPageLimit;
+  const normalized = readEventPage(state.cursor, page, sessionId, state.consecutiveReplays);
+  if (normalized.replay) {
+    // The session poller already waits between short pages. Defer all
+    // dependent reads and approval publication until a current page arrives.
+    return {
+      state: { ...state, consecutiveReplays: (state.consecutiveReplays ?? 0) + 1 },
+      history: undefined, approvalEvents: [], restoreComplete: false,
+    };
+  }
+  page = normalized;
   let approval = state.approval;
   // Stage context on a copy so a failed dependent read never mutates the caller's state.
   const toolContext = createApprovalToolContext();
@@ -54,8 +64,13 @@ export async function prepareSessionReplayPage(
   }
   const changed = !state.initialized || page.events.some(({ event_type }) =>
     event_type === 'message.created' || event_type === 'session.imported');
-  const history = changed ? await readHistory() : undefined;
-  const restoreComplete = state.restoring && page.events.length < eventPageLimit;
+  const result = changed ? await readHistory() : undefined;
+  const history = result && {
+    ...result, messages: sessionMessages(result.messages, sessionId),
+  };
+  const recovered = state.recovered && page.events.length
+    ? applyRecoveredRunEvents(state.recovered, page.events, history?.messages, sessionId) : state.recovered;
+  const restoreComplete = state.restoring && !fullPage;
   if (restoreComplete && approval) {
     const verifiedRunId = approval.run_id;
     const verifiedApprovalId = approval.approval_id;

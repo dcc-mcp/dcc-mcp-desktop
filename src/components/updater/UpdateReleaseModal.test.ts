@@ -1,7 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { createElement } from 'react';
+import { act, createElement } from 'react';
 import { renderToStaticMarkup as render } from 'react-dom/server';
+import { create } from 'react-test-renderer';
 import postcss from 'postcss';
 import tailwindcss from 'tailwindcss';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -12,6 +13,7 @@ import { ReleaseNotesMarkdown } from './ReleaseNotesMarkdown';
 import { boundedNote, selectReleaseNotes } from './selectReleaseNotes';
 import { UpdateReleaseModal } from './UpdateReleaseModal';
 import { DesktopUpdateIndicator } from './DesktopUpdateIndicator';
+import { UpdateStatus } from './UpdateStatus';
 
 // Zustand's server snapshot is the immutable startup state. Bind the SSR
 // fixture to the current snapshot, keeping the real store actions and policy.
@@ -25,6 +27,63 @@ const initial = updater.getState();
 afterEach(() => updater.setState(initial, true));
 
 describe('desktop update disclosure', () => {
+  it.each([
+    ['DCC_BUDDY_CUA_BUSY', 'desktopUpdate.cuaBusy'],
+    ['DCC_BUDDY_CUA_ACCESS', 'desktopUpdate.cuaAccess'],
+  ])('offers a fresh check after %s without replaying the install', (errorMessage, key) => {
+    updater.setState({ phase: 'error', updateModalOpen: true, availableVersion: '2.0.0', errorMessage });
+    const output = render(createElement(UpdateReleaseModal));
+    expect(output).toContain(i18n.t(key));
+    expect(output).toContain('dcc-cua.exe');
+    expect(output).toContain('desktop-update-recheck');
+    expect(output).not.toContain('install-update');
+    expect(output).not.toContain(errorMessage);
+  });
+
+  it('keeps private native error text out of the release modal', () => {
+    updater.setState({ phase: 'error', updateModalOpen: true, availableVersion: '2.0.0',
+      errorMessage: 'DCC_BUDDY_CUA_BUSY private-path' });
+    const output = render(createElement(UpdateReleaseModal));
+    expect(output).toContain(i18n.t('desktopUpdate.status.error'));
+    expect(output).not.toContain('private-path');
+    expect(output).not.toContain('desktop-update-recheck');
+  });
+
+  it('requests a manual check from the blocked modal without starting an install', () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    vi.stubGlobal('HTMLElement', class {});
+    vi.stubGlobal('document', { activeElement: null });
+    vi.stubGlobal('window', { addEventListener: vi.fn(), removeEventListener: vi.fn() });
+    const checkForUpdate = vi.fn().mockResolvedValue(undefined);
+    const installUpdate = vi.fn();
+    updater.setState({ phase: 'error', updateModalOpen: true, availableVersion: '2.0.0',
+      errorMessage: 'DCC_BUDDY_CUA_BUSY', checkForUpdate, installUpdate });
+    let view: ReturnType<typeof create> | undefined;
+    try {
+      act(() => { view = create(createElement(UpdateReleaseModal)); });
+      const retry = view!.root.findByProps({ 'data-testid': 'desktop-update-recheck' });
+      act(() => { retry.props.onClick(); });
+      expect(checkForUpdate).toHaveBeenCalledWith({ silentAutoInstall: false });
+      expect(installUpdate).not.toHaveBeenCalled();
+    } finally {
+      act(() => { view?.unmount(); });
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('keeps unconfirmed restarts and byte progress distinct from preflight blocks', () => {
+    const status = (changes: Partial<typeof initial>) =>
+      render(createElement(UpdateStatus, { state: { ...initial, ...changes } }));
+    const unconfirmed = status({ phase: 'error', currentVersion: '1.0.0', unconfirmedVersion: '2.0.0' });
+    expect(unconfirmed).toContain(i18n.t('desktopUpdate.unconfirmed', { current: '1.0.0', target: '2.0.0' }));
+    const unknown = status({ phase: 'downloading', percent: Number.NaN });
+    expect(unknown).toContain('<progress');
+    expect(unknown).not.toContain('NaN');
+    const known = status({ phase: 'downloading', totalBytes: 4096, downloadedBytes: 2048, percent: 50 });
+    expect(known).toContain('value="50"');
+    expect(known).toContain('50%');
+  });
+
   it('indexes only real headings and top-level release entries', () => {
     const text = '### Features\n- One\n  - Detail\n~~~\n### Example\n* Code\n~~~\n### Bug Fixes\n* Two';
     expect(releaseSections(text).map(({ title, items }) => [title, items])).toEqual([['Features', 1], ['Bug Fixes', 1]]);

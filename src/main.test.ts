@@ -1,5 +1,9 @@
 import { afterEach, expect, it, vi } from 'vitest';
+import { version as appVersion } from '../package.json';
 import { STORAGE_LEDGER_KEY } from './lib/storageMigration';
+
+const [major, minor, patch] = appVersion.split('.');
+const nextVersion = `${major}.${minor}.${Number.parseInt(patch, 10) + 1}`;
 
 const { invoke, emit, loadRenderer, loadWorkbench, render, recoveryRender } = vi.hoisted(() => ({
   invoke: vi.fn(),
@@ -74,7 +78,7 @@ function stubRecoveryRenderer() {
 
 it.each([
   ['{broken', 'storage access'],
-  ['{"schemaVersion":99,"lastAppVersion":"1.0.0"}', 'newer version'],
+  [JSON.stringify({ schemaVersion: 99, lastAppVersion: nextVersion }), 'newer version'],
 ])(
   'blocks hydration and shows recovery guidance for ledger %s',
   async (value, expected) => {
@@ -90,7 +94,7 @@ it.each([
     expect(recoveryRender).toHaveBeenCalledOnce();
     const element = recoveryRender.mock.calls[0][0];
     expect(element.props.reason).toBe(expected === 'newer version' ? 'newerProfile' : 'storageFailure');
-    expect(element.props.requiredVersion).toBe(expected === 'newer version' ? '1.0.0' : null);
+    expect(element.props.requiredVersion).toBe(expected === 'newer version' ? nextVersion : null);
     expect(element.props.preWriteFailure).toBe(expected === 'newer version');
     expect(typeof element.props.onRetry).toBe('function');
     expect(typeof element.props.onExit).toBe('function');
@@ -99,13 +103,68 @@ it.each([
   },
 );
 
+it('retries a blocked startup without changing the ledger or mounting the workspace', async () => {
+  const { saved } = stubDesktop();
+  const reload = vi.fn();
+  Object.assign(window.location, { reload });
+  saved.set(STORAGE_LEDGER_KEY, '{broken');
+  stubRecoveryRenderer();
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  invoke.mockResolvedValue(undefined);
+
+  await import('./main');
+  await vi.dynamicImportSettled();
+  expect(reload).not.toHaveBeenCalled();
+  recoveryRender.mock.calls[0][0].props.onRetry();
+  expect(reload).toHaveBeenCalledOnce();
+  expect([...saved]).toEqual([[STORAGE_LEDGER_KEY, '{broken']]);
+  expect(loadWorkbench).not.toHaveBeenCalled();
+});
+
+it.each([true, false])('falls back to window.close only if native exit fails (failure: %s)', async (fails) => {
+  const { saved } = stubDesktop();
+  const close = vi.fn();
+  Object.assign(window, { close });
+  saved.set(STORAGE_LEDGER_KEY, '{broken');
+  stubRecoveryRenderer();
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  invoke.mockResolvedValue(undefined);
+
+  await import('./main');
+  await vi.dynamicImportSettled();
+  expect(invoke).toHaveBeenCalledExactlyOnceWith('complete_startup', { failed: true });
+  if (fails) invoke.mockRejectedValueOnce(new Error('IPC unavailable'));
+  recoveryRender.mock.calls[0][0].props.onExit();
+  await vi.dynamicImportSettled();
+  expect(invoke).toHaveBeenCalledTimes(2);
+  expect(invoke).toHaveBeenLastCalledWith('quit_app');
+  expect(close).toHaveBeenCalledTimes(fails ? 1 : 0);
+  expect(emit).not.toHaveBeenCalledWith('startup-progress', expect.objectContaining({ stage: 'ready' }));
+});
+
+it('keeps recovery guidance visible when the renderer cannot mount a newer profile', async () => {
+  const { saved, status } = stubDesktop();
+  const ledger = JSON.stringify({ schemaVersion: 99, lastAppVersion: '1.0.0' });
+  saved.set(STORAGE_LEDGER_KEY, ledger);
+  vi.doMock('react-dom/client', () => ({ createRoot: undefined }));
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  invoke.mockResolvedValue(undefined);
+
+  await import('./main');
+  await vi.dynamicImportSettled();
+  expect(status.textContent).toContain('newer version of DCC Buddy');
+  expect(invoke).toHaveBeenCalledExactlyOnceWith('complete_startup', { failed: true });
+  expect([...saved]).toEqual([[STORAGE_LEDGER_KEY, ledger]]);
+  expect(loadWorkbench).not.toHaveBeenCalled();
+});
+
 it('passes the newer ledger version to recovery as the minimum compatible version', async () => {
   const { saved } = stubDesktop();
   stubRecoveryRenderer();
   saved.set(STORAGE_LEDGER_KEY, JSON.stringify({
     schemaVersion: 3,
-    lastAppVersion: '0.1.18',
-    pendingAppVersion: '0.1.19',
+    lastAppVersion: appVersion,
+    pendingAppVersion: nextVersion,
     firstInstalledVersion: '0.1.0',
     lastMigratedAtIso: '2026-12-24T00:00:00.000Z',
     appliedMigrations: [],
@@ -117,7 +176,11 @@ it('passes the newer ledger version to recovery as the minimum compatible versio
   expect(recoveryRender).toHaveBeenCalledOnce();
   const element = recoveryRender.mock.calls[0][0];
   expect(element.props.reason).toBe('newerProfile');
-  expect(element.props.requiredVersion).toBe('0.1.19');
+  expect(element.props.requiredVersion).toBe(nextVersion);
+  expect(loadWorkbench).not.toHaveBeenCalled();
+  expect(JSON.parse(saved.get(STORAGE_LEDGER_KEY)!)).toMatchObject({
+    lastAppVersion: appVersion, pendingAppVersion: nextVersion,
+  });
 });
 
 it('does not run storage migrations on the isolated monitor entry surface', async () => {

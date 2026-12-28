@@ -21,6 +21,7 @@ export interface ToolEventData {
 }
 
 interface ToolEvent {
+  session_id?: string;
   seq: number;
   event_type: string;
   data: ToolEventData;
@@ -87,9 +88,9 @@ export class LiveRunActivity {
     this.phase = phase;
   }
 
-  private apply({ event_type: type, data, seq }: ToolEvent) {
-    if (data.run_id !== this.runId || !Number.isSafeInteger(seq) || seq <= this.cursor) return;
-    if (this.sessionId && data.session_id && data.session_id !== this.sessionId) return;
+  private apply(event: ToolEvent) {
+    const { event_type: type, data, seq } = event;
+    if (!belongsToRun(event, this.runId, this.sessionId) || !Number.isSafeInteger(seq) || seq <= this.cursor) return;
     this.cursor = seq;
     if (data.attempt != null) {
       if (!Number.isSafeInteger(data.attempt) || data.attempt < 0 || data.attempt < this.attempt) return;
@@ -205,7 +206,9 @@ export function assertRunOwner(
 }
 
 export function belongsToRun(event: ToolEvent, runId: string, sessionId?: string) {
-  return event.data?.run_id === runId && (!sessionId || !event.data.session_id || event.data.session_id === sessionId);
+  return event.data?.run_id === runId &&
+    (!sessionId || !event.session_id || event.session_id === sessionId) &&
+    (!sessionId || !event.data.session_id || event.data.session_id === sessionId);
 }
 
 export interface LiveRunOptions {

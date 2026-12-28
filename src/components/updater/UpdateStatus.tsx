@@ -2,18 +2,26 @@ import { Download } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { formatByteSize, type DesktopUpdaterState } from '../../services/desktopUpdater';
 
+// Only expose recognized native errors. Other failures can contain private paths or URLs.
+export function desktopInstallBlockerKey(message: string | null) {
+  if (message === 'DCC_BUDDY_CUA_BUSY') return 'desktopUpdate.cuaBusy';
+  if (message === 'DCC_BUDDY_CUA_ACCESS') return 'desktopUpdate.cuaAccess';
+  return null;
+}
+
 export function UpdateStatus({ state }: { state: DesktopUpdaterState }) {
   const { t } = useTranslation();
   const { phase, availableVersion, channel, percent, totalBytes, downloadedBytes } = state;
+  const blocker = phase === 'error' ? desktopInstallBlockerKey(state.errorMessage) : null;
   const progress = Number.isFinite(percent) ? Math.max(0, Math.min(100, Math.round(percent))) : 0;
   return (
     <div className="min-w-0 space-y-1.5 text-[12px] text-[var(--dcc-secondary)]">
       <p role="status" className="break-words">
         {phase === 'error' && state.unconfirmedVersion
           ? t('desktopUpdate.unconfirmed', { current: state.currentVersion, target: state.unconfirmedVersion })
-          : t(`desktopUpdate.status.${phase}`, {
-          channel: t(`desktopUpdate.channels.${channel}`), version: availableVersion,
-        })}
+          : t(blocker ?? `desktopUpdate.status.${phase}`, {
+              channel: t(`desktopUpdate.channels.${channel}`), version: availableVersion,
+            })}
       </p>
       {phase === 'downloading' && (
         <div className="flex items-center gap-2 font-mono-tabular text-[11px]">

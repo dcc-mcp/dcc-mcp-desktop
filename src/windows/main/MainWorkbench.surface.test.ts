@@ -4,6 +4,8 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
 import { pushClientSurfaceState, subscribeClientSurfaceActions } from '../../api/surfaceBridgeClient';
 import MainWorkbench from './MainWorkbench';
+import { MobileBottomNav } from '../../components/mobile/MobileBottomNav';
+import { buildAppContractSnapshot } from '../../lib/appContract';
 
 vi.mock('../../api/surfaceBridgeClient', () => ({
   pushClientSurfaceState: vi.fn(async () => true),
@@ -83,6 +85,24 @@ it('uses the new viewport when navigation beats the pending resize event', () =>
     window.dispatchEvent(new Event('resize'));
   });
   expect(mobile()).toHaveLength(0);
+});
+
+it('reports a mobile preview only on the artifacts tab while retaining the wide pane preference', async () => {
+  useWorkbenchStore.setState({
+    cuemeshOnline: true, railView: 'home', rightPaneCollapsed: false,
+    rightTabs: [{ id: 'viewport', kind: 'dcc-viewport', title: 'Viewport', fav: 'V', favBg: '' }],
+    activeRightTabId: 'viewport', openArtifactTab: vi.fn(),
+    bootstrapEcosystem: vi.fn(), setRailView: vi.fn(), setAgentProfileOpen: vi.fn(),
+  });
+  act(() => { view = create(createElement(MainWorkbench)); });
+  for (const tab of ['chat', 'artifacts', 'chat']) {
+    act(() => { view.root.findByType(MobileBottomNav).props.onSelect(tab); });
+    await flush();
+    const collapsed = tab !== 'artifacts';
+    expect(buildAppContractSnapshot()).toMatchObject({ activeRightTabKind: 'dcc-viewport', rightPaneCollapsed: collapsed });
+    expect(vi.mocked(pushClientSurfaceState).mock.calls.at(-1)?.[0].rightPaneCollapsed).toBe(collapsed);
+    expect(useWorkbenchStore.getState().rightPaneCollapsed).toBe(false);
+  }
 });
 
 it.each([true, false])('publishes actual mobile drawer visibility and restores desktop preference %s', async collapsed => {

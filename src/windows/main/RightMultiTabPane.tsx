@@ -1031,7 +1031,9 @@ export function RightMultiTabPane({
           <div className="dcc-file-toolbar flex min-h-[38px] shrink-0 items-center justify-between gap-2 border-b border-[var(--dcc-divider)] bg-[var(--dcc-pane)] px-3 text-[11.5px]">
             <h2 ref={fileHeading} tabIndex={-1} className="flex min-w-0 items-center gap-1.5 rounded font-mono-tabular text-[var(--dcc-secondary)]">
               <FileCode2 size={13} className="shrink-0 text-[var(--dcc-link)]" />
-              <span className="truncate">{activeLoadedFile?.path || activeTab.filePath}</span>
+              <span className="min-w-0 truncate">
+                {activeLoadedFile?.readOnly ? activeLoadedFile.name : activeLoadedFile?.path || activeTab.filePath}
+              </span>
             </h2>
 
             {activeLoadedFile && (
@@ -1040,7 +1042,7 @@ export function RightMultiTabPane({
                   <button
                     type="button"
                     onClick={() => setCsvRawMode((v) => !v)}
-                    className="inline-flex items-center gap-1 rounded-md border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 py-0.5 text-[11px] font-medium text-[var(--dcc-text)] hover:bg-[var(--dcc-hover)]"
+                    className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 py-0.5 text-[11px] font-medium text-[var(--dcc-text)] hover:bg-[var(--dcc-hover)]"
                   >
                     <Table size={11.5} />
                     <span>{csvRawMode ? '表格视图' : '源码'}</span>
@@ -1055,14 +1057,14 @@ export function RightMultiTabPane({
                     });
                     onMobileClose?.();
                   }}
-                  className="rounded-md border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 py-0.5 text-[11px] font-medium text-[var(--dcc-text)] hover:bg-[var(--dcc-hover)]"
+                  className="shrink-0 whitespace-nowrap rounded-md border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 py-0.5 text-[11px] font-medium text-[var(--dcc-text)] hover:bg-[var(--dcc-hover)]"
                 >
                   {t('rightPane.attachToChat')}
                 </button>
                 <button
                   type="button"
                   onClick={() => void copyFileContent(activeLoadedFile.content)}
-                  className="inline-flex items-center gap-1 rounded-md border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 py-0.5 text-[11px] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]"
+                  className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 py-0.5 text-[11px] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]"
                 >
                   {copiedCode ? <Check size={11.5} /> : <Copy size={11.5} />}
                   <span>{t('rightPane.copyBtn')}</span>

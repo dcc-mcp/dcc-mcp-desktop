@@ -14,6 +14,9 @@ use std::sync::{
 use std::time::Instant;
 
 struct Mock {
+    runtime: Mutex<Value>,
+    created: Mutex<Value>,
+    catalog: Mutex<Value>,
     run: Mutex<Value>,
     posts: Mutex<Vec<Value>>,
     gets: Mutex<usize>,
@@ -45,6 +48,13 @@ async fn fixture() -> (Runtime, Scope, Arc<Mock>) {
     };
     let revoked = Arc::new(AtomicBool::new(false));
     let mock = Arc::new(Mock {
+        created: Mutex::new(json!({"id":"new", "agent_id":AGENT_ID})),
+        runtime: Mutex::new(json!({"product":"CueMesh","api_version":"v1","mode":"local"})),
+        catalog: Mutex::new(
+            json!({"runtimes":[{"agent_id":AGENT_ID,"entrypoints":{"acp":{
+                "protocol":"claude-cli","transport":"command","configured":true,"available":true
+            }}}]}),
+        ),
         run: Mutex::new(json!({"id":"r", "session_id":"s", "agent_id":AGENT_ID,
             "kind":"prompt", "status":"running", "attempts":2,
             "needs_reconciliation":false, "steer":"native"})),
@@ -56,15 +66,35 @@ async fn fixture() -> (Runtime, Scope, Arc<Mock>) {
         instance: instance.clone(),
     });
     let app = Router::new()
+        .route("/runtime", get(|State(m): State<Arc<Mock>>, headers: HeaderMap| async move {
+            assert_eq!(headers["authorization"], "Bearer test-bearer");
+            Json(m.runtime.lock().unwrap().clone())
+        }))
+        .route("/runtimes", get(|State(m): State<Arc<Mock>>, headers: HeaderMap| async move {
+            assert_eq!(headers["authorization"], "Bearer test-bearer");
+            Json(m.catalog.lock().unwrap().clone())
+        }))
         .route("/v1/instances", get(|State(m): State<Arc<Mock>>| async move {
             Json(json!({"instances":[registration(&m.instance)]}))
         }))
-        .route("/sessions", get(|| async { Json(json!({"sessions":[{"id":"s"}]})) }))
+        .route("/sessions", get(|| async { Json(json!({"sessions":[{"id":"s"}]})) })
+            .post(|State(m): State<Arc<Mock>>| async move { Json(m.created.lock().unwrap().clone()) }))
         .route("/sessions/s/messages", get(|| async {
             Json(json!({"messages":[], "event_cursor":-1}))
         }))
         .route("/sessions/s/events.json", get(|| async {
             Json(json!({"events":[], "next_after":-1}))
+        }))
+        .route("/sessions/s/runs", post(|State(m): State<Arc<Mock>>, headers: HeaderMap, Json(body): Json<Value>| async move {
+            assert_eq!(headers["authorization"], "Bearer test-bearer");
+            assert!(headers.contains_key("idempotency-key"));
+            m.posts.lock().unwrap().push(body);
+            Json(m.run.lock().unwrap().clone())
+        }))
+        .route("/runs/r/cancel", post(|State(m): State<Arc<Mock>>, headers: HeaderMap| async move {
+            assert_eq!(headers["authorization"], "Bearer test-bearer");
+            m.posts.lock().unwrap().push(json!("cancel"));
+            Json(m.run.lock().unwrap().clone())
         }))
         .route("/runs/r", get(|State(m): State<Arc<Mock>>, headers: HeaderMap| async move {
             assert_eq!(headers["authorization"], "Bearer test-bearer");
@@ -149,6 +179,166 @@ fn pending(runtime: &mut Runtime) {
             attrs: json!({}),
         },
     );
+}
+
+#[tokio::test]
+async fn bootstrap_and_status_require_the_same_local_api_and_exact_runner() {
+    let (runtime, _, mock) = fixture().await;
+    assert_eq!(runtime.wait_until_ready().await, Ok(()));
+    let original = mock.runtime.lock().unwrap().clone();
+    for (field, value) in [
+        ("api_version", json!("v0")),
+        ("mode", json!("linked")),
+        ("product", Value::Null),
+    ] {
+        mock.runtime.lock().unwrap()[field] = value;
+        assert_eq!(
+            runtime.wait_until_ready().await,
+            Err(Failure::RuntimeIncompatible)
+        );
+        *mock.runtime.lock().unwrap() = original.clone();
+    }
+    let agent = mock.catalog.lock().unwrap()["runtimes"][0].clone();
+    for (field, value, error) in [
+        ("available", json!(false), Failure::RuntimeMissing),
+        ("available", json!("true"), Failure::RuntimeIncompatible),
+        ("protocol", json!("acp"), Failure::RuntimeIncompatible),
+        ("transport", json!("endpoint"), Failure::RuntimeIncompatible),
+        ("configured", json!(false), Failure::RuntimeIncompatible),
+    ] {
+        let mut changed = agent.clone();
+        changed["entrypoints"]["acp"][field] = value;
+        mock.catalog.lock().unwrap()["runtimes"] = json!([changed]);
+        assert_eq!(runtime.verify_ready().await, Err(error));
+    }
+    mock.catalog.lock().unwrap()["runtimes"] = json!([agent, agent]);
+    assert_eq!(
+        runtime.verify_ready().await,
+        Err(Failure::RuntimeIncompatible)
+    );
+    let mut other = agent.clone();
+    other["agent_id"] = json!("unrelated");
+    mock.catalog.lock().unwrap()["runtimes"] = json!([other]);
+    assert_eq!(
+        runtime.wait_until_ready().await,
+        Err(Failure::RuntimeMissing)
+    );
+    mock.catalog.lock().unwrap()["runtimes"] = json!([other, agent]);
+    assert_eq!(runtime.verify_ready().await, Ok(()));
+    assert!(mock.posts.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn incompatible_bootstrap_does_not_publish_a_grant() {
+    let (_server, scope, _) = fixture().await;
+    let grants = Grants {
+        start_runtime: |_| {
+            Box::pin(async {
+                let (runtime, _, mock) = fixture().await;
+                mock.runtime.lock().unwrap()["api_version"] = json!("v0");
+                Ok(runtime)
+            })
+        },
+        ..Grants::default()
+    };
+    let assistant = Arc::new(Assistant {
+        host: String::new(),
+        gateway: scope.gateway,
+        grants,
+        pairing: Default::default(),
+    });
+    assert_eq!(
+        assistant.clone().bootstrap(scope.instance).await,
+        Err(Failure::RuntimeIncompatible)
+    );
+    assert!(assistant.grants.entries.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn creation_cannot_replace_a_conversation_or_admit_a_foreign_agent() {
+    let (mut runtime, _, mock) = fixture().await;
+    for reply in [
+        json!({"id":"s", "agent_id":AGENT_ID}),
+        json!({"id":"new", "agent_id":"other"}),
+        json!({"id":"new"}),
+    ] {
+        *mock.created.lock().unwrap() = reply;
+        assert_eq!(
+            runtime.create(AGENT_ID).await,
+            Err(Failure::RuntimeIncompatible)
+        );
+    }
+    assert_eq!(runtime.sessions.len(), 1);
+    assert_eq!(
+        runtime.session("s").unwrap().latest_run.as_deref(),
+        Some("r")
+    );
+}
+
+#[tokio::test]
+async fn mismatched_admission_never_grants_access_or_discards_pending_input() {
+    let (mut runtime, scope, mock) = fixture().await;
+    runtime.sessions.get_mut("s").unwrap().latest_run = None;
+    let request = uuid::Uuid::new_v4().to_string();
+    mock.run.lock().unwrap()["session_id"] = json!("other");
+    assert_eq!(
+        runtime.send(&scope, "s", "Inspect", &request).await,
+        Err(Failure::RuntimeIncompatible)
+    );
+    assert!(runtime.has_pending_request("s", &request));
+    assert!(runtime.session("s").unwrap().latest_run.is_none());
+    assert_eq!(
+        runtime.cancel("s", "r").await,
+        Err(Failure::ConversationUnavailable)
+    );
+    assert_eq!(
+        runtime.send(&scope, "s", "Different", &request).await,
+        Err(Failure::Conflict)
+    );
+    assert_eq!(mock.posts.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn only_a_matching_run_can_report_progress_idle_or_cancellation() {
+    let (mut runtime, scope, mock) = fixture().await;
+    let request = uuid::Uuid::new_v4().to_string();
+    let admitted = runtime
+        .send(&scope, "s", "Inspect", &request)
+        .await
+        .unwrap();
+    assert_eq!(admitted["runKey"], "r");
+    let original = mock.run.lock().unwrap().clone();
+    for (field, value) in [
+        ("session_id", json!("foreign")),
+        ("id", json!("another")),
+        ("agent_id", json!("other-agent")),
+        ("kind", json!("automation")),
+        ("status", json!({"private":"untrusted"})),
+    ] {
+        let mut changed = original.clone();
+        changed["status"] = json!("cancelled");
+        changed[field] = value;
+        *mock.run.lock().unwrap() = changed;
+        assert_eq!(
+            runtime.snapshot(Some("s")).await,
+            Err(Failure::RuntimeIncompatible)
+        );
+        assert_eq!(
+            runtime.require_idle("s").await,
+            Err(Failure::RuntimeIncompatible)
+        );
+        assert_eq!(
+            runtime.send(&scope, "s", "Inspect", &request).await,
+            Err(Failure::RuntimeIncompatible)
+        );
+        assert_eq!(
+            runtime.cancel("s", "r").await,
+            Err(Failure::RuntimeIncompatible)
+        );
+    }
+    let posts = mock.posts.lock().unwrap();
+    assert_eq!(posts.len(), 6);
+    assert!(posts[1..].iter().all(|post| post == "cancel"));
 }
 
 #[tokio::test]

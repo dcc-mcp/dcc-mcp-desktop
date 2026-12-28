@@ -61,6 +61,13 @@ const fixtures = {
   },
 };
 
+function renderedStrings(renderer) {
+  return renderer.root.findAll(node => typeof node.type === 'string')
+    .flatMap(node => [...node.children, ...Object.values(node.props)])
+    .filter(value => typeof value === 'string')
+    .join('\n');
+}
+
 async function loadAgentCanvas() {
   const result = await build({ entryPoints: ['src/windows/main/AgentCanvasView.tsx'], bundle: true,
     platform: 'node', format: 'esm', write: false, plugins: [fixtures], logLevel: 'silent' });
@@ -146,6 +153,202 @@ test('local agent restoration keeps partial output copyable and drops empty pend
   } finally {
     if (renderer) await act(async () => renderer.unmount());
     Object.assign(globalThis, { localStorage, IS_REACT_ACT_ENVIRONMENT, __discoveryApi });
+  }
+});
+
+test('local streaming keeps distinct deltas, replaces the same reply and preserves an interrupted response', async () => {
+  const { localStorage, IS_REACT_ACT_ENVIRONMENT, __discoveryApi, fetch } = globalThis;
+  const data = new Map();
+  const profile = {
+    id: 'local', name: 'Local', transport: 'stream', skills: [],
+    system_prompt: '', endpoint: 'https://example.invalid/chat',
+  };
+  const stored = () => JSON.parse(data.get('dcc-mcp.agent-session.v2.local') || '[]');
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  globalThis.localStorage = {
+    getItem: key => data.get(key) ?? null,
+    setItem: (key, value) => data.set(key, value),
+    removeItem: key => data.delete(key),
+  };
+  globalThis.__discoveryApi = {
+    listAgentProfiles: async () => [profile],
+    listAgentSkills: async () => [], scanLocalAgents: async () => [],
+  };
+  let renderer;
+  let controller;
+  globalThis.fetch = async url => {
+    assert.equal(url, profile.endpoint);
+    return new Response(new ReadableStream({ start(c) { controller = c; } }), {
+      headers: { 'Content-Type': 'text/event-stream' },
+    });
+  };
+  const send = async () => {
+    const form = renderer.root.findByType('form');
+    await act(async () => {
+      form.findByType('textarea').props.onChange({ target: { value: 'Review frames' } });
+    });
+    let reply;
+    await act(async () => { reply = form.props.onSubmit({ preventDefault() {} }); });
+    return { reply };
+  };
+  const feed = frame => act(async () => {
+    controller.enqueue(new TextEncoder().encode(frame));
+    await Promise.resolve();
+  });
+  const delta = seq => 'id: ' + seq + '\r\ndata: ' + JSON.stringify({
+    id: 'same-response', choices: [{ delta: { content: 'A\n' } }],
+  }) + '\r\n\r\n';
+  try {
+    const component = await loadAgentCanvas();
+    await act(async () => { renderer = create(React.createElement(component, { visible: true })); });
+    await act(async () => renderer.root.findByType('test-cuemesh').props.onManageLocal('agents'));
+    const { reply } = await send();
+    const first = stored().at(-1);
+    assert.equal(first.text, '');
+    const status = () => renderer.root.findByProps({ className: 'av-run-status' });
+    assert.equal(status().props.role, 'status');
+    assert.equal(status().props['aria-live'], 'polite');
+    assert.ok(status().children.includes('等待首段回复'));
+    assert.equal(renderer.root.findAllByProps({ className: 'dc-activity-dots' }).length, 0);
+    await feed(': heartbeat\r\n\r\n' + delta(31) + delta(32) + delta(32));
+    assert.deepEqual(stored().at(-1), { ...first, text: 'A\nA\n', status: 'streaming' });
+    assert.equal(renderer.root.findAllByProps({ className: 'av-agent-dots' }).length, 1);
+    assert.ok(status().children.includes('正在回复'));
+    const final = JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'A\nB\n' } }] });
+    await feed('id: 33\ndata: ' + final + '\n\n' + delta(32));
+    assert.deepEqual(stored().at(-1), { ...first, text: 'A\nB\n', status: 'streaming' });
+    await act(async () => { controller.enqueue(new TextEncoder().encode('data: [DONE]\n\n')); controller.close(); await reply; });
+    assert.deepEqual(stored().at(-1), { ...first, text: 'A\nB\n', status: 'complete' });
+    assert.equal(renderer.root.findAllByProps({ className: 'av-agent-dots' }).length, 0);
+
+    const next = await send();
+    await feed(delta(34));
+    await act(async () => { controller.error(new Error('private endpoint details')); await next.reply; });
+    const partial = stored().filter(item => item.role === 'assistant');
+    assert.equal(partial.length, 2);
+    assert.equal(partial[1].text, 'A\n');
+    assert.equal(partial[1].status, 'interrupted');
+    assert.equal(renderer.root.findAllByProps({ 'aria-label': '复制回复' }).length, 2);
+    assert.ok(!JSON.stringify(stored()).includes('private endpoint details'));
+    assert.doesNotMatch(renderedStrings(renderer), /private endpoint details/);
+    assert.equal(renderer.root.findAllByProps({ className: 'av-agent-dots' }).length, 0);
+
+    const empty = await send();
+    const input = renderer.root.findByType('textarea');
+    await act(async () => { input.props.onChange({ target: { value: 'Keep writing' } }); });
+    await act(async () => {
+      controller.enqueue(new TextEncoder().encode('event: error\ndata: private provider failure\n\n'));
+      controller.close();
+      await empty.reply;
+    });
+    assert.equal(input.props.value, 'Keep writing');
+    assert.equal(stored().filter(row => row.role === 'assistant').length, 2);
+    assert.equal(stored().at(-1).status, 'error');
+    assert.equal(renderer.root.findAllByProps({ className: 'av-agent-dots' }).length, 0);
+    assert.equal(renderer.root.findAllByProps({ role: 'alert' }).length, 1);
+    assert.doesNotMatch(renderedStrings(renderer) + JSON.stringify(stored()), /private provider failure/);
+
+    const burst = await send();
+    const pending = stored().at(-1);
+    await act(async () => {
+      for (let i = 0; i < 500; i++) controller.enqueue(new TextEncoder().encode(delta(100 + i)));
+      controller.close();
+      await burst.reply;
+    });
+    assert.deepEqual(stored().at(-1), { ...pending, text: 'A\n'.repeat(500), status: 'interrupted' });
+  } finally {
+    if (renderer) await act(async () => renderer.unmount());
+    Object.assign(globalThis, { localStorage, IS_REACT_ACT_ENVIRONMENT, __discoveryApi, fetch });
+  }
+});
+
+test('local sessions never write rows to another profile or apply callbacks from a previous selection', async () => {
+  const { localStorage, IS_REACT_ACT_ENVIRONMENT, __discoveryApi, fetch } = globalThis;
+  const key = id => 'dcc-mcp.agent-session.v2.' + id;
+  const saved = [{ id: 'prior', role: 'assistant', text: 'Beta only', status: 'complete' }];
+  const data = new Map([[key('beta'), JSON.stringify(saved)]]);
+  const writes = [];
+  const rows = id => JSON.parse(data.get(key(id)) ?? '[]');
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  globalThis.localStorage = {
+    getItem: name => data.get(name) ?? null,
+    setItem(name, value) { writes.push([name, value]); data.set(name, value); },
+    removeItem(name) { writes.push([name, '[]']); data.delete(name); },
+  };
+  const acp = Promise.withResolvers();
+  globalThis.__discoveryApi = {
+    listAgentProfiles: async () => [
+      { id: 'alpha', name: 'Alpha', transport: 'stream', skills: [], system_prompt: '', endpoint: 'https://example.invalid/chat' },
+      { id: 'beta', name: 'Beta', transport: 'acp', skills: [] },
+    ],
+    listAgentSkills: async () => [], scanLocalAgents: async () => [],
+    runAgentPrompt: () => acp.promise,
+  };
+  let renderer, controller, signal;
+  globalThis.fetch = async (_url, init) => {
+    signal = init.signal;
+    return new Response(new ReadableStream({ start(c) { controller = c; } }), {
+      headers: { 'Content-Type': 'text/event-stream' },
+    });
+  };
+  const select = name => act(async () => {
+    renderer.root.findAllByType('button').find(button =>
+      button.findAllByType('span').some(span => span.children.includes(name))).props.onClick();
+  });
+  const composer = () => renderer.root.findByType('textarea').props;
+  const type = value => act(async () => { composer().onChange({ target: { value } }); });
+  const send = async value => {
+    await type(value);
+    let reply;
+    await act(async () => { reply = renderer.root.findByType('form').props.onSubmit({ preventDefault() {} }); });
+    return { reply };
+  };
+  try {
+    const component = await loadAgentCanvas();
+    await act(async () => { renderer = create(React.createElement(component, { visible: true })); });
+    await act(async () => renderer.root.findByType('test-cuemesh').props.onManageLocal('agents'));
+    const alpha = await send('Alpha request');
+    await act(async () => {
+      for (const text of ['Alpha ', 'part', 'ial']) {
+        controller.enqueue(new TextEncoder().encode('data: ' + JSON.stringify({ content: text }) + '\n\n'));
+      }
+    });
+    await type('Alpha draft');
+    await select('Beta');
+    assert.equal(signal.aborted, true);
+    assert.equal(rows('alpha').at(-1).text, 'Alpha partial');
+    assert.equal(rows('alpha').at(-1).status, 'interrupted');
+    assert.deepEqual(rows('beta'), saved);
+    assert.equal(composer().value, '');
+    assert.equal(renderer.root.findAllByProps({ className: 'av-agent-dots' }).length, 0);
+    const beta = await send('Beta request');
+    await type('Beta draft');
+    assert.equal(rows('beta').at(-1).status, 'pending');
+    assert.equal(renderer.root.findAllByProps({ className: 'av-agent-dots' }).length, 1);
+
+    // Simulate transports that settle even after their consumer has gone away.
+    await act(async () => {
+      controller.enqueue(new TextEncoder().encode('data: {"content":"late Alpha"}\n\ndata: [DONE]\n\n'));
+      controller.close();
+      await alpha.reply;
+    });
+    assert.equal(rows('beta').at(-1).status, 'pending');
+    assert.equal(composer().value, 'Beta draft');
+    await select('Alpha');
+    assert.equal(composer().value, 'Alpha draft');
+    assert.equal(rows('alpha').at(-1).text, 'Alpha partial');
+    assert.equal(rows('alpha').at(-1).status, 'interrupted');
+    await select('Beta');
+    await act(async () => { acp.resolve({ text: 'late Beta' }); await beta.reply; });
+    assert.equal(composer().value, 'Beta draft');
+    assert.deepEqual(rows('beta').map(row => row.text), ['Beta only', 'Beta request']);
+    assert.doesNotMatch(renderedStrings(renderer), /late Beta|Alpha partial/);
+    for (const [name, value] of writes) {
+      assert.doesNotMatch(value, name === key('alpha') ? /Beta|late Alpha/ : /Alpha|late Beta/);
+    }
+  } finally {
+    if (renderer) await act(async () => renderer.unmount());
+    Object.assign(globalThis, { localStorage, IS_REACT_ACT_ENVIRONMENT, __discoveryApi, fetch });
   }
 });
 

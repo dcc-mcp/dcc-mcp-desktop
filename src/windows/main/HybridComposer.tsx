@@ -1,6 +1,12 @@
 import { ComposerSnow, SnowPreference } from './ComposerSnow';
 import { buildVoiceControlContext, VoiceControlButton } from '../../components/VoiceControlButton';
+import { FileAttachment, ImageAttachment } from '../../components/chat/ChatAttachments';
+import { RunReviewNotice } from '../../components/chat/RunReviewNotice';
 import { ConversationGallery } from '../../components/ConversationGallery';
+import { attachmentCaption, attachmentName } from '../../lib/chatAttachments';
+import { CompositionBoundary } from '@auroraview/agent-ui';
+import { referenceImageDelivery } from './cuemesh/chatRequests';
+import type { AgentRuntime } from './cuemesh/client';
 import { AgentVoiceModalityPill } from '@auroraview/agent-ui/composer-controls';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -56,6 +62,9 @@ import {
   resolvePersonalSessionId,
 } from '../../config/workspaceModes';
 import {
+  captureDraftGuard,
+  queuedForThread,
+  currentRunReview,
   resolveAgentDisplayName,
   useWorkbenchStore,
 } from '../../stores/useWorkbenchStore';
@@ -274,6 +283,9 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
     attachWorkspaceFile,
     attachNativeFileList,
     attachNativeFilePaths,
+    retryPendingFile,
+    retryPendingImage,
+    openFileInRightPane,
     removePendingFile,
     removePendingImage,
     removePendingFeedRef,
@@ -332,6 +344,9 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
   const [effortPopoverOpen, setEffortPopoverOpen] = useState(false);
   const [skinPopoverOpen, setSkinPopoverOpen] = useState(false);
   const [workspaceBarExpanded, setWorkspaceBarExpanded] = useState(false);
+  useEffect(() => {
+    setWorkspaceBarExpanded(false);
+  }, [activeThreadId, activeAgentId, workspaceMode]);
   const [moreOpen, setMoreOpen] = useState(false);
   const moreRef = useRef<HTMLButtonElement | null>(null);
   const [modelSearchQuery, setModelSearchQuery] = useState('');
@@ -364,6 +379,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
   const effortBtnRef = useRef<HTMLButtonElement | null>(null);
   const skinBtnRef = useRef<HTMLButtonElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const [composition] = useState(() => new CompositionBoundary());
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const diskFileInputRef = useRef<HTMLInputElement | null>(null);
   const {
@@ -426,10 +442,8 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
     null;
   const visibleQueuedPrompts = useMemo(
     () =>
-      queuedPrompts.filter(
-        (qp) => !qp.threadId || !activeThread?.id || qp.threadId === activeThread.id,
-      ),
-    [queuedPrompts, activeThread?.id],
+      queuedPrompts.filter(qp => queuedForThread(qp, activeThread)),
+    [queuedPrompts, activeThread],
   );
   const isRunning = Boolean(activeThread?.running);
   const standaloneComposerLink = useMemo(
@@ -971,7 +985,13 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
   }, [activeThread?.id, activeThread?.isDraft, chatUnsupported, composerFocusSeq]);
   const externalRefsLoading = pendingExternalRefs.some((r) => Boolean(r.loading));
   const externalRefsFailed = pendingExternalRefs.some((r) => Boolean(r.failed));
+  const hasAttachments = pendingFiles.length > 0 || pendingImages.length > 0;
+  const imageDelivery = referenceImageDelivery(
+    cuemeshRuntimes.find(runtime => runtime.agent_id === (activeThread?.agentId ?? activeAgentId)) as AgentRuntime | undefined,
+  );
+  const review = currentRunReview(activeThread);
   const canSend =
+    !review && !pendingFiles.some(file => file.readState) && !pendingImages.some(image => image.uploadState === 'uploading') &&
     !chatUnsupported &&
     !externalRefsLoading &&
     !externalRefsFailed &&
@@ -1035,6 +1055,12 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
   const handleSteerWithExternalRefs = useCallback(async () => {
     if (chatUnsupported) return;
     const storeState = useWorkbenchStore.getState();
+    if (storeState.pendingImages.length || storeState.pendingFiles.length || storeState.quotedSelection ||
+        storeState.pendingFeedRefs.length || storeState.pendingThreadRefs.length || storeState.pendingSkillIds.length ||
+        storeState.pendingDccRefs.length) {
+      await handleSubmitWithExternalRefs();
+      return;
+    }
     const initiatingThreadId = storeState.activeThreadId;
     const initiatingThread = storeState.threads.find((th) => th.id === initiatingThreadId);
     const isPersonal = Boolean(initiatingThread?.cuemeshSessionId?.startsWith('personal_'));
@@ -1055,6 +1081,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
       },
     });
   }, [
+    handleSubmitWithExternalRefs,
     chatUnsupported,
     preparePromptWithExternalRefs,
     setComposerText,
@@ -1071,7 +1098,14 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
   }, [pendingFeedRefs.length]);
 
   const handleKeyDown = (ev: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (ev.defaultPrevented || ev.nativeEvent.isComposing || ev.nativeEvent.keyCode === 229) return;
+    if (ev.defaultPrevented) return;
+    const boundary = composition.key(ev.nativeEvent);
+    if (boundary === 'candidate') return;
+    if (boundary === 'committed') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      return;
+    }
     if (ev.key === 'Escape' && dictation.cancel()) {
       ev.preventDefault();
       return;
@@ -1153,20 +1187,12 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
     const clipboard = ev.clipboardData;
     if (!clipboard) return;
     const files = Array.from(clipboard.files ?? []);
-    const itemFiles = Array.from(clipboard.items ?? [])
+    const itemFiles = files.length ? [] : Array.from(clipboard.items ?? [])
       .filter((item) => item.kind === 'file')
       .map((item) => item.getAsFile())
       .filter((file): file is File => Boolean(file));
-    const fileList = [...files, ...itemFiles].filter(
-      (file, index, all) =>
-        all.findIndex(
-          (candidate) =>
-            candidate.name === file.name &&
-            candidate.size === file.size &&
-            candidate.type === file.type &&
-            candidate.lastModified === file.lastModified,
-        ) === index,
-    );
+    // DataTransfer exposes the same items twice. Keep distinct same-name screenshots.
+    const fileList = files.length ? files : itemFiles;
     const clipboardText = clipboard.getData('text/plain');
     const insertText = (text: string) => {
       if (!text) return;
@@ -1188,7 +1214,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
 
     if (fileList.length > 0) {
       ev.preventDefault();
-      if (clipboardText) insertText(clipboardText);
+      if (clipboardText) insertText(attachmentCaption(clipboardText, fileList));
       void attachNativeFileList(fileList);
       return;
     }
@@ -1199,15 +1225,19 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
     // remain intact while the native result is pending.
     if (typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window) {
       ev.preventDefault();
+      const isCurrent = captureDraftGuard(useWorkbenchStore.getState());
       void readNativeClipboardFiles().then((nativeResult) => {
+        if (!isCurrent(useWorkbenchStore.getState())) return;
         if (nativeResult.files.length > 0) {
-          if (clipboardText) insertText(clipboardText);
+          if (clipboardText) insertText(attachmentCaption(clipboardText, nativeResult.files));
           void attachNativeFilePaths(nativeResult.files);
-          if (nativeResult.rejected.length > 0) showToast(nativeResult.rejected.join('；'));
+          if (nativeResult.rejected.length > 0) showToast(t('chat.attachments.unavailable'));
           return;
         }
-        if (nativeResult.rejected.length > 0 && clipboardText.length === 0) {
-          showToast(nativeResult.rejected.join('；'));
+        if (nativeResult.rejected.length > 0) {
+          showToast(t('chat.attachments.unavailable'));
+          insertText(attachmentCaption(clipboardText, []));
+          return;
         }
         insertText(clipboardText);
       });
@@ -1476,6 +1506,8 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
                     <div className="flex shrink-0 items-center gap-1 text-[var(--dcc-muted)]">
                       <button
                         type="button"
+                        disabled={Boolean(qp.imageRefs?.length || qp.fileRefs?.length || qp.threadRefs?.length ||
+                          qp.feedRefs?.length || qp.quotedText || qp.skillChips?.length || qp.dccRun?.target)}
                         onClick={() => {
                           const queuedItem = qp;
                           const queuedIndex = queuedPrompts.findIndex(
@@ -1618,6 +1650,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
           return (
             <ProjectContextBar
               mode={barMode}
+              explicitlyExpanded={workspaceBarExpanded}
               onRequestExpand={() => setWorkspaceBarExpanded(true)}
               onDismiss={
                 isPersonalThread || workspaceMode !== 'studio'
@@ -2162,39 +2195,20 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
                 </div>
               ))}
 
-              {pendingImages.map((img) => (
-                <div
-                  key={img.id}
-                  className="relative h-[50px] w-[50px] shrink-0 rounded-[9px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-canvas)]"
-                >
-                  <ConversationGallery compact pictures={[{ src: img.dataUrl, alt: img.name }]} />
-                  <button
-                    type="button"
-                    aria-label={'移除 ' + img.name}
-                    onClick={() => removePendingImage(img.id)}
-                    className="absolute -right-1.5 -top-1.5 grid h-[18px] w-[18px] place-items-center rounded-full border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] text-[var(--dcc-text)] hover:bg-[var(--dcc-failed)] hover:text-white"
-                  >
-                    <X size={10} />
-                  </button>
-                </div>
-              ))}
-
-              {pendingFiles.map((file) => (
-                <div
-                  key={file.id}
-                  className="inline-flex h-[26px] max-w-[230px] items-center gap-1.5 rounded-[7px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-canvas)] pl-2 pr-1.5 text-[11.5px] text-[var(--dcc-text)]"
-                >
-                  <FileCode2 size={12} className="shrink-0 text-[var(--dcc-muted)]" />
-                  <span className="truncate font-mono-tabular">{file.name}</span>
-                  <button
-                    type="button"
-                    onClick={() => removePendingFile(file.id)}
-                    className="rounded p-0.5 text-[var(--dcc-muted)] hover:text-[var(--dcc-text)]"
-                  >
-                    <X size={11} />
-                  </button>
-                </div>
-              ))}
+              {hasAttachments && <div data-attachment-tray className="dcc-scroll-thin flex max-h-40 w-full min-w-0 flex-wrap gap-2 overflow-x-hidden overflow-y-auto p-1">
+                {pendingImages.length > 0 && (imageDelivery !== 'model' || pendingImages.length > 1) &&
+                  <p className="w-full text-xs text-[var(--dcc-secondary)]">
+                    {t(imageDelivery === 'session' ? 'chat.attachments.sessionOnly'
+                      : imageDelivery === 'adapter' ? 'chat.attachments.adapterReference' : 'chat.attachments.reference')}
+                  </p>}
+                {pendingImages.map(image => <ImageAttachment key={image.id} image={image}
+                  preview={<ConversationGallery compact pictures={[{
+                    id: image.id, src: image.dataUrl, alt: attachmentName(image.name),
+                  }]} />}
+                  onRemove={removePendingImage} onRetry={retryPendingImage} />)}
+                {pendingFiles.map(file => <FileAttachment key={file.id} file={file}
+                  onOpenFile={openFileInRightPane} onRemove={removePendingFile} onRetry={retryPendingFile} />)}
+              </div>}
 
               {pendingDccRefs.map((dccId) => {
                 const meta = resolveDccReferenceMeta(dccId, instances);
@@ -2298,6 +2312,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
             </div>
           )}
 
+          {activeThread && review && <RunReviewNotice key={activeThread.id} threadId={activeThread.id} owner={review} />}
           {chatUnsupported && (
             <p role="status" className="text-xs text-[var(--dcc-secondary)]">{t('composer.chatUnsupported')}</p>
           )}
@@ -2316,7 +2331,11 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
               setComposerText(ev.target.value);
             }}
             onFocus={() => setComposerFocused(true)}
+            onCompositionStart={() => composition.start()}
+            onCompositionEnd={event => composition.finish(event.timeStamp)}
+            onKeyUp={() => composition.release()}
             onBlur={() => {
+              composition.reset();
               window.setTimeout(() => {
                 if (document.activeElement !== textareaRef.current) setComposerFocused(false);
               }, 0);
@@ -2336,7 +2355,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
           <input
             ref={imageInputRef}
             type="file"
-            accept="image/*"
+            accept="image/png,image/jpeg,image/webp"
             multiple
             className="hidden"
             onChange={(e) => {
@@ -3604,7 +3623,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
                 aria-hidden="true"
               />
 
-              {isRunning && canSend && (
+              {isRunning && canSend && !hasAttachments && (
                 <button
                   type="button"
                   onClick={() => {

@@ -1179,6 +1179,14 @@ button:focus-visible {
   animation: dcc-buddy-eq 0.75s ease-in-out infinite;
 }
 
+@media (forced-colors: active) {
+  .av-agent-dots .av-agent-dot {
+    background: CanvasText;
+    forced-color-adjust: none;
+    animation: none;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .magpie-panel,
   .magpie-tab-view,

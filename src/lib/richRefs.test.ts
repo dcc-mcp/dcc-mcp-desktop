@@ -7,6 +7,28 @@ import {
 } from './richRefs';
 
 describe('richRefs protocol', () => {
+  it('preserves labels and rejects malformed browser annotation coordinates in transcript links', () => {
+    expect(parseRichRefUri('https://example.org')).toBeNull();
+    expect(parseRichRefUri('region://box?rect=1,2,3&count=unknown')).toMatchObject({
+      kind: 'region', label: 'Region', rect: undefined, count: undefined,
+    });
+    expect(parseRichRefUri('web-el://pin?selector=main&rect=0,1,not-a-number,4')).toMatchObject({
+      label: 'main', selector: 'main', rect: undefined,
+    });
+    expect(parseRichRefUri('web-el://pin')).toMatchObject({ label: 'Web Element' });
+    expect(parseRichRefUri('region://box?rect=2.4,3.8,0,-3', 'The frame')).toMatchObject({
+      label: 'The frame', rect: { x: 2, y: 4, width: 1, height: 1 },
+    });
+  });
+
+  it('round trips bare session IDs and uses the explicit label only when provided', () => {
+    expect(buildThreadRefUri(' shot/one ')).toBe('thread://shot%2Fone');
+    expect(parseRichRefUri('thread://?id=shot%2Fone&label=Review')).toMatchObject({
+      kind: 'thread', targetId: 'shot/one', label: 'Review',
+    });
+    expect(parseRichRefUri('thread://')?.label).toBe('thread');
+  });
+
   it('builds and parses web-el:// element pin URIs', () => {
     const uri = buildWebElementRefUri({
       mode: 'element',

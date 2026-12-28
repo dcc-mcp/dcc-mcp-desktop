@@ -11,6 +11,7 @@ import { useProactiveAgentStore } from '../../stores/useProactiveAgentStore';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
 import { CardMarkdown } from '../CardMarkdown';
 import { AnchoredPopover } from '../ui/AnchoredPopover';
+import { desktopInstallBlockerKey } from './UpdateStatus';
 
 const actionClass = 'inline-flex min-h-8 shrink-0 items-center whitespace-nowrap rounded-lg px-2 text-xs hover:bg-[var(--dcc-hover)] focus-visible:outline-2 focus-visible:outline-[var(--dcc-focus)] [@media(pointer:coarse)]:min-h-11';
 
@@ -74,7 +75,7 @@ export function QuietUpdateCorner({ expanded = false }: { expanded?: boolean }) 
     : phase === 'ready' ? t('desktopUpdate.pillReady')
     : hotRunning ? hotLabel || t('proactive.updateCorner.updating')
     : retrying ? t('proactive.updateCorner.updating')
-    : phase === 'error' ? t('desktopUpdate.status.error')
+    : phase === 'error' ? t(desktopInstallBlockerKey(desktop.errorMessage) ?? 'desktopUpdate.status.error')
     : diagnostic ? diagnostic.summary
     : failed ? t('desktopUpdate.ecosystemError')
     : pending.length ? t('desktopUpdate.ecosystemRestartHint')

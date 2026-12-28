@@ -1,4 +1,7 @@
+import { AgentActivityDots } from '@auroraview/agent-ui/streaming-cards';
+import { useVisibleActivity } from '../../vendor/conversation/ActivityDots';
 import { ConversationReply } from '../../vendor/conversation/Reply';
+import { planThrottledCommit } from '../../vendor/conversation/streamReveal';
 import { FormEvent, KeyboardEvent, ReactNode, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Bot, Check, CircleDot, LayoutDashboard, MessageSquare, Plug, Plus, RefreshCw, RotateCcw, Save, Search, Send, Settings2, Sparkles, Trash2, Users, Waypoints, X } from 'lucide-react';
 import { Button as LobeButton, Segmented as LobeSegmented } from '@lobehub/ui';
@@ -11,6 +14,7 @@ import { useBuddyStore } from '../../stores/useBuddyStore';
 import { BUDDY_ROLE_COLORS, BUDDY_STATUS_PRIORITY } from '../../types/buddy';
 import CueMeshView, { type CueMeshModelControlState } from './CueMeshView';
 import { detectedAgentTransport, unavailableAgentMessage } from './agentDiscovery';
+import { publicAgentText, readLocalAgentReply, type ReplyPreview } from './localAgentStream';
 import type { CueMeshRequest } from './cuemesh/chatRequests';
 import type { CueMeshOpenLocation } from '../tray/quickPanelContract';
 import type { AgentProfile, AgentSkill, AgentTransport, DetectedAgent } from '../../types/agent';
@@ -35,6 +39,10 @@ const storageGet = (key: string) => { try { return localStorage.getItem(key); } 
 const storageSet = (key: string, value: string) => { try { localStorage.setItem(key, value); } catch { /* best effort */ } };
 const storageRemove = (key: string) => { try { localStorage.removeItem(key); } catch { /* best effort */ } };
 
+function saveMessages(profileId: string, messages: ChatMessage[]) {
+  storageSet(`${SESSION_STORAGE_PREFIX}.${profileId}`, JSON.stringify(messages));
+}
+
 function restoreMessages(saved: string | null): ChatMessage[] {
   if (!saved) return [];
   try {
@@ -42,6 +50,7 @@ function restoreMessages(saved: string | null): ChatMessage[] {
     if (!Array.isArray(rows)) return [];
     return rows.flatMap((row: ChatMessage): ChatMessage[] => {
       if (!row || typeof row.text !== 'string' || typeof row.id !== 'string') return [];
+      if (row.role === 'assistant') row = { ...row, text: publicAgentText(row.text) };
       // Local requests cannot resume. Keep partial output available for copying.
       if (row.role === 'assistant' && (row.status === 'pending' || row.status === 'streaming')) {
         return row.text.trim() ? [{ ...row, status: 'interrupted' }] : [];
@@ -70,36 +79,56 @@ function IconButton({ label, onClick, children, disabled = false }: { label: str
   return <button type="button" aria-label={label} title={label} onClick={onClick} disabled={disabled} className="rounded-[7px] border border-transparent p-1.5 text-[#85858d] transition-colors hover:border-[#303036] hover:bg-[#242428] hover:text-[#f4f4f5] disabled:cursor-not-allowed disabled:opacity-40">{children}</button>;
 }
 
-async function streamChat(profile: AgentProfile, messages: ChatMessage[], gatewayUrl: string, onDelta?: (delta: string) => void) {
+async function streamChat(
+  profile: AgentProfile, messages: ChatMessage[], gatewayUrl: string,
+  signal: AbortSignal, onText?: ReplyPreview,
+) {
   const endpoint = profile.endpoint?.trim();
   if (!endpoint) throw new Error('Stream agent endpoint is empty.');
   const instructions = [profile.system_prompt.trim(), profile.skills.length ? `Enabled local skills: ${profile.skills.join(', ')}` : ''].filter(Boolean).join('\n\n');
   const response = await fetch(endpoint, {
-    method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream, application/json' },
+    method: 'POST', signal,
+    headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream, application/json, text/plain' },
     body: JSON.stringify({ model: profile.model || undefined, messages: [...(instructions ? [{ role: 'system', content: instructions }] : []), ...messages.filter((item) => item.role !== 'system').map(({ role, text }) => ({ role, content: text }))], stream: true, metadata: { dcc_mcp_gateway: gatewayUrl, dcc_mcp_skills: profile.skills } }),
   });
-  if (!response.ok) throw new Error(`Stream agent returned HTTP ${response.status}`);
-  if (!response.body) return response.text();
-  const reader = response.body.getReader(); const decoder = new TextDecoder(); let buffer = ''; let output = '';
-  const consume = (line: string) => {
-    const data = line.startsWith('data:') ? line.slice(5).trim() : line.trim();
-    if (!data || data === '[DONE]') return;
-    try {
-      const payload = JSON.parse(data) as { choices?: Array<{ delta?: { content?: string }; message?: { content?: string } }>; content?: string };
-      const delta = payload.choices?.[0]?.delta?.content ?? payload.choices?.[0]?.message?.content ?? payload.content ?? '';
-      output += delta; if (delta) onDelta?.(delta);
-    } catch { output += data; onDelta?.(data); }
-  };
-  while (true) { const { done, value } = await reader.read(); buffer += decoder.decode(value ?? new Uint8Array(), { stream: !done }); const lines = buffer.split(/\r?\n/); buffer = lines.pop() ?? ''; lines.forEach(consume); if (done) break; }
-  if (buffer.trim()) consume(buffer);
-  return output || 'The stream completed without text.';
+  return readLocalAgentReply(response, onText);
 }
+
+const LocalReply = memo(function LocalReply({ message, visible }: { message: ChatMessage; visible: boolean }) {
+  const running = message.status === 'pending' || message.status === 'streaming';
+  const active = useVisibleActivity(visible && running);
+  return <>
+    <ConversationReply text={message.text} running={running} waiting="" copy="复制回复" />
+    {active && <p className="av-run-status" role="status" aria-live="polite">
+      <AgentActivityDots variant="compact" />
+      {message.text ? '正在回复' : '等待首段回复'}
+    </p>}
+    {message.status === 'interrupted' && <div className="dc-system" role="status">回复已中断</div>}
+  </>;
+});
 
 export default memo(function AgentCanvasView({ gatewayUrl, gatewayReachable, gatewayVerified, visible, cueMeshRequest,
   quickPanelLocation, onQuickPanelLocationHandled, onDesktopNavigate }: AgentCanvasViewProps) {
   const [profiles, setProfiles] = useState<AgentProfile[]>([]); const [skills, setSkills] = useState<AgentSkill[]>([]); const [detectedAgents, setDetectedAgents] = useState<DetectedAgent[]>([]);
-  const [selectedId, setSelectedId] = useState<string | null>(null); const [messages, setMessages] = useState<ChatMessage[]>([]); const [draft, setDraft] = useState(''); const [search, setSearch] = useState('');
-  const [workspaceTab, setWorkspaceTab] = useState<WorkspaceTab>('cuemesh'); const [showEditor, setShowEditor] = useState(false); const [busy, setBusy] = useState(false); const [error, setError] = useState<string | null>(null); const [notice, setNotice] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [localSession, setLocalSession] = useState<{
+    profileId: string; signal: AbortSignal; messages: ChatMessage[]; pending: boolean;
+  } | null>(null);
+  const session = localSession?.profileId === selectedId ? localSession : null;
+  const { profileId: ownerId, messages = [] } = session ?? {};
+  const [drafts, setDrafts] = useState(() => new Map<string, string>());
+  const draft = selectedId ? drafts.get(selectedId) ?? '' : '';
+  const setDraft = (value: string) => setDrafts(current => {
+    if (!selectedId) return current;
+    const next = new Map(current);
+    if (value) next.set(selectedId, value);
+    else next.delete(selectedId);
+    return next;
+  });
+  const [search, setSearch] = useState('');
+  const [managing, setManaging] = useState(false);
+  const busy = managing || !!session?.pending;
+  const [workspaceTab, setWorkspaceTab] = useState<WorkspaceTab>('cuemesh'); const [showEditor, setShowEditor] = useState(false); const [error, setError] = useState<string | null>(null); const [notice, setNotice] = useState<string | null>(null);
   const [onboardingDismissed, setOnboardingDismissed] = useState(() => storageGet(ONBOARDING_STORAGE_KEY) === 'true');
   const managementLoaded = useRef(false);
   const buddySidecar = useBuddyStore((state) => state.sidecar);
@@ -124,9 +153,27 @@ export default memo(function AgentCanvasView({ gatewayUrl, gatewayReachable, gat
   useEffect(() => { if (cueMeshRequest) setWorkspaceTab('cuemesh'); }, [cueMeshRequest]);
   useEffect(() => { if (quickPanelLocation) setWorkspaceTab('cuemesh'); }, [quickPanelLocation]);
   useEffect(() => {
-    setMessages(selectedId ? restoreMessages(storageGet(`${SESSION_STORAGE_PREFIX}.${selectedId}`)) : []);
+    if (!selectedId) {
+      setLocalSession(null);
+      return;
+    }
+    const owner = new AbortController();
+    setLocalSession({
+      profileId: selectedId, signal: owner.signal, pending: false,
+      messages: restoreMessages(storageGet(`${SESSION_STORAGE_PREFIX}.${selectedId}`)),
+    });
+    return () => owner.abort();
   }, [selectedId]);
-  useEffect(() => { if (selectedId) storageSet(`${SESSION_STORAGE_PREFIX}.${selectedId}`, JSON.stringify(messages)); }, [messages, selectedId]);
+
+  useEffect(() => {
+    if (ownerId && messages.length) saveMessages(ownerId, messages);
+  }, [messages, ownerId]);
+
+  const updateSession = (changes: { messages?: ChatMessage[]; pending?: boolean }) => {
+    // A profile can be reopened before its previous request settles.
+    if (!session || session.signal.aborted) return;
+    setLocalSession(current => current?.signal === session.signal ? { ...current, ...changes } : current);
+  };
 
   const selected = useMemo(() => profiles.find((profile) => profile.id === selectedId) ?? null, [profiles, selectedId]);
   const installedAgents = detectedAgents.filter((agent) => agent.installed);
@@ -173,7 +220,6 @@ export default memo(function AgentCanvasView({ gatewayUrl, gatewayReachable, gat
     setProfiles((current) => [...current.filter((item) => item.id !== profile.id), profile]);
     setSelectedId(profile.id);
     setWorkspaceTab('agents');
-    setMessages([]);
     setNotice('填写 Agent 配置后即可开始对话。');
     setShowEditor(true);
   };
@@ -184,7 +230,6 @@ export default memo(function AgentCanvasView({ gatewayUrl, gatewayReachable, gat
     if (existing) {
       setSelectedId(existing.id);
       setWorkspaceTab('agents');
-      setMessages([]);
       setShowEditor(false);
       setError(null);
       setNotice('已打开保存的配置，请先测试连接。');
@@ -197,7 +242,7 @@ export default memo(function AgentCanvasView({ gatewayUrl, gatewayReachable, gat
       return;
     }
     const profile = makeDetectedProfile(agent, transport);
-    setBusy(true);
+    setManaging(true);
     setError(null);
     let provisioningNotice = '';
     try {
@@ -215,7 +260,6 @@ export default memo(function AgentCanvasView({ gatewayUrl, gatewayReachable, gat
       setDetectedAgents((current) => current.map((item) => item.id === agent.id ? { ...item, connected: true } : item));
       setSelectedId(profile.id);
       setWorkspaceTab('agents');
-      setMessages([]);
       setShowEditor(false);
       setNotice(provisioningNotice || (profile.transport === 'mcp'
         ? `${agent.display_name} 的工具路由配置已保存；内置对话需要支持的聊天适配器。`
@@ -223,20 +267,120 @@ export default memo(function AgentCanvasView({ gatewayUrl, gatewayReachable, gat
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
-      setBusy(false);
+      setManaging(false);
     }
   };
   const updateSelected = (patch: Partial<AgentProfile>) => { if (selected) setProfiles((current) => current.map((profile) => profile.id === selected.id ? { ...profile, ...patch, updated_at: now() } : profile)); };
   const selectProfile = (profile: AgentProfile) => { setSelectedId(profile.id); setWorkspaceTab('agents'); setError(null); setNotice(null); };
 
-  const saveSelected = async () => { if (!selected) return; setBusy(true); setError(null); try { setProfiles(await saveAgentProfile(selected)); setSelectedId(selected.id); setShowEditor(false); setNotice(`${selected.name} 已保存。`); } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); } finally { setBusy(false); } };
-  const removeSelected = async () => { if (!selected) return; setBusy(true); try { const next = await deleteAgentProfile(selected.id); setProfiles(next); setSelectedId(next[0]?.id ?? null); setMessages([]); setShowEditor(false); setNotice('Agent 已删除。'); } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); } finally { setBusy(false); } };
-  const resetConversation = async () => { if (!selected || busy) return; setBusy(true); try { await resetAgentSession(selected.id); setMessages([]); storageRemove(`${SESSION_STORAGE_PREFIX}.${selected.id}`); setNotice('已创建新的对话会话。'); } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); } finally { setBusy(false); } };
-  const testConnection = async () => { if (!selected || busy) return; if (selected.transport === 'mcp') { setNotice('MCP route 已配置。请从支持 MCP 的外部 Agent 客户端发起调用。'); return; } setBusy(true); setError(null); try { const response = selected.transport === 'acp' ? await runAgentPrompt({ profile: selected, prompt: 'Reply with exactly: connection ok', gatewayUrl }) : { text: await streamChat(selected, [{ id: 'probe', role: 'user', text: 'Reply with exactly: connection ok', created_at: now() }], gatewayUrl) }; setMessages((current) => [...current, { id: `probe-${Date.now()}`, role: 'system', text: `Connection test · ${response.text}`, created_at: now(), status: 'complete' }]); setNotice('连接测试完成。'); } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); } finally { setBusy(false); } };
+  const saveSelected = async () => { if (!selected) return; setManaging(true); setError(null); try { setProfiles(await saveAgentProfile(selected)); setSelectedId(selected.id); setShowEditor(false); setNotice(`${selected.name} 已保存。`); } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); } finally { setManaging(false); } };
+  const removeSelected = async () => { if (!selected) return; setManaging(true); try { const next = await deleteAgentProfile(selected.id); setProfiles(next); setSelectedId(next[0]?.id ?? null); setDraft(''); setShowEditor(false); setNotice('Agent 已删除。'); } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); } finally { setManaging(false); } };
+  const resetConversation = async () => {
+    if (!selected || !session || busy) return;
+    updateSession({ pending: true });
+    try {
+      await resetAgentSession(selected.id);
+      if (session.signal.aborted) return;
+      storageRemove(`${SESSION_STORAGE_PREFIX}.${session.profileId}`);
+      updateSession({ messages: [] });
+      setNotice('已创建新的对话会话。');
+    } catch {
+      if (!session.signal.aborted) setError('新建对话失败，请重试。');
+    } finally {
+      updateSession({ pending: false });
+    }
+  };
+
+  const testConnection = async () => {
+    if (!selected || !session || busy) return;
+    if (selected.transport === 'mcp') {
+      setNotice('MCP route 已配置。请从支持 MCP 的外部 Agent 客户端发起调用。');
+      return;
+    }
+    updateSession({ pending: true });
+    setError(null);
+    const prompt = 'Reply with exactly: connection ok';
+    try {
+      const text = selected.transport === 'acp'
+        ? publicAgentText((await runAgentPrompt({ profile: selected, prompt, gatewayUrl })).text)
+        : await streamChat(selected, [{ id: 'probe', role: 'user', text: prompt, created_at: now() }], gatewayUrl, session.signal);
+      if (session.signal.aborted) return;
+      updateSession({ messages: [...messages, {
+        id: `probe-${Date.now()}`, role: 'system', text: `Connection test · ${text}`, created_at: now(), status: 'complete',
+      }] });
+      setNotice('连接测试完成。');
+    } catch {
+      if (!session.signal.aborted) setError('Agent 连接测试失败，请检查连接配置。');
+    } finally {
+      updateSession({ pending: false });
+    }
+  };
 
   const submitPrompt = async (event: FormEvent) => {
-    event.preventDefault(); if (!selected || !draft.trim() || busy) return; if (selected.transport === 'mcp') { setNotice('MCP route 不提供 Desktop 内置聊天。请使用已接入的 MCP client 调用本地 gateway。'); return; } const profile = selected; const prompt = draft.trim(); const userMessage: ChatMessage = { id: `user-${Date.now()}`, role: 'user', text: prompt, created_at: now(), status: 'complete' }; const history = messages.filter((item): item is ChatMessage & { role: 'user' | 'assistant' } => item.role !== 'system').map(({ role, text }) => ({ role, text })); const next = [...messages, userMessage]; const assistantId = `assistant-${Date.now()}`; setMessages([...next, { id: assistantId, role: 'assistant', text: '', created_at: now(), status: profile.transport === 'stream' ? 'streaming' : 'pending' }]); setDraft(''); setBusy(true); setError(null); setNotice(null);
-    try { if (profile.transport === 'stream') { const text = await streamChat(profile, next, gatewayUrl, (delta) => setMessages((current) => current.map((item) => item.id === assistantId ? { ...item, text: item.text + delta, status: 'streaming' } : item))); setMessages((current) => current.map((item) => item.id === assistantId ? { ...item, text, status: 'complete' } : item)); } else { const response = profile.transport === 'acp' ? await runAgentPrompt({ profile, prompt, gatewayUrl, history }) : { text: '当前 Agent 使用 MCP tool route。请切换到 ACP 或 Stream 才能开始对话。' }; setMessages((current) => current.map((item) => item.id === assistantId ? { ...item, text: response.text, status: 'complete' } : item)); } } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); setMessages((current) => [...current.flatMap(item => item.id !== assistantId ? [item] : item.text ? [{ ...item, status: 'complete' as const }] : []), { id: `error-${Date.now()}`, role: 'system', text: 'Agent 连接失败，请检查 transport、命令和本地进程。', created_at: now(), status: 'error' }]); } finally { setBusy(false); }
+    event.preventDefault();
+    const prompt = draft.trim();
+    if (!selected || !session || session.signal.aborted || !prompt || busy) return;
+    if (selected.transport === 'mcp') {
+      setNotice('MCP route 不提供 Desktop 内置聊天。请使用已接入的 MCP client 调用本地 gateway。');
+      return;
+    }
+
+    const userMessage: ChatMessage = {
+      id: `user-${Date.now()}`, role: 'user', text: prompt, created_at: now(), status: 'complete',
+    };
+    const next = [...messages, userMessage];
+    const assistant: ChatMessage = {
+      id: `assistant-${Date.now()}`, role: 'assistant', text: '', created_at: now(),
+      status: selected.transport === 'stream' ? 'streaming' : 'pending',
+    };
+    updateSession({ messages: [...next, assistant], pending: true });
+    setDraft('');
+    setError(null);
+    setNotice(null);
+
+    let text = '';
+    let status: MessageStatus = 'complete';
+    let previewTimer: ReturnType<typeof setTimeout> | undefined;
+    let lastPreview = 0;
+    const publish = () => {
+      clearTimeout(previewTimer);
+      previewTimer = undefined;
+      lastPreview = performance.now();
+      updateSession({ messages: [...next, { ...assistant, text }] });
+    };
+    const interrupt = () => {
+      clearTimeout(previewTimer);
+      // Flush the last coalesced delta to its original transcript before detaching.
+      saveMessages(session.profileId, text.trim() ? [...next, { ...assistant, text, status: 'interrupted' }] : next);
+    };
+    session.signal.addEventListener('abort', interrupt, { once: true });
+    try {
+      if (selected.transport === 'stream') {
+        text = await streamChat(selected, next, gatewayUrl, session.signal, (published, snapshot) => {
+          if (session.signal.aborted) return;
+          text = published;
+          const plan = planThrottledCommit(lastPreview, performance.now(), 50);
+          if (snapshot || plan.immediate) publish();
+          else if (!previewTimer && 'delayMs' in plan) previewTimer = setTimeout(publish, plan.delayMs);
+        });
+      } else {
+        const history = messages
+          .filter((item): item is ChatMessage & { role: 'user' | 'assistant' } => item.role !== 'system')
+          .map(({ role, text }) => ({ role, text }));
+        const response = await runAgentPrompt({ profile: selected, prompt, gatewayUrl, history });
+        text = publicAgentText(response.text);
+        if (response.stop_reason && response.stop_reason !== 'end_turn') status = 'interrupted';
+      }
+    } catch {
+      status = 'interrupted';
+    } finally {
+      clearTimeout(previewTimer);
+      session.signal.removeEventListener('abort', interrupt);
+    }
+    const reply: ChatMessage = text.trim()
+      ? { ...assistant, text, status }
+      : { id: `error-${Date.now()}`, role: 'system', text: '未收到 Agent 回复，请检查连接后重试。', created_at: now(), status: 'error' };
+    updateSession({ messages: [...next, reply], pending: false });
   };
   const onComposerKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => { if (!event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229 && event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); event.currentTarget.form?.requestSubmit(); } };
   const toggleSkill = (skillId: string) => { if (selected) updateSelected({ skills: selected.skills.includes(skillId) ? selected.skills.filter((id) => id !== skillId) : [...selected.skills, skillId] }); };
@@ -253,13 +397,11 @@ export default memo(function AgentCanvasView({ gatewayUrl, gatewayReachable, gat
             ? <div className="dc-system" role={message.status === 'error' ? 'alert' : 'status'}><MessageText text={message.text} /></div>
             : message.role === 'user'
               ? <div className="dc-request">{message.text}</div>
-              : <ConversationReply text={message.text} running={message.status === 'pending' || message.status === 'streaming'}
-                waiting={message.text ? '正在回复' : '等待首段回复'} copy="复制回复" />}
-          {message.status === 'interrupted' && <div className="dc-system">回复已中断</div>}
+              : <LocalReply message={message} visible={visible} />}
         </div>)}
       </div>
-      {(notice || error) && <div className={`mx-4 mb-2 flex items-center justify-between gap-3 rounded-[7px] border px-3 py-2 text-[11px] ${error ? 'border-[#5b2d31] bg-[#2a191b] text-[#fca5a5]' : 'border-[#2b4d55] bg-[#162a31] text-[#b7e5ef]'}`}><span>{error ?? notice}</span><button type="button" onClick={() => { setError(null); setNotice(null); }}><X size={13} /></button></div>}
-      <form onSubmit={submitPrompt} className="border-t border-[#242429] p-3"><div className="rounded-[10px] border border-[#303036] bg-[#171719] p-2 transition-colors focus-within:border-[#4e7a84]"><textarea value={draft} onChange={(event) => setDraft(event.target.value)} onKeyDown={onComposerKeyDown} rows={3} disabled={selected.transport === 'mcp'} placeholder={selected.transport === 'mcp' ? 'MCP route 由外部 client 调用' : `给 ${selected.name} 一个任务…`} className="w-full resize-none bg-transparent px-1 text-[12px] leading-relaxed text-[#f4f4f5] outline-none placeholder:text-[#66666f] disabled:cursor-not-allowed disabled:opacity-50" /><div className="flex items-center justify-between gap-3 pt-1"><span className="min-w-0 truncate font-mono text-[9px] text-[#66666f]">{selected.dcc_mcp_enabled ? 'DCC-MCP context attached' : 'No DCC context'} · {selected.transport === 'mcp' ? 'external MCP client' : 'Enter 发送 · Shift+Enter 换行'}</span><button type="submit" disabled={busy || !draft.trim() || selected.transport === 'mcp'} className="flex shrink-0 items-center gap-1.5 rounded-[7px] bg-[#e4e4e7] px-3 py-1.5 text-[11px] font-medium text-[#141416] disabled:cursor-not-allowed disabled:opacity-40">{busy ? '处理中…' : '发送'}<Send size={12} /></button></div></div></form>
+      {(notice || error) && <div role={error ? 'alert' : 'status'} className={`mx-4 mb-2 flex items-center justify-between gap-3 rounded-[7px] border px-3 py-2 text-[11px] ${error ? 'border-[#5b2d31] bg-[#2a191b] text-[#fca5a5]' : 'border-[#2b4d55] bg-[#162a31] text-[#b7e5ef]'}`}><span>{error ?? notice}</span><button type="button" aria-label="关闭提示" onClick={() => { setError(null); setNotice(null); }}><X size={13} /></button></div>}
+      <form onSubmit={submitPrompt} className="border-t border-[#242429] p-3"><div className="rounded-[10px] border border-[#303036] bg-[#171719] p-2 transition-colors focus-within:border-[#4e7a84]"><textarea value={draft} onChange={(event) => setDraft(event.target.value)} onKeyDown={onComposerKeyDown} rows={3} disabled={selected.transport === 'mcp'} placeholder={selected.transport === 'mcp' ? 'MCP route 由外部 client 调用' : `给 ${selected.name} 一个任务…`} className="w-full resize-none bg-transparent px-1 text-[12px] leading-relaxed text-[#f4f4f5] outline-none placeholder:text-[#66666f] disabled:cursor-not-allowed disabled:opacity-50" /><div className="flex items-center justify-between gap-3 pt-1"><span className="min-w-0 truncate font-mono text-[9px] text-[#66666f]">{selected.dcc_mcp_enabled ? 'DCC-MCP context attached' : 'No DCC context'} · {selected.transport === 'mcp' ? 'external MCP client' : 'Enter 发送 · Shift+Enter 换行'}</span><button type="submit" disabled={!session || busy || !draft.trim() || selected.transport === 'mcp'} className="flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[7px] bg-[#e4e4e7] px-3 py-1.5 text-[11px] font-medium text-[#141416] disabled:cursor-not-allowed disabled:opacity-40">{busy ? '处理中…' : '发送'}<Send size={12} /></button></div></div></form>
     </>;
   };
 

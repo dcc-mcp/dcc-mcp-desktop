@@ -59,10 +59,12 @@ function shortFolderName(path: string): string {
  */
 export function ProjectContextBar({
   mode = 'full',
+  explicitlyExpanded = false,
   onRequestExpand,
   onDismiss,
 }: {
   mode?: 'full' | 'bound-pill';
+  explicitlyExpanded?: boolean;
   onRequestExpand?: () => void;
   onDismiss?: () => void;
 } = {}) {
@@ -294,6 +296,7 @@ export function ProjectContextBar({
     <div
       ref={barRef}
       data-testid="project-context-bar"
+      data-explicit-open={explicitlyExpanded || undefined}
       className="relative mb-1.5 flex items-center gap-0.5 px-1 text-[11.5px] text-[var(--dcc-muted)]"
     >
       {/* Work Location Switcher (`This Computer` / `Cloud` / `Remote Hosts`) */}
@@ -431,7 +434,7 @@ export function ProjectContextBar({
                   void selectProjectDirectory(manualPath);
                 }
               }}
-              className="relative mb-1"
+              className="relative mb-1 flex min-w-0 items-center gap-1"
             >
               <Search
                 size={12}
@@ -446,13 +449,14 @@ export function ProjectContextBar({
                   'projectBar.pathPlaceholder',
                   'Search or paste folder path…',
                 )}
-                className="h-[29px] w-full rounded-[8px] bg-[var(--dcc-canvas)] pl-7 pr-7 text-[11.5px] text-[var(--dcc-text)] outline-none placeholder:text-[var(--dcc-muted)] focus:ring-1 focus:ring-[var(--dcc-focus-border)]"
+                className="h-[29px] min-w-0 flex-1 rounded-[8px] bg-[var(--dcc-canvas)] pl-7 pr-2 text-[11.5px] text-[var(--dcc-text)] outline-none placeholder:text-[var(--dcc-muted)] focus:ring-1 focus:ring-[var(--dcc-focus-border)]"
               />
               {manualPath.trim() && (
                 <button
                   type="submit"
                   title={t('projectBar.apply', 'Apply')}
-                  className="absolute right-1 top-1/2 grid h-[21px] w-[21px] -translate-y-1/2 place-items-center rounded-[6px] bg-[var(--dcc-active)] text-[var(--dcc-text)] hover:bg-[var(--dcc-hover)]"
+                  aria-label={t('projectBar.apply', 'Apply')}
+                  className="grid h-[29px] w-[29px] shrink-0 place-items-center rounded-[6px] bg-[var(--dcc-active)] text-[var(--dcc-text)] hover:bg-[var(--dcc-hover)]"
                 >
                   <ArrowRight size={11.5} />
                 </button>

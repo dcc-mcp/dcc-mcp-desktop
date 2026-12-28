@@ -1,11 +1,14 @@
-import { projectActivityTraceContent } from '../components/chat/ActivityTraceDisclosure';
+import { visibleActivitySteps } from './chatActivity';
 import type { ReasoningDisplayMode } from '../types/ecosystem';
 import type { ChatTurn } from '../types/workbench';
 import type { PersonaState } from '../vendor/conversation/Persona';
 import { isBusyActivity } from './assistantExecution';
+import { extractTurnEditedFiles, type TurnEditedFileSummary } from './workbenchNavigation';
 
 export interface AssistantTurnPresentationInput {
   turn: ChatTurn;
+  /** The pane reuses the confirmed edits for all streamed chunks with the same steps. */
+  editedFiles?: readonly TurnEditedFileSummary[];
   appearanceState: PersonaState;
   outcome?: 'success' | 'failed';
   reasoningDisplayMode: ReasoningDisplayMode;
@@ -30,28 +33,24 @@ export interface AssistantTurnPresentation {
  */
 export function resolveAssistantTurnPresentation({
   turn,
+  editedFiles = extractTurnEditedFiles(turn.steps),
   appearanceState,
   outcome,
   reasoningDisplayMode,
 }: AssistantTurnPresentationInput): AssistantTurnPresentation {
-  const phase: PersonaState = turn.errorText ? 'failed' : (outcome ?? appearanceState);
+  const phase: PersonaState = turn.errorText ? 'failed' : turn.reconnecting ? 'idle' : (outcome ?? appearanceState);
   const busy = turn.streaming && isBusyActivity(phase);
-  const project = projectActivityTraceContent(
-    turn.thoughtText ?? '',
-    turn.steps,
-    reasoningDisplayMode,
-  );
-  const hasVisibleTrace = reasoningDisplayMode !== 'hidden' && (busy || project.hasExpandableBody);
+  const hasVisibleTrace = reasoningDisplayMode !== 'hidden' && (busy || visibleActivitySteps(turn.steps).length > 0);
   // Restored failed runs may retain only an internal step as their failure
   // evidence. The hidden-mode failure card and its Retry control must stay
   // visible; non-hidden trace emptiness is governed by `hasVisibleTrace`.
-  const hasFailedSteps = turn.steps.some((step) => step.status === 'failed');
-  const hasGeneratedImages = turn.steps.some((step) => Boolean(step.generatedImage));
+  const hasFailedSteps = turn.steps.some(step => step.status === 'failed' && !step.cancelled);
+  const hasGeneratedImages = turn.steps.some(step => Boolean(step.generatedImage));
   const hasReplyPictures = Boolean(turn.replyPictures?.length);
   const hasReplyText = Boolean(turn.replyMarkdown);
-  const showStatusPill = Boolean(turn.streaming || outcome) &&
-    phase !== 'idle' &&
-    (!busy || reasoningDisplayMode === 'hidden');
+  const showStatusPill = Boolean(turn.streaming && turn.reconnecting) ||
+    Boolean(turn.interrupted && (hasReplyText || hasReplyPictures)) ||
+    (Boolean(turn.streaming || outcome) && phase !== 'idle' && (!busy || reasoningDisplayMode === 'hidden'));
   const showTypingIndicator =
     reasoningDisplayMode === 'hidden' && busy && !hasReplyText && !hasReplyPictures;
   const showFailureCard =
@@ -63,14 +62,15 @@ export function resolveAssistantTurnPresentation({
     !turn.errorText &&
     (phase === 'failed' || hasFailedSteps);
   const hasAssistantBody =
-    (turn.streaming && (busy || phase !== 'idle')) ||
+    showStatusPill || (turn.streaming && (busy || phase !== 'idle')) ||
     Boolean(outcome) ||
     Boolean(turn.replyMarkdown?.trim()) ||
     hasReplyPictures ||
     Boolean(turn.errorText) ||
     hasVisibleTrace ||
     showFailureCard ||
-    hasGeneratedImages;
+    hasGeneratedImages ||
+    editedFiles.length > 0;
   const showReply = hasReplyText || hasReplyPictures || Boolean(turn.errorText) || hasGeneratedImages;
   const showTrace = reasoningDisplayMode !== 'hidden' && hasVisibleTrace;
   return {

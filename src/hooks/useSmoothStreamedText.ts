@@ -20,7 +20,7 @@ function isNonAnimatedEnvironment(): boolean {
 
 /**
  * Reveal streamed assistant text at a smooth, adaptive cadence quantized to
- * ~25 React commits/s. When `streaming` is false, returns `text` verbatim with
+ * 20 React commits/s. When `streaming` is false, returns `text` verbatim with
  * zero overhead or lag.
  */
 export function useSmoothStreamedText(text: string, streaming: boolean): string {

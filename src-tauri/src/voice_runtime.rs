@@ -455,7 +455,7 @@ fn max_download_bytes(spec: &ArtifactSpec) -> u64 {
         .min(DEFAULT_MAX_RESPONSE_BYTES)
 }
 
-fn http_fetch(url: &str, max_bytes: u64) -> Result<Vec<u8>, String> {
+pub(crate) fn http_fetch(url: &str, max_bytes: u64) -> Result<Vec<u8>, String> {
     let client = reqwest::blocking::Client::builder()
         .timeout(DOWNLOAD_TIMEOUT)
         .user_agent(USER_AGENT)

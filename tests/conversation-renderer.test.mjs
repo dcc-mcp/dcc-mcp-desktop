@@ -28,7 +28,10 @@ test('the installed AuroraView thread uses the shared reply slot with native act
   const { default: Thread } = await load('src/windows/main/cuemesh/Thread.tsx');
   const html = renderToStaticMarkup(h(Thread, {
     renderReference: id => h('span', null, 'Scoped reference ' + id),
-    messages: [{ id: 'u', role: 'user', content: 'Reference', context: { attrs: { reference_image_id: 'ref1' } } },
+    messages: [{ id: 'u', role: 'user', content: 'Reference', context: { attrs: {
+      reference_image_id: 'a'.repeat(32), desktop_image_ids: ['a'.repeat(32), 'b'.repeat(32), '../../invalid'],
+      desktop_file_refs: [{ id: 'ref', name: 'C:/private/input.glb', size: 4, mime: 'model/gltf-binary' }],
+    } } },
       { id: 'm', role: 'assistant', content: 'Ready\n```dcc-plan\nprivate-body' }],
     pending: { key: 'k', input: 'Inspect', text: 'Rendering',
       activities: [{ kind: 'tool', name: 'Render', status: 'running' }] },
@@ -36,7 +39,11 @@ test('the installed AuroraView thread uses the shared reply slot with native act
     generatedSkillIds: new Map(), onDraftApplied() {}, emptyLabel: 'Agent',
   }));
   assert.match(html, /dc-reply/);
-  assert.match(html, /Scoped reference ref1/);
+  assert.equal((html.match(/Scoped reference/g) ?? []).length, 2);
+  assert.ok(html.includes('Scoped reference ' + 'a'.repeat(32)));
+  assert.ok(html.includes('Scoped reference ' + 'b'.repeat(32)));
+  assert.match(html, /input.glb/);
+  assert.doesNotMatch(html, /private\/input|invalid/);
   assert.match(html, /aria-label="复制回复"/);
   assert.match(html, /aria-label="停止"/);
   assert.match(html, /data-streaming="true"/);

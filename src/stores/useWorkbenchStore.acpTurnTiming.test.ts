@@ -15,7 +15,10 @@ function event(
   created_at: string | undefined,
   data: CueMeshPromptEvent['data'] = {},
 ): CueMeshPromptEvent {
-  return { seq, event_type, created_at, data };
+  return {
+    seq: seq + 1, event_type, created_at, session_id: 'ses_timing_1',
+    data: { run_id: 'run_timing_1', ...data },
+  };
 }
 
 function classifyAsWorkbenchDoes() {
@@ -83,6 +86,26 @@ function prepareStore() {
 }
 
 describe('useWorkbenchStore ACP turn timing', () => {
+  it('ignores unowned or cross-session timing even with a newer event position', async () => {
+    prepareStore();
+    const started = new Date(startedAtMs).toISOString();
+    const late = new Date(approvalRequestedAtMs).toISOString();
+    vi.spyOn(cuemeshClient, 'watchSessionRun').mockImplementation(async ({ onEvents }) => {
+      onEvents([
+        event(0, 'prompt.started', started),
+        event(1, 'prompt.started', late, { run_id: 'another-run' }),
+        { ...event(2, 'prompt.started', late), session_id: 'another-session' },
+        { ...event(3, 'prompt.approval.requested', late), data: {} },
+      ], 4);
+      return { id: 'run_timing_1', session_id: 'ses_timing_1', status: 'failed', error: 'Stopped' };
+    });
+    await useWorkbenchStore.getState().sendPrompt('check event ownership');
+    const turn = useWorkbenchStore.getState().threads[0].turns[0];
+    expect(turn.startedAtMs).toBe(startedAtMs);
+    expect(turn.lastProgressAtMs).toBe(startedAtMs);
+    expect(turn.approvalRequestedAtMs).toBeUndefined();
+  });
+
   it('records epoch timestamps and classifies an approval wait interrupted at the ACP boundary', async () => {
     prepareStore();
     const approvalIso = new Date(approvalRequestedAtMs).toISOString();

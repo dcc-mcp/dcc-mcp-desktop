@@ -82,8 +82,21 @@ function html(content: string, streaming: boolean) {
 
 const prefix = '章节 ' + '正文 '.repeat(720) + '\n\n';
 const output = () => JSON.stringify(tree.toJSON());
+const fileCard = (path: string) => '~~~ag-ui\n' + JSON.stringify({ type: 'file-card', path }) + '\n~~~';
 
 describe('RichMarkdown stream', () => {
+  it('keeps equal plain-text lines visible before a final rewrite without doubling hard breaks', () => {
+    for (const [text, streaming] of [['A\nA\n', true], ['A\nB\n', false]] as const) {
+      render(text, { streaming });
+      const paragraph = tree.root.findByType('p');
+      expect(paragraph.children).toEqual([text.trimEnd()]);
+      expect(paragraph.props.className).toContain('whitespace-pre-line');
+    }
+    render('A  \nB', { streaming: false });
+    expect(tree.root.findAllByType('br')).toHaveLength(1);
+    expect(tree.root.findByType('p').props.className).toBeUndefined();
+  });
+
   it('keeps completed parts stable even with changing callbacks, and flushes trailing input', () => {
     render(prefix + 'tail');
     expect(parses).toEqual([prefix, 'tail']);
@@ -214,6 +227,104 @@ describe('RichMarkdown stream', () => {
     expect(tree.root.findByType('a').props.href).toBe('https://example.org/docs');
   });
 
+  it.each([
+    ['file:///C:/private/report.pdf', 'C:/private/report.pdf'],
+    ['file://localhost/D:/private/render%20%232.png', 'D:/private/render #2.png'],
+    ['file://C:/private/scene.xml', 'C:/private/scene.xml'],
+    ['renders/hero#2.png', 'renders/hero#2.png'],
+    ['P:\\private\\module#2.mjs', 'P:/private/module#2.mjs'],
+  ])('opens a validated file card only on request for %s', (raw, path) => {
+    const onOpenFile = vi.fn();
+    render(fileCard(raw), { onOpenFile });
+    expect(output()).toContain(path.split('/').at(-1));
+    expect(output()).not.toMatch(/private|file:|chat.attachments.unavailable/);
+    expect(tree.root.findAllByType('a')).toHaveLength(0);
+    expect(onOpenFile).not.toHaveBeenCalled();
+    act(() => tree.root.findByType('button').props.onClick());
+    expect(onOpenFile.mock.calls).toEqual([[path]]);
+  });
+
+  it('tracks the current host opener without reparsing a settled card', () => {
+    const content = fileCard('file:///C:/private/report.pdf');
+    render(content);
+    expect(tree.root.findAllByType('button')).toHaveLength(0);
+    const onOpenFile = vi.fn();
+    parses.length = 0;
+    render(content, { onOpenFile });
+    act(() => tree.root.findByType('button').props.onClick());
+    expect(onOpenFile.mock.calls).toEqual([['C:/private/report.pdf']]);
+    render(content);
+    expect(tree.root.findAllByType('button')).toHaveLength(0);
+    expect(parses).toEqual([]);
+  });
+
+  it('keeps URI fragments and editor schemes out of literal file cards', () => {
+    for (const path of ['file:///C:/private/scene.xml#L10', 'file:///C:/private/scene.xml:12',
+      'file:///private/doc.pdf', 'vscode://file/C:/private/doc.pdf', 'private/hero%232.png']) {
+      render(fileCard(path), { streaming: false, onOpenFile: vi.fn() });
+      expect(tree.root.findAllByType('button'), path).toHaveLength(0);
+      expect(output()).toContain('chat.attachments.unavailable');
+    }
+  });
+
+  it('rejects remote, ambiguous, unsupported and encoded unsafe targets before parsing can hide them', () => {
+    const onOpenFile = vi.fn();
+    const onPinImageToBrowser = vi.fn();
+    for (const path of [
+      'file://server/private/report.pdf', 'file://localhost.example/private/doc.xml',
+      'file://localhost@remote/C:/private/doc.pdf', 'file:////server/private/doc.pdf',
+      'file:////C:/private/doc.pdf', 'file:///C:/private/../report.pdf',
+      'file:///C:/private/report.pdf?x=note.txt', 'file:///C:/private/report.pdf#fake.png',
+      'file:///C:/private/image.png#t=1', 'file:///C:/private/hero#2.png',
+      'file:///C:/private/fake.cmd', 'file:///C:/private/%2E%2e/notes.txt', 'file:///C:/private/..%20/notes.txt',
+      'file:///C:/private/%252e%252e/notes.txt', 'file:///C:/private%2Fimage.png',
+      'file:///C:/private%5Cimage.png', 'file:///C:/private/%00image.png',
+      'file:///C:/private/bad%zz.png', 'file:///C:/private/doc.svg',
+    ]) {
+      for (const content of [fileCard(path), '[Preview](' + path + ')', '![Image](' + path + ')', '\x60' + path + '\x60']) {
+        render(content, { streaming: false, onOpenFile, onPinImageToBrowser });
+        expect(tree.root.findAllByType('button'), path).toHaveLength(0);
+        expect(tree.root.findAllByType('a'), path).toHaveLength(0);
+        expect(tree.root.findAllByType('img'), path).toHaveLength(0);
+        expect(output(), path).not.toMatch(/private|file:/);
+      }
+    }
+    expect(onOpenFile).not.toHaveBeenCalled();
+    expect(onPinImageToBrowser).not.toHaveBeenCalled();
+  });
+
+  it('forwards an encoded hash to the host preview as a filename, never a URL fragment', () => {
+    const onPinImageToBrowser = vi.fn();
+    render('[Preview](file:///C:/renders/hero%232.png)', { onPinImageToBrowser });
+    expect(onPinImageToBrowser).not.toHaveBeenCalled();
+    act(() => tree.root.findByType('button').props.onClick());
+    const url = new URL(onPinImageToBrowser.mock.calls[0][0]);
+    expect(url.searchParams.get('path')).toBe('C:/renders/hero#2.png');
+    expect(url.hash).toBe('');
+  });
+
+  it('decodes literal hashes in Markdown once and keeps supported source anchors', () => {
+    const onOpenFile = vi.fn();
+    for (const [href, path] of [
+      ['file:///C:/renders/hero%232.png', 'C:/renders/hero#2.png'],
+      ['renders/demo.mp4%232.mp4', 'renders/demo.mp4#2.mp4'],
+      ['src/module.mjs#L10-L24', 'src/module.mjs'],
+      ['file:///C:/src/module.mjs#L2', 'C:/src/module.mjs'],
+    ]) {
+      render('[Preview](' + href + ')', { streaming: false, onOpenFile });
+      act(() => tree.root.findByType('button').props.onClick());
+      expect(onOpenFile).toHaveBeenLastCalledWith(path);
+    }
+  });
+
+  it('never interprets arbitrary Markdown fragments as a new filename or extension', () => {
+    for (const href of ['bin/tool.exe#note.txt', 'clip.mp4#t=3.mp4', 'clip.mp4#t=2#shot.png',
+      'img.png?file=other.png', 'dir%2Fimage.png', 'dir/%2e%2e/image.png']) {
+      render('[Preview](' + href + ')', { streaming: false, onOpenFile: vi.fn() });
+      expect(tree.root.findAllByType('button'), href).toHaveLength(0);
+    }
+  });
+
   it('uses current callbacks and host media independently of pending text', () => {
     const content = 'See ![photo](https://example.org/file.png) [code](src/mod.ts)\n\n' + prefix + 'tail';
     const oldZoom = vi.fn();
@@ -234,6 +345,19 @@ describe('RichMarkdown stream', () => {
     render(content + ' pending');
     expect(tree.root.findAllByProps({ title: 'Zoom' })).toHaveLength(0);
     expect(tree.root.findAllByType('img')).toHaveLength(0);
+  });
+
+  it('keeps a relative video time fragment without making other destinations actionable', () => {
+    const onOpenFile = vi.fn();
+    const href = 'renders/review%20clip.mp4#t=5.25,9';
+    render('[Review](' + href + ')', { onOpenFile });
+    act(() => { tree.root.findByProps({ title: '点击在右侧内置容器中打开文件' }).props.onClick(); });
+    expect(onOpenFile.mock.calls[0][0]).toBe(href);
+    for (const denied of ['../clip.mp4#t=5', 'bad.exe#t=5', 'clip.mp4#t=5.exe', 'other%2fclip.mp4#t=3']) {
+      render('[Invalid](' + denied + ')', { onOpenFile });
+      expect(tree.root.findAllByProps({ title: '点击在右侧内置容器中打开文件' })).toHaveLength(0);
+    }
+    expect(onOpenFile).toHaveBeenCalledOnce();
   });
 
   it('marks fallback relative media links with media fragments as raw URIs', () => {
@@ -326,6 +450,22 @@ describe('RichMarkdown stream', () => {
     expect(output()).toContain('a'.repeat(25));
     expect(vi.getTimerCount()).toBe(0);
   });
+
+  it('keeps settled Agent UI list/table chunks stable and leaves nested lists intact', () => {
+    const value = sample(mixed, 8192);
+    expect(stream.markdownParts(value).length).toBeGreaterThan(1);
+    expect(html(value, true)).toEqual(html(value, false));
+    render(value);
+    parses.length = 0;
+    render(value + 'more');
+    tick(160);
+    expect(parses).toHaveLength(1);
+    expect(parses[0].length).toBeLessThan(2048);
+    for (const nested of ['- one\n\n- two', '- one\n\n    paragraph', '> quote', '```md\n| code\n\n```']) {
+      const text = mixed.repeat(25) + '\n\n' + nested;
+      expect(html(text, true)).toEqual(html(text, false));
+    }
+  }, 30_000);
 
   it('stops splitting at the first ambiguous line, even across multiple later blank lines', () => {
     const end = prefix.repeat(2) + 'last';

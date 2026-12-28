@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import type { ChatTurn, WorkbenchThread } from '../types/workbench';
 import {
   classifyTurnFailure,
   createDraftThreadId,
@@ -8,9 +9,33 @@ import {
   isStartFreshShortcut,
   resetStopGuard,
   shouldSuppressRepeatStop,
+  updateThreadTurns,
 } from './threadLifecycle';
 
 describe('threadLifecycle', () => {
+  it('retains the selected streaming run until it finishes, even if an earlier run is still active', () => {
+    const turn = (runId: string): ChatTurn => ({
+      id: `turn-${runId}`, runId, agentId: 'lead', streaming: true,
+      userText: '', replyMarkdown: '', thoughtText: '', thoughtDurationSec: '', timestamp: '',
+      fileRefs: [], imageRefs: [], dccRefs: [], skillChips: [], steps: [], steeredNotes: [],
+    });
+    const [first, second, selected] = ['first', 'second', 'selected'].map(turn);
+    const thread: WorkbenchThread = {
+      id: 'thread', cuemeshSessionId: 'session', agentId: 'lead', title: 'Scene review',
+      eventCursor: 42, updatedAt: '', running: true, activeRunId: selected.runId,
+      turns: [first, second, selected],
+    };
+    const completed = { ...second, streaming: false, replyMarkdown: 'Done' };
+    const pending = updateThreadTurns(thread, [first, completed, selected]);
+    expect(pending).toMatchObject({ running: true, activeRunId: 'selected', turns: [first, completed, selected] });
+
+    const remaining = updateThreadTurns(pending, [first, completed, { ...selected, streaming: false }]);
+    expect(remaining).toMatchObject({ running: true, activeRunId: 'first' });
+    const finished = updateThreadTurns(remaining, remaining.turns.map((item) => ({ ...item, streaming: false })));
+    expect(finished.running).toBe(false);
+    expect(finished.activeRunId).toBeUndefined();
+  });
+
   it('identifies draft blank chat ids cleanly', () => {
     const draft = createDraftThreadId('voxy-lead');
     expect(isDraftThreadId(draft)).toBe(true);
@@ -75,6 +100,40 @@ describe('threadLifecycle', () => {
     expect(dccFailure.kind).toBe('dcc_cua');
     expect(dccFailure.canRetry).toBe(true);
     expect(dccFailure.suggestFreshStart).toBe(false);
+  });
+
+  it.each([
+    'CueMesh HTTP 422: selected model not supported',
+    'Invalid run input: attachment upload timed out',
+  ])('requires correcting rejected input before retrying %s', (detail) => {
+    expect(classifyTurnFailure(`  ${detail}  `)).toMatchObject({
+      kind: 'input_rejected',
+      hintKey: 'chat.failure.inputRejectedHint',
+      rawDetail: detail,
+      canRetry: false,
+      suggestFreshStart: false,
+    });
+  });
+
+  it('distinguishes a cancelled run from an approval wait or idle timeout', () => {
+    const detail = 'Agent run timed out';
+    const idle = { lastProgressAtMs: 1_000, idleTimeoutMs: 5_000, nowMs: 6_000 };
+    const waiting = { ...idle, approvalRequestedAtMs: 2_000, approvalExpiresAtMs: 6_000 };
+    expect(classifyTurnFailure(detail, idle)).toMatchObject({
+      kind: 'timeout',
+      titleKey: 'chat.failure.idleTimeoutTitle',
+      hintKey: 'chat.failure.idleTimeoutHint',
+    });
+    expect(classifyTurnFailure(detail, waiting)).toMatchObject({
+      kind: 'timeout',
+      titleKey: 'chat.failure.approvalTimeoutTitle',
+      hintKey: 'chat.failure.approvalTimeoutHint',
+    });
+    expect(classifyTurnFailure(detail, { ...waiting, cancelled: true })).toMatchObject({
+      kind: 'cancelled',
+      canRetry: true,
+      suggestFreshStart: false,
+    });
   });
 
   it('reports the actual timeout stage for uncertain ACP outcomes', () => {
@@ -150,6 +209,9 @@ describe('threadLifecycle', () => {
     expect(shouldSuppressRepeatStop('ses_1', 2100)).toBe(false);
     expect(shouldSuppressRepeatStop('ses_1', 2101, 'next')).toBe(false);
     expect(shouldSuppressRepeatStop('ses_1', 2102, 'next')).toBe(true);
+    resetStopGuard('ses_1');
+    expect(shouldSuppressRepeatStop('ses_1', 2103, 'next')).toBe(false);
+    expect(shouldSuppressRepeatStop('ses_2', 2103)).toBe(true);
   });
 
   it('matches Ctrl+Shift+K and Cmd+Shift+K for Start Fresh', () => {

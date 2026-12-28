@@ -1082,7 +1082,7 @@ export function FeedView() {
                 <button
                   type="button"
                   onClick={() => void handleSaveTags(false)}
-                  className="h-[30px] rounded-full border border-[var(--dcc-border-strong)] bg-[var(--dcc-canvas)] px-3 text-[11.5px] font-medium text-[var(--dcc-text)] hover:bg-[var(--dcc-hover)]"
+                  className="h-[30px] shrink-0 whitespace-nowrap rounded-full border border-[var(--dcc-border-strong)] bg-[var(--dcc-canvas)] px-3 text-[11.5px] font-medium text-[var(--dcc-text)] hover:bg-[var(--dcc-hover)]"
                 >
                   仅保存标签
                 </button>
@@ -1090,8 +1090,7 @@ export function FeedView() {
                   type="button"
                   disabled={feedLoading}
                   onClick={() => void handleSaveTags(true)}
-                  style={{ backgroundColor: palette.accentHex }}
-                  className="inline-flex h-[30px] items-center gap-1.5 rounded-full px-3.5 text-[11.5px] font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50"
+                  className="inline-flex h-[30px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full bg-[var(--dcc-ink-btn)] px-3.5 text-[11.5px] font-semibold text-[var(--dcc-ink-btn-fg)] transition-opacity hover:opacity-90 disabled:opacity-50"
                 >
                   <RefreshCw size={11.5} className={feedLoading ? 'animate-spin' : ''} />
                   <span>保存并立即拉取</span>
@@ -1150,8 +1149,7 @@ export function FeedView() {
                   void refreshFeedWithPrompt(promptDraft.trim());
                   setCuratorOpen(false);
                 }}
-                style={{ backgroundColor: palette.accentHex }}
-                className="inline-flex h-[30px] items-center gap-1.5 rounded-full px-3.5 text-[12px] font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50"
+                className="inline-flex h-[30px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full bg-[var(--dcc-ink-btn)] px-3.5 text-[12px] font-semibold text-[var(--dcc-ink-btn-fg)] transition-opacity hover:opacity-90 disabled:opacity-50"
               >
                 <RefreshCw size={12} className={feedLoading ? 'animate-spin' : ''} />
                 <span>重排信息流</span>

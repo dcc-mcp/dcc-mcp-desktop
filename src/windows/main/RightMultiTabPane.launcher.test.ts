@@ -54,6 +54,18 @@ afterEach(() => {
 });
 
 describe('new tab file routing', () => {
+  it('keeps a streamed document read-only and hides its native path in the heading', () => {
+    const entry = file('private/review#2.txt');
+    const loaded = { ...entry, content: 'Ready', readOnly: true };
+    const tab = { id: 'review-doc', kind: 'code' as const, filePath: entry.path, title: entry.name, fav: '', favBg: '' };
+    act(() => useWorkbenchStore.setState({
+      loadedFiles: { [entry.path]: loaded }, rightTabs: [tab], activeRightTabId: tab.id,
+    }));
+    const heading = view.root.findByType('h2');
+    expect(heading.findByType('span').children).toEqual([entry.name]);
+    expect(view.root.findAllByType('textarea')).toHaveLength(0);
+  });
+
   it('ranks an exact name ahead of the limit and never treats it as a guessed domain', () => {
     search('  SCENE.py ');
     submit();

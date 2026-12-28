@@ -10,7 +10,7 @@ if ($env:OS -ne 'Windows_NT') {
     throw 'preview-launcher-exit.ps1 is a Windows-only behavior test.'
 }
 
-$mutexName = 'Local\DccMcpDesktopPreviewLauncher'
+$mutexName = 'Local\DccBuddyPreviewExit-' + [Guid]::NewGuid().ToString('N')
 
 function Assert-Condition {
     param(
@@ -112,6 +112,9 @@ try {
 
     Copy-Item -LiteralPath $sourceLauncher -Destination $copiedLauncher
     $launcherText = [IO.File]::ReadAllText($copiedLauncher)
+    $productionMutex = "'Local\DccMcpDesktopPreviewLauncher'"
+    Assert-Condition ($launcherText.Contains($productionMutex)) 'The preview launcher mutex changed.'
+    $launcherText = $launcherText.Replace($productionMutex, "'$mutexName'")
     $dialogPattern = [regex]::new(
         '(?m)^[ \t]*Add-Type -AssemblyName System\.Windows\.Forms\r?\n' +
         '[ \t]*\[System\.Windows\.Forms\.MessageBox\]::Show\(\$errorMessage, ''DCC Buddy'', ''OK'', ''Error''\) \| Out-Null[ \t]*\r?$'
@@ -193,7 +196,7 @@ try {
     $stderr = $stderrTask.GetAwaiter().GetResult()
     Assert-Condition ($stderr -match 'portable bundle is incomplete') "The launcher did not report its dependency failure to stderr: $stderr"
 
-    Write-Output 'PASS: preview launcher released Local\DccMcpDesktopPreviewLauncher before non-GUI error presentation.'
+    Write-Output 'PASS: preview launcher released the isolated mutex before non-GUI error presentation.'
     Write-Output 'ASSERT: the error marker existed while the launcher process was still running.'
     Write-Output 'ASSERT: the same named mutex was acquired while error presentation remained blocked.'
     Write-Output 'ASSERT: releasing the test presentation stub ended the launcher with exit code 1.'

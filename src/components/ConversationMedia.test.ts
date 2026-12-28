@@ -79,7 +79,7 @@ describe('chat attachments and identity', () => {
     expect(first.replyPictures).toHaveLength(2);
     expect(second.referenceImageIds).toEqual([]);
     expect(second.replyPictures).toBeUndefined();
-    expect(sessionPictures([{ ...sample, id, mime_type: 'image/png' }])).toEqual(publishedPictures([sample]));
+    expect(sessionPictures([{ ...sample, id, mime_type: 'image/png' }])).toEqual(publishedPictures([{ ...sample, id }]));
     expect(publishedPictures([{ ...sample, mimeType: 'image/svg+xml' }, { ...sample, data: 'https://example.invalid/p.png' }])).toEqual([]);
   });
 

@@ -4,7 +4,8 @@ import { buddyName } from '../lib/buddyIdentity';
 import { publicBotBindings } from '../lib/botBindingView.mjs';
 import type { SessionImage } from '../lib/conversationMedia';
 import type { PublishedImage } from '../vendor/conversation/images';
-import { assertEventCursor, eventPageLimit } from '../lib/cueMeshCursor';
+import { eventPageLimit, readEventPage, type SessionEventPosition } from '../lib/cueMeshCursor';
+import { isAssistantSnapshot, sessionMessages } from '../lib/chatTranscript';
 import { resolveApprovalDescription, type ApprovalToolContext } from '../lib/approvalDescription';
 import i18n from '../i18n';
 import { assertRunOwner, belongsToRun, withLiveExecution, type LiveRunOptions, type ToolEventData } from '../lib/assistantExecution';
@@ -13,6 +14,9 @@ import {
   unsupportedReceiptCapability,
   type RunCommandsResult,
 } from '../lib/commandReceipts';
+import {
+  isLocalSessionReview, isRunReviewConflict, reviewRunIds, RunReviewRequired, SessionReviewBusy, singleReviewOnly, type RunResume,
+} from './runReview';
 import { AcpIdleWatchdog } from '../lib/acpTurnTiming';
 import {
   resolveCueMeshOrigin,
@@ -21,6 +25,7 @@ import {
 } from '../platform/platformAdapter';
 import { loopbackAwareFetch as fetch } from './tauriLoopbackFetch';
 import { probeWorkspaceMedia } from './workspaceStreamProbe';
+import { readWorkspaceDocumentPreview } from './workspaceDocumentPreview';
 import { isIncompatibleModelBackendPair, pickCompatibleModel } from '../lib/modelCompatibility';
 import { loadModelPreference, saveModelPreference } from '../lib/modelPreferences';
 import {
@@ -31,6 +36,7 @@ import {
 } from './runAdmission';
 import {
   captureDccLiveFrameNative,
+  getCueMeshHostStatus,
   discoverHostModelsNative,
   sendDccViewportInputNative,
   snapDccWindowNative,
@@ -141,18 +147,6 @@ export interface CueMeshRawMessage {
     trigger_name?: string;
     attrs?: Record<string, unknown>;
   };
-}
-
-// Accept legacy records without a session tag, but never project another session's data.
-// A retransmitted message replaces its earlier copy without changing its position.
-function sessionMessages(messages: CueMeshRawMessage[], sessionId: string): CueMeshRawMessage[] {
-  const rows = new Map<string, CueMeshRawMessage>();
-  if (!Array.isArray(messages)) return [];
-  for (const message of messages) {
-    if (!message?.id || (message.session_id && message.session_id !== sessionId)) continue;
-    rows.set(message.id, message);
-  }
-  return Array.from(rows.values());
 }
 
 export interface CueMeshMessageHistory {
@@ -278,8 +272,7 @@ export interface CueMeshRunRecord {
   } | null;
 }
 
-export interface CueMeshPromptEvent {
-  seq: number;
+export interface CueMeshPromptEvent extends SessionEventPosition {
   event_type: string;
   /** EventRecord.created_at from CueMesh (ISO-8601 string), absent in older payloads. */
   created_at?: string;
@@ -527,19 +520,16 @@ export class CueMeshClient {
       credentials: 'include',
       headers: this.headers(init?.jsonBody !== undefined, init?.extraHeaders),
       body: init?.jsonBody !== undefined ? JSON.stringify(init.jsonBody) : init?.body,
+      ...(init?.redirect ? { redirect: init.redirect } : {}),
       signal: init?.signal,
     });
     if (!resp.ok) {
       if (resp.status === 422 && init?.method === 'POST' && /\/runs(?:\/[^/]+\/steer)?$/.test(path)) {
         throw await RunInputError.fromResponse(resp);
       }
-      let detail = '';
-      try {
-        const errBody = (await resp.json()) as { error?: string };
-        if (errBody?.error) detail = `: ${errBody.error}`;
-      } catch {
-        // Ignore non-JSON error body
-      }
+      const errBody = await resp.json().catch(() => null) as { error?: unknown } | null;
+      if (isRunReviewConflict(resp.status, init?.method, path, errBody)) throw new RunReviewRequired();
+      const detail = typeof errBody?.error === 'string' && errBody.error ? `: ${errBody.error}` : '';
       throw new Error(`CueMesh HTTP ${resp.status} (${path})${detail}`);
     }
     const rawEtag = resp.headers.get('ETag');
@@ -920,6 +910,7 @@ export class CueMeshClient {
     }));
     const filtered = hist.messages
       .filter((m) => {
+        if (m.role !== 'user' && m.role !== 'assistant') return false;
         const c = m.content || '';
         return (
           c.trim().length > 0 &&
@@ -1400,17 +1391,52 @@ export class CueMeshClient {
     return data;
   }
 
-  async getSessionResume(sessionId: string): Promise<{
-    needs_reconciliation?: boolean;
-    unresolved_run_ids?: string[];
-    truncated?: { unresolved_run_ids?: boolean };
-  }> {
-    const { data } = await this.requestJson<{
-      needs_reconciliation?: boolean;
-      unresolved_run_ids?: string[];
-      truncated?: { unresolved_run_ids?: boolean };
-    }>(`/api/v1/sessions/${encodeURIComponent(sessionId)}/resume`);
-    return data ?? {};
+  private async readSessionReview(sessionId: string, agentId: string) {
+    const { data } = await this.requestJson<RunResume>(
+      `/api/v1/sessions/${encodeURIComponent(sessionId)}/resume`, { signal: AbortSignal.timeout(10_000), redirect: 'error' },
+    );
+    return { snapshot: data, pending: reviewRunIds(data, sessionId, agentId) };
+  }
+
+  async getUnresolvedRuns(sessionId: string, agentId: string) {
+    return (await this.readSessionReview(sessionId, agentId)).pending;
+  }
+
+  /** Only the interruption the user reviewed may be acknowledged. Never resubmit a prompt here. */
+  async confirmRunReview(sessionId: string, agentId: string, runId: string, current: () => boolean) {
+    const revision = this.getConnectionRevision();
+    const active = () => revision === this.getConnectionRevision() && current();
+    if (!active()) throw new Error('Session changed');
+    // Choose the host's documented operation before sending a write. Never
+    // change routes in response to an authentication or permission failure.
+    const local = !this.bearerToken && isLocalSessionReview(await getCueMeshHostStatus(), this.baseUrl);
+    if (!active()) throw new Error('Session changed');
+    const { pending, snapshot } = await this.readSessionReview(sessionId, agentId);
+    if (!active()) throw new Error('Session changed');
+    if (pending[0] !== runId) return pending;
+    const root = `/api/v1/sessions/${encodeURIComponent(sessionId)}`;
+    const note = 'Operator reviewed this interrupted run in DCC Buddy.';
+    const options = { method: 'POST', redirect: 'error' as const, signal: AbortSignal.timeout(10_000) };
+    if (local) {
+      if (!singleReviewOnly(snapshot)) throw new SessionReviewBusy();
+      const { data } = await this.requestJson<{ ok: boolean; session_id: string; acknowledged_runs: number }>(
+        root + '/reconcile', { ...options, jsonBody: { note } },
+      );
+      if (!active() || data?.session_id !== sessionId || data.ok !== true || data.acknowledged_runs !== 1) {
+        throw new Error('Unconfirmed review receipt');
+      }
+    } else {
+      const resolution = 'verified_safe_to_continue';
+      const { data } = await this.requestJson<{ session_id: string; run_id: string; resolution: string }>(
+        root + '/reconciliations/' + encodeURIComponent(runId), { ...options, jsonBody: { resolution, note } },
+      );
+      if (!active() || data?.session_id !== sessionId || data?.run_id !== runId || data?.resolution !== resolution) {
+        throw new Error('Unconfirmed review receipt');
+      }
+    }
+    const remaining = await this.getUnresolvedRuns(sessionId, agentId);
+    if (!active() || remaining.includes(runId)) throw new Error('Unconfirmed review result');
+    return remaining;
   }
 
   async resetSession(
@@ -1523,56 +1549,6 @@ export class CueMeshClient {
     return data;
   }
 
-  async reconcileSessionUncertainRuns(sessionId: string, note: string): Promise<number> {
-    // Prefer CueMesh's session-level reconcile endpoint (works in both local loopback and
-    // token-authenticated modes), falling back to legacy per-run acknowledgement routes.
-    try {
-      const { data } = await this.requestJson<{ ok?: boolean; acknowledged_runs?: number }>(
-        `/api/v1/sessions/${encodeURIComponent(sessionId)}/reconcile`,
-        {
-          method: 'POST',
-          jsonBody: { note },
-        },
-      );
-      if (data?.ok) {
-        return typeof data.acknowledged_runs === 'number' ? data.acknowledged_runs : 1;
-      }
-    } catch {
-      // Fall through to legacy per-run route for older CueMesh servers.
-    }
-
-    let acknowledged = 0;
-    for (let pass = 0; pass < 3; pass++) {
-      let resume;
-      try {
-        resume = await this.getSessionResume(sessionId);
-      } catch {
-        break;
-      }
-      const ids = Array.isArray(resume.unresolved_run_ids) ? resume.unresolved_run_ids : [];
-      if (ids.length === 0) break;
-      for (const runId of ids) {
-        try {
-          await this.requestJson(
-            `/api/v1/sessions/${encodeURIComponent(sessionId)}/reconciliations/${encodeURIComponent(runId)}`,
-            {
-              method: 'POST',
-              jsonBody: {
-                resolution: 'verified_safe_to_continue',
-                note,
-              },
-            },
-          );
-          acknowledged++;
-        } catch {
-          // Best-effort: continue clearing remaining runs if one was already acknowledged.
-        }
-      }
-      if (!resume.truncated?.unresolved_run_ids) break;
-    }
-    return acknowledged;
-  }
-
   async getRun(runId: string, signal?: AbortSignal): Promise<CueMeshRunRecord> {
     const { data } = await this.requestJson<CueMeshRunRecord>(
       `/api/v1/runs/${encodeURIComponent(runId)}`,
@@ -1648,19 +1624,23 @@ export class CueMeshClient {
   }
 
   async getSessionEvents(sessionId: string, after: number, signal?: AbortSignal): Promise<CueMeshEventPage> {
-    const { data } = await this.requestJson<CueMeshEventPage>(
+    const { data } = await this.requestJson<CueMeshEventPage & { session_id?: string }>(
       `/api/v1/sessions/${encodeURIComponent(sessionId)}/events.json?after=${after}`, { signal },
     );
-    return {
-      events: Array.isArray(data?.events) ? data.events : [],
-      next_after: typeof data?.next_after === 'number' ? data.next_after : after,
-    };
+    if (!Array.isArray(data?.events) || !Number.isSafeInteger(data.next_after)) {
+      throw new Error('CueMesh returned an invalid event cursor');
+    }
+    if (data.session_id !== undefined && data.session_id !== sessionId) {
+      throw new Error('CueMesh returned a different session');
+    }
+    return { events: data.events, next_after: data.next_after };
   }
 
   watchSessionRun(params: LiveRunOptions & {
     sessionId: string;
     initialCursor: number;
-    onEvents: (events: CueMeshPromptEvent[], nextCursor: number) => void;
+    onEvents: (events: CueMeshPromptEvent[], nextCursor: number, snapshots?: CueMeshRawMessage[]) => void;
+    onReconnecting?: (reconnecting: boolean) => void;
   }): Promise<CueMeshRunRecord> {
     return withLiveExecution(params, async (report) => {
       const watchController = new AbortController();
@@ -1670,13 +1650,26 @@ export class CueMeshClient {
       const idleWatchdog = new AcpIdleWatchdog(() => watchController.abort());
       let cursor = params.initialCursor;
       let terminalRun: CueMeshRunRecord | null = null;
+      let consecutiveReplays = 0;
       let tick = 0;
+      let failures = 0;
+      const connection = this.getConnectionRevision();
+      const wait = (delay: number) => new Promise<void>((resolve) => {
+        const done = () => {
+          clearTimeout(timer);
+          watchController.signal.removeEventListener('abort', done);
+          resolve();
+        };
+        const timer = setTimeout(done, delay);
+        watchController.signal.addEventListener('abort', done, { once: true });
+      });
       let lastKnownRun: CueMeshRunRecord | null = null;
       const isAbortError = (error: unknown): boolean =>
         error instanceof Error && error.name === 'AbortError';
       // A HTTP abort can race with a freshly completed backend run; confirm the
       // authoritative status before reporting a timeout or cancellation.
       const confirmRunStatus = async (): Promise<CueMeshRunRecord | null> => {
+        if (connection !== this.getConnectionRevision()) return null;
         try {
           const run = await this.getRun(params.runId, AbortSignal.timeout(3000));
           assertRunOwner(run, params.runId, params.sessionId);
@@ -1690,51 +1683,65 @@ export class CueMeshClient {
       try {
         while (!watchController.signal.aborted) {
           const sawTerminalBefore = terminalRun !== null;
-          const shouldCheckRun = tick % 3 === 0 || terminalRun !== null || lastKnownRun?.status !== 'running';
-          let snapshot: CueMeshRunRecord | null = null;
-          let page: CueMeshEventPage | null = null;
+          if (this.getConnectionRevision() !== connection) throw new Error('CueMesh connection changed');
+          let page: ReturnType<typeof readEventPage<CueMeshPromptEvent>>;
+          let run: CueMeshRunRecord;
+          let matching: CueMeshPromptEvent[];
+          let snapshots: CueMeshRawMessage[] | undefined;
+          let catchingUp: boolean;
           try {
-            [snapshot, page] = await Promise.all([
-              shouldCheckRun ? this.getRun(params.runId, watchController.signal) : Promise.resolve(lastKnownRun!),
+            const checkRun = failures > 0 || tick % 3 === 0 || terminalRun !== null || lastKnownRun?.status !== 'running';
+            const [snapshot, raw] = await Promise.all([
+              checkRun ? this.getRun(params.runId, watchController.signal) : Promise.resolve(lastKnownRun!),
               this.getSessionEvents(params.sessionId, cursor, watchController.signal),
             ]);
+            if (watchController.signal.aborted) break;
+            if (this.getConnectionRevision() !== connection) throw new Error('CueMesh connection changed');
+            assertRunOwner(snapshot, params.runId, params.sessionId);
+            page = readEventPage(cursor, raw, params.sessionId, consecutiveReplays);
+            catchingUp = raw.events.length >= eventPageLimit;
+            matching = page.events.filter(ev => belongsToRun(ev, params.runId, params.sessionId));
+            // A cached running snapshot must not revive a late tool on a terminal run.
+            const confirm = !checkRun && matching.some(event =>
+              event.event_type === 'prompt.tool.started' || event.event_type === 'prompt.tool.updated');
+            run = confirm ? await this.getRun(params.runId, watchController.signal) : snapshot;
+            assertRunOwner(run, params.runId, params.sessionId);
+            if (matching.some(isAssistantSnapshot) && !watchController.signal.aborted &&
+                this.getConnectionRevision() === connection) {
+              snapshots = (await this.getSessionMessages(params.sessionId, watchController.signal)).messages;
+            }
           } catch (error) {
-            if (!watchController.signal.aborted && !isAbortError(error)) throw error;
-            break;
+            if (watchController.signal.aborted || isAbortError(error)) break;
+            const transient = error instanceof Error &&
+              (/^CueMesh HTTP (429|5\d\d)\b/.test(error.message) ||
+                (error instanceof TypeError && /fetch|network/i.test(error.message)));
+            if (!transient || failures >= 3) throw error;
+            report([], 'disconnected');
+            if (failures === 0) params.onReconnecting?.(true);
+            await wait(250 * 2 ** failures++);
+            continue;
           }
           if (watchController.signal.aborted) break;
-          if (!snapshot || !page) break;
-          assertEventCursor(cursor, page);
-          const matching = page.events.filter(
-            (ev) => belongsToRun(ev, params.runId, params.sessionId),
-          );
-          // A cached running snapshot must not revive a late tool on a terminal run.
-          const needsConfirmation = !shouldCheckRun && matching.some(event =>
-            event.event_type === 'prompt.tool.started' || event.event_type === 'prompt.tool.updated');
-          let run: CueMeshRunRecord;
-          try {
-            run = needsConfirmation
-              ? await this.getRun(params.runId, watchController.signal)
-              : snapshot;
-          } catch (error) {
-            if (!watchController.signal.aborted && !isAbortError(error)) throw error;
-            break;
-          }
-          if (watchController.signal.aborted) break;
-          assertRunOwner(run, params.runId, params.sessionId);
+          if (this.getConnectionRevision() !== connection) throw new Error('CueMesh connection changed');
+          if (failures) params.onReconnecting?.(false);
+          failures = 0;
           lastKnownRun = run;
           tick += 1;
           cursor = page.next_after;
-          const catchingUp = page.events.length >= eventPageLimit;
-          report(matching, terminalRun?.status ?? run.status, catchingUp);
-          if (matching.length > 0) {
-            idleWatchdog.observe(matching);
-            params.onEvents(matching, cursor);
-          }
-          if (!terminalRun && !catchingUp) idleWatchdog.arm();
           if (run.status === 'completed' || run.status === 'failed' || run.status === 'cancelled') {
             terminalRun = run;
           }
+          if (page.replay) {
+            await wait(Math.min(100 * 2 ** consecutiveReplays++, 1000));
+            continue;
+          }
+          consecutiveReplays = 0;
+          report(matching, terminalRun?.status ?? run.status, catchingUp);
+          if (matching.length > 0) {
+            idleWatchdog.observe(matching);
+            params.onEvents(matching, cursor, snapshots);
+          }
+          if (!terminalRun && !catchingUp) idleWatchdog.arm();
           if (catchingUp) continue;
           if (terminalRun && sawTerminalBefore) {
             return terminalRun;
@@ -1743,15 +1750,7 @@ export class CueMeshClient {
             continue;
           }
           if (watchController.signal.aborted) break;
-          await new Promise<void>((resolve) => {
-            const done = () => {
-              clearTimeout(timer);
-              watchController.signal.removeEventListener('abort', done);
-              resolve();
-            };
-            const timer = setTimeout(done, 70);
-            watchController.signal.addEventListener('abort', done, { once: true });
-          });
+          await wait(70);
         }
         // An explicit user stop stays cancelled; a watchdog expiry reconciles
         // with the backend first so a racing completion is never reported as a
@@ -1763,7 +1762,7 @@ export class CueMeshClient {
           return { id: params.runId, session_id: params.sessionId, status: 'cancelled' };
         }
         if (confirmed && !['completed', 'failed', 'cancelled'].includes(confirmed.status)) {
-          if (!params.signal.aborted) {
+          if (!params.signal.aborted && connection === this.getConnectionRevision()) {
             try {
               await this.cancelRun(params.runId);
             } catch {
@@ -2103,7 +2102,26 @@ export class CueMeshClient {
     return body.items;
   }
 
-  async readWorkspaceFile(filePath: string, signal?: AbortSignal): Promise<LoadedWorkspaceFile> {
+  private async previewWorkspaceDocument(filePath: string, signal?: AbortSignal): Promise<LoadedWorkspaceFile> {
+    const revision = this.getConnectionRevision();
+    const bridge = this.studioBridgeUrl;
+    const assertCurrent = () => {
+      signal?.throwIfAborted();
+      if (revision !== this.getConnectionRevision() || bridge !== this.studioBridgeUrl) {
+        throw new Error('Workspace connection changed');
+      }
+    };
+    const loaded = await readWorkspaceDocumentPreview({
+      base: this.baseUrl, bridge, path: filePath, signal, assertCurrent,
+    });
+    assertCurrent();
+    return this.normalizeWorkspaceFile(loaded);
+  }
+
+  async readWorkspaceFile(
+    filePath: string, signal?: AbortSignal, purpose: 'read' | 'document-preview' = 'read',
+  ): Promise<LoadedWorkspaceFile> {
+    if (purpose === 'document-preview') return this.previewWorkspaceDocument(filePath, signal);
     const revision = this.getConnectionRevision();
     const resp = await fetch(
       `${this.studioBridgeUrl}/api/workspace/file?path=${encodeURIComponent(filePath)}`,
@@ -2126,6 +2144,10 @@ export class CueMeshClient {
       throw err;
     }
     const loaded = (await resp.json()) as LoadedWorkspaceFile;
+    return this.normalizeWorkspaceFile(loaded);
+  }
+
+  private normalizeWorkspaceFile(loaded: LoadedWorkspaceFile): LoadedWorkspaceFile {
     const normalizeEntry = <T extends { mediaUrl?: string | null }>(entry: T): T =>
       entry.mediaUrl ? { ...entry, mediaUrl: normalizeWorkspaceMediaUrl(entry.mediaUrl) } : entry;
     return {

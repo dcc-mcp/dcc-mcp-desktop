@@ -16,6 +16,20 @@ describe('streamReveal', () => {
     expect(step.done).toBe(true);
   });
 
+  it('bounds a high-frequency sequence of single-character appends', () => {
+    const state = createSmoothRevealState();
+    let published = 0;
+    let commits = 0;
+    for (let i = 1; i <= 125; i += 1) {
+      const step = stepSmoothReveal(state, 8 * i, 'a'.repeat(i), published);
+      if (step.emitCount === null) continue;
+      published = step.emitCount;
+      commits++;
+    }
+    expect(commits).toBeLessThanOrEqual(20);
+    expect(stepSmoothReveal(state, 1100, 'a'.repeat(125), published).emitCount).toBe(125);
+  });
+
   it('paces large bursts smoothly and quantizes React commits to >= MIN_EMIT_INTERVAL_MS', () => {
     const text =
       'The Maya scene inspection completed cleanly with zero missing textures, zero non-manifold faces, and validated Arnold AOV light groups across all render layers.';

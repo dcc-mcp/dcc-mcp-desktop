@@ -4,8 +4,10 @@ import { isBusyActivity } from '../../lib/assistantExecution';
 import { AgentInputModalityBadge } from '@auroraview/agent-ui/composer-controls';
 import { useConversationScroll } from '../../hooks/useConversationScroll';
 import { useVirtualWindow } from '../../hooks/useVirtualWindow';
-import { ActivityDots } from '../../vendor/conversation/ActivityDots';
+import { AgentActivityDots } from '@auroraview/agent-ui/streaming-cards';
 import { ConversationGallery } from '../../components/ConversationGallery';
+import { ImageDownload } from '../../components/chat/ChatAttachments';
+import { attachmentName, canPreviewChatPath, imageCard } from '../../lib/chatAttachments';
 import { SessionImageGallery } from '../../components/SessionImageGallery';
 import '../../vendor/conversation/conversation.css';
 import '../../vendor/conversation/transcript.css';
@@ -271,8 +273,10 @@ const TurnItem = memo(function TurnItem({
     showToast: state.showToast,
   })));
 
+  const editedFiles = useMemo(() => extractTurnEditedFiles(turn.steps), [turn.steps]);
   const presentation = resolveAssistantTurnPresentation({
     turn,
+    editedFiles,
     appearanceState: appearance.state,
     outcome,
     reasoningDisplayMode,
@@ -319,9 +323,10 @@ const TurnItem = memo(function TurnItem({
   );
 
   const inlinePictures = useMemo(() => turn.imageRefs.length
-    ? turn.imageRefs.map((image) => ({ src: image.dataUrl, alt: image.name }))
+    ? turn.imageRefs.map(image => ({ id: image.id, src: image.dataUrl, alt: attachmentName(image.name) }))
     : turn.userPictures ?? [], [turn.imageRefs, turn.userPictures]);
-  const referenceIds = turn.referenceImageIds ?? [];
+  const referenceIds = (turn.referenceImageIds ?? []).filter(id =>
+    !inlinePictures.some(picture => picture.id === id) && !turn.imageRefs.some(image => image.uploadedImageId === id));
   const [speakingReply, setSpeakingReply] = useState(false);
   // Identity of the currently active utterance. Superseded/cancelled utterances
   // must not flip `speakingReply` after a replacement has started speaking.
@@ -337,7 +342,6 @@ const TurnItem = memo(function TurnItem({
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const moreMenuBtnRef = useRef<HTMLButtonElement | null>(null);
   const [showAllEditedFiles, setShowAllEditedFiles] = useState(false);
-  const editedFiles = useMemo(() => extractTurnEditedFiles(turn.steps), [turn.steps]);
   const editedTotals = useMemo(
     () =>
       editedFiles.reduce(
@@ -458,7 +462,7 @@ const TurnItem = memo(function TurnItem({
       )}
 
       {/* 1. User Message Card (Skin-aware tail geometry + clean RichMarkdown + Antigravity side quick-actions) */}
-      {(cleanUserText || inlinePictures.length > 0 || referenceIds.length > 0) && (
+      {(cleanUserText || turn.fileRefs.length > 0 || inlinePictures.length > 0 || referenceIds.length > 0) && (
         <div className="group/user flex flex-col items-end gap-1.5">
           {(sourceBadge ||
             turn.inputModality === 'voice_dictation' ||
@@ -499,11 +503,21 @@ const TurnItem = memo(function TurnItem({
 
           {(inlinePictures.length > 0 || referenceIds.length > 0) && (
             <div className="dcc-user-images w-full min-w-0 max-w-[min(92%,40rem)]">
-              {inlinePictures.length > 0
-                ? <ConversationGallery pictures={inlinePictures}
-                    actions={({ src, alt }) => <button type="button"
-                      onClick={() => openMediaInRightPane(src, alt, 'image')}>{t('chat.compareImage')}</button>} />
-                : <SessionImageGallery key={JSON.stringify([sessionId, referenceIds])} sessionId={sessionId}
+              {inlinePictures.length > 0 && <ConversationGallery pictures={inlinePictures}
+                    actions={({ src, alt, id }) => {
+                      const image = turn.imageRefs.find(item => item.id === id);
+                      return <>
+                        {image && <span role="status" className="min-w-0 truncate text-xs">
+                          {image.mimeType} · {Math.ceil(imageCard(image).sizeBytes! / 1024)} KB
+                          {image.uploadState && ' · ' + t(image.uploadState === 'failed'
+                            ? 'chat.attachments.uploadFailed' : `chat.attachments.${image.uploadState}`)}
+                        </span>}
+                        <ImageDownload src={src} name={alt} />
+                        <button type="button" className="shrink-0 whitespace-nowrap"
+                          onClick={() => openMediaInRightPane(src, alt, 'image')}>{t('chat.compareImage')}</button>
+                      </>;
+                    }} />}
+              {referenceIds.length > 0 && <SessionImageGallery key={JSON.stringify([turn.inputOwner?.connection, sessionId, referenceIds])} sessionId={sessionId}
                     ids={referenceIds} compare={(src, alt) => openMediaInRightPane(src, alt, 'image')} />}
             </div>
           )}
@@ -658,10 +672,11 @@ const TurnItem = memo(function TurnItem({
           {presentation.showStatusPill && (
             <span
               role="status"
-              data-turn-status={phase}
+              data-turn-status={turn.reconnecting ? 'reconnecting' : turn.interrupted ? 'cancelled' : phase}
               className="inline-flex shrink-0 items-center whitespace-nowrap rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-pane)] px-2 py-[1px] text-[11px] text-[var(--dcc-secondary)]"
             >
-              {t(`personaStatus.${phase}`)}
+              {turn.reconnecting ? t('chat.activity.reconnecting') : turn.interrupted
+                ? t('chat.activity.cancelled') : t(`personaStatus.${phase}`)}
             </span>
           )}
         </div>
@@ -672,7 +687,7 @@ const TurnItem = memo(function TurnItem({
               data-testid="muse-typing-indicator"
               className="inline-flex items-center rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-3.5 py-2.5 text-[var(--dcc-muted)] select-none"
             >
-              <ActivityDots size="typing" />
+              <AgentActivityDots variant="typing" />
             </div>
           ) : presentation.showFailureCard ? (
             <div
@@ -717,14 +732,12 @@ const TurnItem = memo(function TurnItem({
           <ActivityTraceDisclosure
             sessionId={sessionId}
             runKey={turn.runId || turn.id}
-            thoughtText={turn.thoughtText}
-            thoughtDurationSec={turn.thoughtDurationSec}
+            interrupted={turn.interrupted}
+            thoughtDurationSec={turn.streaming ? undefined : turn.thoughtDurationSec}
             steps={turn.steps}
             activity={phase}
             streaming={turn.streaming}
-            hasReplyText={Boolean(turn.replyMarkdown || turn.replyPictures?.length)}
             displayMode={reasoningDisplayMode}
-            onOpenFile={(fp, name) => void openFileInRightPane(fp, name)}
             onOpenWebLink={(url, label) => openBrowserTab(url, label)}
           />
         ) : null}
@@ -796,26 +809,7 @@ const TurnItem = memo(function TurnItem({
                     );
                     return;
                   }
-                  const prevToast = useWorkbenchStore.getState().toastMessage;
                   await openFileInRightPane(filePath, undefined, { isDecodedPath });
-                  const afterToast = useWorkbenchStore.getState().toastMessage;
-                  if (
-                    afterToast &&
-                    afterToast !== prevToast &&
-                    /HTTP 404/i.test(afterToast) &&
-                    !/[/\\:]/.test(filePath)
-                  ) {
-                    const combined = `${turn.userText}\n${turn.replyMarkdown}`;
-                    const ghMatch =
-                      combined.match(/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)/i) ||
-                      combined.match(/\b([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\b/);
-                    if (ghMatch?.[1] && !ghMatch[1].startsWith('P:')) {
-                      openBrowserTab(
-                        `https://github.com/${ghMatch[1]}/search?q=${encodeURIComponent(filePath)}`,
-                        `${ghMatch[1]} · ${filePath}`,
-                      );
-                    }
-                  }
                 }}
                 onOpenWebLink={(url, label) => {
                   const media = resolvePreviewableMediaUrl(url);
@@ -837,80 +831,13 @@ const TurnItem = memo(function TurnItem({
                 onQuoteImageToChat={(url, label) => void captureBrowserImageToChat(url, label)}
                 onSelectAgUiChoice={(choiceText, mode) => {
                   if (mode === 'send') {
-                    void sendPrompt(choiceText);
+                    void sendPrompt(choiceText, undefined, { preservePendingInputs: true });
                   } else {
                     setComposerText(choiceText);
                     showToast('已将选项填入对话框，可补充说明后发送');
                   }
                 }}
               />
-            )}
-
-            {editedFiles.length > 0 && (
-              <div
-                data-testid="turn-file-edits-card"
-                className="mt-3 overflow-hidden rounded-[12px] border border-[var(--dcc-card-border)] bg-[var(--dcc-pane)]"
-              >
-                <div className="flex items-center justify-between gap-2 border-b border-[var(--dcc-divider)] px-3.5 py-2">
-                  <div className="flex min-w-0 items-center gap-2 text-[12px]">
-                    <FileCode2 size={14} strokeWidth={1.65} className="shrink-0 text-[var(--dcc-muted)]" />
-                    <span className="font-medium text-[var(--dcc-text)]">
-                      已编辑 {editedFiles.length} 个文件
-                    </span>
-                    {(editedTotals.added > 0 || editedTotals.removed > 0) && (
-                      <span className="inline-flex items-center gap-1 font-mono-tabular text-[11px]">
-                        <span className="text-[var(--dcc-connected)]">+{editedTotals.added}</span>
-                        <span className="text-[var(--dcc-failed)]">-{editedTotals.removed}</span>
-                      </span>
-                    )}
-                  </div>
-                  <button
-                    type="button"
-                    data-testid="turn-view-diff-btn"
-                    onClick={() => openCodeReviewDiffTab()}
-                    className="inline-flex h-[26px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[7px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 text-[11px] font-medium text-[var(--dcc-secondary)] transition-all hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)] active:scale-[0.97]"
-                  >
-                    <FileDiff size={12} strokeWidth={1.65} className="shrink-0" />
-                    <span>查看变更</span>
-                  </button>
-                </div>
-                <div className="divide-y divide-[var(--dcc-divider)]/60">
-                  {(showAllEditedFiles ? editedFiles : editedFiles.slice(0, 4)).map((file) => (
-                    <button
-                      key={file.path}
-                      type="button"
-                      onClick={() => void openFileInRightPane(file.path, file.name)}
-                      className="flex w-full items-center justify-between gap-2 px-3.5 py-2 text-left text-[12px] transition-colors hover:bg-[var(--dcc-hover)]"
-                    >
-                      <span className="flex min-w-0 flex-1 items-center gap-2">
-                        <FileCode2 size={13} strokeWidth={1.6} className="shrink-0 text-[var(--dcc-muted)]" />
-                        <span className="min-w-0 truncate font-mono-tabular text-[11.5px] text-[var(--dcc-secondary)]">
-                          {file.path}
-                        </span>
-                      </span>
-                      <span className="inline-flex shrink-0 items-center gap-1.5 font-mono-tabular text-[11px]">
-                        <span className="text-[var(--dcc-connected)]">+{file.added}</span>
-                        <span className="text-[var(--dcc-failed)]">-{file.removed}</span>
-                      </span>
-                    </button>
-                  ))}
-                </div>
-                {editedFiles.length > 4 && (
-                  <button
-                    type="button"
-                    onClick={() => setShowAllEditedFiles((v) => !v)}
-                    className="flex w-full items-center gap-1 border-t border-[var(--dcc-divider)] px-3.5 py-1.5 text-[11px] text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
-                  >
-                    <span>
-                      {showAllEditedFiles ? '收起文件列表' : `再显示 ${editedFiles.length - 4} 个文件`}
-                    </span>
-                    <ChevronDown
-                      size={11}
-                      className={`transition-transform ${showAllEditedFiles ? 'rotate-180' : ''}`}
-                    />
-                  </button>
-                )}
-              </div>
             )}
 
             {turn.errorText && classifiedFailure && (
@@ -962,6 +889,74 @@ const TurnItem = memo(function TurnItem({
                   </div>
                 </div>
               </div>
+            )}
+          </div>
+        )}
+
+        {editedFiles.length > 0 && (
+          <div
+            data-testid="turn-file-edits-card"
+            className="mt-3 overflow-hidden rounded-[12px] border border-[var(--dcc-card-border)] bg-[var(--dcc-pane)]"
+          >
+            <div className="flex items-center justify-between gap-2 border-b border-[var(--dcc-divider)] px-3.5 py-2">
+              <div className="flex min-w-0 items-center gap-2 text-[12px]">
+                <FileCode2 size={14} strokeWidth={1.65} className="shrink-0 text-[var(--dcc-muted)]" />
+                <span className="font-medium text-[var(--dcc-text)]">
+                  已编辑 {editedFiles.length} 个文件
+                </span>
+                {(editedTotals.added > 0 || editedTotals.removed > 0) && (
+                  <span className="inline-flex items-center gap-1 font-mono-tabular text-[11px]">
+                    <span className="text-[var(--dcc-connected)]">+{editedTotals.added}</span>
+                    <span className="text-[var(--dcc-failed)]">-{editedTotals.removed}</span>
+                  </span>
+                )}
+              </div>
+              <button
+                type="button"
+                data-testid="turn-view-diff-btn"
+                onClick={() => openCodeReviewDiffTab()}
+                className="inline-flex h-[26px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[7px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 text-[11px] font-medium text-[var(--dcc-secondary)] transition-all hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)] active:scale-[0.97]"
+              >
+                <FileDiff size={12} strokeWidth={1.65} className="shrink-0" />
+                <span>查看变更</span>
+              </button>
+            </div>
+            <div className="divide-y divide-[var(--dcc-divider)]/60">
+              {(showAllEditedFiles ? editedFiles : editedFiles.slice(0, 4)).map((file) => (
+                <button
+                  key={file.path}
+                  type="button"
+                  disabled={!canPreviewChatPath(file.path)}
+                  onClick={() => void openFileInRightPane(file.path, attachmentName(file.name || file.path))}
+                  className="flex w-full items-center justify-between gap-2 px-3.5 py-2 text-left text-[12px] transition-colors hover:bg-[var(--dcc-hover)]"
+                >
+                  <span className="flex min-w-0 flex-1 items-center gap-2">
+                    <FileCode2 size={13} strokeWidth={1.6} className="shrink-0 text-[var(--dcc-muted)]" />
+                    <span className="min-w-0 truncate font-mono-tabular text-[11.5px] text-[var(--dcc-secondary)]">
+                      {attachmentName(file.name || file.path)}
+                    </span>
+                  </span>
+                  <span className="inline-flex shrink-0 items-center gap-1.5 font-mono-tabular text-[11px]">
+                    <span className="text-[var(--dcc-connected)]">+{file.added}</span>
+                    <span className="text-[var(--dcc-failed)]">-{file.removed}</span>
+                  </span>
+                </button>
+              ))}
+            </div>
+            {editedFiles.length > 4 && (
+              <button
+                type="button"
+                onClick={() => setShowAllEditedFiles((v) => !v)}
+                className="flex w-full items-center gap-1 border-t border-[var(--dcc-divider)] px-3.5 py-1.5 text-[11px] text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+              >
+                <span>
+                  {showAllEditedFiles ? '收起文件列表' : `再显示 ${editedFiles.length - 4} 个文件`}
+                </span>
+                <ChevronDown
+                  size={11}
+                  className={`transition-transform ${showAllEditedFiles ? 'rotate-180' : ''}`}
+                />
+              </button>
             )}
           </div>
         )}

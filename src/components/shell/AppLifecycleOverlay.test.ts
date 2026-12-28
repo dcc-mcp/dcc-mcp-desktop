@@ -26,13 +26,15 @@ it('keeps cold start still, permits cached interaction and clears activity on co
   expect(entry).toContain('id="desktop-startup-dots" class="dc-activity-dots" aria-hidden="true"');
   expect(entry).toContain(cold.match(/src="[^"]+"/)![0]);
   expect(cold).toContain('lifecycle.restoringWorkspace');
-  expect(cold).toContain('dc-activity-dots');
+  expect(cold).toContain('class="av-agent-dots" data-variant="compact"');
+  expect(cold).not.toContain('dc-activity-dots');
   expect(cold).not.toMatch(/dcc-(skeleton|mascot|progress)/);
   expect(occlude).toHaveBeenLastCalledWith(true);
 
   state.threads = [{}];
   const cached = render();
   expect(cached).toContain('lifecycle.syncingBanner');
+  expect(cached).toContain('class="av-agent-dots" data-variant="compact"');
   expect(cached).toContain('pointer-events-none');
   expect(occlude).toHaveBeenLastCalledWith(false);
 
@@ -47,6 +49,8 @@ it('keeps cold start still, permits cached interaction and clears activity on co
 
 it('uses the shared motion preference guard for the startup dots', () => {
   const css = readFileSync('src/vendor/conversation/activity-dots.css', 'utf8');
+  const shared = readFileSync('node_modules/@auroraview/agent-ui/src/streaming-cards.css', 'utf8');
+  expect(shared).toMatch(/@media \(prefers-reduced-motion: reduce\)\s*\{\s*\.av-agent-dot,/);
   expect(css).toMatch(/@media \(prefers-reduced-motion: no-preference\) and \(forced-colors: none\)\s*\{\s*\.dc-activity-dots > span \{ animation:/);
   expect(readFileSync('index.html', 'utf8')).not.toContain('animation:');
 });

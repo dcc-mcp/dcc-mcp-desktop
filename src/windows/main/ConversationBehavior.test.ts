@@ -37,7 +37,7 @@ function thread(turns: ChatTurn[]): WorkbenchThread {
 const update = (changes: Partial<typeof initial>) => act(() => { useWorkbenchStore.setState(changes); });
 let view: ReturnType<typeof create>;
 const find = (props: Record<string, unknown>) => view.root.findAllByProps(props);
-const dots = () => find({ className: 'dc-activity-dots' }).length;
+const dots = () => find({ className: 'av-agent-dots' }).length;
 function mount() {
   act(() => { view = create(h(CenterChatPane, { mobile: true })); });
 }
@@ -122,6 +122,28 @@ describe('mobile conversation and live author', () => {
     expect(useWorkbenchStore.getState()).toMatchObject({ sidebarCollapsed: true, rightPaneCollapsed: true });
   });
 
+  it('shows only the selected session activity and retires the shared mobile indicator on approval', () => {
+    const side = { ...thread([turn('tool', true)]), id: 'side', cuemeshSessionId: 'side', title: 'Side chat' };
+    const onClose = vi.fn();
+    update({ threads: [thread([]), side], activeThreadId: 'side',
+      runActivity: new Map([['tool', { sessionId: 'side', state: 'searching' }]]) });
+    act(() => { view = create(h(MobileConversationBar, { open: true, setOpen: onClose, onPreview: vi.fn() })); });
+    expect(dots()).toBe(1);
+    update({ pendingApprovalsBySession: { side: [{
+      run_id: 'tool', session_id: 'side', approval_id: 'review', title: 'Review', detail: '', options: [],
+    }] } });
+    expect(dots()).toBe(0);
+    expect(JSON.stringify(view.toJSON())).toContain('personaStatus.waiting');
+    update({ pendingApprovalsBySession: {}, runActivity: new Map([['tool', { sessionId: 'side', state: 'failed' }]]) });
+    expect(dots()).toBe(0);
+    expect(JSON.stringify(view.toJSON())).toContain('personaStatus.failed');
+    const filter = view.root.findByProps({ type: 'search' });
+    act(() => filter.props.onChange({ currentTarget: { value: 'no results' } }));
+    expect(JSON.stringify(view.toJSON())).toContain('conversationNav.noMatch');
+    act(() => view.root.findByType('dialog').props.onCancel());
+    expect(onClose).toHaveBeenCalledWith(false);
+  });
+
   it('renders and closes a mobile preview even when the desktop split is collapsed', () => {
     const onMobileClose = vi.fn();
     update({ activeRightTabId: 'tab-artifacts', rightPaneCollapsed: true });
@@ -144,6 +166,79 @@ describe('mobile conversation and live author', () => {
     expect(find({ 'data-turn-status': 'failed' })).toHaveLength(1);
     expect(dots()).toBe(0);
     expect(JSON.stringify(view.toJSON())).not.toContain('/work.svg');
+  });
+
+  it('keeps the same turn through reconnect and cancellation without announcing a completed tool', () => {
+    const live = { ...turn('r', true), reconnecting: true, replyMarkdown: 'Partial' };
+    update({ threads: [thread([live])], reasoningDisplayMode: 'hidden' });
+    mount();
+    const anchor = view.root.findByProps({ 'data-turn-anchor': 'r' });
+    expect(find({ 'data-turn-status': 'reconnecting' })).toHaveLength(1);
+    expect(dots()).toBe(0);
+    update({ threads: [thread([{ ...live, streaming: false, reconnecting: false, interrupted: true }])] });
+    expect(find({ 'data-turn-status': 'cancelled' })).toHaveLength(1);
+    expect(view.root.findByProps({ 'data-turn-anchor': 'r' })).toBe(anchor);
+    expect(find({ 'data-testid': 'muse-failed-indicator' })).toHaveLength(0);
+  });
+
+  it('distinguishes an image upload failure from a local file read failure in the thread', () => {
+    const message = turn('images');
+    message.imageRefs = (['uploading', 'ready', 'failed'] as const).map(uploadState => ({
+      id: uploadState, kind: 'upload', name: uploadState + '.png', mimeType: 'image/png',
+      base64Data: 'iVBORw0KGgo=', dataUrl: 'data:image/png;base64,iVBORw0KGgo=', uploadState,
+    }));
+    update({ threads: [thread([message])] });
+    mount();
+    const captions = find({ className: 'dc-caption' }).map(caption =>
+      caption.findByProps({ role: 'status' }).children.join(''));
+    expect(captions).toEqual([
+      expect.stringContaining('chat.attachments.uploading'),
+      expect.stringContaining('chat.attachments.ready'),
+      expect.stringContaining('chat.attachments.uploadFailed'),
+    ]);
+  });
+
+  it.each(['hidden', 'minimal', 'expanded', 'steps_only'] as const)(
+    'keeps confirmed file edits actionable without a text or image reply in %s mode', reasoningDisplayMode => {
+      const open = vi.fn();
+      const result = turn('edit');
+      const file = { id: 'file', name: 'mesh.ts', path: 'src/mesh.ts', tag: '</>' as const };
+      result.steps = [
+        { id: 'write', status: 'running', text: 'Edit mesh', file },
+        { id: 'failed', status: 'failed', text: 'Edit scene', file: { ...file, name: 'scene.ts', path: 'src/scene.ts' } },
+      ];
+      update({ reasoningDisplayMode, threads: [thread([result])], openFileInRightPane: open });
+      mount();
+      const cards = () => find({ 'data-testid': 'turn-file-edits-card' });
+      expect(cards()).toHaveLength(0);
+      update({ threads: [thread([{ ...result, steps: [
+        { ...result.steps[0], status: 'done' },
+        { id: 'other', status: 'done', text: 'Write file', file: { ...file, name: 'result.cmd', path: 'src/result.cmd' } },
+      ] }])] });
+      expect(cards()).toHaveLength(1);
+      const rows = cards()[0].findAllByType('button').filter(button => button.props.disabled !== undefined);
+      expect(rows.map(row => row.props.disabled)).toEqual([false, true]);
+      expect(open).not.toHaveBeenCalled();
+      act(() => rows[0].props.onClick());
+      expect(open).toHaveBeenCalledExactlyOnceWith(file.path, file.name);
+    },
+  );
+
+  it('allows recognized extensionless edits without trusting the display name or enabling unknown binaries', () => {
+    const open = vi.fn();
+    const result = turn('config');
+    result.steps = ['build/Makefile', 'pack/Dockerfile', 'build/unknown', 'build/test.cmd'].map((path, i) => ({
+      id: 'change-' + i, status: 'done' as const, text: 'Write file',
+      file: { id: 'file-' + i, path, name: 'Makefile', tag: '</>' as const },
+    }));
+    update({ reasoningDisplayMode: 'hidden', threads: [thread([result])], openFileInRightPane: open });
+    mount();
+    const rows = find({ 'data-testid': 'turn-file-edits-card' })[0]
+      .findAllByType('button').filter(button => button.props.disabled !== undefined);
+    expect(rows.map(row => row.props.disabled)).toEqual([false, false, true, true]);
+    expect(open).not.toHaveBeenCalled();
+    act(() => rows[1].props.onClick());
+    expect(open).toHaveBeenCalledWith('pack/Dockerfile', expect.any(String));
   });
 
   it('retires a settled empty assistant turn after cancellation instead of leaving a ghost header', () => {

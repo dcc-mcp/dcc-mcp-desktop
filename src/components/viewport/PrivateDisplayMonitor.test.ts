@@ -283,6 +283,54 @@ describe('PrivateDisplayMonitor control acknowledgement safety', () => {
 });
 
 describe('PrivateDisplayMonitor fail-closed frame lifecycle', () => {
+  it('waits for an explicit instance when multiple channels share a session', async () => {
+    const second = makeInfo({ instance: 'abcdef0123456789abcdef0123456789', pid: 987, hwnd: 654 });
+    listMock.mockResolvedValue([makeInfo(), second]);
+    frameMock.mockResolvedValue(makeFrame({ ...second, owner: 'human', stage: 'clarify' }));
+
+    await act(async () => {
+      ui = create(h(PrivateDisplayMonitor, { scope: SCOPE }));
+    });
+    await flush();
+    expect(frameMock).not.toHaveBeenCalled();
+    expect(ui!.root.findByProps({ role: 'status' }).children).toContain('displayMonitor.select');
+    await act(async () => {
+      ui!.root.findByType('select').props.onChange({ currentTarget: { value: second.instance } });
+    });
+    await flush();
+    expect(frameMock).toHaveBeenCalledExactlyOnceWith(SCOPE, second.instance, expect.any(Number));
+    expect(ui!.root.findByType('select').props.value).toBe(second.instance);
+    expect(ui!.root.findByProps({ 'data-testid': 'private-display-handoff-prompt' }).children)
+      .toContain('displayMonitor.handoffPrompt');
+  });
+
+  it('counts live X11 frames without recording replay scrubs as incoming frames', async () => {
+    const host = {
+      location: { search: '?dcc_buddy_x11=1' },
+      __DCC_BUDDY_X11_FRAME_METRICS__: undefined,
+    };
+    vi.stubGlobal('window', host);
+    let seq = 0;
+    listMock.mockResolvedValue([makeInfo()]);
+    frameMock.mockImplementation(async () => makeFrame({ seq: ++seq, jpeg: `/9j/frame-${seq}` }));
+
+    await act(async () => {
+      ui = create(h(PrivateDisplayMonitor, { scope: SCOPE }));
+    });
+    await flush();
+    await advancePoll();
+    await act(async () => {
+      ui!.root.findByType('input').props.onInput({ currentTarget: { value: '0' } });
+    });
+    expect(ui!.root.findByProps({ 'data-testid': 'dcc-live-viewport-stage' }).props['data-replaying']).toBe('true');
+    expect(host.__DCC_BUDDY_X11_FRAME_METRICS__).toMatchObject({
+      received: 2,
+      changed: 2,
+      lastSeq: 2,
+      samples: [{ seq: 1 }, { seq: 2 }],
+    });
+  });
+
   it('shows the first frame immediately after a visibility restore within the 200ms throttle window', async () => {
     const info = makeInfo();
     let seq = 0;

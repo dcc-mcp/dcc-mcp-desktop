@@ -95,6 +95,25 @@ it('keeps an archive draft separate, rejects unverified reads and clears drafts 
   expect(editor().props.value).toBe('fresh');
 });
 
+it('blocks a mismatched topic read and retries the selected path with its own hash', async () => {
+  vi.mocked(cuemeshClient.readPersonalMemoryFile).mockResolvedValueOnce(file('memory/B.md'));
+  mount();
+  await click('专题节点');
+  await click('A');
+  expect(view.root.findAllByType('textarea')).toHaveLength(0);
+  expect(button(i18n.t('memoryPage.save')).props.disabled).toBe(true);
+
+  await click(i18n.t('memoryPage.retry'));
+  expect(cuemeshClient.readPersonalMemoryFile).toHaveBeenCalledTimes(2);
+  expect(cuemeshClient.readPersonalMemoryFile).toHaveBeenLastCalledWith('memory/A.md');
+  expect(editor().props.value).toBe('memory/A.md content');
+  edit('verified revision');
+  await click(i18n.t('memoryPage.save'));
+  expect(cuemeshClient.writePersonalMemoryFile).toHaveBeenCalledWith({
+    path: 'memory/A.md', content: 'verified revision', expectedHash: 'memory/A.md-v1',
+  });
+});
+
 it('does not run recall while composing text', async () => {
   const recall = vi.spyOn(cuemeshClient, 'recallPersonalMemory').mockResolvedValue({query:'project',results:[]});
   mount();

@@ -1,3 +1,4 @@
+import { splitMarkdownBlocks } from '@auroraview/agent-ui/performance';
 import { useEffect, useState } from 'react';
 import { useSmoothStreamedText } from '../hooks/useSmoothStreamedText';
 
@@ -11,6 +12,28 @@ const ambiguousLine = /^[^\p{L}#|\n]/mu;
 export function markdownParts(text: string): string[] {
   // Definitions and footnotes can change the interpretation of earlier blocks.
   if (text.length < CHUNK_SIZE || /\]:|\[\^|\r|\uFEFF/.test(text)) return [text];
+
+  // A flat list followed by a table is an unambiguous top-level boundary.
+  // Let Agent UI choose settled chunks, keeping loose list items together.
+  if (/^[-*+] /m.test(text) && /^\|/m.test(text)) {
+    const complex = text.search(/^(?![-*+] |[\p{L}#|]|$)/mu);
+    const end = complex < 0 ? text.length : complex;
+    const { settled, tail } = splitMarkdownBlocks(text.slice(0, end));
+    if (settled.length && tail) {
+      const blocks = [...settled, tail + text.slice(end)];
+      const groups: string[] = [];
+      let group = blocks[0];
+      for (const block of blocks.slice(1)) {
+        const separator = group.lastIndexOf('\n\n');
+        const last = separator < 0 ? group : group.slice(separator + 2);
+        if (block.startsWith('|') || last.startsWith('|')) {
+          groups.push(group);
+          group = block;
+        } else group += '\n\n' + block;
+      }
+      if (groups.length) return [...groups, group];
+    }
+  }
 
   const firstAmbiguous = text.search(ambiguousLine);
   const limit = firstAmbiguous === -1 ? text.length : firstAmbiguous;

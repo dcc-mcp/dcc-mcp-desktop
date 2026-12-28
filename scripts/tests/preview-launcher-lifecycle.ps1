@@ -129,68 +129,17 @@ try {
     New-Item -ItemType Directory -Path $testRoot | Out-Null
     Copy-Item -Path (Join-Path $sourceDirectory '*') -Destination $testRoot -Recurse
     Copy-Item -LiteralPath $cueMeshSource -Destination (Join-Path $testRoot 'cuemesh.exe')
-    [IO.File]::WriteAllText((Join-Path $testRoot 'dcc-mcp-desktop.exe'), '', [Text.UTF8Encoding]::new($false))
-
-    $desktopHelper = Assert-PathWithinDirectory (Join-Path $testRoot 'desktop-helper.ps1') $testRoot 'Desktop helper'
+    $desktopHelper = Assert-PathWithinDirectory (Join-Path $testRoot 'dcc-mcp-desktop.exe') $testRoot 'Desktop helper'
+    $compiler = Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+    & $compiler /nologo /target:exe "/out:$desktopHelper" (Join-Path $PSScriptRoot 'preview-launcher-fixture.cs')
+    if ($LASTEXITCODE) { throw 'Could not build the disposable Desktop fixture.' }
     $desktopMarker = Assert-PathWithinDirectory (Join-Path $testRoot 'desktop.started.json') $testRoot 'Desktop marker'
     $errorMarker = Assert-PathWithinDirectory (Join-Path $testRoot 'error-presented.marker') $testRoot 'error marker'
-    @'
-param([Parameter(Mandatory = $true)][string]$Marker)
-[IO.File]::WriteAllText($Marker, ([ordered]@{
-    pid = $PID
-    token = $env:DCC_MCP_TEST_TREE_TOKEN
-} | ConvertTo-Json -Compress), [Text.UTF8Encoding]::new($false))
-$delay = 1200
-if ($env:DCC_MCP_TEST_DESKTOP_DELAY_MS) { $delay = [int]$env:DCC_MCP_TEST_DESKTOP_DELAY_MS }
-Start-Sleep -Milliseconds $delay
-'@ | Set-Content -LiteralPath $desktopHelper -Encoding utf8
-
     $copiedLauncher = Join-Path $testRoot 'start-preview.ps1'
     $launcherText = [IO.File]::ReadAllText($copiedLauncher)
     $productionMutex = [regex]::new([regex]::Escape("'Local\DccMcpDesktopPreviewLauncher'"))
     Assert-Condition ($productionMutex.Matches($launcherText).Count -eq 1) 'Expected exactly one preview launcher mutex.'
     $launcherText = $productionMutex.Replace($launcherText, "'$testMutexName'", 1)
-
-    $paramMatch = [regex]::Match($launcherText, '(?m)^param\([^\r\n]*\)\r?\n')
-    Assert-Condition $paramMatch.Success 'Expected the preview launcher parameter block.'
-    $desktopStub = @'
-$moduleStartProcess = Get-Command -Name Start-Process -CommandType Cmdlet -ErrorAction Stop
-function Start-Process {
-    [CmdletBinding()]
-    param(
-        [Parameter(Mandatory = $true)][string]$FilePath,
-        [object]$ArgumentList,
-        [string]$WorkingDirectory,
-        [string]$WindowStyle,
-        [switch]$Wait,
-        [switch]$PassThru,
-        [string]$RedirectStandardOutput,
-        [string]$RedirectStandardError
-    )
-    if ([IO.Path]::GetFileName($FilePath) -ne 'dcc-mcp-desktop.exe') {
-        return & $moduleStartProcess @PSBoundParameters
-    }
-    if ($ArgumentList -eq '--prepare-portable-profile') {
-        if (!$Wait -or !$PassThru -or $env:DCC_BUDDY_PORTABLE_RESERVATION -ne $env:DCC_BUDDY_HOME) {
-            throw 'The launcher must wait for its profile gate.'
-        }
-        return [pscustomobject]@{ ExitCode = 0 }
-    }
-    $shellName = if ($PSVersionTable.PSEdition -eq 'Core') { 'pwsh.exe' } else { 'powershell.exe' }
-    $startInfo = [Diagnostics.ProcessStartInfo]::new()
-    $startInfo.FileName = Join-Path $PSHOME $shellName
-    $startInfo.Arguments = "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$env:DCC_MCP_TEST_DESKTOP_HELPER`" -Marker `"$env:DCC_MCP_TEST_DESKTOP_MARKER`""
-    $startInfo.WorkingDirectory = $env:DCC_MCP_TEST_DATA_DIRECTORY
-    $startInfo.UseShellExecute = $false
-    $startInfo.CreateNoWindow = $true
-    $startInfo.WindowStyle = [Diagnostics.ProcessWindowStyle]::Hidden
-    $process = [Diagnostics.Process]::new()
-    $process.StartInfo = $startInfo
-    if (!$process.Start()) { throw 'Could not start the isolated Desktop helper.' }
-    return $process
-}
-'@
-    $launcherText = $launcherText.Insert($paramMatch.Index + $paramMatch.Length, $desktopStub + [Environment]::NewLine)
 
     $dialogPattern = [regex]::new(
         '(?m)^[ \t]*Add-Type -AssemblyName System\.Windows\.Forms\r?\n' +
@@ -223,7 +172,6 @@ function Start-Process {
         $_.StartsWith('DCC_MCP_DESKTOP_CUEMESH_', [StringComparison]::OrdinalIgnoreCase)
     })
     foreach ($name in $inheritedCueMesh) { $startInfo.EnvironmentVariables.Remove($name) }
-    $startInfo.EnvironmentVariables['DCC_MCP_TEST_DESKTOP_HELPER'] = $desktopHelper
     $startInfo.EnvironmentVariables['DCC_MCP_TEST_DESKTOP_MARKER'] = $desktopMarker
     $startInfo.EnvironmentVariables['DCC_MCP_TEST_DATA_DIRECTORY'] = Join-Path $testRoot 'data'
     $startInfo.EnvironmentVariables['DCC_MCP_TEST_DESKTOP_DELAY_MS'] = '1200'

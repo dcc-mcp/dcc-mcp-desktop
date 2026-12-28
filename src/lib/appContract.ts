@@ -33,6 +33,7 @@ export type UiAuditStatus = 'ok' | 'unavailable' | 'error';
 export interface AppContractSnapshot extends AppContractStateInput {
   timestamp: string;
   projectContextBarVisible: boolean;
+  projectContextExplicitlyExpanded?: boolean;
   liveViewportStageMounted: boolean;
   headlessHubMounted: boolean;
   errorBoundaryVisible: boolean;
@@ -69,6 +70,7 @@ export function evaluateContractInvariants(snapshot: AppContractSnapshot): AppIn
       ok: !(
         snapshot.workspaceMode === 'muse' &&
         !snapshot.boundProjectDir &&
+        !snapshot.projectContextExplicitlyExpanded &&
         snapshot.projectContextBarVisible
       ),
       detail: `mode=${snapshot.workspaceMode}, bound=${Boolean(snapshot.boundProjectDir)}, visible=${snapshot.projectContextBarVisible}`,
@@ -181,6 +183,7 @@ export function buildAppContractSnapshot(): AppContractSnapshot {
     ...base,
     timestamp: new Date().toISOString(),
     projectContextBarVisible: isElementVisible('[data-testid="project-context-bar"]'),
+    projectContextExplicitlyExpanded: isElementVisible('[data-testid="project-context-bar"][data-explicit-open="true"]'),
     liveViewportStageMounted: isElementVisible('[data-testid="dcc-live-viewport-stage"]'),
     headlessHubMounted: isElementVisible('[data-testid="headless-service-hub-card"]'),
     errorBoundaryVisible: isElementVisible('[data-testid="root-error-boundary"]'),

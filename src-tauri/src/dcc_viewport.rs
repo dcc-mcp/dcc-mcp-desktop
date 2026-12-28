@@ -8,6 +8,10 @@
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Wry};
 
+#[cfg(all(windows, test))]
+mod benchmark;
+#[cfg(any(windows, test))]
+mod jpeg;
 #[cfg(any(windows, test))]
 mod wgc_frame_slot;
 #[cfg(windows)]
@@ -625,6 +629,10 @@ fn find_dcc_window(
 
     unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
         let ctx = &mut *(lparam as *mut SearchCtx);
+        #[cfg(test)]
+        if !benchmark::allowed(hwnd as isize) {
+            return 1;
+        }
         if IsWindowVisible(hwnd) == 0 {
             return 1;
         }
@@ -671,6 +679,22 @@ fn find_dcc_window(
             return 1;
         }
         let lower_title = title.to_lowercase();
+        // Only a test process explicitly bound to an isolated DCC Buddy window may
+        // use it as the source. The PID and HWND have already passed allowed().
+        #[cfg(test)]
+        if let Some(matches) = benchmark::buddy_fixture(ctx.preferred_pid, &lower_title) {
+            if matches {
+                ctx.best = Some(FoundWindow {
+                    hwnd: hwnd as isize,
+                    pid,
+                    title,
+                    area: width * height,
+                    iconic,
+                    score: 0,
+                });
+            }
+            return 0;
+        }
         if lower_title.contains("dcc buddy") || lower_title.contains("dcc-mcp") {
             return 1;
         }
@@ -796,8 +820,8 @@ impl ReusableCaptureBuffers {
         max_capture_width: i32,
         jpeg_quality: u8,
     ) -> Option<&[u8]> {
-        use image::codecs::jpeg::JpegEncoder;
-        use image::ColorType;
+        #[cfg(test)]
+        let start = std::time::Instant::now();
         use windows_sys::Win32::Foundation::{HWND, RECT};
         use windows_sys::Win32::Graphics::Gdi::{
             BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, GetDC, GetDIBits, ReleaseDC,
@@ -935,33 +959,29 @@ impl ReusableCaptureBuffers {
                 return None;
             }
 
-            let w = dst_w as usize;
-            let h = dst_h as usize;
-            let rgb_len = w * h * 3;
-            self.rgb_pixels.clear();
-            if self.rgb_pixels.capacity() < rgb_len {
-                self.rgb_pixels
-                    .reserve(rgb_len - self.rgb_pixels.capacity());
-            }
-            for y in 0..h {
-                let row = &self.bgr_pixels[y * row_stride..y * row_stride + w * 3];
-                for &[b, g, r] in row.as_chunks::<3>().0 {
-                    self.rgb_pixels.push(r);
-                    self.rgb_pixels.push(g);
-                    self.rgb_pixels.push(b);
-                }
-            }
-
-            self.jpeg_buf.clear();
-            let mut encoder = JpegEncoder::new_with_quality(&mut self.jpeg_buf, jpeg_quality);
-            encoder
-                .encode(
-                    &self.rgb_pixels,
-                    dst_w as u32,
-                    dst_h as u32,
-                    ColorType::Rgb8.into(),
-                )
-                .ok()?;
+            jpeg::from_bgr(
+                &self.bgr_pixels,
+                dst_w as usize,
+                row_stride,
+                &mut self.rgb_pixels,
+            );
+            #[cfg(test)]
+            let ready = std::time::Instant::now();
+            jpeg::encode(
+                &self.rgb_pixels,
+                dst_w as u32,
+                dst_h as u32,
+                jpeg_quality,
+                &mut self.jpeg_buf,
+            )
+            .ok()?;
+            #[cfg(test)]
+            benchmark::record(benchmark::Sample::new(
+                "gdi",
+                start,
+                ready,
+                self.jpeg_buf.len(),
+            ));
             Some(&self.jpeg_buf)
         }
     }
@@ -1034,9 +1054,8 @@ impl windows_capture::capture::GraphicsCaptureApiHandler for WgcMjpegHandler {
         frame: &mut windows_capture::frame::Frame,
         _capture_control: windows_capture::graphics_capture_api::InternalCaptureControl,
     ) -> Result<(), Self::Error> {
-        use image::codecs::jpeg::JpegEncoder;
-        use image::ColorType;
-
+        #[cfg(test)]
+        let start = std::time::Instant::now();
         let src_w = frame.width() as usize;
         let src_h = frame.height() as usize;
         if src_w == 0 || src_h == 0 {
@@ -1048,41 +1067,25 @@ impl windows_capture::capture::GraphicsCaptureApiHandler for WgcMjpegHandler {
             return Ok(());
         }
 
-        let max_w = self.max_width as usize;
-        let (dst_w, dst_h) = if src_w > max_w {
-            let scale = max_w as f64 / src_w as f64;
-            (max_w, ((src_h as f64) * scale).round().max(1.0) as usize)
-        } else {
-            (src_w, src_h)
-        };
-
-        self.rgb_buf.clear();
-        let needed = dst_w * dst_h * 3;
-        if self.rgb_buf.capacity() < needed {
-            self.rgb_buf.reserve(needed - self.rgb_buf.capacity());
-        }
-        for dy in 0..dst_h {
-            let sy = (dy * src_h) / dst_h;
-            let row_off = sy * src_w * 4;
-            for dx in 0..dst_w {
-                let sx = (dx * src_w) / dst_w;
-                let idx = row_off + sx * 4;
-                self.rgb_buf.push(rgba[idx]);
-                self.rgb_buf.push(rgba[idx + 1]);
-                self.rgb_buf.push(rgba[idx + 2]);
-            }
-        }
-
-        self.jpeg_buf.clear();
-        let mut encoder = JpegEncoder::new_with_quality(&mut self.jpeg_buf, self.quality);
-        encoder.encode(
+        let (dst_w, dst_h) = jpeg::dimensions(src_w, src_h, self.max_width as usize);
+        jpeg::from_rgba(rgba, (src_w, src_h), (dst_w, dst_h), &mut self.rgb_buf);
+        #[cfg(test)]
+        let ready = std::time::Instant::now();
+        jpeg::encode(
             &self.rgb_buf,
             dst_w as u32,
             dst_h as u32,
-            ColorType::Rgb8.into(),
+            self.quality,
+            &mut self.jpeg_buf,
         )?;
+        #[cfg(test)]
+        let sample = benchmark::Sample::new("wgc", start, ready, self.jpeg_buf.len());
 
         if let Ok(mut guard) = self.slot.lock() {
+            #[cfg(test)]
+            {
+                guard.sample = Some(sample);
+            }
             guard.publish(&mut self.jpeg_buf);
         }
         Ok(())
@@ -1185,6 +1188,10 @@ fn handle_mjpeg_client(mut stream: std::net::TcpStream) {
     let req_text = String::from_utf8_lossy(&req_buf[..n]);
     let first_line = req_text.lines().next().unwrap_or("");
     let path_and_query = first_line.split_whitespace().nth(1).unwrap_or("");
+    #[cfg(test)]
+    if !benchmark::allow_stream(path_and_query) {
+        return;
+    }
     if !path_and_query.starts_with("/stream") {
         let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n");
         return;
@@ -1219,7 +1226,7 @@ fn handle_mjpeg_client(mut stream: std::net::TcpStream) {
     }
 
     let frame_budget = Duration::from_micros((1_000_000u64 / u64::from(target_fps)).max(16_000));
-    let quality: u8 = if max_width <= 680 { 70 } else { 78 };
+    let quality = jpeg::stream_quality(max_width);
     let mut buffers = ReusableCaptureBuffers::new();
     let mut cached_hwnd: Option<isize> = None;
     let mut last_lookup = Instant::now() - Duration::from_secs(5);
@@ -1240,6 +1247,10 @@ fn handle_mjpeg_client(mut stream: std::net::TcpStream) {
             std::thread::sleep(Duration::from_millis(120));
             continue;
         };
+        #[cfg(test)]
+        if !benchmark::allowed(hwnd) {
+            break;
+        }
 
         // Prefer GPU-accelerated Windows.Graphics.Capture (captures occluded DX11/DX12/OpenGL/Vulkan
         // child viewports like Maya Viewport 2.0, Houdini Scene View, and Unreal Engine 5.7 cleanly!)
@@ -1248,10 +1259,16 @@ fn handle_mjpeg_client(mut stream: std::net::TcpStream) {
         }
 
         // Release the slot before sleeping or writing to a potentially slow client.
+        #[cfg(test)]
+        let mut pending = None;
         let frame = wgc_session
             .as_ref()
             .and_then(|wgc| wgc.slot.lock().ok())
             .map_or(FrameRead::Starting, |mut slot| {
+                #[cfg(test)]
+                {
+                    pending = slot.sample.take();
+                }
                 slot.read_into(&mut local_jpeg)
             });
         if frame == FrameRead::Unchanged {
@@ -1263,25 +1280,15 @@ fn handle_mjpeg_client(mut stream: std::net::TcpStream) {
         }
 
         if frame == FrameRead::Ready {
-            let part_header = format!(
-                "--dccframe\r\nContent-Type: image/jpeg\r\nContent-Length: {}\r\n\r\n",
-                local_jpeg.len()
-            );
-            if stream.write_all(part_header.as_bytes()).is_err()
-                || stream.write_all(&local_jpeg).is_err()
-                || stream.write_all(b"\r\n").is_err()
-            {
+            #[cfg(test)]
+            if let Some(sample) = pending {
+                benchmark::record(sample);
+            }
+            if jpeg::write_part(&mut stream, &local_jpeg).is_err() {
                 break;
             }
         } else if let Some(jpeg) = buffers.capture_jpeg(hwnd, max_width, quality) {
-            let part_header = format!(
-                "--dccframe\r\nContent-Type: image/jpeg\r\nContent-Length: {}\r\n\r\n",
-                jpeg.len()
-            );
-            if stream.write_all(part_header.as_bytes()).is_err()
-                || stream.write_all(jpeg).is_err()
-                || stream.write_all(b"\r\n").is_err()
-            {
+            if jpeg::write_part(&mut stream, jpeg).is_err() {
                 break;
             }
         } else {
@@ -1304,9 +1311,8 @@ fn capture_hwnd_as_jpeg_data_url(
     max_capture_width: i32,
     jpeg_quality: u8,
 ) -> Option<(String, u32, u32)> {
-    use base64::Engine as _;
-    use image::codecs::jpeg::JpegEncoder;
-    use image::ColorType;
+    #[cfg(test)]
+    let start = std::time::Instant::now();
     use windows_sys::Win32::Foundation::{HWND, RECT};
     use windows_sys::Win32::Graphics::Gdi::{
         BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC,
@@ -1422,27 +1428,28 @@ fn capture_hwnd_as_jpeg_data_url(
                 let w = dst_w as usize;
                 let h = dst_h as usize;
                 let mut rgb = Vec::with_capacity(w * h * 3);
-                for y in 0..h {
-                    let row = &bgr_pixels[y * row_stride..y * row_stride + w * 3];
-                    for &[b, g, r] in row.as_chunks::<3>().0 {
-                        rgb.push(r);
-                        rgb.push(g);
-                        rgb.push(b);
-                    }
-                }
+                jpeg::from_bgr(&bgr_pixels, w, row_stride, &mut rgb);
 
+                #[cfg(test)]
+                let ready = std::time::Instant::now();
                 let mut jpeg_buf = Vec::with_capacity(48 * 1024);
-                let mut encoder = JpegEncoder::new_with_quality(&mut jpeg_buf, jpeg_quality);
-                if encoder
-                    .encode(&rgb, dst_w as u32, dst_h as u32, ColorType::Rgb8.into())
-                    .is_ok()
+                if jpeg::encode(
+                    &rgb,
+                    dst_w as u32,
+                    dst_h as u32,
+                    jpeg_quality,
+                    &mut jpeg_buf,
+                )
+                .is_ok()
                 {
-                    let b64 = base64::engine::general_purpose::STANDARD.encode(&jpeg_buf);
-                    encoded_result = Some((
-                        format!("data:image/jpeg;base64,{b64}"),
-                        dst_w as u32,
-                        dst_h as u32,
+                    #[cfg(test)]
+                    benchmark::record(benchmark::Sample::new(
+                        "frame",
+                        start,
+                        ready,
+                        jpeg_buf.len(),
                     ));
+                    encoded_result = Some((jpeg::data_url(&jpeg_buf), dst_w as u32, dst_h as u32));
                 }
             }
 

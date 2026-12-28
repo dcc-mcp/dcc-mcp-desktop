@@ -1,21 +1,37 @@
-import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { createContext, Fragment, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useAui, useAuiState } from '@assistant-ui/react';
-import { AgentThread, type AgentComposerSkills, type AgentComposerTargets, type AgentPendingTurn } from '@auroraview/agent-ui';
+import { AgentAttachmentList, AgentThread, type AgentComposerSkills, type AgentComposerTargets, type AgentPendingTurn } from '@auroraview/agent-ui';
+import type { ReplySource } from '../../../lib/chatTranscript';
+import type { PersonaState } from '../../../vendor/conversation/Persona';
+import { isBusyActivity } from '../../../lib/assistantExecution';
+import { ActivityTraceDisclosure } from '../../../components/chat/ActivityTraceDisclosure';
 import type { Message } from './client';
 import type { ChatDraft } from './chatRequests';
 import { ConversationReply, ComposerHint, type ReplyProps } from '../../../vendor/conversation/Reply';
 import { Gallery } from '../../../vendor/conversation/Gallery';
-import { publishedPictures, type Picture, type PublishedImage } from '../../../vendor/conversation/images';
+import type { Picture, PublishedImage } from '../../../vendor/conversation/images';
+import { chatPictures, sessionImageIds } from '../../../lib/conversationMedia';
+import { fileCard, restoredFiles } from '../../../lib/chatAttachments';
 import VoiceInput from './VoiceInput';
 
-export type PendingTurn = AgentPendingTurn & { images?: readonly PublishedImage[] };
+export type PendingTurn = AgentPendingTurn & {
+  images?: readonly PublishedImage[];
+  replySource?: ReplySource;
+  inputMessage?: Pick<Message, 'images' | 'context'>;
+};
 
 const ThreadPictures = createContext<ReadonlyMap<string, readonly Picture[]>>(new Map());
+const PendingPhase = createContext<PersonaState | undefined>(undefined);
 
 function DesktopReply(props: ReplyProps) {
   const id = useAuiState((state) => state.message.id);
   const pictures = useContext(ThreadPictures).get(id);
-  return <ConversationReply {...props} pictures={pictures} />;
+  const phase = useContext(PendingPhase) ?? (props.text ? 'speaking' : 'thinking');
+  return <>
+    <ConversationReply {...props} pictures={pictures} waiting="" showActivityDots={isBusyActivity(phase)} />
+    {props.running && <ActivityTraceDisclosure runKey={id} activity={phase} streaming
+      steps={[]} pendingLabel={phase === 'thinking' ? props.waiting : undefined} />}
+  </>;
 }
 
 function Author({ render }: { render: (running: boolean) => ReactNode }) {
@@ -42,9 +58,10 @@ function ComposerDraft({ draft, onApplied }: { draft: ChatDraft; onApplied: (dra
 }
 
 export default function CueMeshThread({ messages, pending, enabled, inputEnabled, canCancel, onSend, onCancel, controls, targets, skills, draft, onDraftApplied,
-  emptyLabel, emptyAvatar, renderAuthor, agentActionMessageId, subagentMessageIds, generatedSkillIds, renderReference, renderAssistantExtension, activity }: {
+  pendingPhase, emptyLabel, emptyAvatar, renderAuthor, agentActionMessageId, subagentMessageIds, generatedSkillIds, renderReference, renderAssistantExtension, activity }: {
   messages: Message[];
   pending?: PendingTurn;
+  pendingPhase?: PersonaState;
   enabled: boolean;
   inputEnabled?: boolean;
   canCancel: boolean;
@@ -77,14 +94,13 @@ export default function CueMeshThread({ messages, pending, enabled, inputEnabled
   const placeholder = targets && skills ? '描述任务，输入 @ 选择实例或 $ 选择 Skill…'
     : targets ? '描述任务，或输入 @ 选择 DCC 实例…'
       : skills ? '描述任务，或输入 $ 选择 Skill…' : '描述任务…';
+  const inputMessage = pending?.inputMessage;
   const references = useMemo(() => {
-    const byMessage = new Map<string, string>();
-    for (const message of messages) {
-      const id = message.context?.attrs?.reference_image_id;
-      if (message.role === 'user' && typeof id === 'string' && id) byMessage.set(message.id, id);
-    }
+    const byMessage = new Map<string, Pick<Message, 'images' | 'context'>>();
+    for (const message of messages) if (message.role === 'user') byMessage.set(message.id, message);
+    if (pendingKey && inputMessage) byMessage.set(pendingKey + '-user', inputMessage);
     return byMessage;
-  }, [messages]);
+  }, [messages, pendingKey, inputMessage]);
   const display = useMemo(() => messages.map((message) => ({
     ...message,
     source: message.context?.kind === 'dcc' && typeof message.context.attrs?.display_id === 'string'
@@ -96,17 +112,17 @@ export default function CueMeshThread({ messages, pending, enabled, inputEnabled
   const historyPictures = useMemo(() => {
     const result = new Map<string, readonly Picture[]>();
     for (const message of messages) {
-      if (message.images?.length) result.set(message.id, publishedPictures(message.images));
+      if (message.images?.length) result.set(message.id, chatPictures(message.images));
     }
     return result;
   }, [messages]);
   const pendingImages = pending?.images;
   const pictures = useMemo(() => {
     if (!pendingKey || !pendingImages) return historyPictures;
-    return new Map(historyPictures).set(pendingKey + '-assistant', publishedPictures(pendingImages));
+    return new Map(historyPictures).set(pendingKey + '-assistant', chatPictures(pendingImages));
   }, [historyPictures, pendingKey, pendingImages]);
 
-  return <ThreadPictures.Provider value={pictures}><AgentThread Reply={DesktopReply}
+  return <PendingPhase.Provider value={pendingPhase}><ThreadPictures.Provider value={pictures}><AgentThread Reply={DesktopReply}
     assistantIdentity={renderAuthor && <Author render={renderAuthor} />} messages={display} pending={pending && { ...pending, text: visibleReply(pending.text) }}
     enabled={enabled} inputEnabled={inputEnabled} onSend={onSend} onCancel={canCancel ? onCancel : undefined}
     controls={<>{draft && <ComposerDraft draft={draft} onApplied={onDraftApplied} />}{!controls && <ComposerHint />}{controls}</>}
@@ -114,15 +130,24 @@ export default function CueMeshThread({ messages, pending, enabled, inputEnabled
     targets={targets} skills={skills} labels={{ ...labels, placeholder,
       waiting: hasReply ? '正在回复' : waitingLong ? '暂未收到回复，Agent 可能仍在执行；可随时停止。' : labels.waiting }}
     renderUserExtension={messageId => {
-      const id = references.get(messageId);
-      const images = pictures.get(messageId);
-      return images?.length ? <Gallery pictures={images} /> : id && renderReference?.(id);
+      const message = references.get(messageId);
+      if (!message) return null;
+      const attrs = message.context?.attrs;
+      const files = restoredFiles(attrs);
+      const images = pictures.get(messageId) ?? chatPictures(message.images);
+      const ids = sessionImageIds(attrs);
+      return <>
+        {images.length > 0 && <Gallery pictures={images} />}
+        {ids.filter(id => !images.some(picture => picture.id === id))
+          .map(id => <Fragment key={id}>{renderReference?.(id)}</Fragment>)}
+        {files.length > 0 && <AgentAttachmentList attachments={files.map(fileCard)} compact />}
+      </>;
     }}
     renderAssistantExtension={renderAssistantExtension} status={activity}
     emptyState={<div className="cm-empty">
       <div className="cm-empty-icon" aria-hidden>{emptyAvatar}</div>
       <h2>{emptyLabel}</h2>
-    </div>} /></ThreadPictures.Provider>;
+    </div>} /></ThreadPictures.Provider></PendingPhase.Provider>;
 }
 
 function visibleReply(text: string, hasAgentAction = false, hasSkill = false, hasSubagents = false) {

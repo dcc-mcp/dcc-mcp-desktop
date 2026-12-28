@@ -59,6 +59,7 @@ const HANDOFF_VERSION: u8 = 1;
 const ROUTE: &str = "/assistant/v1";
 const GRANT_LIFETIME: Duration = Duration::from_secs(30 * 60);
 const MAX_GRANTS: usize = 8;
+const RUNTIME_HELP: &str = "Update DCC Buddy and its host adapter. Check that local CueMesh uses API v1 without sync or relay.";
 
 #[derive(Clone, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -244,11 +245,7 @@ impl IntoResponse for Failure {
                 "instance_unavailable",
                 "Register this exact DCC process with Desktop's local Gateway.",
             ),
-            RuntimeIncompatible => (
-                503,
-                "runtime_incompatible",
-                "Update Desktop or use a local CueMesh configuration without sync or relay.",
-            ),
+            RuntimeIncompatible => (503, "runtime_incompatible", RUNTIME_HELP),
             RuntimeMissing => (
                 503,
                 "runtime_missing",
@@ -292,6 +289,7 @@ struct Grant {
 struct Grants {
     archive: ContextIndex,
     ledger: Arc<HandoffLedger>,
+    start_runtime: runtime::Launch,
     entries: Mutex<HashMap<String, Arc<Grant>>>,
     closed: AtomicBool,
 }
@@ -299,10 +297,15 @@ struct Grants {
 #[cfg(test)]
 impl Default for Grants {
     fn default() -> Self {
-        Self::with_ledger(
-            ContextIndex::open_memory().unwrap(),
-            Arc::new(HandoffLedger::open_memory().unwrap()),
-        )
+        Self {
+            start_runtime: |scope| {
+                Box::pin(Runtime::unscheduled(scope.gateway.client.clone(), scope))
+            },
+            ..Self::with_ledger(
+                ContextIndex::open_memory().unwrap(),
+                Arc::new(HandoffLedger::open_memory().unwrap()),
+            )
+        }
     }
 }
 
@@ -317,6 +320,7 @@ impl Grants {
         Self {
             archive,
             ledger,
+            start_runtime: |scope| Box::pin(Runtime::start(scope.gateway.client.clone(), scope)),
             entries: Mutex::new(HashMap::new()),
             closed: AtomicBool::new(false),
         }
@@ -387,7 +391,7 @@ impl Assistant {
         }
         let token = secret();
         let expiries = Instant::now() + GRANT_LIFETIME;
-        let expires_at = (chrono::Utc::now() + chrono::Duration::minutes(30)).to_rfc3339();
+        let expires_at = (chrono::Utc::now() + GRANT_LIFETIME).to_rfc3339();
         let scope = Scope {
             gateway: self.gateway.clone(),
             archive: self.grants.archive.clone(),
@@ -397,7 +401,8 @@ impl Assistant {
             revoked: Arc::new(AtomicBool::new(false)),
         };
         scope.resolve().await?;
-        let runtime = Runtime::start(self.gateway.client.clone(), &scope).await?;
+        let runtime = (self.grants.start_runtime)(&scope).await?;
+        runtime.wait_until_ready().await?;
         scope.resolve().await?;
         let grant = Arc::new(Grant {
             dictation: Default::default(),
@@ -450,16 +455,12 @@ impl Assistant {
             }
             return self.bootstrap(request.instance).await;
         }
-        let token = headers
-            .get(header::AUTHORIZATION)
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| value.strip_prefix("Bearer "));
-        if token.is_none() && request.operation == Operation::Status {
+        if request.operation == Operation::Status && !headers.contains_key(header::AUTHORIZATION) {
             payload::<Empty>(request.payload)?;
             self.gateway.resolve(&request.instance).await?;
             return Ok(json!({"state": "pairingRequired"}));
         }
-        let token = token.ok_or(Failure::Unauthorized)?;
+        let token = bearer_grant(&headers)?;
         let grant = self.grants.get(token, &request.instance)?;
         if request.operation == Operation::Revoke {
             payload::<Empty>(request.payload)?;
@@ -643,6 +644,19 @@ impl Assistant {
     }
 }
 
+fn single_header(headers: &HeaderMap, name: header::HeaderName) -> Option<&str> {
+    let mut values = headers.get_all(name).iter();
+    let value = values.next()?.to_str().ok()?;
+    values.next().is_none().then_some(value)
+}
+
+fn bearer_grant(headers: &HeaderMap) -> Result<&str, Failure> {
+    single_header(headers, header::AUTHORIZATION)
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .filter(|value| !value.is_empty() && !value.contains([',', ' ', '\t']))
+        .ok_or(Failure::Unauthorized)
+}
+
 fn suppress_input_capability(snapshot: &mut Value) {
     if let Some(runs) = snapshot["runs"].as_array_mut() {
         for run in runs {
@@ -660,10 +674,7 @@ async fn handle(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, Failure> {
-    if headers
-        .get(header::HOST)
-        .and_then(|value| value.to_str().ok())
-        != Some(assistant.host.as_str())
+    if single_header(&headers, header::HOST) != Some(assistant.host.as_str())
         || headers.contains_key(header::ORIGIN)
         || headers.contains_key(header::COOKIE)
         || headers.contains_key("sec-fetch-site")
@@ -671,9 +682,7 @@ async fn handle(
     {
         return Err(Failure::Unauthorized);
     }
-    if headers
-        .get(header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
+    if single_header(&headers, header::CONTENT_TYPE)
         .and_then(|value| value.split(';').next())
         .map(str::trim)
         != Some("application/json")

@@ -42,7 +42,8 @@ async function loadTsModule(entryPoint) {
               contents: `
                 import i18n from 'i18next';
                 const resources = {${entries}};
-                i18n.init({ resources, lng: 'en-US', fallbackLng: ['en-US'] });
+                // Keep the child test runner's output channel free of library banners.
+                i18n.init({ resources, lng: 'en-US', fallbackLng: ['en-US'], showSupportNotice: false });
                 export default i18n;
                 export const DEFAULT_LOCALE = 'en-US';
                 export const FALLBACK_LOCALE = 'en-US';

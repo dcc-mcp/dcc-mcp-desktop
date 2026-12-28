@@ -1,6 +1,12 @@
 import { publishedPictures, type PublishedImage } from '../vendor/conversation/images';
+import { attachmentName } from './chatAttachments';
 
 const imageId = /^(?:[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i;
+
+// Strip path fragments from host-provided filenames before any gallery, title or download.
+export function chatPictures(images?: readonly PublishedImage[]) {
+  return publishedPictures(images).map(picture => ({ ...picture, alt: attachmentName(picture.alt) }));
+}
 
 /** Read only server-issued attachment IDs. Message text is never an attachment source. */
 export function sessionImageIds(attrs?: Record<string, unknown>): string[] {
@@ -17,5 +23,7 @@ export interface SessionImage {
 }
 
 export function sessionPictures(images: readonly SessionImage[]) {
-  return publishedPictures(images.map(({ name, mime_type, data }) => ({ name, mimeType: mime_type, data })));
+  return publishedPictures(images.map(({ id, name, mime_type, data }) => ({
+    id, name: attachmentName(name), mimeType: mime_type, data,
+  })));
 }

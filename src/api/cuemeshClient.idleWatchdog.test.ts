@@ -65,6 +65,64 @@ afterEach(() => {
 });
 
 describe('CueMeshClient watchSessionRun idle watchdog', () => {
+  it.each([
+    { next_after: 33 }, { events: [] }, { events: [], next_after: null },
+    { events: [], next_after: 33, session_id: 'another' },
+  ])('rejects an invalid tail response instead of synthesizing an empty page %#', async payload => {
+    mockFetch.mockResolvedValueOnce(jsonResponse(payload));
+    await expect(cuemeshClient.getSessionEvents('ses_idle_1', 33)).rejects.toThrow(/cursor|session/);
+  });
+
+  it('waits for a fresh terminal tail when only older records are retransmitted', async () => {
+    const sessionId = 'ses_idle_1';
+    const runId = 'run_idle_1';
+    const snapshot = (seq: number) => ({
+      ...event(seq, 'message.created', startedAtMs, { role: 'assistant', message_id: 'plan' }),
+      id: 'event-' + seq, session_id: sessionId,
+    });
+    const cursors: number[] = [];
+    const pages = [snapshot(33), snapshot(32), snapshot(34)];
+    mockFetch.mockImplementation(async (url: string) => {
+      if (url.includes('/events.json')) {
+        cursors.push(Number(new URL(url, 'http://localhost').searchParams.get('after')));
+        const row = pages.shift()!;
+        return jsonResponse({ events: [row], next_after: row.seq });
+      }
+      if (url.endsWith('/messages')) return jsonResponse({ messages: [{
+        role: 'assistant', run_id: runId, session_id: sessionId, id: 'plan', content: pages.length ? 'draft' : 'final',
+      }] });
+      return jsonResponse({ id: runId, session_id: sessionId, status: 'completed', output: 'draft' });
+    });
+    const replies: string[] = [];
+    const watch = cuemeshClient.watchSessionRun({
+      sessionId, runId, initialCursor: 32, signal: new AbortController().signal,
+      onEvents: (_events, _cursor, messages) => replies.push(messages![0].content),
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(cursors).toEqual([32, 33]);
+    await vi.advanceTimersByTimeAsync(1000);
+    await expect(watch).resolves.toMatchObject({ status: 'completed' });
+    expect(cursors).toEqual([32, 33, 33]);
+    expect(replies).toEqual(['draft', 'final']);
+  });
+
+  it('rejects persistent replay without publishing or cancelling the backend run', async () => {
+    const sessionId = 'ses_idle_1';
+    const runId = 'run_idle_1';
+    const old = { ...event(32, 'prompt.delta', startedAtMs, { delta: 'old' }), id: 'old', session_id: sessionId };
+    mockFetch.mockImplementation(async (url: string) => url.includes('/events.json')
+      ? jsonResponse({ events: [old], next_after: 32 })
+      : jsonResponse({ id: runId, session_id: sessionId, status: 'completed' }));
+    const onEvents = vi.fn();
+    const result = expect(cuemeshClient.watchSessionRun({
+      sessionId, runId, initialCursor: 33, signal: new AbortController().signal, onEvents,
+    })).rejects.toThrow(/cursor did not advance/);
+    await Promise.all([result, vi.advanceTimersByTimeAsync(3000)]);
+    expect(onEvents).not.toHaveBeenCalled();
+    expect(mockFetch.mock.calls.filter(([url]) => url.includes('/events.json'))).toHaveLength(6);
+    expect(mockFetch.mock.calls.some(([url]) => url.endsWith('/cancel'))).toBe(false);
+  });
+
   it('cancels a completely silent ACP turn at the idle deadline instead of waiting two hours', async () => {
     let pollCount = 0;
     mockPoll('running', [event(0, 'prompt.started', startedAtMs)], () => { pollCount += 1; });

@@ -1,5 +1,7 @@
+import { invoke } from '@tauri-apps/api/core';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  nativeRecoveryHints,
   OFFICIAL_RELEASES_URL,
   probeCompatibleRelease,
   recoveryActionUrl,
@@ -7,6 +9,8 @@ import {
   releaseTagFromAssetUrl,
   selectCompatibleRelease,
 } from './startupRecovery';
+
+vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
 
 const defaultAssetUrl = (version: string) =>
   `https://github.com/dcc-mcp/dcc-mcp-desktop/releases/download/v${version}/DCC.Buddy_${version}_x64-setup.exe`;
@@ -24,6 +28,48 @@ const signedManifest = (
     'linux-x86_64': { signature, ...(url !== null ? { url } : {}) },
     'linux-aarch64': { signature, ...(url !== null ? { url } : {}) },
   },
+});
+
+describe('native startup recovery', () => {
+  it('reads a standalone version floor without treating incidental versions as requirements', () => {
+    expect(nativeRecoveryHints(new Error('Cannot open the existing DCC Buddy data\r\nv0.2.1\r\n')))
+      .toEqual({ reason: 'newerProfile', requiredVersion: '0.2.1' });
+    expect(nativeRecoveryHints('Storage unavailable while opening DCC Buddy 0.1.18'))
+      .toEqual({ reason: 'storageFailure', requiredVersion: null });
+    expect(nativeRecoveryHints({ code: 32 })).toEqual({ reason: 'storageFailure', requiredVersion: null });
+  });
+
+  it('probes without an inferred floor and normalizes a Stable native result', async () => {
+    const url = `${OFFICIAL_RELEASES_URL}/tag/v0.2.1`;
+    vi.mocked(invoke).mockResolvedValueOnce({
+      available: true,
+      compatibleRelease: { version: 'v0.2.1', downloadUrl: url, notesUrl: url },
+    });
+    await expect(probeCompatibleRelease({ currentVersion: '0.1.18' })).resolves.toEqual({
+      compatibleRelease: { version: '0.2.1', downloadUrl: url, notesUrl: url },
+      manifestReady: true,
+      offline: false,
+    });
+    expect(invoke).toHaveBeenCalledWith('probe_compatible_release', { requiredVersion: null });
+  });
+
+  it.each([
+    { version: '0.2.2-beta.1' },
+    { version: '0.2.0' },
+    { downloadUrl: 'https://example.invalid/releases/tag/v0.2.1' },
+    { notesUrl: 'https://github.com/other/project/releases/tag/v0.2.1' },
+  ])('rejects an incompatible or untrusted native result %j without reporting an outage', async (override) => {
+    const url = `${OFFICIAL_RELEASES_URL}/tag/v0.2.1`;
+    const result = await probeCompatibleRelease({
+      currentVersion: '0.1.18',
+      requiredVersion: '0.2.1',
+      invokeImpl: async () => ({
+        available: true,
+        compatibleRelease: { version: '0.2.1', downloadUrl: url, notesUrl: url, ...override },
+      }),
+    });
+    expect(result).toEqual({ compatibleRelease: null, manifestReady: true, offline: false });
+  });
 });
 
 describe('startup recovery release selection', () => {
