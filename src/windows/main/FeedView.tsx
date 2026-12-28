@@ -591,6 +591,8 @@ export function FeedView() {
     feedFromCache,
     feedInheritedFromLegacy,
     feedFreshCount,
+    feedError,
+    feedUnavailable,
     loadFeed,
     refreshFeedWithPrompt,
     setFeedLayout,
@@ -625,6 +627,7 @@ export function FeedView() {
   });
   const [ctxMenu, setCtxMenu] = useState<LinkContextMenuState | null>(null);
   const mainScrollRef = useRef<HTMLElement | null>(null);
+  const initialLoadTriggeredRef = useRef(false);
 
   const agentName = runtimeConfig?.agentName || BUDDY_NAME;
   const isXLayout = feedPreferences.layout !== 'xiaohongshu';
@@ -701,8 +704,11 @@ export function FeedView() {
   }, [activeTopic, dynamicTags]);
 
   useEffect(() => {
-    // Check the current store once on entry, including any startup fetch already
-    // in flight. An empty or offline response must not trigger another request.
+    // Check the current store once on entry (including any startup fetch already
+    // in flight) and guard against StrictMode re-invocation. An empty or offline
+    // response must not trigger another request.
+    if (initialLoadTriggeredRef.current) return;
+    initialLoadTriggeredRef.current = true;
     const current = useWorkbenchStore.getState();
     if (!current.feedItems.length && !current.feedLoading) void current.loadFeed(false);
   }, []);
@@ -1158,32 +1164,86 @@ export function FeedView() {
           </div>
         )}
 
+        {/* Feed Status Notice (when stale cache is shown after failed or unsupported check) */}
+        {(feedUnavailable || feedError) && filteredItems.length > 0 && (
+          <div
+            data-feed-status={feedUnavailable ? 'unavailable' : 'error'}
+            role="status"
+            className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--dcc-divider)] bg-[var(--dcc-pane)] px-4 py-2.5 text-[12px] text-[var(--dcc-secondary)]"
+          >
+            <span className="min-w-0 flex-1">
+              {feedUnavailable
+                ? t(
+                    'feed.unavailableBanner',
+                    'Curated live feed requires the native desktop app or a supported HTTP feed endpoint. Showing cached items.',
+                  )
+                : t(
+                    'feed.errorBanner',
+                    'Refresh failed. Showing cached items from the last successful fetch.',
+                  )}
+            </span>
+            <button
+              type="button"
+              disabled={feedLoading}
+              onClick={() => void loadFeed(true)}
+              className="inline-flex h-[26px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] px-2.5 text-[11px] font-medium text-[var(--dcc-text)] hover:bg-[var(--dcc-hover)] disabled:opacity-50"
+            >
+              <RefreshCw size={11} className={feedLoading ? 'animate-spin' : ''} />
+              <span>{t('feed.retry', 'Retry')}</span>
+            </button>
+          </div>
+        )}
+
         {/* Feed Stream Body */}
         {feedLoading && filteredItems.length === 0 ? (
           <div className="py-16 text-center text-[13.5px] text-[var(--dcc-muted)]">
             正在根据动态标签与提示词实时聚合最新技术与 DCC 热点…
           </div>
         ) : filteredItems.length === 0 ? (
-          <div className="space-y-3 py-16 text-center text-[13.5px] text-[var(--dcc-muted)]">
+          <div
+            data-feed-status={
+              activeTopic !== '__favorites__' && feedUnavailable
+                ? 'unavailable'
+                : activeTopic !== '__favorites__' && feedError
+                  ? 'error'
+                  : 'empty'
+            }
+            className="space-y-3 py-16 text-center text-[13.5px] text-[var(--dcc-muted)]"
+          >
             <div>
               {activeTopic === '__favorites__'
                 ? t(
                     'feed.emptyFavorites',
                     'No saved items yet. Click the bookmark icon on any card to save it and sync to Agent memory.',
                   )
-                : t(
-                    'feed.emptyTopic',
-                    'No matching items for this topic. Refresh to fetch live updates or adjust your topic tags.',
-                  )}
+                : feedUnavailable
+                  ? t(
+                      'feed.unavailableEmpty',
+                      'Curated live feed is unavailable over Mobile HTTP. Open this panel in the native desktop app or connect a supported authenticated feed endpoint.',
+                    )
+                  : feedError
+                    ? t(
+                        'feed.errorEmpty',
+                        'Failed to load feed. Check the connection and try refreshing again.',
+                      )
+                    : t(
+                        'feed.emptyTopic',
+                        'No matching items for this topic. Refresh to fetch live updates or adjust your topic tags.',
+                      )}
             </div>
             {activeTopic !== '__favorites__' && (
               <button
                 type="button"
+                disabled={feedLoading}
                 onClick={() => void loadFeed(true)}
-                className="inline-flex items-center gap-1.5 rounded-full border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] px-3.5 py-1.5 text-[12px] font-medium text-[var(--dcc-text)] hover:bg-[var(--dcc-hover)]"
+                className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] px-3.5 py-1.5 text-[12px] font-medium text-[var(--dcc-text)] hover:bg-[var(--dcc-hover)] disabled:opacity-50"
               >
-                <RefreshCw size={12.5} />
-                <span>{t('feed.fetchNow', 'Fetch Live Now')}</span>
+                <RefreshCw size={12.5} className={feedLoading ? 'animate-spin' : ''} />
+                <span>
+                  {feedUnavailable || feedError
+                    ? t('feed.retry', 'Retry')
+                    : t('feed.fetchNow', 'Fetch Live Now')}
+                </span>
               </button>
             )}
           </div>

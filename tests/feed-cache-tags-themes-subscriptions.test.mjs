@@ -474,3 +474,242 @@ test('Feed engine, shared IM channel reuse, and theme token contracts are wired 
   assert.match(tokensCss, /html\[data-theme="dark"\][\s\S]*--dcc-feed-accent:\s*#38bdf8/);
   assert.match(tokensCss, /html\[data-theme="light"\][\s\S]*--dcc-feed-accent:\s*#0f74d8/);
 });
+
+test('Feed HTTP mode bounds initial load to one request, preserves cache/timestamp on failure, and recovers on manual refresh', async () => {
+  const { FeedView, cuemeshClient, feedManager: fm, useWorkbenchStore } = await sharedFeedBundlePromise;
+
+  const storageMap = new Map();
+  const prevWindow = globalThis.window;
+  const prevStudioBridgeUrl = cuemeshClient.studioBridgeUrl;
+  const prevFetch = globalThis.fetch;
+
+  const mockWindow = {
+    localStorage: {
+      getItem: (k) => (storageMap.has(k) ? storageMap.get(k) : null),
+      setItem: (k, v) => {
+        storageMap.set(k, String(v));
+      },
+      removeItem: (k) => {
+        storageMap.delete(k);
+      },
+    },
+  };
+  globalThis.window = mockWindow;
+
+  let mode = '404';
+  const requests = [];
+  const server = http.createServer((req, res) => {
+    requests.push(req.url || '');
+    if (mode === '404') {
+      res.writeHead(404, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'Not Found' }));
+      return;
+    }
+    if (mode === 'empty-200') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          ok: true,
+          fetchedAt: '2026-12-28T01:00:00Z',
+          items: [],
+        }),
+      );
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(
+      JSON.stringify({
+        ok: true,
+        fetchedAt: '2026-12-28T02:00:00Z',
+        items: [makeFeedItem({ id: 'gh_recovered_1', title: 'Recovered Feed Item' })],
+      }),
+    );
+  });
+
+  try {
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const addr = server.address();
+    cuemeshClient.studioBridgeUrl = `http://127.0.0.1:${addr.port}`;
+
+    // 1. Empty cache + 404: must return ok:false, unavailable:true, no fabricated timestamp
+    storageMap.clear();
+    const coldRes = await cuemeshClient.getFeed(false);
+    assert.equal(coldRes.ok, false);
+    assert.equal(coldRes.unavailable, true);
+    assert.equal(coldRes.fetchedAt, '');
+    assert.equal(coldRes.items.length, 0);
+    assert.equal(storageMap.get(fm.FEED_CACHE_STORAGE_KEY) ?? null, null);
+
+    // 2. Stale cache + 404: must preserve cached items & fetchedAt without overwriting cache
+    const staleFetchedAt = '2026-12-20T10:30:00Z';
+    const staleItem = makeFeedItem({ id: 'gh_stale_1', title: 'Cached Article' });
+    storageMap.set(
+      fm.FEED_CACHE_STORAGE_KEY,
+      JSON.stringify({ fetchedAt: staleFetchedAt, items: [staleItem] }),
+    );
+    const staleRes = await cuemeshClient.getFeed(true);
+    assert.equal(staleRes.ok, false);
+    assert.equal(staleRes.unavailable, true);
+    assert.equal(staleRes.fetchedAt, staleFetchedAt);
+    assert.equal(staleRes.items.length, 1);
+    assert.equal(staleRes.items[0].id, 'gh_stale_1');
+    assert.equal(
+      JSON.parse(storageMap.get(fm.FEED_CACHE_STORAGE_KEY)).fetchedAt,
+      staleFetchedAt,
+    );
+
+    // 3. Stale cache + network error / timeout: must return ok:false and preserve cache
+    globalThis.fetch = async () => {
+      const err = new Error('The operation was aborted');
+      err.name = 'AbortError';
+      throw err;
+    };
+    const timeoutRes = await cuemeshClient.getFeed(true);
+    assert.equal(timeoutRes.ok, false);
+    assert.equal(timeoutRes.unavailable, false);
+    assert.equal(timeoutRes.error, 'Feed request timed out');
+    assert.equal(timeoutRes.fetchedAt, staleFetchedAt);
+    assert.equal(timeoutRes.items.length, 1);
+    globalThis.fetch = prevFetch;
+
+    // 4. Valid empty response (200): ok:true, empty items, clears error/unavailable
+    storageMap.clear();
+    mode = 'empty-200';
+    const emptyOk = await cuemeshClient.getFeed(false);
+    assert.equal(emptyOk.ok, true);
+    assert.equal(emptyOk.unavailable, false);
+    assert.equal(emptyOk.items.length, 0);
+    assert.equal(emptyOk.fetchedAt, '2026-12-28T01:00:00Z');
+
+    // 4b. FeedView mount with valid empty 200 response: single request, no idle loop
+    storageMap.clear();
+    requests.length = 0;
+    useWorkbenchStore.setState({
+      feedItems: [],
+      feedFetchedAt: null,
+      feedLoading: false,
+      feedFromCache: false,
+      feedError: null,
+      feedUnavailable: false,
+    });
+    let emptyTree;
+    act(() => {
+      emptyTree = renderer.create(React.createElement(FeedView));
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 100));
+    });
+    const emptySerialized = JSON.stringify(emptyTree.toJSON());
+    const emptyState = useWorkbenchStore.getState();
+    assert.equal(
+      requests.length,
+      1,
+      `FeedView must only issue one request on valid empty 200 (got ${requests.length}, loading=${emptyState.feedLoading}, error=${emptyState.feedError}, unavailable=${emptyState.feedUnavailable}, items=${emptyState.feedItems.length})`,
+    );
+    assert.equal(useWorkbenchStore.getState().feedLoading, false);
+    assert.equal(useWorkbenchStore.getState().feedError, null);
+    assert.equal(useWorkbenchStore.getState().feedUnavailable, false);
+    assert.match(emptySerialized, /"data-feed-status":"empty"/);
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 80));
+    });
+    assert.equal(requests.length, 1, 'FeedView must not retry while idle after valid empty 200');
+    act(() => {
+      emptyTree.unmount();
+    });
+
+    // 5. FeedView mount with empty cache + 404: single request only, no idle loop, honest toast
+    storageMap.clear();
+    requests.length = 0;
+    mode = '404';
+    const toasts = [];
+    const origShowToast = useWorkbenchStore.getState().showToast;
+    useWorkbenchStore.setState({
+      feedItems: [],
+      feedFetchedAt: null,
+      feedLoading: false,
+      feedFromCache: false,
+      feedError: null,
+      feedUnavailable: false,
+      showToast: (msg) => {
+        toasts.push(String(msg));
+      },
+    });
+
+    let tree;
+    act(() => {
+      tree = renderer.create(React.createElement(FeedView));
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 100));
+    });
+    const serialized = JSON.stringify(tree.toJSON());
+    assert.equal(requests.length, 1, 'FeedView must only issue one initial /api/feed request on 404');
+    assert.equal(useWorkbenchStore.getState().feedLoading, false);
+    assert.equal(useWorkbenchStore.getState().feedUnavailable, true);
+    assert.equal(useWorkbenchStore.getState().feedFetchedAt, null);
+    assert.match(serialized, /"data-feed-status":"unavailable"/);
+
+    // Ensure idle time triggers zero additional requests
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 120));
+    });
+    assert.equal(requests.length, 1, 'FeedView must not retry /api/feed while idle');
+
+    // Manual refresh while still 404 must not report success toast
+    await act(async () => {
+      await useWorkbenchStore.getState().loadFeed(true);
+    });
+    assert.equal(requests.length, 2);
+    assert.equal(toasts.length, 1);
+    assert.doesNotMatch(toasts[0], /已实时拉取|已完成实时检查/);
+
+    // Manual refresh when server responds 200 recovers cleanly
+    mode = 'ok-200';
+    await act(async () => {
+      await useWorkbenchStore.getState().loadFeed(true);
+    });
+    assert.equal(requests.length, 3);
+    assert.equal(useWorkbenchStore.getState().feedUnavailable, false);
+    assert.equal(useWorkbenchStore.getState().feedError, null);
+    assert.equal(useWorkbenchStore.getState().feedItems.length, 1);
+    assert.equal(useWorkbenchStore.getState().feedItems[0].id, 'gh_recovered_1');
+    assert.equal(useWorkbenchStore.getState().feedFetchedAt, '2026-12-28T02:00:00Z');
+
+    act(() => {
+      tree.unmount();
+    });
+
+    // 6. Successful native fetch takes priority over HTTP and clears any prior unavailable/error state
+    const prevRequestsCount = requests.length;
+    useWorkbenchStore.setState({ feedError: 'HTTP 404', feedUnavailable: true });
+    mockWindow.__TAURI_INTERNALS__ = {
+      invoke: async (cmd) => {
+        if (cmd === 'get_feed') {
+          return {
+            ok: true,
+            fetchedAt: '2026-12-28T03:00:00Z',
+            items: [makeFeedItem({ id: 'gh_native_1', title: 'Native Feed Item' })],
+          };
+        }
+        return null;
+      },
+    };
+    await act(async () => {
+      await useWorkbenchStore.getState().loadFeed(false);
+    });
+    delete mockWindow.__TAURI_INTERNALS__;
+    assert.equal(requests.length, prevRequestsCount, 'Native fetch must not hit HTTP /api/feed');
+    assert.equal(useWorkbenchStore.getState().feedUnavailable, false);
+    assert.equal(useWorkbenchStore.getState().feedError, null);
+    assert.ok(useWorkbenchStore.getState().feedItems.some((it) => it.id === 'gh_native_1'));
+    assert.equal(useWorkbenchStore.getState().feedFetchedAt, '2026-12-28T03:00:00Z');
+
+    useWorkbenchStore.setState({ showToast: origShowToast });
+  } finally {
+    globalThis.fetch = prevFetch;
+    globalThis.window = prevWindow;
+    cuemeshClient.studioBridgeUrl = prevStudioBridgeUrl;
+    await new Promise((resolve) => server.close(resolve));
+  }
+});

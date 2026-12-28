@@ -1084,6 +1084,13 @@
     "emptyFavorites": "No saved items yet. Click the bookmark icon on any card to save it and sync to Agent memory.",
     "emptyTopic": "No matching items for this topic. Refresh to fetch live updates or adjust your topic tags.",
     "fetchNow": "Fetch Live Now",
+    "retry": "Retry",
+    "unavailableEmpty": "Curated live feed is unavailable over Mobile HTTP. Open this panel in the native desktop app or connect a supported authenticated feed endpoint.",
+    "unavailableBanner": "Curated live feed requires the native desktop app or a supported HTTP feed endpoint. Showing cached items.",
+    "unavailableToast": "Curated live feed requires the native desktop app or a supported HTTP feed endpoint.",
+    "errorEmpty": "Failed to load feed. Check the connection and try refreshing again.",
+    "errorBanner": "Refresh failed. Showing cached items from the last successful fetch.",
+    "refreshFailedToast": "Feed refresh failed. Existing cache has been preserved.",
     "savedToMemoryToast": "Saved and synced to Agent memory"
   },
   "mobileAccess": {

@@ -1084,6 +1084,13 @@
     "emptyFavorites": "暂无收藏内容，点击动态卡片上的书签图标即可长期收藏并同步至智能体记忆。",
     "emptyTopic": "当前标签暂无匹配动态，可点击刷新实时拉取或调整动态标签关键词。",
     "fetchNow": "立即实时拉取",
+    "retry": "重试",
+    "unavailableEmpty": "Mobile HTTP 模式下暂不支持精选动态源。请在原生桌面应用中打开此面板，或接入受支持的鉴权 HTTP 动态接口。",
+    "unavailableBanner": "精选动态源需要原生桌面应用或受支持的 HTTP 接口，当前展示已缓存内容。",
+    "unavailableToast": "精选动态源需要原生桌面应用或受支持的 HTTP 接口。",
+    "errorEmpty": "动态加载失败，请检查网络连接后重试。",
+    "errorBanner": "刷新失败，已保留上次成功拉取的缓存内容。",
+    "refreshFailedToast": "动态刷新失败，已保留本地缓存。",
     "savedToMemoryToast": "已收藏并同步至智能体记忆"
   },
   "mobileAccess": {

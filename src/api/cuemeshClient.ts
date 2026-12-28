@@ -3193,20 +3193,75 @@ export class CueMeshClient {
     }
   }
 
+  private readonly feedFetchTimeoutMs = 10_000;
+
+  private async fetchFeedWithTimeout(url: string, init?: RequestInit): Promise<Response> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), this.feedFetchTimeoutMs);
+    try {
+      return await fetch(url, { ...init, signal: controller.signal });
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private isFeedEndpointUnavailableStatus(status: number): boolean {
+    return status === 404 || status === 405 || status === 501;
+  }
+
+  private buildFailedFeedResponse(
+    cached: { fetchedAt: string | null; items: FeedCuratedItem[] },
+    prefs: FeedPreferences,
+    error: string,
+    unavailable: boolean,
+  ): FeedResponse {
+    const merged = mergeFeedItemsWithCache(cached.items, [], prefs);
+    return {
+      ok: false,
+      fetchedAt: cached.fetchedAt || '',
+      fromCache: merged.items.length > 0,
+      freshCount: 0,
+      totalCachedCount: merged.items.length,
+      unavailable,
+      error,
+      preferences: prefs,
+      items: merged.items,
+    };
+  }
+
+  private formatFeedFetchError(err: unknown): string {
+    if (err && typeof err === 'object' && 'name' in err && (err as { name?: unknown }).name === 'AbortError') {
+      return 'Feed request timed out';
+    }
+    if (err instanceof Error && err.message.trim()) {
+      return err.message;
+    }
+    return 'Network error';
+  }
+
   async getFeed(refresh = false): Promise<FeedResponse> {
     const cached = this.readLocalFeedCache();
     const localPrefs = this.readLocalFeedPrefs();
     try {
-      const resp = await fetch(
+      const resp = await this.fetchFeedWithTimeout(
         `${this.studioBridgeUrl}/api/feed${refresh ? '?refresh=1' : ''}`,
       );
       if (resp.ok) {
         const body = (await resp.json()) as FeedResponse;
+        if (body && body.ok === false) {
+          return this.buildFailedFeedResponse(
+            cached,
+            normalizeFeedPreferences(localPrefs, body.preferences),
+            body.error || 'Feed request failed',
+            Boolean(body.unavailable),
+          );
+        }
         const prefs = normalizeFeedPreferences(localPrefs, body.preferences);
         const merged = mergeFeedItemsWithCache(cached.items, body.items ?? [], prefs);
         const result: FeedResponse = {
           ...body,
           ok: true,
+          unavailable: false,
           fetchedAt: body.fetchedAt || new Date().toISOString(),
           fromCache: Boolean(body.fromCache),
           freshCount: merged.freshCount,
@@ -3217,37 +3272,47 @@ export class CueMeshClient {
         this.writeLocalFeedCache(result);
         return result;
       }
-    } catch {
-      // Fall back to persistent local cache when standalone bridge is absent
+      return this.buildFailedFeedResponse(
+        cached,
+        localPrefs,
+        `HTTP ${resp.status}`,
+        this.isFeedEndpointUnavailableStatus(resp.status),
+      );
+    } catch (err) {
+      return this.buildFailedFeedResponse(
+        cached,
+        localPrefs,
+        this.formatFeedFetchError(err),
+        false,
+      );
     }
-    const merged = mergeFeedItemsWithCache(cached.items, [], localPrefs);
-    return {
-      ok: true,
-      fetchedAt: cached.fetchedAt || new Date().toISOString(),
-      fromCache: merged.items.length > 0,
-      freshCount: 0,
-      totalCachedCount: merged.items.length,
-      preferences: localPrefs,
-      items: merged.items,
-    };
   }
 
   async refreshFeed(patch?: Partial<FeedPreferences>): Promise<FeedResponse> {
     const cached = this.readLocalFeedCache();
     const prefs = this.readLocalFeedPrefs(patch);
     try {
-      const resp = await fetch(`${this.studioBridgeUrl}/api/feed/refresh`, {
+      const resp = await this.fetchFeedWithTimeout(`${this.studioBridgeUrl}/api/feed/refresh`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(patch ?? {}),
       });
       if (resp.ok) {
         const body = (await resp.json()) as FeedResponse;
+        if (body && body.ok === false) {
+          return this.buildFailedFeedResponse(
+            cached,
+            normalizeFeedPreferences(prefs, body.preferences),
+            body.error || 'Feed refresh failed',
+            Boolean(body.unavailable),
+          );
+        }
         const nextPrefs = normalizeFeedPreferences(prefs, body.preferences);
         const merged = mergeFeedItemsWithCache(cached.items, body.items ?? [], nextPrefs);
         const result: FeedResponse = {
           ...body,
           ok: true,
+          unavailable: false,
           fetchedAt: body.fetchedAt || new Date().toISOString(),
           fromCache: false,
           freshCount: merged.freshCount,
@@ -3258,19 +3323,20 @@ export class CueMeshClient {
         this.writeLocalFeedCache(result);
         return result;
       }
-    } catch {
-      // Preserve cached items if live bridge is unavailable
+      return this.buildFailedFeedResponse(
+        cached,
+        prefs,
+        `HTTP ${resp.status}`,
+        this.isFeedEndpointUnavailableStatus(resp.status),
+      );
+    } catch (err) {
+      return this.buildFailedFeedResponse(
+        cached,
+        prefs,
+        this.formatFeedFetchError(err),
+        false,
+      );
     }
-    const merged = mergeFeedItemsWithCache(cached.items, [], prefs);
-    return {
-      ok: true,
-      fetchedAt: cached.fetchedAt || new Date().toISOString(),
-      fromCache: merged.items.length > 0,
-      freshCount: 0,
-      totalCachedCount: merged.items.length,
-      preferences: prefs,
-      items: merged.items,
-    };
   }
 
   async updateFeedPreferences(
@@ -3279,43 +3345,53 @@ export class CueMeshClient {
     const cached = this.readLocalFeedCache();
     const prefs = this.readLocalFeedPrefs(patch);
     try {
-      const resp = await fetch(`${this.studioBridgeUrl}/api/feed/preferences`, {
+      const resp = await this.fetchFeedWithTimeout(`${this.studioBridgeUrl}/api/feed/preferences`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(patch),
       });
       if (resp.ok) {
         const body = (await resp.json()) as FeedResponse;
+        if (body && body.ok === false) {
+          return this.buildFailedFeedResponse(
+            cached,
+            normalizeFeedPreferences(prefs, body.preferences),
+            body.error || 'Feed preferences update failed',
+            Boolean(body.unavailable),
+          );
+        }
         const nextPrefs = normalizeFeedPreferences(prefs, body.preferences);
         const merged = mergeFeedItemsWithCache(cached.items, body.items ?? [], nextPrefs);
         const result: FeedResponse = {
           ...body,
           ok: true,
-          fetchedAt: body.fetchedAt || cached.fetchedAt || new Date().toISOString(),
+          unavailable: false,
+          fetchedAt: body.fetchedAt || cached.fetchedAt || (patch.refresh ? new Date().toISOString() : ''),
           fromCache: !patch.refresh,
           freshCount: merged.freshCount,
           totalCachedCount: merged.items.length,
           preferences: nextPrefs,
           items: merged.items,
         };
-        this.writeLocalFeedCache(result);
+        if (result.fetchedAt) {
+          this.writeLocalFeedCache(result);
+        }
         return result;
       }
-    } catch {
-      // Persist updated preferences & re-classified cached items locally
+      return this.buildFailedFeedResponse(
+        cached,
+        prefs,
+        `HTTP ${resp.status}`,
+        this.isFeedEndpointUnavailableStatus(resp.status),
+      );
+    } catch (err) {
+      return this.buildFailedFeedResponse(
+        cached,
+        prefs,
+        this.formatFeedFetchError(err),
+        false,
+      );
     }
-    const merged = mergeFeedItemsWithCache(cached.items, [], prefs);
-    const result: FeedResponse = {
-      ok: true,
-      fetchedAt: cached.fetchedAt || new Date().toISOString(),
-      fromCache: merged.items.length > 0,
-      freshCount: 0,
-      totalCachedCount: merged.items.length,
-      preferences: prefs,
-      items: merged.items,
-    };
-    this.writeLocalFeedCache(result);
-    return result;
   }
 
   async toggleFeedLike(

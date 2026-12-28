@@ -1336,6 +1336,8 @@ export interface WorkbenchState {
   feedFromCache: boolean;
   feedInheritedFromLegacy: boolean;
   feedFreshCount: number;
+  feedError: string | null;
+  feedUnavailable: boolean;
   feedDispatching: boolean;
   feedLastDispatchReport: FeedDispatchReport | null;
 
@@ -2739,6 +2741,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   feedFromCache: initialCachedFeed.items.length > 0,
   feedInheritedFromLegacy: false,
   feedFreshCount: 0,
+  feedError: null,
+  feedUnavailable: false,
   feedDispatching: false,
   feedLastDispatchReport: null,
 
@@ -8184,11 +8188,38 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     set({ feedLoading: true });
     try {
       const prevItems = get().feedItems;
+      const prevFetchedAt = get().feedFetchedAt;
       const nativeResp = await invokeNativeGetFeed(force);
       const resp = nativeResp ?? (await cuemeshClient.getFeed(force));
       const normalizedPrefs = normalizeFeedPreferences(get().feedPreferences, resp.preferences);
       const merged = mergeFeedItemsWithCache(prevItems, resp.items ?? [], normalizedPrefs);
-      const fetchedAt = resp.fetchedAt || get().feedFetchedAt || new Date().toISOString();
+      if (!resp.ok) {
+        set({
+          feedItems: merged.items,
+          feedPreferences: normalizedPrefs,
+          feedFetchedAt: prevFetchedAt || resp.fetchedAt || null,
+          feedFromCache: merged.items.length > 0,
+          feedFreshCount: 0,
+          feedError: resp.error || 'Feed unavailable',
+          feedUnavailable: Boolean(resp.unavailable),
+          feedLoading: false,
+        });
+        if (force) {
+          get().showToast(
+            resp.unavailable
+              ? i18n.t(
+                  'feed.unavailableToast',
+                  'Curated live feed requires the native desktop app or a supported HTTP feed endpoint.',
+                )
+              : i18n.t(
+                  'feed.refreshFailedToast',
+                  'Feed refresh failed. Existing cache has been preserved.',
+                ),
+          );
+        }
+        return;
+      }
+      const fetchedAt = resp.fetchedAt || prevFetchedAt || new Date().toISOString();
       cuemeshClient.writeLocalFeedCache({
         fetchedAt,
         preferences: normalizedPrefs,
@@ -8201,6 +8232,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         feedFromCache: Boolean(resp.fromCache),
         feedInheritedFromLegacy: Boolean(resp.inheritedFromLegacy),
         feedFreshCount: resp.freshCount ?? merged.freshCount,
+        feedError: null,
+        feedUnavailable: false,
         feedLoading: false,
       });
       if (force) {
@@ -8212,7 +8245,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         );
       }
     } catch (err) {
-      set({ feedLoading: false });
+      set({
+        feedLoading: false,
+        feedError: err instanceof Error ? err.message : String(err),
+        feedUnavailable: false,
+      });
       if (force) {
         get().showToast(err instanceof Error ? err.message : '动态刷新失败，已保留本地缓存');
       }
@@ -8227,6 +8264,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         ...(topics ? { topics } : {}),
       };
       const prevItems = get().feedItems;
+      const prevFetchedAt = get().feedFetchedAt;
       const nativeResp = await invokeNativeRefreshFeed(patch);
       const resp = nativeResp ?? (await cuemeshClient.refreshFeed(patch));
       const normalizedPrefs = normalizeFeedPreferences(
@@ -8234,6 +8272,30 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         resp.preferences,
       );
       const merged = mergeFeedItemsWithCache(prevItems, resp.items ?? [], normalizedPrefs);
+      if (!resp.ok) {
+        set({
+          feedItems: merged.items,
+          feedPreferences: normalizedPrefs,
+          feedFetchedAt: prevFetchedAt || resp.fetchedAt || null,
+          feedFromCache: merged.items.length > 0,
+          feedFreshCount: 0,
+          feedError: resp.error || 'Feed refresh failed',
+          feedUnavailable: Boolean(resp.unavailable),
+          feedLoading: false,
+        });
+        get().showToast(
+          resp.unavailable
+            ? i18n.t(
+                'feed.unavailableToast',
+                'Curated live feed requires the native desktop app or a supported HTTP feed endpoint.',
+              )
+            : i18n.t(
+                'feed.refreshFailedToast',
+                'Feed refresh failed. Existing cache has been preserved.',
+              ),
+        );
+        return;
+      }
       const fetchedAt = resp.fetchedAt || new Date().toISOString();
       cuemeshClient.writeLocalFeedCache({
         fetchedAt,
@@ -8246,13 +8308,19 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         feedFetchedAt: fetchedAt,
         feedFromCache: Boolean(resp.fromCache),
         feedFreshCount: resp.freshCount ?? merged.freshCount,
+        feedError: null,
+        feedUnavailable: false,
         feedLoading: false,
       });
       get().showToast(
         `已按最新提示词实时刷新（新增 ${resp.freshCount ?? merged.freshCount} 条 · 共 ${merged.items.length} 条）`,
       );
     } catch (err) {
-      set({ feedLoading: false });
+      set({
+        feedLoading: false,
+        feedError: err instanceof Error ? err.message : String(err),
+        feedUnavailable: false,
+      });
       get().showToast(err instanceof Error ? err.message : String(err));
     }
   },
@@ -8265,11 +8333,14 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       const resp =
         nativeResp ?? (await cuemeshClient.updateFeedPreferences({ layout, refresh: false }));
       const nextPrefs = normalizeFeedPreferences(optimistic, resp.preferences);
-      cuemeshClient.writeLocalFeedCache({
-        fetchedAt: get().feedFetchedAt || resp.fetchedAt,
-        preferences: nextPrefs,
-        items: get().feedItems,
-      });
+      const cachedFetchedAt = get().feedFetchedAt || resp.fetchedAt;
+      if (resp.ok && cachedFetchedAt) {
+        cuemeshClient.writeLocalFeedCache({
+          fetchedAt: cachedFetchedAt,
+          preferences: nextPrefs,
+          items: get().feedItems,
+        });
+      }
       set({ feedPreferences: nextPrefs });
     } catch {
       // Keep optimistic layout
@@ -8278,6 +8349,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
   saveFeedTopicTags: async (topicTags, options) => {
     const shouldRefresh = Boolean(options?.refresh);
+    const prevFetchedAt = get().feedFetchedAt;
     const optimisticPrefs = normalizeFeedPreferences(get().feedPreferences, {
       topicTags,
       topics: topicTags.filter((t) => t.enabled).map((t) => t.id),
@@ -8298,17 +8370,46 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       const resp = nativeResp ?? (await cuemeshClient.updateFeedPreferences(patch));
       const nextPrefs = normalizeFeedPreferences(optimisticPrefs, resp.preferences);
       const merged = mergeFeedItemsWithCache(get().feedItems, resp.items ?? [], nextPrefs);
-      const fetchedAt = resp.fetchedAt || get().feedFetchedAt || new Date().toISOString();
-      cuemeshClient.writeLocalFeedCache({
-        fetchedAt,
-        preferences: nextPrefs,
-        items: merged.items,
-      });
+      if (!resp.ok) {
+        set({
+          feedPreferences: nextPrefs,
+          feedItems: merged.items,
+          feedFetchedAt: prevFetchedAt || resp.fetchedAt || null,
+          feedFromCache: merged.items.length > 0,
+          feedError: shouldRefresh ? resp.error || 'Feed refresh failed' : get().feedError,
+          feedUnavailable: shouldRefresh ? Boolean(resp.unavailable) : get().feedUnavailable,
+          feedLoading: false,
+        });
+        get().showToast(
+          shouldRefresh
+            ? resp.unavailable
+              ? i18n.t(
+                  'feed.unavailableToast',
+                  'Curated live feed requires the native desktop app or a supported HTTP feed endpoint.',
+                )
+              : i18n.t(
+                  'feed.refreshFailedToast',
+                  'Feed refresh failed. Existing cache has been preserved.',
+                )
+            : '已保存自定义动态标签',
+        );
+        return;
+      }
+      const fetchedAt = resp.fetchedAt || prevFetchedAt || (shouldRefresh ? new Date().toISOString() : '');
+      if (fetchedAt) {
+        cuemeshClient.writeLocalFeedCache({
+          fetchedAt,
+          preferences: nextPrefs,
+          items: merged.items,
+        });
+      }
       set({
         feedPreferences: nextPrefs,
         feedItems: merged.items,
-        feedFetchedAt: fetchedAt,
+        feedFetchedAt: fetchedAt || null,
         feedFreshCount: resp.freshCount ?? merged.freshCount,
+        feedError: shouldRefresh ? null : get().feedError,
+        feedUnavailable: shouldRefresh ? false : get().feedUnavailable,
         feedLoading: false,
       });
       get().showToast(
@@ -8317,7 +8418,10 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
           : '已保存自定义动态标签',
       );
     } catch (err) {
-      set({ feedLoading: false });
+      set({
+        feedLoading: false,
+        feedError: shouldRefresh ? (err instanceof Error ? err.message : String(err)) : get().feedError,
+      });
       get().showToast(err instanceof Error ? err.message : String(err));
     }
   },
