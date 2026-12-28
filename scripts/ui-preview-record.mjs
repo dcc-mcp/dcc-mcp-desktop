@@ -129,7 +129,7 @@ async function main() {
     await sleep(800);
     await clickSelector(
       cdp,
-      '[data-testid="sidebar-nav-plugins"], [aria-label="插件与市场"], [aria-label="Plugins"], [aria-label="プラグイン"]',
+      '[data-testid="sidebar-nav-plugins"], [aria-label="运行时与 Agent 接入"], [aria-label="Runtimes & Provisioning"], [aria-label="ランタイム & 連携設定"], [aria-label="插件与市场"], [aria-label="Plugins"], [aria-label="プラグイン"]',
       recordEvent,
     );
     // Entering the plugins canvas unmounts the chat sidebar, so return to the
