@@ -250,6 +250,10 @@ pub struct FeedCacheFile {
 #[serde(rename_all = "camelCase")]
 pub struct FeedResponse {
     pub ok: bool,
+    #[serde(default)]
+    pub unavailable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
     pub fetched_at: String,
     pub from_cache: bool,
     pub inherited_from_legacy: bool,
@@ -643,7 +647,7 @@ pub fn classify_topic_against_tags(text: &str, tags: &[FeedTopicTag]) -> String 
         .unwrap_or_else(|| "Agent & LLM".to_string())
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DerivedFeedQueries {
     pub gh_queries: Vec<String>,
     pub hn_queries: Vec<String>,
@@ -841,9 +845,117 @@ fn http_client(timeout_secs: u64) -> Result<Client, String> {
         .map_err(|e| format!("failed creating HTTP client: {e}"))
 }
 
-async fn fetch_github_repos(client: &Client, queries: &[String]) -> Vec<Value> {
-    let mut out = Vec::new();
-    let mut seen = BTreeSet::new();
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FeedFailure {
+    NoSources,
+    AllFailed,
+}
+
+fn plan_feed_queries(prefs: &FeedPreferences) -> Result<DerivedFeedQueries, FeedFailure> {
+    // An explicit opt-out must not silently run the default searches and packages.
+    if !prefs.topic_tags.iter().any(|tag| tag.enabled)
+        && (!prefs.topic_tags.is_empty() || prefs.prompt.trim().is_empty())
+    {
+        return Err(FeedFailure::NoSources);
+    }
+    Ok(derive_queries_from_preferences(prefs))
+}
+
+#[derive(Clone, Copy)]
+enum FeedSource {
+    GitHub,
+    PyPi,
+    HackerNews,
+}
+
+impl FeedSource {
+    fn row_key(self, row: &Value) -> Option<&str> {
+        fn text<'a>(row: &'a Value, field: &str) -> Option<&'a str> {
+            row.get(field)?.as_str().filter(|s| !s.trim().is_empty())
+        }
+        match self {
+            Self::GitHub => {
+                row.get("id")?.as_u64().filter(|id| *id > 0)?;
+                text(row, "full_name")
+            }
+            Self::PyPi => {
+                let info = row.get("info")?;
+                text(info, "version")?;
+                text(info, "name")
+            }
+            Self::HackerNews => {
+                text(row, "title")?;
+                text(row, "objectID")
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct FeedBatch {
+    succeeded: bool,
+    rows: Vec<Value>,
+    seen: BTreeSet<String>,
+}
+
+impl FeedBatch {
+    // Only a valid search envelope can represent a successful empty page.
+    // A nonempty page with no usable rows is a protocol failure.
+    fn record(&mut self, source: FeedSource, reply: Option<(u16, &[u8])>) {
+        let Some((200..=299, bytes)) = reply else {
+            return;
+        };
+        let Ok(mut body) = serde_json::from_slice::<Value>(bytes) else {
+            return;
+        };
+        if body.get("ok").and_then(Value::as_bool) == Some(false)
+            || body.get("error").is_some_and(|error| !error.is_null())
+        {
+            return;
+        }
+        let incomplete = body.get("incomplete_results").and_then(Value::as_bool) == Some(true);
+        let rows = match source {
+            FeedSource::PyPi => Some(vec![body]),
+            FeedSource::GitHub => body
+                .get_mut("items")
+                .and_then(Value::as_array_mut)
+                .map(std::mem::take),
+            FeedSource::HackerNews => body
+                .get_mut("hits")
+                .and_then(Value::as_array_mut)
+                .map(std::mem::take),
+        };
+        let Some(rows) = rows else { return };
+        self.succeeded |= rows.is_empty() && !incomplete;
+        for row in rows {
+            if let Some(key) = source.row_key(&row) {
+                self.succeeded = true;
+                if self.seen.insert(key.to_owned()) {
+                    self.rows.push(row);
+                }
+            }
+        }
+    }
+
+    async fn request(&mut self, source: FeedSource, request: reqwest::RequestBuilder) {
+        let Ok(response) = request.send().await else {
+            return;
+        };
+        let status = response.status();
+        let body = if status.is_success() {
+            response.bytes().await.ok()
+        } else {
+            None
+        };
+        self.record(
+            source,
+            body.as_deref().map(|bytes| (status.as_u16(), bytes)),
+        );
+    }
+}
+
+async fn fetch_github_repos(client: &Client, queries: &[String]) -> FeedBatch {
+    let mut batch = FeedBatch::default();
     for query in queries {
         let Ok(mut url) = Url::parse("https://api.github.com/search/repositories") else {
             continue;
@@ -853,59 +965,26 @@ async fn fetch_github_repos(client: &Client, queries: &[String]) -> Vec<Value> {
             .append_pair("sort", "updated")
             .append_pair("order", "desc")
             .append_pair("per_page", "5");
-        let Ok(resp) = client
+        let request = client
             .get(url)
-            .header("Accept", "application/vnd.github+json")
-            .send()
-            .await
-        else {
-            continue;
-        };
-        if !resp.status().is_success() {
-            continue;
-        }
-        let Ok(body) = resp.json::<Value>().await else {
-            continue;
-        };
-        if let Some(items) = body.get("items").and_then(Value::as_array) {
-            for repo in items {
-                let Some(full_name) = repo.get("full_name").and_then(Value::as_str) else {
-                    continue;
-                };
-                if seen.insert(full_name.to_string()) {
-                    out.push(repo.clone());
-                }
-            }
-        }
+            .header("Accept", "application/vnd.github+json");
+        batch.request(FeedSource::GitHub, request).await;
     }
-    out
+    batch
 }
 
-async fn fetch_pypi_releases(client: &Client, packages: &[String]) -> Vec<Value> {
-    let mut out = Vec::new();
+async fn fetch_pypi_releases(client: &Client, packages: &[String]) -> FeedBatch {
+    let mut batch = FeedBatch::default();
     for pkg in packages {
         let url = format!("https://pypi.org/pypi/{pkg}/json");
-        let Ok(resp) = client
-            .get(&url)
-            .header("Accept", "application/json")
-            .send()
-            .await
-        else {
-            continue;
-        };
-        if !resp.status().is_success() {
-            continue;
-        }
-        if let Ok(body) = resp.json::<Value>().await {
-            out.push(body);
-        }
+        let request = client.get(&url).header("Accept", "application/json");
+        batch.request(FeedSource::PyPi, request).await;
     }
-    out
+    batch
 }
 
-async fn fetch_hn_stories(client: &Client, queries: &[String]) -> Vec<Value> {
-    let mut out = Vec::new();
-    let mut seen = BTreeSet::new();
+async fn fetch_hn_stories(client: &Client, queries: &[String]) -> FeedBatch {
+    let mut batch = FeedBatch::default();
     for query in queries {
         let Ok(mut url) = Url::parse("https://hn.algolia.com/api/v1/search_by_date") else {
             continue;
@@ -915,47 +994,39 @@ async fn fetch_hn_stories(client: &Client, queries: &[String]) -> Vec<Value> {
             .append_pair("tags", "story")
             .append_pair("numericFilters", "points>8")
             .append_pair("hitsPerPage", "5");
-        let Ok(resp) = client.get(url).send().await else {
-            continue;
-        };
-        if !resp.status().is_success() {
-            continue;
-        }
-        let Ok(body) = resp.json::<Value>().await else {
-            continue;
-        };
-        if let Some(hits) = body.get("hits").and_then(Value::as_array) {
-            for hit in hits {
-                let Some(object_id) = hit.get("objectID").and_then(Value::as_str) else {
-                    continue;
-                };
-                if hit.get("title").and_then(Value::as_str).is_some()
-                    && seen.insert(object_id.to_string())
-                {
-                    out.push(hit.clone());
-                }
-            }
-        }
+        batch.request(FeedSource::HackerNews, client.get(url)).await;
     }
-    out
+    batch
 }
 
-async fn fetch_live_items(prefs: &FeedPreferences) -> Vec<FeedCuratedItem> {
-    let Ok(client) = http_client(7) else {
-        return Vec::new();
-    };
-    let queries = derive_queries_from_preferences(prefs);
+async fn fetch_live_items(
+    prefs: &FeedPreferences,
+    queries: &DerivedFeedQueries,
+) -> Result<Vec<FeedCuratedItem>, FeedFailure> {
+    let client = http_client(7).map_err(|_| FeedFailure::AllFailed)?;
     let (repos, pypi_list, hn_stories) = tokio::join!(
         fetch_github_repos(&client, &queries.gh_queries),
         fetch_pypi_releases(&client, &queries.pypi_packages),
         fetch_hn_stories(&client, &queries.hn_queries),
     );
+    assemble_live_items(prefs, repos, pypi_list, hn_stories)
+}
+
+fn assemble_live_items(
+    prefs: &FeedPreferences,
+    repos: FeedBatch,
+    pypi_list: FeedBatch,
+    hn_stories: FeedBatch,
+) -> Result<Vec<FeedCuratedItem>, FeedFailure> {
+    if !repos.succeeded && !pypi_list.succeeded && !hn_stories.succeeded {
+        return Err(FeedFailure::AllFailed);
+    }
 
     let liked_set: BTreeSet<&str> = prefs.liked_ids.iter().map(String::as_str).collect();
     let mut items = Vec::new();
     let now_iso = Utc::now().to_rfc3339();
 
-    for pkg_body in pypi_list.into_iter().take(4) {
+    for pkg_body in pypi_list.rows.into_iter().take(4) {
         let Some(info) = pkg_body.get("info") else {
             continue;
         };
@@ -1048,7 +1119,7 @@ async fn fetch_live_items(prefs: &FeedPreferences) -> Vec<FeedCuratedItem> {
     }
 
     let mut proposal_count = 0usize;
-    for repo in repos.into_iter().take(10) {
+    for repo in repos.rows.into_iter().take(10) {
         let Some(full_name) = repo.get("full_name").and_then(Value::as_str) else {
             continue;
         };
@@ -1157,7 +1228,7 @@ async fn fetch_live_items(prefs: &FeedPreferences) -> Vec<FeedCuratedItem> {
         }
     }
 
-    for hit in hn_stories.into_iter().take(6) {
+    for hit in hn_stories.rows.into_iter().take(6) {
         let Some(object_id) = hit.get("objectID").and_then(Value::as_str) else {
             continue;
         };
@@ -1223,15 +1294,73 @@ async fn fetch_live_items(prefs: &FeedPreferences) -> Vec<FeedCuratedItem> {
         });
     }
 
-    items
+    Ok(items)
+}
+
+fn discard_if_query_plan_changed(
+    used_queries: &Result<DerivedFeedQueries, FeedFailure>,
+    latest_prefs: &FeedPreferences,
+    result: Result<Vec<FeedCuratedItem>, FeedFailure>,
+) -> Result<Vec<FeedCuratedItem>, FeedFailure> {
+    let latest_queries = plan_feed_queries(latest_prefs);
+    if result.is_ok() && latest_queries != *used_queries {
+        return Err(latest_queries.err().unwrap_or(FeedFailure::AllFailed));
+    }
+    result
+}
+
+fn finish_feed_refresh(
+    prefs: FeedPreferences,
+    cached: Option<FeedCacheFile>,
+    inherited: bool,
+    result: Result<Vec<FeedCuratedItem>, FeedFailure>,
+    save: impl FnOnce(&FeedCacheFile),
+) -> (FeedResponse, Vec<FeedCuratedItem>) {
+    let failure = result.as_ref().err().copied();
+    let from_cache = failure.is_some() && cached.is_some();
+    let (previous_time, previous_items) = cached
+        .map(|cache| (cache.fetched_at, cache.items))
+        .unwrap_or_default();
+    let (fetched_at, items, added) = match result {
+        Err(_) => (previous_time, previous_items, Vec::new()),
+        Ok(fresh) => {
+            // A valid empty search is still a successful check. Keep history and
+            // advance the check time independently of the number of additions.
+            let fetched_at = Utc::now().to_rfc3339();
+            let (items, added) = merge_feed_items(previous_items, fresh, &prefs);
+            save(&FeedCacheFile {
+                fetched_at: fetched_at.clone(),
+                preferences: Some(prefs.clone()),
+                items: items.clone(),
+            });
+            (fetched_at, items, added)
+        }
+    };
+    let response = FeedResponse {
+        ok: failure.is_none(),
+        unavailable: failure == Some(FeedFailure::NoSources),
+        error: failure.map(|reason| match reason {
+            FeedFailure::NoSources => "No curated feed sources configured".to_string(),
+            FeedFailure::AllFailed => "All curated feed requests failed".to_string(),
+        }),
+        fetched_at,
+        from_cache,
+        inherited_from_legacy: inherited,
+        fresh_count: added.len(),
+        total_cached_count: items.len(),
+        preferences: prefs,
+        items,
+    };
+    (response, added)
 }
 
 pub async fn get_or_refresh_feed(force: bool) -> Result<FeedResponse, String> {
-    let (mut prefs, inherited_prefs) = load_feed_preferences();
+    let (prefs, inherited_prefs) = load_feed_preferences();
     let (cached_opt, inherited_cache) = load_feed_cache();
     let inherited = inherited_prefs || inherited_cache;
+    let queries = plan_feed_queries(&prefs);
 
-    if !force {
+    if !force && queries.is_ok() {
         if let Some(cache) = cached_opt.as_ref() {
             if !cache.items.is_empty() {
                 let age_secs = (Utc::now().timestamp_millis()
@@ -1242,6 +1371,8 @@ pub async fn get_or_refresh_feed(force: bool) -> Result<FeedResponse, String> {
                     let total = merged.len();
                     return Ok(FeedResponse {
                         ok: true,
+                        unavailable: false,
+                        error: None,
                         fetched_at: cache.fetched_at.clone(),
                         from_cache: true,
                         inherited_from_legacy: inherited,
@@ -1255,54 +1386,35 @@ pub async fn get_or_refresh_feed(force: bool) -> Result<FeedResponse, String> {
         }
     }
 
-    let existing_items = cached_opt
-        .as_ref()
-        .map(|c| c.items.clone())
-        .unwrap_or_default();
-    let fresh_items = fetch_live_items(&prefs).await;
-    // A refresh may have outlived a subscription edit or deletion.
-    prefs = load_feed_preferences().0;
-    let fetched_at = if !fresh_items.is_empty() {
-        Utc::now().to_rfc3339()
-    } else {
-        cached_opt
-            .as_ref()
-            .map(|c| c.fetched_at.clone())
-            .unwrap_or_else(|| Utc::now().to_rfc3339())
+    let used_queries = queries.clone();
+    let result = match queries {
+        Ok(queries) => fetch_live_items(&prefs, &queries).await,
+        Err(reason) => Err(reason),
     };
-    let (merged, newly_added) = merge_feed_items(existing_items, fresh_items.clone(), &prefs);
-    let fresh_count = newly_added.len();
-    let from_cache = fresh_items.is_empty() && !merged.is_empty();
-
-    let cache_record = FeedCacheFile {
-        fetched_at: fetched_at.clone(),
-        preferences: Some(prefs.clone()),
-        items: merged.clone(),
-    };
-    let _ = save_feed_cache(&cache_record);
+    // A refresh may have outlived a subscription edit or deletion. If the
+    // saved query plan changed in flight, discard the fetched items rather
+    // than saving stale results under a fresh timestamp.
+    let latest_prefs = load_feed_preferences().0;
+    let result = discard_if_query_plan_changed(&used_queries, &latest_prefs, result);
+    let (mut response, newly_added) =
+        finish_feed_refresh(latest_prefs, cached_opt, inherited, result, |cache| {
+            let _ = save_feed_cache(cache);
+        });
 
     // Optional automatic push of newly collected items to subscribed IM channels
-    if prefs.subscriptions.enabled
+    let prefs = &response.preferences;
+    if response.ok
+        && prefs.subscriptions.enabled
         && prefs.subscriptions.auto_push_on_refresh
         && channel_bindings::allows_subscription_push()
         && !prefs.subscriptions.channel_ids.is_empty()
         && !newly_added.is_empty()
     {
-        let _ = dispatch_items_to_channels(&newly_added, &prefs, None, None, None).await;
-        prefs = load_feed_preferences().0;
+        let _ = dispatch_items_to_channels(&newly_added, prefs, None, None, None).await;
+        response.preferences = load_feed_preferences().0;
     }
 
-    let total = merged.len();
-    Ok(FeedResponse {
-        ok: true,
-        fetched_at,
-        from_cache,
-        inherited_from_legacy: inherited,
-        fresh_count,
-        total_cached_count: total,
-        preferences: prefs,
-        items: merged,
-    })
+    Ok(response)
 }
 
 pub fn toggle_feed_like_local(id: &str) -> Result<Value, String> {
@@ -2003,7 +2115,13 @@ pub async fn dispatch_feed_to_channels(
     let items = if let Some(cache) = cache_opt.filter(|c| !c.items.is_empty()) {
         cache.items
     } else {
-        get_or_refresh_feed(true).await?.items
+        let response = get_or_refresh_feed(true).await?;
+        if !response.ok {
+            return Err(response
+                .error
+                .unwrap_or_else(|| "Feed refresh failed".to_string()));
+        }
+        response.items
     };
     let (prefs, _) = load_feed_preferences();
     dispatch_items_to_channels(&items, &prefs, channel_ids, topic_filter, limit).await
@@ -2244,6 +2362,173 @@ mod tests {
             action_label: "Discuss".to_string(),
             chat_prompt: "Analyze".to_string(),
             liked: false,
+        }
+    }
+
+    mod native_refresh {
+        use super::*;
+
+        const OLD: &str = "2025-01-01T00:00:00Z";
+
+        fn history() -> FeedCacheFile {
+            let mut item = sample_item("qa-old", "Cached article", "DCC & 3D AI", OLD);
+            item.liked = true;
+            FeedCacheFile {
+                fetched_at: OLD.into(),
+                preferences: None,
+                items: vec![item],
+            }
+        }
+
+        #[test]
+        fn disabled_topics_do_not_reenable_default_queries_or_claim_success() {
+            let mut prefs = FeedPreferences::default();
+            for tag in &mut prefs.topic_tags {
+                tag.enabled = false;
+            }
+            normalize_topic_tags(&mut prefs);
+            let failure = plan_feed_queries(&prefs).unwrap_err();
+            assert_eq!(failure, FeedFailure::NoSources);
+            let (response, added) = finish_feed_refresh(prefs, None, false, Err(failure), |_| {
+                panic!("no source must not write a cache")
+            });
+            assert!(!response.ok && response.unavailable);
+            assert!(response.fetched_at.is_empty() && response.items.is_empty());
+            assert!(!response.from_cache && added.is_empty());
+            assert_eq!(
+                response.error.as_deref(),
+                Some("No curated feed sources configured")
+            );
+            assert!(plan_feed_queries(&FeedPreferences::default()).is_ok());
+        }
+
+        #[test]
+        fn failed_or_invalid_sources_preserve_cold_and_stale_snapshots() {
+            let prefs = FeedPreferences::default();
+            let mut github = FeedBatch::default();
+            let mut pypi = FeedBatch::default();
+            let mut hn = FeedBatch::default();
+            github.record(FeedSource::GitHub, Some((503, br#"{"items":[]}"#)));
+            github.record(
+                FeedSource::GitHub,
+                Some((200, br#"{"items":[{"full_name":"missing-id"}]}"#)),
+            );
+            pypi.record(
+                FeedSource::PyPi,
+                Some((200, br#"{"info":{"name":"qa","version":""}}"#)),
+            );
+            hn.record(FeedSource::HackerNews, Some((200, b"invalid JSON")));
+            hn.record(
+                FeedSource::HackerNews,
+                Some((200, br#"{"hits":[{"objectID":"42","title":"  "}]}"#)),
+            );
+            hn.record(FeedSource::HackerNews, None); // Timeout or unreadable body.
+            let failure = assemble_live_items(&prefs, github, pypi, hn).unwrap_err();
+            assert_eq!(failure, FeedFailure::AllFailed);
+
+            for cache in [None, Some(history())] {
+                let warm = cache.is_some();
+                let (response, added) =
+                    finish_feed_refresh(prefs.clone(), cache, warm, Err(failure), |_| {
+                        panic!("a failed read must not replace the cache")
+                    });
+                assert!(!response.ok && !response.unavailable);
+                assert_eq!(
+                    response.error.as_deref(),
+                    Some("All curated feed requests failed")
+                );
+                assert_eq!(response.fetched_at, if warm { OLD } else { "" });
+                assert_eq!(response.from_cache, warm);
+                let wire = serde_json::to_value(&response).unwrap();
+                assert_eq!(wire["ok"], false);
+                assert_eq!(wire["fromCache"], warm);
+                assert_eq!(wire["fetchedAt"], if warm { OLD } else { "" });
+                assert_eq!(response.inherited_from_legacy, warm);
+                assert_eq!(response.total_cached_count, if warm { 1 } else { 0 });
+                assert_eq!(response.fresh_count, 0);
+                assert!(added.is_empty());
+                if warm {
+                    assert_eq!(response.items[0].id, "qa-old");
+                    assert!(response.items[0].liked);
+                }
+            }
+        }
+
+        #[test]
+        fn an_error_or_incomplete_search_is_not_a_verified_empty_page() {
+            let mut github = FeedBatch::default();
+            github.record(
+                FeedSource::GitHub,
+                Some((200, br#"{"items":[],"incomplete_results":true}"#)),
+            );
+            github.record(
+                FeedSource::GitHub,
+                Some((200, br#"{"items":[],"ok":false}"#)),
+            );
+            let mut hn = FeedBatch::default();
+            hn.record(
+                FeedSource::HackerNews,
+                Some((200, br#"{"hits":[],"error":"qa-error"}"#)),
+            );
+            let result = assemble_live_items(
+                &FeedPreferences::default(),
+                github,
+                FeedBatch::default(),
+                hn,
+            );
+            assert_eq!(result.unwrap_err(), FeedFailure::AllFailed);
+        }
+
+        #[test]
+        fn valid_empty_search_advances_the_check_even_when_other_requests_fail() {
+            for cache in [None, Some(history())] {
+                let warm = cache.is_some();
+                let prefs = FeedPreferences::default();
+                let mut github = FeedBatch::default();
+                github.record(FeedSource::GitHub, Some((200, br#"{"items":[]}"#)));
+                github.record(FeedSource::GitHub, None);
+                let result =
+                    assemble_live_items(&prefs, github, FeedBatch::default(), FeedBatch::default());
+                let mut written = None;
+                let (response, added) =
+                    finish_feed_refresh(prefs, cache, false, result, |snapshot| {
+                        written = Some(snapshot.clone());
+                    });
+                assert!(response.ok && !response.from_cache && !response.unavailable);
+                assert!(response.error.is_none() && added.is_empty());
+                assert_eq!(response.fresh_count, 0);
+                assert!(parse_rfc3339_millis(&response.fetched_at) > 0);
+                assert_ne!(response.fetched_at, OLD);
+                let written = written.unwrap();
+                assert_eq!(written.fetched_at, response.fetched_at);
+                assert_eq!(written.items.len(), if warm { 1 } else { 0 });
+                if warm {
+                    assert_eq!(written.items[0].id, "qa-old");
+                }
+            }
+        }
+
+        #[test]
+        fn partial_success_keeps_valid_rows_and_deduplicates_repeated_hits() {
+            let prefs = FeedPreferences::default();
+            let mut hn = FeedBatch::default();
+            let hits = br#"{"hits":[{},{"objectID":"42","title":"QA story"}]}"#;
+            hn.record(FeedSource::HackerNews, Some((200, hits)));
+            hn.record(FeedSource::HackerNews, Some((200, hits)));
+            let mut pypi = FeedBatch::default();
+            pypi.record(
+                FeedSource::PyPi,
+                Some((200, br#"{"info":{"name":"qa","version":"1"}}"#)),
+            );
+            let result = assemble_live_items(&prefs, FeedBatch::default(), pypi, hn);
+            let (response, added) =
+                finish_feed_refresh(prefs, Some(history()), false, result, |_| {});
+            assert!(response.ok && !response.from_cache);
+            assert_eq!(response.total_cached_count, 3);
+            assert_eq!(response.fresh_count, 2);
+            assert_eq!(added.len(), 2);
+            assert!(added.iter().any(|item| item.id == "hn_42"));
+            assert!(added.iter().any(|item| item.id == "pypi_qa_1"));
         }
     }
 
@@ -2536,5 +2821,39 @@ mod tests {
 
         server.abort();
         verify_binding_edits_during_delivery(&files, &items).await;
+    }
+
+    #[test]
+    fn discard_if_query_plan_changed_drops_stale_results() {
+        let initial_prefs = FeedPreferences::default();
+        let used = plan_feed_queries(&initial_prefs);
+        let item = sample_item("gh_stale", "Stale", "MCP 生态", "2026-12-09T07:00:00Z");
+
+        // Unchanged query plan keeps fetched results.
+        let unchanged =
+            discard_if_query_plan_changed(&used, &initial_prefs, Ok(vec![item.clone()]));
+        assert_eq!(unchanged.unwrap().len(), 1);
+
+        // Changed topic tags and prompt alter the query plan and discard fetched results.
+        let mut changed_prefs = initial_prefs.clone();
+        changed_prefs.prompt = "robotics".to_string();
+        changed_prefs.topic_tags = vec![FeedTopicTag {
+            id: "robotics".to_string(),
+            label: "Robotics".to_string(),
+            keywords: vec!["robotics".to_string()],
+            enabled: true,
+        }];
+        assert_ne!(plan_feed_queries(&changed_prefs), used);
+        let discarded =
+            discard_if_query_plan_changed(&used, &changed_prefs, Ok(vec![item.clone()]));
+        assert_eq!(discarded.unwrap_err(), FeedFailure::AllFailed);
+
+        // Disabling all sources returns NoSources without keeping stale results.
+        let mut disabled_prefs = initial_prefs;
+        for tag in &mut disabled_prefs.topic_tags {
+            tag.enabled = false;
+        }
+        let disabled = discard_if_query_plan_changed(&used, &disabled_prefs, Ok(vec![item]));
+        assert_eq!(disabled.unwrap_err(), FeedFailure::NoSources);
     }
 }
