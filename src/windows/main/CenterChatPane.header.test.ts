@@ -62,10 +62,16 @@ it('uses the compact chat menu when a preview narrows the pane in a wide window'
   act(() => { header().findByProps({ 'aria-label': '收起右侧面板' }).props.onClick(); });
   expect(useWorkbenchStore.getState().toggleRightPane).toHaveBeenCalledOnce();
 
+  const channels = () => header().findAllByProps({ 'aria-label': i18n.t('bots.im.title') });
   resize(480);
-  expect(header().findAllByProps({ children: '频道' })).toHaveLength(1);
+  expect(channels()).toHaveLength(1);
+  const channelButton = channels()[0];
+  expect(channelButton.type).toBe('button');
+  expect(channelButton.props.title).toBe(i18n.t('bots.im.title'));
+  expect(channelButton.findAllByType('svg')).toHaveLength(1);
+  expect(channelButton.findAllByType('span')).toHaveLength(0);
   resize(440);
-  expect(header().findAllByProps({ children: '频道' })).toHaveLength(0);
+  expect(channels()).toHaveLength(0);
   expect(header().findAllByProps({ 'data-testid': 'chat-options' })).toHaveLength(1);
   expect(view.root.findByType(HybridComposer)).toBe(composer);
 });
@@ -92,8 +98,12 @@ it('keeps Chinese actions on one line and the full profile name accessible at th
   const profile = header.findByProps({ 'aria-label': `个人助手档案 · ${agentName}` });
   expect(profile.findByProps({ children: agentName }).props.className.split(' '))
     .toEqual(expect.arrayContaining(['min-w-0', 'truncate']));
-  for (const label of ['对话', '记忆', '频道', '容器']) {
-    const button = header.findByProps({ children: label }).parent;
+  const labels = ['对话', '记忆', '容器'];
+  const actions = [
+    ...labels.map(label => header.findByProps({ children: label }).parent!),
+    header.findByProps({ 'aria-label': i18n.t('bots.im.title') }),
+  ];
+  for (const button of actions) {
     expect(button.props.className.split(' ')).toEqual(expect.arrayContaining(['shrink-0', 'whitespace-nowrap']));
   }
 });

@@ -16,6 +16,7 @@ import {
 import { getCueMeshHostStatus, startEcosystemService } from './workbenchCommands';
 import { resolveScopedCueMeshSseHeaders } from './surfaceBridgeClient';
 import { loopbackAwareFetch as fetch } from './tauriLoopbackFetch';
+import { livePermissionChange, liveStartPermission } from './liveCallPolicy';
 import { invoke } from '@tauri-apps/api/core';
 import type { LiveDccTarget } from '@dcc-mcp/live-call/types';
 
@@ -152,6 +153,10 @@ function authHeaders(extra: Record<string, string> = {}): Record<string, string>
   return token ? { ...extra, Authorization: `Bearer ${token}` } : extra;
 }
 
+export function matchesLiveConnection(origin: string, headers: Record<string, string>): boolean {
+  return origin === resolveCueMeshOrigin() && headers.Authorization === authHeaders().Authorization;
+}
+
 async function parseError(response: Response): Promise<CueMeshLiveError> {
   try {
     const body = (await response.json()) as { code?: unknown; error?: unknown };
@@ -256,6 +261,7 @@ export async function startCueMeshLiveSession(params: {
   permissionMode?: string | null;
 }): Promise<CueMeshLiveSessionResponse> {
   const { dccTarget: selected, sessionId, agentId, replaceExisting = false, previousCallId } = params;
+  const permissionMode = liveStartPermission(params.permissionMode);
   if (replaceExisting && (!targetIdentifier(sessionId) || !targetIdentifier(previousCallId) ||
       !/^[A-Za-z0-9_-]+$/.test(previousCallId))) {
     throw new CueMeshLiveError('session_unconfirmed', 'The voice conversation was not confirmed.', 0);
@@ -356,7 +362,7 @@ export async function startCueMeshLiveSession(params: {
       replaceExisting: false,
       model: cleanModel,
       effort: params.effort?.trim() || undefined,
-      permissionMode: params.permissionMode?.trim() || undefined,
+      permissionMode,
     }),
   }).catch(() => {
     throw runtimeUnavailable();
@@ -525,7 +531,7 @@ export async function updateCueMeshLiveSession(
     expectedModelRevision: params.expectedModelRevision,
     model: params.model !== undefined ? (params.model?.trim() || 'default') : undefined,
     effort: params.effort?.trim() || undefined,
-    permissionMode: params.permissionMode?.trim() || undefined,
+    permissionMode: livePermissionChange(params.permissionMode),
   };
   if (params.sessionId !== undefined && params.sessionId?.trim()) {
     payload.sessionId = params.sessionId.trim();
@@ -596,7 +602,7 @@ export async function postCueMeshLiveUtterance(
       final: params.final ?? true,
       model: cleanModel,
       effort: params.effort?.trim() || undefined,
-      permissionMode: params.permissionMode?.trim() || undefined,
+      permissionMode: livePermissionChange(params.permissionMode),
     }),
   });
   if (!response.ok) {

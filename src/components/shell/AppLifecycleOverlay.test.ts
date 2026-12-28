@@ -5,16 +5,14 @@ import { expect, it, vi } from 'vitest';
 import { AppLifecycleOverlay } from './AppLifecycleOverlay';
 
 const { state, occlude } = vi.hoisted(() => ({
-  state: { bootstrapPhase: 'starting', threads: [] as unknown[], exitingState: 'idle' },
+  state: { bootstrapPhase: 'starting', threads: [] as unknown[] },
   occlude: vi.fn(),
 }));
 
 vi.mock('../../stores/useWorkbenchStore', () => ({
   useWorkbenchStore: (select) => select(state),
-  resolveAgentDisplayName: () => 'DCC Buddy',
 }));
 vi.mock('../../lib/useOverlayOcclusion', () => ({ useOverlayOcclusion: occlude }));
-vi.mock('../WorkbenchAvatar', () => ({ WorkbenchAvatar: () => null }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 
 const render = () => renderToStaticMarkup(createElement(AppLifecycleOverlay));
@@ -42,9 +40,7 @@ it('keeps cold start still, permits cached interaction and clears activity on co
   expect(render()).toBe(cached);
   state.bootstrapPhase = 'ready';
   expect(render()).toBe('');
-  state.exitingState = 'quitting';
-  expect(render()).toContain('lifecycle.goodbyeTitle');
-  expect(occlude).toHaveBeenLastCalledWith(true);
+  expect(occlude).toHaveBeenLastCalledWith(false);
 });
 
 it('uses the shared motion preference guard for the startup dots', () => {

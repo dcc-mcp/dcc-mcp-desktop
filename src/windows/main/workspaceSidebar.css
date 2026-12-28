@@ -1,0 +1,278 @@
+/* Size the contents against the drawer, never the window or the device scale. */
+.dcc-sidebar-pane {
+  container: dcc-sidebar / inline-size;
+  min-width: 0;
+  overflow-x: clip;
+  /* Interpolate between the Artwork spacing steps at 208 and 240 logical px. */
+  --dcc-sidebar-inset: clamp(var(--dcc-space-4, 4px), 12.5cqi - 22px, var(--dcc-space-8, 8px));
+}
+
+.dcc-sidebar-row,
+.dcc-sidebar-label {
+  font-size: var(--dcc-type-14, 14px);
+  line-height: var(--dcc-leading-14, 20px);
+}
+
+.dcc-sidebar-item {
+  font-size: var(--dcc-type-ui, 13px);
+  line-height: var(--dcc-leading-14, 20px);
+}
+
+.dcc-sidebar-caption {
+  font-size: var(--dcc-type-12, 12px);
+  line-height: var(--dcc-leading-12, 16px);
+}
+
+.dcc-sidebar-inset,
+.dcc-sidebar-header,
+.dcc-sidebar-row {
+  padding-inline: var(--dcc-sidebar-inset, var(--dcc-space-8, 8px));
+}
+
+.dcc-sidebar-row {
+  min-height: 30px;
+  gap: var(--dcc-sidebar-inset, var(--dcc-space-8, 8px));
+  white-space: nowrap;
+}
+
+.dcc-sidebar-header {
+  min-height: 40px;
+  gap: 2px;
+}
+
+.dcc-sidebar-identity {
+  gap: var(--dcc-sidebar-inset);
+  padding-inline: var(--dcc-space-4, 4px);
+  min-height: 30px;
+}
+
+.dcc-sidebar-controls {
+  gap: var(--dcc-space-4, 4px);
+}
+
+.dcc-sidebar-tool {
+  width: var(--dcc-space-24, 24px);
+  height: var(--dcc-space-24, 24px);
+  flex: none;
+}
+
+.dcc-sidebar-history {
+  min-height: 28px;
+}
+
+.dcc-sidebar-row > svg,
+.dcc-sidebar-identity > svg,
+.dcc-sidebar-tool > svg,
+.dcc-sidebar-rail-button > svg {
+  flex: none;
+}
+
+.dcc-sidebar-pane .dcc-sidebar-help {
+  max-width: calc(100cqi - 16px);
+}
+
+/* Nested project chats share the history actions. Keep the title usable in a narrow drawer. */
+.dcc-sidebar-pane [data-project-chat] {
+  padding-inline: var(--dcc-space-4, 4px);
+}
+
+@container sidebar-projects (max-width: 208px) {
+  .dcc-sidebar-pane [data-project-chat] > button {
+    gap: var(--dcc-space-4, 4px);
+  }
+
+  .dcc-sidebar-pane [data-project-chat] .dcc-sidebar-thread-actions > button:not([aria-haspopup]) {
+    display: none;
+  }
+}
+
+@media (pointer: coarse) {
+  .dcc-sidebar-pane [data-project-chat] .dcc-sidebar-thread-actions > button:not([aria-haspopup]) {
+    display: none;
+  }
+
+  .dcc-sidebar-pane [data-project-chat] .dcc-sidebar-thread-actions > [aria-haspopup] {
+    min-width: var(--dcc-target, 44px);
+  }
+}
+
+/* Keep long shortcut lists scrollable without displacing the conversation history. */
+.dcc-sidebar-navigation {
+  flex: 0 1 auto;
+  min-height: 0;
+  max-height: 52%;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.dcc-sidebar-navigation:has(.dcc-sidebar-editor),
+.dcc-sidebar-navigation > nav:has(.dcc-sidebar-editor),
+.dcc-sidebar-editor {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.dcc-sidebar-navigation:has(.dcc-sidebar-editor) {
+  max-height: 75%;
+}
+
+.dcc-sidebar-navigation:has(.dcc-sidebar-editor) > :not(nav, .dcc-sidebar-editor) {
+  flex-shrink: 0;
+}
+
+.dcc-sidebar-editor {
+  min-width: 0;
+  border-radius: var(--dcc-radius-8, 8px);
+  color: var(--dcc-text);
+  background: var(--dcc-card);
+}
+
+.dcc-sidebar-editor-heading {
+  flex: none;
+  min-height: 36px;
+  color: var(--dcc-secondary);
+}
+
+.dcc-sidebar-editor-scroll {
+  overscroll-behavior: contain;
+  overflow-anchor: none;
+}
+
+.dcc-sidebar-editor :is(button, summary) {
+  cursor: pointer;
+  border-radius: var(--dcc-radius-4, 4px);
+  min-height: 32px;
+}
+
+.dcc-sidebar-editor :is(button, summary):focus-visible {
+  outline: 2px solid var(--dcc-link);
+  outline-offset: -2px;
+}
+
+.dcc-sidebar-edit-row {
+  position: relative;
+}
+
+.dcc-sidebar-editor :is(.dcc-sidebar-edit-row, .dcc-sidebar-editor-heading button, .dcc-sidebar-sections > *):hover {
+  background: var(--dcc-hover);
+}
+
+.dcc-sidebar-check {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  border: 1px solid var(--dcc-muted);
+  border-radius: 50%;
+}
+
+.dcc-sidebar-editor [aria-checked="true"] .dcc-sidebar-check {
+  color: var(--dcc-ink-btn-fg);
+  background: var(--dcc-ink-btn);
+  border-color: transparent;
+}
+
+.dcc-sidebar-editor .dcc-sidebar-grip {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 32px;
+  color: var(--dcc-muted);
+  cursor: grab;
+  touch-action: none;
+}
+
+.dcc-sidebar-editor .dcc-sidebar-grip:is(:hover, :focus-visible) {
+  color: var(--dcc-text);
+}
+
+.dcc-sidebar-edit-row[data-dragging] {
+  background: var(--dcc-active);
+}
+
+.dcc-sidebar-edit-row[data-dragging] .dcc-sidebar-grip {
+  color: var(--dcc-link);
+  cursor: grabbing;
+}
+
+.dcc-sidebar-edit-row[data-drop]::after {
+  position: absolute;
+  inset-inline: var(--dcc-space-4, 4px);
+  height: 2px;
+  background: var(--dcc-link);
+  pointer-events: none;
+  content: '';
+}
+
+.dcc-sidebar-edit-row[data-drop="before"]::after { top: 0; }
+.dcc-sidebar-edit-row[data-drop="after"]::after { bottom: 0; }
+
+.dcc-sidebar-sections {
+  border-top: 1px solid var(--dcc-divider);
+  color: var(--dcc-secondary);
+}
+
+.dcc-sidebar-sections > summary {
+  display: list-item;
+  list-style: disclosure-closed inside;
+  line-height: 32px;
+}
+
+.dcc-sidebar-sections[open] > summary {
+  list-style-type: disclosure-open;
+}
+
+/* The priority filter remains available in the adjacent filter menu. */
+@container dcc-sidebar (max-width: 228px) {
+  .dcc-sidebar-header,
+  .dcc-sidebar-controls {
+    gap: 0;
+  }
+
+  .dcc-sidebar-identity {
+    padding-inline: 2px;
+  }
+
+  .dcc-sidebar-controls > .dcc-sidebar-priority,
+  .dcc-sidebar-gateway-status > span:last-child {
+    display: none;
+  }
+}
+
+@media (pointer: coarse) {
+  .dcc-sidebar-editor :is(button, summary) {
+    min-height: var(--dcc-target, 44px);
+  }
+
+  .dcc-sidebar-editor .dcc-sidebar-grip {
+    width: var(--dcc-target, 44px);
+  }
+
+  .dcc-sidebar-row,
+  .dcc-sidebar-history,
+  .dcc-sidebar-identity,
+  .dcc-sidebar-action {
+    min-height: var(--dcc-target, 44px);
+  }
+
+  .dcc-sidebar-tool,
+  .dcc-sidebar-square,
+  .dcc-sidebar-rail-button {
+    min-width: var(--dcc-target, 44px);
+    min-height: var(--dcc-target, 44px);
+  }
+
+  .dcc-sidebar-controls > .dcc-sidebar-priority,
+  .dcc-sidebar-gateway-status > span:last-child {
+    display: none;
+  }
+
+  @container dcc-sidebar (max-width: 228px) {
+    .dcc-sidebar-profile-chevron {
+      display: none;
+    }
+  }
+}

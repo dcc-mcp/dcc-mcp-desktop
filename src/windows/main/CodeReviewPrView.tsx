@@ -396,10 +396,10 @@ export function CodeReviewPrView() {
   return (
     <div
       data-testid="codex-code-review-view"
-      className="flex min-h-0 min-w-0 flex-1 overflow-hidden bg-[var(--dcc-canvas)] text-[var(--dcc-text)]"
+      className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[var(--dcc-canvas)] text-[var(--dcc-text)] md:flex-row"
     >
       {/* Column 1: Codex Code Review PR List Pane */}
-      <aside className="flex w-[276px] shrink-0 flex-col border-r border-[var(--dcc-divider)] bg-[var(--dcc-pane)] select-none">
+      <aside className="flex max-h-[42%] min-h-0 w-full shrink-0 flex-col border-b border-[var(--dcc-divider)] bg-[var(--dcc-pane)] select-none md:max-h-none md:w-[276px] md:border-r md:border-b-0">
         <div className="flex h-[46px] shrink-0 items-center justify-between px-3.5">
           <h1 className="text-[13.5px] font-semibold tracking-[-0.01em] text-[var(--dcc-text)]">
             代码审查
@@ -480,7 +480,7 @@ export function CodeReviewPrView() {
           </div>
         </div>
 
-        <div className="flex-1 space-y-4 overflow-y-auto px-2 pb-4">
+        <div className="dcc-scroll-thin min-h-0 min-w-0 flex-1 space-y-4 overflow-x-hidden overflow-y-auto px-2 pb-4">
           {loading && effectivePrs.length === 0 ? (
             <div className="flex items-center justify-center gap-2 py-12 text-[12px] text-[var(--dcc-muted)]">
               <Loader2 size={14} className="animate-spin" />
@@ -1268,7 +1268,7 @@ export function CodeReviewPrView() {
           </div>
         </div>
       ) : (
-        <div className="flex min-h-0 flex-1 flex-col items-center justify-start overflow-y-auto px-6 py-8">
+        <div className="dcc-scroll-thin flex min-h-0 min-w-0 flex-1 flex-col items-center justify-start overflow-x-hidden overflow-y-auto px-3 py-8 md:px-6">
           {isGitHubDisconnected || githubSetupOpen ? (
             <div className="w-full max-w-[680px] space-y-3">
               {loadError && !prResponse?.auth_error && (
@@ -1289,16 +1289,16 @@ export function CodeReviewPrView() {
               />
             </div>
           ) : (
-            <div className="my-auto flex flex-col items-center justify-center gap-3 text-center text-[12.5px] text-[var(--dcc-muted)]">
+            <div className="my-auto flex w-full min-w-0 flex-col items-center justify-center gap-3 text-center text-[12.5px] text-[var(--dcc-muted)]">
               <GitPullRequest size={26} className="opacity-50" />
               <div>当前同步范围内暂无待审查的 Pull Request</div>
               <button
                 type="button"
                 onClick={() => setGithubSetupOpen(true)}
-                className="inline-flex h-[30px] items-center gap-1.5 rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-3 text-[12px] text-[var(--dcc-text)] hover:border-[var(--dcc-border-strong)]"
+                className="inline-flex h-11 max-w-full shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-3 text-[12px] text-[var(--dcc-text)] hover:border-[var(--dcc-border-strong)] md:h-[30px]"
               >
                 <GitBranch size={12.5} />
-                <span>调整 GitHub 关注组织 / 仓库范围</span>
+                <span className="min-w-0 truncate">调整 GitHub 关注组织 / 仓库范围</span>
               </button>
             </div>
           )}

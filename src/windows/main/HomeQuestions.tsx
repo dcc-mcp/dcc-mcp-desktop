@@ -7,6 +7,8 @@ import { useGuidanceStore } from '../../stores/useGuidanceStore';
 import { useProactiveAgentStore } from '../../stores/useProactiveAgentStore';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
 import { homeSuggestions, withSuggestion, type HomeAction } from './homeSuggestions';
+import { useHomePreferences } from './homePreferences';
+import { HomeIllustration } from './occasion/HomeIllustration';
 
 function currentIdeas() {
   const state = useWorkbenchStore.getState();
@@ -92,10 +94,10 @@ export function HomeQuestions({ portrait, landing }: {
     }
   };
 
-  return (
-    <section data-testid="home-questions" className="w-full min-w-0">
+  const illustrated = useHomePreferences(state => landing === 'standard' && state.snow !== 'off');
+  const heading = (
       <div className="dcc-welcome-heading mb-2 flex min-w-0 items-center gap-2 px-1">
-        {landing !== 'minimal' && <span className="grid size-8 shrink-0 place-items-center">{portrait}</span>}
+        {!illustrated && landing !== 'minimal' && <span className="grid size-8 shrink-0 place-items-center">{portrait}</span>}
         <h1 className="min-w-0 flex-1 text-xl font-semibold leading-7 tracking-tight text-[var(--dcc-text)]">
           {t(first ? 'homeIdeas.first' : 'homeIdeas.welcome')}
         </h1>
@@ -106,6 +108,10 @@ export function HomeQuestions({ portrait, landing }: {
           </button>
         )}
       </div>
+  );
+  return (
+    <section data-testid="home-questions" className="w-full min-w-0">
+      {illustrated ? <HomeIllustration portrait={portrait} heading={heading} /> : heading}
       <div className="dcc-chat-suggestions grid gap-0.5">
         {actions.slice(0, more ? 3 : 2).map((action) => {
           const label = t(`homeIdeas.${action.kind}`, {

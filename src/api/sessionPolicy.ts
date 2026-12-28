@@ -1,0 +1,473 @@
+import { loopbackAwareFetch } from './tauriLoopbackFetch';
+import type { CueMeshClient } from './cuemeshClient';
+import { localPermissionMode, type PermissionMode } from '../lib/runOptions';
+import { isDraftThreadId } from '../lib/threadLifecycle';
+import { foregroundPolicyClient } from './foregroundPolicyClient';
+
+export interface SessionPolicyScope {
+  readonly sessionId: string;
+  readonly agentId: string;
+  readonly connectionRevision: number;
+}
+
+export type SessionPolicyChoice = 'plan' | 'approval' | 'workspace-write';
+export type PolicyProvider = 'codex-app-server' | 'claude-cli' | 'generic-acp' | 'model-api';
+export type PolicySyncState = 'declared' | 'configured' | 'effective' | 'pending' |
+  'drift' | 'rejected' | 'revoked' | 'unsupported';
+
+export interface PolicyValues {
+  permission_mode?: string;
+  sandbox?: string;
+  approval_policy?: string;
+  model?: string;
+  effort?: string;
+}
+
+export interface SessionPolicy {
+  session_id: string;
+  account_id: string;
+  provider: PolicyProvider;
+  revision: number;
+  sync_state: PolicySyncState;
+  desired: PolicyValues | null;
+  configured: PolicyValues | null;
+  effective: PolicyValues | null;
+  revoked: boolean;
+  proven_callable: boolean;
+  /** Derived from the current principal, never accepted from a policy payload. */
+  can_write?: boolean;
+  last_source?: 'native_readback' | 'http' | 'session_reset';
+  capabilities: {
+    provider: PolicyProvider;
+    /** Reserved for a private review. Never copy this bit from a public or hosted policy response. */
+    full_access_per_run?: true;
+    can_readback_native: boolean;
+    can_apply_permission_mode: boolean;
+    can_apply_sandbox: boolean;
+    can_apply_approval_policy: boolean;
+    supported_permission_modes: string[];
+    supported_permission_aliases: string[];
+    supported_sandboxes: string[];
+    supported_approval_policies: string[];
+  };
+}
+
+export type SessionPolicyErrorCode = 'stale' | 'conflict' | 'forbidden' | 'unavailable' |
+  'invalid' | 'unsupported' | 'legacy' | 'revoked' | 'unverified' | 'unsafe';
+
+export class SessionPolicyError extends Error {
+  constructor(readonly code: SessionPolicyErrorCode) {
+    super('Session policy: ' + code);
+  }
+}
+
+export function isManagedPolicy(policy: SessionPolicy): boolean {
+  return (policy.provider === 'codex-app-server' || policy.provider === 'claude-cli') &&
+    policy.sync_state !== 'unsupported' && policy.capabilities.can_readback_native &&
+    policy.capabilities.can_apply_permission_mode;
+}
+
+function nativeMode(provider: PolicyProvider, choice: SessionPolicyChoice): string {
+  if (provider === 'codex-app-server') return choice === 'plan' ? 'read-only' : 'workspace-write';
+  return choice === 'approval' ? 'default' : choice === 'workspace-write' ? 'acceptEdits' : 'plan';
+}
+
+export function policyChoices(policy: SessionPolicy): SessionPolicyChoice[] {
+  if (!isManagedPolicy(policy) || policy.revoked || policy.sync_state === 'revoked' || policy.sync_state === 'pending') return [];
+  const caps = policy.capabilities;
+  const choices: SessionPolicyChoice[] = ['plan', 'approval', 'workspace-write'];
+  return choices.filter(choice => {
+    const native = nativeMode(policy.provider, choice);
+    return caps.supported_permission_modes.includes(native) &&
+      (native === choice || caps.supported_permission_aliases.includes(choice)) &&
+      (policy.provider === 'claude-cli' || (caps.can_apply_sandbox && caps.can_apply_approval_policy &&
+        caps.supported_sandboxes.includes(native) && caps.supported_approval_policies.includes('on-request')));
+  });
+}
+
+const providers: PolicyProvider[] = ['codex-app-server', 'claude-cli', 'generic-acp', 'model-api'];
+const states: PolicySyncState[] = ['declared', 'configured', 'effective', 'pending', 'drift', 'rejected', 'revoked', 'unsupported'];
+const fieldValues = ['plan', 'read-only', 'approval', 'default', 'acceptEdits', 'workspace-write',
+  'auto', 'danger-full-access', 'bypassPermissions'];
+const sandboxes = ['read-only', 'workspace-write', 'danger-full-access'];
+const approvals = ['untrusted', 'on-failure', 'on-request', 'never'];
+
+function record(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+function identifier(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= 256 && value === value.trim() &&
+    value !== '.' && value !== '..' && !/[\x00-\x1f\x7f/\\?#%]/.test(value);
+}
+
+function values(raw: unknown): PolicyValues | null {
+  if (raw === null) return null;
+  if (!record(raw)) throw new SessionPolicyError('invalid');
+  const result: PolicyValues = {};
+  for (const [key, allowed] of [
+    ['permission_mode', fieldValues], ['sandbox', sandboxes], ['approval_policy', approvals],
+  ] as const) {
+    const value = raw[key];
+    if (value == null) continue;
+    if (typeof value !== 'string' || !allowed.includes(value)) throw new SessionPolicyError('invalid');
+    result[key] = value;
+  }
+  for (const key of ['model', 'effort'] as const) {
+    const value = raw[key];
+    if (typeof value === 'string' && value.length <= 256 && value.trim() && !/[\x00-\x1f\x7f]/.test(value)) {
+      result[key] = value;
+    }
+  }
+  return result;
+}
+
+function supported(value: unknown, allowed: string[]): string[] {
+  return Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string' && allowed.includes(v)) : [];
+}
+
+/** Project only policy fields. Diagnostics, actor metadata and raw grants never enter the store. */
+function parsePolicy(raw: unknown, scope: SessionPolicyScope, account: string): SessionPolicy {
+  if (!record(raw) || raw.session_id !== scope.sessionId || raw.account_id !== account) {
+    throw new SessionPolicyError('stale');
+  }
+  const caps = raw.capabilities;
+  const provider = providers.find(p => p === raw.provider);
+  const sync = states.find(s => s === raw.sync_state);
+  if (!provider || !sync || !record(caps) || caps.provider !== provider ||
+      typeof raw.revision !== 'number' || !Number.isSafeInteger(raw.revision) || raw.revision < 0 ||
+      typeof raw.revoked !== 'boolean' || typeof raw.proven_callable !== 'boolean') throw new SessionPolicyError('invalid');
+  return {
+    provider, session_id: scope.sessionId, account_id: account, revision: raw.revision,
+    sync_state: sync, revoked: raw.revoked, proven_callable: raw.proven_callable,
+    ...(raw.last_source === 'native_readback' || raw.last_source === 'http' || raw.last_source === 'session_reset'
+      ? { last_source: raw.last_source } : {}),
+    desired: values(raw.desired), configured: values(raw.configured), effective: values(raw.effective),
+    capabilities: {
+      provider, can_readback_native: caps.can_readback_native === true,
+      can_apply_permission_mode: caps.can_apply_permission_mode === true,
+      can_apply_sandbox: caps.can_apply_sandbox === true,
+      can_apply_approval_policy: caps.can_apply_approval_policy === true,
+      supported_permission_modes: supported(caps.supported_permission_modes, fieldValues),
+      supported_permission_aliases: supported(caps.supported_permission_aliases, fieldValues),
+      supported_sandboxes: supported(caps.supported_sandboxes, sandboxes),
+      supported_approval_policies: supported(caps.supported_approval_policies, approvals),
+    },
+  };
+}
+
+export type SessionPolicyReader = Pick<CueMeshClient, 'getSessionPolicy' | 'getConnectionRevision'>;
+type PolicySource = Pick<SessionPolicyReader, 'getConnectionRevision'>;
+type Connection = PolicySource & Pick<CueMeshClient, 'getBaseUrl' | 'getAuthHeaders'>;
+const missingRoute = Symbol('missing policy route');
+// Keep principal identity out of serializable state and reject copied or cross-client write grants.
+const issued = new WeakMap<SessionPolicy, { client: PolicySource; revision: number; agent: string; subject: string }>();
+// Bind the local owner's read to the original projection. A copied or edited policy cannot grant consent.
+const localOwnerReads = new WeakMap<SessionPolicy, string>();
+
+export function samePolicyPrincipal(previous: SessionPolicy, current: SessionPolicy): boolean {
+  const a = issued.get(previous);
+  const b = issued.get(current);
+  return previous.account_id === current.account_id && a?.client === b?.client && a?.revision === b?.revision &&
+    a?.agent === b?.agent && a?.subject === b?.subject;
+}
+
+function checkScope(client: PolicySource, scope: SessionPolicyScope): void {
+  if (!identifier(scope.sessionId) || scope.sessionId.startsWith('draft:') || !identifier(scope.agentId) ||
+      client.getConnectionRevision() !== scope.connectionRevision) throw new SessionPolicyError('stale');
+}
+
+function origin(client: Connection): string {
+  let url: URL;
+  try { url = new URL(client.getBaseUrl()); } catch { throw new SessionPolicyError('invalid'); }
+  const local = url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+  if ((!local && url.protocol !== 'https:') || url.username || url.password || url.pathname !== '/' ||
+      url.search || url.hash) throw new SessionPolicyError('invalid');
+  return url.origin;
+}
+
+interface BoundedUpdate {
+  session_id: string;
+  account_id: string;
+  expected_revision: number;
+  permission_mode: SessionPolicyChoice;
+}
+
+async function request(client: Connection, scope: SessionPolicyScope, path: string, body?: BoundedUpdate): Promise<unknown> {
+  checkScope(client, scope);
+  const url = origin(client) + '/api/v1/' + path;
+  try {
+    const res = await loopbackAwareFetch(url, {
+      method: body ? 'PUT' : 'GET', credentials: 'include', redirect: 'error', cache: 'no-store',
+      headers: { Accept: 'application/json', ...client.getAuthHeaders(), ...(body && { 'Content-Type': 'application/json' }) },
+      signal: AbortSignal.timeout(8000), ...(body && { body: JSON.stringify(body) }),
+    });
+    checkScope(client, scope);
+    if (res.redirected || (res.url && res.url !== url)) throw new SessionPolicyError('invalid');
+    if (res.status === 409) throw new SessionPolicyError('conflict');
+    if (res.status === 401 || res.status === 403) throw new SessionPolicyError('forbidden');
+    if (!body && path.endsWith('/policy') && [404, 405, 501].includes(res.status)) return missingRoute;
+    if (!res.ok) throw new SessionPolicyError('unavailable');
+    const data: unknown = await res.json();
+    checkScope(client, scope);
+    return data;
+  } catch (error) {
+    checkScope(client, scope);
+    throw error instanceof SessionPolicyError ? error : new SessionPolicyError('unavailable');
+  }
+}
+
+function policyPath(scope: SessionPolicyScope): string {
+  return 'sessions/' + encodeURIComponent(scope.sessionId) + '/policy';
+}
+
+export async function readSessionPolicy(client: Connection, scope: SessionPolicyScope): Promise<SessionPolicy> {
+  const raw = await request(client, scope, policyPath(scope));
+  // The policy response has no agent ID. Bind it to the authenticated account and open session.
+  const [me, index] = await Promise.all([request(client, scope, 'accounts/me'), request(client, scope, 'sessions')]);
+  if (!record(index) || !Array.isArray(index.sessions)) throw new SessionPolicyError('invalid');
+  const owned = index.sessions.filter(s => s?.id === scope.sessionId);
+  if (owned.length !== 1) throw new SessionPolicyError('stale');
+  return projectPolicy(client, scope, me, owned[0], raw, true);
+}
+
+/** Only the selected bridge can resolve its hosted credential. A bridge error is never a legacy grant. */
+export async function readPolicyProof(
+  client: PolicySource, scope: SessionPolicyScope, read: () => Promise<unknown>,
+): Promise<SessionPolicy> {
+  checkScope(client, scope);
+  let proof: unknown;
+  try {
+    proof = await read();
+  } catch (error) {
+    checkScope(client, scope);
+    const code = String(error instanceof Error ? error.message : error);
+    if (code === 'policy_forbidden') throw new SessionPolicyError('forbidden');
+    if (code === 'policy_conflict') throw new SessionPolicyError('conflict');
+    if (code === 'policy_stale') throw new SessionPolicyError('stale');
+    throw new SessionPolicyError('unavailable');
+  }
+  if (!record(proof) || !record(proof.account) || typeof proof.account.subject_id !== 'string' ||
+      !proof.account.subject_id.trim()) throw new SessionPolicyError('invalid');
+  const legacy = proof.policy_status === 404 || proof.policy_status === 405 || proof.policy_status === 501;
+  if (legacy ? proof.policy !== null : proof.policy_status !== 200) throw new SessionPolicyError('invalid');
+  return projectPolicy(client, scope, proof.account, proof.session, legacy ? missingRoute : proof.policy, false);
+}
+
+function projectPolicy(
+  client: PolicySource, scope: SessionPolicyScope, me: unknown, session: unknown, raw: unknown, writable: boolean,
+): SessionPolicy {
+  checkScope(client, scope);
+  if (!record(me) || !identifier(me.account_id) || !record(session) ||
+      session.id !== scope.sessionId || session.agent_id !== scope.agentId || session.status !== 'open' ||
+      (session.account_id != null && session.account_id !== me.account_id)) {
+    throw new SessionPolicyError('stale');
+  }
+  // A 404 can also mean the selected session disappeared. Check ownership before any legacy fallback.
+  if (raw === missingRoute) throw new SessionPolicyError('legacy');
+  const policy = parsePolicy(raw, scope, me.account_id);
+  const subject = typeof me.subject_id === 'string' ? me.subject_id : '';
+  const member = subject.startsWith('member:') && (me.auth_method === 'static_token' || me.auth_method === 'static-token');
+  policy.can_write = writable && !!subject.trim() && Array.isArray(me.roles) &&
+    (me.roles.includes('owner') || (member && me.roles.includes('approver')));
+  issued.set(policy, { client, revision: scope.connectionRevision, agent: scope.agentId, subject });
+  // A public-only host has no private review and must not retain owner snapshots for one.
+  if (foregroundPolicyClient && policy.can_write && me.account_id === 'default' &&
+      subject === 'local-owner' && me.auth_method === 'loopback' &&
+      Array.isArray(me.roles) && me.roles.includes('owner') && Array.isArray(me.scopes) &&
+      (me.scopes.includes('*') || me.scopes.includes('account:write')) &&
+      (session.archived === undefined || session.archived === false) && session.closed_at == null &&
+      session.external_id == null && session.forked_from == null &&
+      (session.thread_kind == null || session.thread_kind === 'chat')) {
+    localOwnerReads.set(policy, JSON.stringify(policy));
+  }
+  return policy;
+}
+
+/** A policy PUT can restore a revoked grant. Re-read ownership and never retry a stale write. */
+export async function writeSessionPolicy(
+  client: Connection, scope: SessionPolicyScope, choice: SessionPolicyChoice,
+  previous: SessionPolicy, current: () => boolean,
+): Promise<SessionPolicy> {
+  if (!current() || scope.sessionId !== previous.session_id) throw new SessionPolicyError('stale');
+  const grant = issued.get(previous);
+  if (!grant || grant.client !== client || grant.revision !== scope.connectionRevision ||
+      grant.agent !== scope.agentId) throw new SessionPolicyError('stale');
+  if (!previous.can_write) throw new SessionPolicyError('forbidden');
+  if (!policyChoices(previous).includes(choice)) throw new SessionPolicyError('unsupported');
+  const fresh = await readSessionPolicy(client, scope);
+  if (!current() || !samePolicyPrincipal(previous, fresh) || fresh.provider !== previous.provider) {
+    throw new SessionPolicyError('stale');
+  }
+  if (!fresh.can_write) throw new SessionPolicyError('forbidden');
+  if (fresh.revoked || fresh.sync_state === 'revoked') throw new SessionPolicyError('revoked');
+  if (fresh.revision !== previous.revision) throw new SessionPolicyError('conflict');
+  if (!policyChoices(fresh).includes(choice)) throw new SessionPolicyError('unsupported');
+  const raw = await request(client, scope, policyPath(scope), {
+    session_id: scope.sessionId, account_id: fresh.account_id, expected_revision: fresh.revision, permission_mode: choice,
+  });
+  if (!current()) throw new SessionPolicyError('stale');
+  const saved = parsePolicy(raw, scope, fresh.account_id);
+  const native = nativeMode(fresh.provider, choice);
+  const config = saved.configured;
+  if (saved.provider !== fresh.provider || saved.revision !== fresh.revision + 1 ||
+      saved.sync_state !== 'configured' || saved.revoked || saved.effective || saved.proven_callable ||
+      !policyChoices(saved).includes(choice) || saved.desired?.permission_mode !== choice || requestsElevatedAccess(saved.desired) ||
+      config?.permission_mode !== native ||
+      (saved.provider === 'codex-app-server' ? config.sandbox !== native || config.approval_policy !== 'on-request'
+        : config.sandbox !== undefined || config.approval_policy !== undefined)) {
+    throw new SessionPolicyError('unverified');
+  }
+  saved.can_write = fresh.can_write;
+  issued.set(saved, grant);
+  return saved;
+}
+
+export interface SessionPolicyDispatch {
+  client: SessionPolicyReader;
+  sessionId: string | null;
+  agentId: string;
+  permissionMode: PermissionMode;
+  provider?: PolicyProvider;
+  observed?: SessionPolicy | null;
+  isCurrent: () => boolean;
+}
+
+export interface ResolvedSessionPolicy {
+  source: 'session' | 'legacy' | 'unsupported' | 'local';
+  permission_mode?: ReturnType<typeof localPermissionMode>;
+  policy: SessionPolicy | null;
+}
+
+export function nativePolicyIssue(policy: SessionPolicy): 'unverified' | 'unsafe' | null {
+  const { desired, configured, effective } = policy;
+  if (!isManagedPolicy(policy) || !['declared', 'configured', 'effective'].includes(policy.sync_state) ||
+      (desired && !configured) || (policy.sync_state === 'configured' && !configured) ||
+      (policy.sync_state === 'effective' && !effective)) return 'unverified';
+  for (const value of [configured, effective]) {
+    if (!value) continue;
+    if (value.sandbox === 'danger-full-access' || value.approval_policy === 'never' ||
+        ['auto', 'danger-full-access', 'bypassPermissions'].includes(value.permission_mode ?? '')) {
+      return 'unsafe';
+    }
+    const caps = policy.capabilities;
+    if ((!value.permission_mode && !value.sandbox && !value.approval_policy) ||
+        (value.permission_mode && !caps.supported_permission_modes.includes(value.permission_mode)) ||
+        (value.sandbox && (!caps.can_apply_sandbox || !caps.supported_sandboxes.includes(value.sandbox))) ||
+        (value.approval_policy && (!caps.can_apply_approval_policy ||
+          !caps.supported_approval_policies.includes(value.approval_policy)))) {
+      return 'unverified';
+    }
+  }
+  if (configured && effective) {
+    const expected = configured.sandbox ?? configured.permission_mode;
+    const actual = effective.sandbox ?? effective.permission_mode;
+    if ((expected && actual !== expected) ||
+        (configured.approval_policy && effective.approval_policy !== configured.approval_policy)) {
+      return 'unverified';
+    }
+  }
+  return null;
+}
+
+function requestsElevatedAccess(value: PolicyValues | null) {
+  return value?.sandbox === 'danger-full-access' || value?.approval_policy === 'never' ||
+    ['auto', 'danger-full-access', 'bypassPermissions'].includes(value?.permission_mode ?? '');
+}
+
+function exactCodexFull(value: PolicyValues | null) {
+  return value?.permission_mode === 'danger-full-access' &&
+    value.sandbox === 'danger-full-access' && value.approval_policy === 'never';
+}
+
+/** Classify a private review candidate. Neither UI state nor a public capability can authorize a run. */
+export function fullAccessTransition(policy: SessionPolicy): 'select' | 'reconfirm' | null {
+  if (!foregroundPolicyClient) return null;
+  const { capabilities: caps, provider, sync_state: status, desired, configured, effective } = policy;
+  if (provider !== 'codex-app-server' || caps.full_access_per_run !== true ||
+      !isManagedPolicy(policy) || policy.revoked || caps.provider !== provider ||
+      !caps.supported_permission_modes.includes('danger-full-access') ||
+      !caps.can_apply_sandbox || !caps.can_apply_approval_policy ||
+      !caps.supported_sandboxes.includes('danger-full-access') || !caps.supported_approval_policies.includes('never') ||
+      !Number.isSafeInteger(policy.revision) || policy.revision >= Number.MAX_SAFE_INTEGER ||
+      !['declared', 'configured', 'effective'].includes(status)) return null;
+  if (status === 'declared') {
+    const empty = policy.revision === 0 ? !policy.last_source :
+      policy.revision > 0 && policy.last_source === 'session_reset';
+    return empty && !desired && !configured && !effective && !policy.proven_callable ? 'select' : null;
+  }
+  if (policy.revision <= 0 || policy.last_source === 'session_reset' ||
+      (status === 'configured' && (!configured || effective || policy.proven_callable)) ||
+      (status === 'effective' && !effective)) return null;
+  if (![desired, configured, effective].some(requestsElevatedAccess)) return nativePolicyIssue(policy) ? null : 'select';
+  if (!exactCodexFull(configured) || (effective && !exactCodexFull(effective))) return null;
+  if (!desired) return status === 'effective' ? 'reconfirm' : null;
+  if (desired.model || desired.effort ||
+      (desired.permission_mode !== undefined && desired.permission_mode !== 'danger-full-access')) return null;
+  if (desired.sandbox !== undefined || desired.approval_policy !== undefined) {
+    return desired.sandbox === 'danger-full-access' && desired.approval_policy === 'never' ? 'reconfirm' : null;
+  }
+  return desired.permission_mode === 'danger-full-access' ? 'reconfirm' : null;
+}
+
+export interface SessionFullAccess {
+  readonly policy: SessionPolicy;
+  current(scope: SessionPolicyScope): boolean;
+  confirm(stillCurrent: () => boolean): Promise<SessionPolicy>;
+  verify(stillCurrent: () => boolean): Promise<void>;
+}
+
+/** A normal owner read is necessary for the picker but cannot supply the private review itself. */
+export async function prepareSessionFullAccess(
+  client: Connection, selection: SessionPolicyScope, policy: SessionPolicy,
+): Promise<SessionFullAccess | null> {
+  if (!foregroundPolicyClient) return null;
+  const grant = issued.get(policy);
+  if (!grant || grant.client !== client || grant.revision !== selection.connectionRevision ||
+      client.getConnectionRevision() !== selection.connectionRevision || grant.agent !== selection.agentId ||
+      policy.session_id !== selection.sessionId || isDraftThreadId(selection.sessionId) ||
+      selection.sessionId.startsWith('personal_') || localOwnerReads.get(policy) !== JSON.stringify(policy) ||
+      !policy.can_write || !policyChoices(policy).length || !fullAccessTransition(policy)) return null;
+  return foregroundPolicyClient.prepare(Object.freeze({ ...selection }), policy);
+}
+
+/** Read-only admission. A single-turn native readback is evidence, never a saved selection. */
+export async function resolveBoundSessionPolicy({
+  client, sessionId, agentId, permissionMode, provider, observed, isCurrent,
+}: SessionPolicyDispatch): Promise<ResolvedSessionPolicy> {
+  if (!isCurrent() || !agentId) throw new SessionPolicyError('stale');
+  const local = localPermissionMode(permissionMode);
+  if (sessionId === null || isDraftThreadId(sessionId)) {
+    return { source: 'local', permission_mode: local, policy: null };
+  }
+  const scope = { sessionId, agentId, connectionRevision: client.getConnectionRevision() };
+  const expected = observed;
+  const current = () => isCurrent() && scope.connectionRevision === client.getConnectionRevision();
+  let policy: SessionPolicy;
+  try {
+    policy = await client.getSessionPolicy(scope);
+  } catch (error) {
+    if (!current()) throw new SessionPolicyError('stale');
+    if (error instanceof SessionPolicyError && error.code === 'legacy' && !expected) {
+      return { source: 'legacy', permission_mode: local, policy: null };
+    }
+    throw error instanceof SessionPolicyError && error.code !== 'legacy'
+      ? error : new SessionPolicyError('unavailable');
+  }
+  if (!current() || policy.session_id !== sessionId || (provider && provider !== policy.provider) ||
+      (expected && (expected.session_id !== sessionId || !samePolicyPrincipal(expected, policy) || expected.provider !== policy.provider))) {
+    throw new SessionPolicyError('stale');
+  }
+  if (policy.revoked || policy.sync_state === 'revoked') throw new SessionPolicyError('revoked');
+  if (expected && expected.revision !== policy.revision) throw new SessionPolicyError('conflict');
+  if (policy.provider === 'model-api' || policy.provider === 'generic-acp') {
+    if (policy.sync_state !== 'unsupported' || policy.configured || policy.desired || policy.effective) {
+      throw new SessionPolicyError('unverified');
+    }
+    return { source: 'unsupported', policy };
+  }
+  if (requestsElevatedAccess(policy.desired)) throw new SessionPolicyError('unsafe');
+  const issue = nativePolicyIssue(policy);
+  if (issue) throw new SessionPolicyError(issue);
+  return { source: 'session', policy };
+}

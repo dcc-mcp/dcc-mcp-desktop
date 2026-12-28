@@ -179,6 +179,7 @@ describe('VoiceControlButton', () => {
   it('invokes open_voice_control and maps known error codes', async () => {
     const prevAct = (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    const onError = vi.fn();
     const payload = {
       session: 'ses_1',
       choice: { agent: 'codex', model: 'gpt-5', effort: '', tier: '' },
@@ -191,6 +192,7 @@ describe('VoiceControlButton', () => {
           React.createElement(VoiceControlButton, {
             disabled: false,
             context: async () => payload,
+            onError,
           }),
         );
       });
@@ -213,7 +215,11 @@ describe('VoiceControlButton', () => {
         await act(async () => {
           button.props.onClick();
         });
-        expect(renderer!.root.findByProps({ role: 'status' }).children).toEqual([expectedKey]);
+        const status = renderer!.root.findByProps({ role: 'status' });
+        expect(status.children).toEqual([expectedKey]);
+        expect(status.props.className).toContain('sr-only');
+        expect(button.props.title).toBe(expectedKey);
+        expect(onError).toHaveBeenLastCalledWith(expectedKey);
       }
     } finally {
       act(() => {

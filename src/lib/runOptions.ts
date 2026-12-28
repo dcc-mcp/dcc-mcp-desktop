@@ -4,6 +4,11 @@ import type { OrchestrationPolicy } from './orchestrationPolicy';
 
 export type PermissionMode = 'auto' | 'approval';
 
+/** The legacy UI value "auto" must never request a provider's unrestricted mode. */
+export function localPermissionMode(mode: PermissionMode): 'approval' | 'workspace-write' {
+  return mode === 'auto' ? 'workspace-write' : 'approval';
+}
+
 /**
  * Options sent with a CueMesh run.
  *
@@ -15,7 +20,7 @@ export interface RunOptions {
   model?: string;
   effort?: string;
   tier?: string;
-  permission_mode?: PermissionMode;
+  permission_mode?: ReturnType<typeof localPermissionMode>;
   persistent?: boolean;
   orchestration?: {
     max_nesting_depth: number;
@@ -76,7 +81,7 @@ export function buildRunOptions({
   const tier = modelCatalog.currentTier?.trim();
   if (tier) options.tier = tier;
 
-  if (permissionMode) options.permission_mode = permissionMode;
+  if (permissionMode) options.permission_mode = localPermissionMode(permissionMode);
   if (persistentMode) options.persistent = true;
 
   if (orchestrationPolicy) {

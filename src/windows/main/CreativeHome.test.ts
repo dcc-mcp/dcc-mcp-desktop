@@ -59,6 +59,13 @@ it('prepares reviewed, deduplicated drafts and never sends, navigates or creates
   const focus = vi.fn();
   vi.stubGlobal('document', { querySelector: () => ({ focus }) });
   act(() => { view = create(h(HomeActions)); });
+  const inspiration = { 'data-testid': 'home-inspiration' };
+  const gallery = () => view.root.findByProps({ className: 'dcc-workflow-gallery' });
+  expect(gallery().props.hidden).toBe(true);
+  expect(view.root.findByProps(inspiration).props['aria-controls']).toBe(gallery().props.id);
+  click(inspiration);
+  expect(gallery().props.hidden).toBe(false);
+  expect(view.root.findByProps(inspiration).props['aria-expanded']).toBe(true);
   expect(view.root.findAllByType('img').map(node => node.props)).toMatchObject(workflowIds.map(id => ({
     src: '/workflows/' + id + '.svg', width: 256, height: 112, loading: 'lazy', alt: '',
   })));
@@ -67,7 +74,9 @@ it('prepares reviewed, deduplicated drafts and never sends, navigates or creates
   click(inspect);
   expect(useWorkbenchStore.getState().composerText).toBe('Keep this note\n' + en.homeIdeas.inspectDraft);
   for (const id of workflowIds) {
+    click(inspiration);
     click({ 'data-home-workflow': id });
+    expect(gallery().props.hidden).toBe(true);
     expect(useWorkbenchStore.getState().composerText.endsWith(en.chatLayout[id + 'Draft'])).toBe(true);
   }
   expect(focus).toHaveBeenCalledTimes(5);
@@ -107,6 +116,24 @@ it('closes preferences on Escape from a child and preserves an active compositio
   expect(close).toHaveBeenCalledOnce();
   expect(escape.stopPropagation).toHaveBeenCalledOnce();
   expect(escape.preventDefault).toHaveBeenCalledOnce();
+});
+
+it('previews both festivals without changing the clock or persisting a forced date', () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date(2027, 5, 11));
+  act(() => { view = create(h(HomePreferencesDialog, { close: vi.fn() })); });
+  const saved = data.get(storageKey);
+  for (const scene of ['winter', 'lunar']) {
+    click({ 'data-season-preview': scene });
+    expect(match({ 'data-scene': scene })).toHaveLength(1);
+    expect(match({ 'data-season': scene })).toHaveLength(1);
+    expect(data.get(storageKey)).toBe(saved);
+  }
+  click({ 'data-season-preview': 'today' });
+  expect(match({ 'data-background': true })).toHaveLength(0);
+  click({ 'data-snow-mode': 'off' });
+  expect(match({ 'data-season-preview': 'today' })).toHaveLength(0);
+  expect(new Date().getMonth()).toBe(5);
 });
 
 it('persists ordering, per-item visibility, pinning, both group switches and snow, with a full reset', () => {

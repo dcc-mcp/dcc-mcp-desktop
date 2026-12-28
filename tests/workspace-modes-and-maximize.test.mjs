@@ -15,47 +15,71 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '..');
 const require = createRequire(import.meta.url);
 
-async function bundleTsModule(entryRel) {
+const tsconfig = path.join(repoRoot, 'tsconfig.json');
+const aliases = Object.keys(JSON.parse(fs.readFileSync(tsconfig, 'utf8')).compilerOptions.paths);
+const catalogs = Object.fromEntries(['zh-CN', 'en-US', 'ja-JP'].map(locale => [
+  locale, JSON.parse(fs.readFileSync(path.join(repoRoot, 'src/locales', locale + '.json'), 'utf8')),
+]));
+
+test.beforeEach(t => {
+  const data = new Map([['dcc_buddy_locale_v1', 'zh-CN']]);
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: key => data.get(key) ?? null,
+      setItem: (key, value) => data.set(key, String(value)),
+      removeItem: key => data.delete(key),
+    },
+  });
+  const fetch = t.mock.method(globalThis, 'fetch', async () => { throw new Error('Offline workspace fixture'); });
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, 'localStorage', previous);
+    else delete globalThis.localStorage;
+    assert.equal(fetch.mock.callCount(), 0);
+  });
+});
+
+async function bundleTsModule(...entries) {
   const result = await esbuild.build({
-    entryPoints: [path.join(repoRoot, entryRel)],
+    stdin: {
+      contents: entries.map(file => "export * from './" + file + "';").join('\n'),
+      resolveDir: repoRoot,
+      loader: 'ts',
+    },
+    tsconfig,
     bundle: true,
     loader: { '.css': 'empty' },
     jsx: 'automatic',
     format: 'esm',
     platform: 'node',
     write: false,
-    plugins: [
-      {
-        name: 'resolve-bare-node-modules',
-        setup(build) {
-          build.onResolve({ filter: /\.\.\/i18n$/ }, () => ({
-            path: 'virtual-i18n',
-            namespace: 'stub-i18n',
-          }));
-          build.onLoad({ filter: /.*/, namespace: 'stub-i18n' }, () => ({
-            contents:
-              'export default { language: "zh-CN", t: (k) => k }; export const getLocaleMeta = () => ({ code: "zh-CN", nativeName: "简体中文" }); export const normalizeLocaleCode = (c) => c || "zh-CN"; export const setAppLocale = () => {};',
-            loader: 'js',
-          }));
-          build.onResolve({ filter: /^[^./]/ }, (args) => {
-            if (
-              args.kind === 'entry-point' ||
-              path.isAbsolute(args.path) ||
-              args.path.startsWith('@auroraview/agent-ui')
-            ) {
-              return null;
-            }
-            return {
-              path: pathToFileURL(require.resolve(args.path)).href,
-              external: true,
-            };
-          });
-        },
+    plugins: [{
+      name: 'workspace-node-fixture',
+      setup(build) {
+        // Replace just Vite's eager glob. Both useTranslation and direct i18n calls run the app's initializer.
+        build.onLoad({ filter: /[\\/]src[\\/]i18n[\\/]index\.ts$/ }, ({ path: file }) => {
+          const source = fs.readFileSync(file, 'utf8');
+          const modules = Object.fromEntries(Object.entries(catalogs).map(([code, catalog]) => [
+            '../locales/' + code + '.json', { default: catalog },
+          ]));
+          const glob = /import\.meta\.glob(?:<[^>]+>)?\(\s*['"]\.\.\/locales\/\*\.json['"][^)]*\)/;
+          assert.match(source, glob);
+          return { contents: source.replace(glob, () => JSON.stringify(modules)), loader: 'ts' };
+        });
+        build.onResolve({ filter: /^[^./]/ }, args => {
+          // Let esbuild apply tsconfig's exact and wildcard mappings, including live-call/events.
+          const workspaceModule = aliases.some(alias => alias.endsWith('/*')
+            ? args.path.startsWith(alias.slice(0, -1)) : alias === args.path);
+          if (args.kind === 'entry-point' || path.isAbsolute(args.path) || workspaceModule ||
+              args.path.startsWith('@auroraview/agent-ui') || args.path.endsWith('.css')) return null;
+          return { path: pathToFileURL(require.resolve(args.path)).href, external: true };
+        });
       },
-    ],
+    }],
   });
   const code = result.outputFiles[0].text;
-  return import(`data:text/javascript;base64,${Buffer.from(code).toString('base64')}`);
+  return import('data:text/javascript;base64,' + Buffer.from(code).toString('base64'));
 }
 
 test('workspaceModes defaults to muse and defines clean presets for muse and unified studio (migrating legacy grok-bots)', async () => {
@@ -164,90 +188,136 @@ test('BotGeometricAvatar renders deterministic matte SVG emblems and running ind
   assert.match(dotsHtml, /class="av-agent-dots" data-variant="regular" aria-hidden="true"/);
 });
 
-test('WorkspaceModeSettingsCard renders unified 2 modes (muse + Orca Bots & Projects studio) and granular switches', async () => {
-  const { WorkspaceModeSettingsCard } = await bundleTsModule(
-    'src/windows/main/settings/WorkspaceModeSettingsCard.tsx',
-  );
-  const html = renderToStaticMarkup(React.createElement(WorkspaceModeSettingsCard));
-  assert.match(html, /data-mode-card="muse"/);
-  assert.doesNotMatch(html, /data-mode-card="grok-bots"/);
-  assert.match(html, /data-mode-card="studio"/);
-  assert.match(html, /极简个人助理/);
-  assert.match(html, /Bots 与项目工作台/);
-  assert.match(html, /role="switch"/);
-  assert.match(html, /研发工作台输入框上方「进行中的目标」条/);
+function visibleText(node) {
+  if (typeof node === 'string') return node;
+  if (node.props.hidden || node.props['aria-hidden']) return '';
+  return node.children.map(visibleText).join('');
+}
+
+function assertKeyboardButton(button) {
+  assert.equal(button.type, 'button');
+  assert.equal(button.props.type, 'button');
+  assert.notEqual(button.props.disabled, true);
+  assert.notEqual(button.props.tabIndex, -1);
+}
+
+test('WorkspaceModeSettingsCard shows the active layout, localized mode choices and independent switches', async t => {
+  const { WorkspaceModeSettingsCard, useWorkbenchStore, resolveEffectiveLayoutConfig, setAppLocale } =
+    await bundleTsModule(
+      'src/windows/main/settings/WorkspaceModeSettingsCard.tsx',
+      'src/stores/useWorkbenchStore.ts',
+      'src/config/workspaceModes.ts',
+      'src/i18n/index.ts',
+    );
+  const settings = React.createElement(WorkspaceModeSettingsCard);
+  let view;
+  act(() => {
+    useWorkbenchStore.setState({ workspaceMode: 'muse', layoutOverrides: {} });
+    view = renderer.create(settings);
+  });
+  t.after(() => act(() => view.unmount()));
+
+  const root = view.root.findByProps({ 'data-testid': 'workspace-mode-settings-card' });
+  const cards = root.findAllByType('button').filter(button => button.props['data-mode-card']);
+  assert.deepEqual(cards.map(card => card.props['data-mode-card']), ['muse', 'studio']);
+  const switches = root.findAllByProps({ role: 'switch' });
+  const keys = [
+    'showIconRail', 'defaultSidebarOpen', 'defaultRightPaneOpen', 'minimalPersonalHeader',
+    'showSpacesShelf', 'showExternalSessions', 'showCodeReview', 'showSideChats',
+    'showOngoingGoalBar', 'showComposerContextGauge', 'showDccGatewayStrip', 'showBotGeometricAvatars',
+  ];
+  assert.deepEqual(switches.map(button => button.props['data-layout-key']).sort(), [...keys].sort());
+  const checked = () => Object.fromEntries(switches.map(button =>
+    [button.props['data-layout-key'], button.props['aria-checked']]));
+  const defaults = mode => {
+    const layout = resolveEffectiveLayoutConfig(mode);
+    return Object.fromEntries(keys.map(key => [key, layout[key]]));
+  };
+  const assertMode = mode => {
+    assert.equal(useWorkbenchStore.getState().workspaceMode, mode);
+    assert.deepEqual(cards.map(card => card.props['aria-pressed']), [mode === 'muse', mode === 'studio']);
+    assert.deepEqual(checked(), defaults(mode));
+  };
+
+  assertMode('muse');
+  for (const [locale, { workspaceLayout: labels }] of Object.entries(catalogs)) {
+    await act(async () => { await setAppLocale(locale); });
+    assert.equal(visibleText(root.findByType('h2')), labels.title);
+    for (const [index, label] of [labels.personal, labels.studio].entries()) {
+      const card = cards[index];
+      assertKeyboardButton(card);
+      assert.equal(card.props['aria-label'], label);
+      assert.ok(visibleText(card).includes(label));
+      assert.equal(visibleText(card.findByProps({ id: card.props['aria-describedby'] })),
+        index === 0 ? labels.personalHint : labels.studioHint);
+    }
+    for (const button of switches) {
+      assertKeyboardButton(button);
+      assert.equal(visibleText(button), labels[button.props['data-layout-key']]);
+    }
+  }
+  await act(async () => { await setAppLocale('zh-CN'); });
+  for (const button of switches) {
+    const key = button.props['data-layout-key'];
+    const before = checked();
+    act(() => button.props.onClick());
+    assert.deepEqual(checked(), { ...before, [key]: !before[key] });
+    assert.equal(useWorkbenchStore.getState().layoutOverrides[key], !before[key]);
+  }
+  act(() => cards[1].props.onClick());
+  assertMode('studio');
+  assert.deepEqual(useWorkbenchStore.getState().layoutOverrides, {});
+  const width = root.findByProps({ 'data-sidebar-width': 288 });
+  assertKeyboardButton(width);
+  act(() => width.props.onClick());
+  assert.equal(width.props['aria-pressed'], true);
+  assert.equal(useWorkbenchStore.getState().layoutOverrides.sidebarWidthPx, 288);
+  act(() => root.findByProps({ 'data-testid': 'workspace-layout-reset' }).props.onClick());
+  assertMode('studio');
+  assert.deepEqual(useWorkbenchStore.getState().layoutOverrides, {});
+  act(() => cards[0].props.onClick());
+  assertMode('muse');
 });
 
-test('WorkspaceModeSidebar renders Companion and unified Orca Bots + Projects Studio layouts cleanly', async () => {
-  // Bundle store + sidebar together so both share the same Zustand store instance
-  const entryCode = `
-    export { useWorkbenchStore } from './src/stores/useWorkbenchStore.ts';
-    export { WorkspaceModeSidebar } from './src/windows/main/WorkspaceModeSidebar.tsx';
-    export { MuseGoalsDrawer } from './src/windows/main/MuseGoalsDrawer.tsx';
-  `;
-  const result = await esbuild.build({
-    stdin: { contents: entryCode, resolveDir: repoRoot, loader: 'ts' },
-    bundle: true,
-    loader: { '.css': 'empty' },
-    jsx: 'automatic',
-    format: 'esm',
-    platform: 'node',
-    write: false,
-    plugins: [
-      {
-        name: 'resolve-bare',
-        setup(build) {
-          build.onResolve({ filter: /\.\.\/i18n$/ }, () => ({
-            path: 'virtual-i18n',
-            namespace: 'stub-i18n',
-          }));
-          build.onLoad({ filter: /.*/, namespace: 'stub-i18n' }, () => ({
-            contents:
-              'export default { language: "zh-CN", t: (k) => k }; export const getLocaleMeta = () => ({ code: "zh-CN", nativeName: "简体中文" }); export const normalizeLocaleCode = (c) => c || "zh-CN"; export const setAppLocale = () => {};',
-            loader: 'js',
-          }));
-          build.onResolve({ filter: /^[^./]/ }, (args) => {
-            if (args.path === '@dcc-mcp/live-call') {
-              return { path: path.join(repoRoot, 'packages/live-call/src/index.ts') };
-            }
-            if (args.path.startsWith('@dcc-mcp/live-call/')) {
-              const sub = args.path.slice('@dcc-mcp/live-call/'.length);
-              const file = sub === 'events' ? 'realtimeEvents.ts' : `${sub}.ts`;
-              return { path: path.join(repoRoot, 'packages/live-call/src', file) };
-            }
-            if (args.path === '@dcc-mcp/agent-screen') {
-              return { path: path.join(repoRoot, 'packages/agent-screen/src/index.ts') };
-            }
-            if (args.path.startsWith('@dcc-mcp/agent-screen/')) {
-              const sub = args.path.slice('@dcc-mcp/agent-screen/'.length);
-              return { path: path.join(repoRoot, 'packages/agent-screen/src', `${sub}.ts`) };
-            }
-            if (args.kind === 'entry-point' || path.isAbsolute(args.path) || args.path.startsWith('@auroraview/agent-ui')) {
-              return null;
-            }
-            return {
-              path: pathToFileURL(require.resolve(args.path)).href,
-              external: true,
-            };
-          });
-        },
-      },
-    ],
-  });
-  const mod = await import(
-    `data:text/javascript;base64,${Buffer.from(result.outputFiles[0].text).toString('base64')}`
+test('WorkspaceModeSidebar renders personal and unified studio layouts with accessible project navigation', async t => {
+  const mod = await bundleTsModule(
+    'src/stores/useWorkbenchStore.ts',
+    'src/windows/main/WorkspaceModeSidebar.tsx',
+    'src/windows/main/MuseGoalsDrawer.tsx',
   );
 
-  const renderTreeJson = (element) => {
+  const renderTreeJson = (element, inspect) => {
     let tr;
-    act(() => {
-      tr = renderer.create(element);
-    });
-    const out = JSON.stringify(tr.toJSON());
-    act(() => {
-      tr.unmount();
-    });
-    return out;
+    act(() => { tr = renderer.create(element); });
+    try {
+      inspect?.(tr.root);
+      return JSON.stringify(tr.toJSON());
+    } finally {
+      act(() => { tr.unmount(); });
+    }
+  };
+
+  const labels = catalogs['zh-CN'];
+  const assertProjects = root => {
+    const sections = root.findAllByProps({ 'data-testid': 'sidebar-projects' });
+    assert.equal(sections.length, 1);
+    const [section] = sections;
+    assert.equal(section.props['aria-label'], labels.sidebarProjects.title);
+    assert.ok(!section.props.hidden && !section.props['aria-hidden']);
+    const header = section.findByProps({ title: labels.sidebarProjects.title });
+    assertKeyboardButton(header);
+    assert.ok(visibleText(header).includes(labels.sidebarProjects.title));
+    assert.equal(header.props['aria-expanded'], true);
+    const content = section.findByProps({ id: header.props['aria-controls'] });
+    assert.equal(content.props.hidden, false);
+    act(() => header.props.onClick());
+    assert.equal(header.props['aria-expanded'], false);
+    assert.equal(content.props.hidden, true);
+    act(() => header.props.onClick());
+    assert.equal(content.props.hidden, false);
+    const add = section.findByProps({ 'data-project-add': true }).findByType('button');
+    assert.equal(add.props['aria-label'], labels.sidebarProjects.add);
+    assert.equal(add.props.disabled, true, 'An offline sidebar cannot create a project');
   };
 
   // 1. Default Muse sidebar
@@ -256,9 +326,35 @@ test('WorkspaceModeSidebar renders Companion and unified Orca Bots + Projects St
       workspaceMode: 'muse',
       sidebarCollapsed: false,
       railView: 'home',
+      bootstrapPhase: 'ready',
+      cuemeshOnline: false,
+      layoutOverrides: {},
     });
   });
-  const museTree = renderTreeJson(React.createElement(mod.WorkspaceModeSidebar));
+  const museTree = renderTreeJson(React.createElement(mod.WorkspaceModeSidebar), root => {
+    assertProjects(root);
+    const more = root.findByProps({ 'data-testid': 'sidebar-more-trigger' });
+    assertKeyboardButton(more);
+    assert.equal(more.props['aria-expanded'], false);
+    let prevented = false;
+    act(() => more.props.onKeyDown({ key: 'ArrowDown', preventDefault: () => { prevented = true; } }));
+    assert.equal(prevented, true);
+    assert.equal(more.props['aria-expanded'], true);
+    const menu = root.findByProps({ 'data-testid': 'sidebar-more-popover' });
+    assert.equal(menu.props.role, 'menu');
+    assert.equal(mod.useWorkbenchStore.getState().overlayOcclusionCount, 1);
+    assert.equal(menu.props.id, more.props['aria-controls']);
+    assert.ok(menu.findAllByProps({ role: 'menuitem' }).length > 0);
+    prevented = false;
+    act(() => menu.props.onKeyDown({
+      key: 'Escape', nativeEvent: { isComposing: false },
+      preventDefault: () => { prevented = true; }, stopPropagation() {},
+    }));
+    assert.equal(prevented, true);
+    assert.equal(more.props['aria-expanded'], false);
+    assert.equal(root.findAllByProps({ 'data-testid': 'sidebar-more-popover' }).length, 0);
+    assert.equal(mod.useWorkbenchStore.getState().overlayOcclusionCount, 0);
+  });
   assert.match(museTree, /muse-sidebar/);
   assert.match(museTree, /主对话/);
   assert.match(museTree, /sidebar-spaces-trigger/);
@@ -272,10 +368,15 @@ test('WorkspaceModeSidebar renders Companion and unified Orca Bots + Projects St
     mod.useWorkbenchStore.setState({ sidebarCollapsed: false, railView: 'home' });
   });
   assert.equal(mod.useWorkbenchStore.getState().workspaceMode, 'studio');
-  const unifiedTree = renderTreeJson(React.createElement(mod.WorkspaceModeSidebar));
+  const unifiedTree = renderTreeJson(React.createElement(mod.WorkspaceModeSidebar), root => {
+    assertProjects(root);
+    const sections = root.findByProps({ 'data-testid': 'studio-projects' })
+      .findAll(node => ['studio-orca-bots-section', 'sidebar-projects'].includes(node.props['data-testid']));
+    assert.deepEqual(sections.map(section => section.props['data-testid']), [
+      'studio-orca-bots-section', 'sidebar-projects',
+    ]);
+  });
   assert.match(unifiedTree, /DCC Buddy Threads Sidebar/);
-  assert.match(unifiedTree, /studio-orca-bots-section/);
-  assert.match(unifiedTree, /项目/);
 
   // 3. Studio Workbench sidebar with priority thread
   act(() => {
@@ -286,6 +387,7 @@ test('WorkspaceModeSidebar renders Companion and unified Orca Bots + Projects St
       threads: [
         {
           id: 'personal_voxy-lead',
+          cuemeshSessionId: 'personal_voxy-lead',
           agentId: 'voxy-lead',
           title: 'Personal',
           turns: [],
@@ -294,22 +396,44 @@ test('WorkspaceModeSidebar renders Companion and unified Orca Bots + Projects St
         },
         {
           id: 'th-1',
+          cuemeshSessionId: 'th-1',
           agentId: 'voxy-lead',
           title: '修复 Windows 最大化边界溢出',
           turns: [],
           running: true,
           updatedAt: new Date().toISOString(),
         },
+        {
+          id: 'th-pinned', cuemeshSessionId: 'th-pinned', agentId: 'voxy-lead',
+          title: 'Pinned example', turns: [], pinned: true, running: false, updatedAt: new Date().toISOString(),
+        },
+        {
+          id: 'th-idle', cuemeshSessionId: 'th-idle', agentId: 'voxy-lead',
+          title: 'Ordinary example', turns: [], running: false, updatedAt: new Date().toISOString(),
+        },
       ],
     });
   });
-  const codexTree = renderTreeJson(React.createElement(mod.WorkspaceModeSidebar));
-  assert.match(codexTree, /DCC Buddy Threads Sidebar/);
-  assert.match(codexTree, /新聊天/);
-  assert.doesNotMatch(codexTree, /Dots/);
-  assert.match(codexTree, /data-dcc-status/);
-  assert.match(codexTree, /优先事项/);
-  assert.match(codexTree, /修复 Windows 最大化边界溢出/);
+  const studioTree = renderTreeJson(React.createElement(mod.WorkspaceModeSidebar), root => {
+    const newChat = root.findByProps({ 'data-tour-anchor': 'new' });
+    assertKeyboardButton(newChat);
+    assert.equal(visibleText(newChat), labels.sidebar.newConversation);
+    const priority = root.findByProps({ 'data-testid': 'studio-priority-toggle' });
+    assertKeyboardButton(priority);
+    const rows = () => root.findAll(node => node.props['data-testid']?.startsWith('thread-row-'))
+      .map(node => node.props['data-testid']);
+    assert.deepEqual(rows().sort(), ['thread-row-th-1', 'thread-row-th-idle', 'thread-row-th-pinned']);
+    assert.equal(priority.props['aria-pressed'], false);
+    act(() => priority.props.onClick());
+    assert.equal(priority.props['aria-pressed'], true);
+    assert.deepEqual(rows(), ['thread-row-th-pinned', 'thread-row-th-1']);
+    act(() => priority.props.onClick());
+    assert.equal(rows().length, 3);
+  });
+  assert.match(studioTree, /DCC Buddy Threads Sidebar/);
+  assert.doesNotMatch(studioTree, /Dots/);
+  assert.match(studioTree, /data-dcc-status/);
+  assert.match(studioTree, /修复 Windows 最大化边界溢出/);
 
   // Keep the personal control mounted through foreground and side-thread transitions.
   const personal = 'personal_voxy-lead';
@@ -330,23 +454,30 @@ test('WorkspaceModeSidebar renders Companion and unified Orca Bots + Projects St
     });
     mounted = renderer.create(React.createElement(mod.WorkspaceModeSidebar));
   });
+  t.after(() => { if (mounted) act(() => mounted.unmount()); });
   const status = () => mounted.root.find(node => !!node.props['data-dcc-status']);
+  const personalButton = mounted.root.find(node => node.type === 'button' &&
+    node.findAllByProps({ role: 'status' }).some(child => child.props['data-dcc-status']));
+  assertKeyboardButton(personalButton);
   assert.equal(status().props['data-dcc-status'], 'thinking');
   assert.doesNotMatch(JSON.stringify(mounted.toJSON()), /work\.svg/);
-  act(() => status().parent.parent.props.onClick());
+  act(() => personalButton.props.onClick());
   assert.deepEqual(selected, [personal]);
   act(() => mod.useWorkbenchStore.setState({
     activeThreadId: personal,
     runActivity: new Map([[personal, { sessionId: personal, state: 'mcp' }]]),
   }));
   assert.equal(status().props['data-dcc-status'], 'mcp');
+  assert.equal(personalButton.props['aria-current'], 'page');
   assert.match(JSON.stringify(mounted.toJSON()), /work\.svg/);
   act(() => mod.useWorkbenchStore.setState({ activeThreadId: 'th-1' }));
   assert.equal(status().props['data-dcc-status'], 'executing');
+  assert.equal(personalButton.props['aria-current'], undefined);
   assert.doesNotMatch(JSON.stringify(mounted.toJSON()), /work\.svg/);
   act(() => mounted.root.findByProps({ title: '查看进行中的目标' }).props.onClick());
   assert.equal(mod.useWorkbenchStore.getState().goalsPanelOpen, true);
   act(() => mounted.unmount());
+  mounted = null;
 
   // 4. MuseGoalsDrawer opens with active goal
   act(() => {

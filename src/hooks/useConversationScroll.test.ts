@@ -92,3 +92,65 @@ it('keeps the visible turn anchored through a prepend, simultaneous stream growt
     vi.unstubAllGlobals();
   }
 });
+
+it('holds the clicked disclosure in view during a stream and follows again at the bottom', () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  let frame = () => {};
+  vi.stubGlobal('requestAnimationFrame', (fn: () => void) => { frame = fn; return 9; });
+  const cancelFrame = vi.fn();
+  vi.stubGlobal('cancelAnimationFrame', cancelFrame);
+  let resize = () => {};
+  vi.stubGlobal('ResizeObserver', class {
+    constructor(callback: () => void) { resize = callback; }
+    observe() {}
+    disconnect() {}
+  });
+  let offset = 1100;
+  const scroll = Object.assign(new EventTarget(), {
+    scrollTop: 0, scrollHeight: 1400, clientHeight: 480, clientWidth: 380,
+    querySelectorAll: () => [],
+    getBoundingClientRect: () => ({ top: 30 }),
+    closest: (selector: string) => selector.includes('[data-output-toggle]') ? {
+      getBoundingClientRect: (): { top: number } => ({ top: offset - scroll.scrollTop }),
+    } : null,
+    contains: () => true,
+  });
+  function Fixture({ id, length }: { id: string; length: number }) {
+    const { scrollRef } = useConversationScroll(id, 'one', 1, length, 0, false);
+    return h('div', { ref: scrollRef });
+  }
+  let view!: ReturnType<typeof create>;
+  try {
+    act(() => { view = create(h(Fixture, { id: 'a', length: 2 }), { createNodeMock: () => scroll }); });
+    scroll.scrollTop = 920;
+    scroll.dispatchEvent(new Event('scroll'));
+    scroll.dispatchEvent(new Event('click'));
+    scroll.scrollHeight += 890;
+    offset += 30;
+    resize();
+    expect(scroll.scrollTop).toBe(920);
+    frame();
+    expect(scroll.scrollTop).toBe(950);
+    act(() => view.update(h(Fixture, { id: 'a', length: 3 })));
+    expect(scroll.scrollTop).toBe(950);
+    scroll.dispatchEvent(new Event('click'));
+    scroll.scrollHeight = 1430;
+    frame();
+    scroll.scrollHeight += 22;
+    resize();
+    expect(scroll.scrollTop).toBe(scroll.scrollHeight);
+    scroll.dispatchEvent(new Event('click'));
+    act(() => view.update(h(Fixture, { id: 'b', length: 4 })));
+    frame();
+    offset += 100;
+    resize();
+    expect(scroll.scrollTop).toBe(scroll.scrollHeight);
+    scroll.dispatchEvent(new Event('click'));
+    scroll.dispatchEvent(new Event('click'));
+    expect(cancelFrame).toHaveBeenCalledOnce();
+  } finally {
+    act(() => view?.unmount());
+    vi.unstubAllGlobals();
+  }
+  expect(cancelFrame).toHaveBeenCalledTimes(2);
+});

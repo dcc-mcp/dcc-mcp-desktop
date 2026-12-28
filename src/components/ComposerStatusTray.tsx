@@ -17,6 +17,7 @@ interface ComposerStatusTrayProps {
   isRunning?: boolean;
   fastMode: boolean;
   persistentMode: boolean;
+  persistentAvailable?: boolean;
   onClose: () => void;
   onToggleFast: () => void;
   onTogglePersistent: () => void;
@@ -56,6 +57,7 @@ export const ComposerStatusTray = memo(function ComposerStatusTray({
   isRunning = false,
   fastMode,
   persistentMode,
+  persistentAvailable = false,
   onClose,
   onToggleFast,
   onTogglePersistent,
@@ -283,7 +285,8 @@ export const ComposerStatusTray = memo(function ComposerStatusTray({
           <button
             type="button"
             data-testid="status-tray-persistent-toggle"
-            aria-pressed={persistentMode}
+            aria-pressed={persistentAvailable && persistentMode}
+            disabled={!persistentAvailable && !persistentMode}
             onClick={onTogglePersistent}
             className={`inline-flex h-[24px] items-center gap-1 whitespace-nowrap rounded-full border px-2.5 text-[11px] font-medium transition-colors ${
               persistentMode

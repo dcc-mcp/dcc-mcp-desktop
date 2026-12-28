@@ -69,5 +69,7 @@ export function HeaderPopoverBoundary({ children }: { children: ReactNode }) {
     };
   }, [open]);
 
-  return <div ref={container} className="contents">{children}</div>;
+  // Display contents keeps the flex layout, but direct-child selectors still
+  // need the toolbar scope on this parent of the shared control.
+  return <div ref={container} className="dcc-chat-header-tools contents">{children}</div>;
 }

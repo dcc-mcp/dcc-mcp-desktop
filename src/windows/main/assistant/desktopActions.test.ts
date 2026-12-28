@@ -103,6 +103,25 @@ function call(action: string, params: Record<string, unknown> = {}, overrides: P
   });
 }
 
+it('only lets the currently bound agent inspect and draw on its own desktop', async () => {
+  const request = {
+    action: 'compose_home_art', params: { operation: 'inspect' }, id: 'event', seq: 1,
+    agentId: 'lead', sessionId: 'session-a', runId: 'run', targetClientId: 'desktop',
+    createdAt: new Date().toISOString(),
+  };
+  const dispatch = (overrides: Partial<ClientSurfaceActionEvent>) =>
+    dispatchScopedAction({ ...request, ...overrides }, 'desktop', () => true);
+  for (const patch of [{ targetClientId: 'other' }, { sessionId: 'session-b' }, { agentId: 'peer' }]) {
+    expect((await dispatch(patch)).error).toBe('denied');
+  }
+  const inspected = await dispatch({});
+  expect(inspected.result).toMatchObject({ status: 'ok', authored: false });
+  expect(JSON.stringify(inspected)).not.toContain('sensitive');
+  const params = { operation: 'compose', palette: 'jade', layout: 'arc', accents: ['leaf'],
+    scene: inspected.result?.scene, date: inspected.result?.date };
+  expect((await dispatch({ params })).result).toMatchObject({ status: 'ok', authored: true, palette: 'jade' });
+});
+
 async function list(action: 'list_collaboration_items' | 'query_library', params: Record<string, unknown> = {}) {
   const result = await call(action, params);
   if (!result || !('items' in result)) throw new Error('Unexpected result ' + JSON.stringify(result));

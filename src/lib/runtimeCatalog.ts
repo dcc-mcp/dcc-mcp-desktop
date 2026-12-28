@@ -6,6 +6,7 @@ import type {
   RuntimeDiscoveryEntry,
 } from '../types/workbench';
 import type { DetectedAgent } from '../types/agent';
+import { hasLocalProgram } from './agentInstallViewModel';
 
 export type { PersonalAgentBackend, RuntimeAvailabilityStatus } from '../types/workbench';
 
@@ -148,6 +149,9 @@ function discoveryStatus(value?: RuntimeDiscoveryEntry): RuntimeAvailabilityStat
 
 function detectedStatus(value?: DetectedAgent): RuntimeAvailabilityStatus | undefined {
   if (!value) return undefined;
+  if (value.detected_from?.includes('not_executable')) return 'unavailable';
+  if (value.detected_from?.includes('limited search') && !value.installed) return 'unknown';
+  if (hasLocalProgram(value) && !value.installed) return 'needs_verification';
   if (!value.installed) return 'missing';
   if (value.connected) return 'available';
   return 'needs_configuration';
@@ -162,7 +166,9 @@ export function resolveRuntimeStatus(
     detected?: DetectedAgent;
   },
 ): RuntimeStatus {
-  const exact = discoveryStatus(input.discovery);
+  const discovered = discoveryStatus(input.discovery);
+  const exact = discovered === 'missing' && (hasLocalProgram(input.detected) || input.discovery?.installed)
+    ? 'needs_verification' : discovered;
   const entrypoint = input.runtime?.entrypoints?.acp;
   const admissionBlocked = input.agent?.can_chat === false || input.agent?.available === false;
   const status = admissionBlocked
@@ -173,8 +179,10 @@ export function resolveRuntimeStatus(
       (input.agent?.available_pending ? 'checking' : undefined) ??
       'unknown';
   const selectable = status === 'available';
-  const detail = selectable
-    ? `${option.protocol} · DCC-MCP 工具已绑定`
+  const detail = status === 'needs_verification' && hasLocalProgram(input.detected)
+    ? '已在本机找到程序，等待 CueMesh 验证当前连接'
+    : selectable
+    ? `${option.protocol} · DCC Buddy 工具已绑定`
     : status === 'unknown'
       ? option.nextSteps
       : status === 'missing'

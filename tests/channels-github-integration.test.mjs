@@ -30,8 +30,15 @@ test('Personal WeChat iLink QR panel is wired into AgentBotBindingDrawer', () =>
   assert.match(panel, /iLink 在线/);
 
   const modals = readRel('src/windows/main/SpecialistAgentModals.tsx');
-  assert.match(modals, /import \{ WeChatBindingPanel \} from '\.\/integrations\/WeChatBindingPanel'/);
-  assert.match(modals, /platform === 'wechat' \?[\s\S]*?<WeChatBindingPanel/);
+  assert.match(modals, /export \{ AgentBotBindingDrawer \} from '\.\/AgentBotBindingDrawer'/);
+  const drawer = readRel('src/windows/main/AgentBotBindingDrawer.tsx');
+  assert.match(drawer, /import \{ WeChatBindingPanel \} from '\.\/integrations\/WeChatBindingPanel'/);
+  assert.match(drawer, /import \{ WeComBindingPanel \} from '\.\/integrations\/WeComBindingPanel'/);
+  assert.match(drawer, /onClick=\{\(\) => void startPairing\('wechat'\)\}/);
+  assert.match(drawer, /onClick=\{\(\) => void startPairing\('wecom'\)\}/);
+  assert.match(drawer, /pairing === 'wechat'\s*\?\s*<WeChatBindingPanel agentId=\{agentId\} agentName=\{agentName\}/);
+  assert.match(drawer, /:\s*<WeComBindingPanel agentId=\{agentId\} agentName=\{agentName\}/);
+  assert.doesNotMatch(drawer, /beginWechatScanInstall|beginWecomScanInstall|testBotChannelMessage/);
 });
 
 test('GitHubConnectionCard and CodeReviewPrView remove hardcoded orgs and wire CueMesh GitHub onboarding', () => {

@@ -1,0 +1,147 @@
+.dcc-im-drawer {
+  position: fixed;
+  inset: 0;
+  box-sizing: border-box;
+  width: min(490px, calc(100vw - 24px));
+  max-width: calc(100vw - 24px);
+  height: calc(100vh - 32px);
+  max-height: calc(100vh - 32px);
+  max-height: calc(100dvh - 32px);
+  margin: auto 12px auto auto;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--dcc-border-strong);
+  border-radius: var(--dcc-radius-16, 16px);
+  background: var(--dcc-popover);
+  box-shadow: var(--dcc-shadow-pop);
+  color: var(--dcc-text);
+  font-size: var(--dcc-type-14, 14px);
+  line-height: var(--dcc-leading-14, 20px);
+}
+
+.dcc-im-drawer::backdrop {
+  background: color-mix(in srgb, var(--dcc-pane) 70%, transparent);
+}
+
+.dcc-im-content {
+  container: im-channel / inline-size;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-width: 0;
+}
+
+.dcc-im-content header,
+.dcc-im-channel,
+.dcc-im-platforms,
+.dcc-im-body button[type="submit"] {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 8px;
+}
+
+.dcc-im-content header {
+  flex: none;
+  border-bottom: 1px solid var(--dcc-divider);
+  padding: 12px 16px;
+}
+
+.dcc-im-content svg { flex: none; }
+.dcc-im-content h2 { font-size: 15px; font-weight: 600; }
+.dcc-im-content h2 span { font-size: 13px; font-weight: 400; color: var(--dcc-secondary); }
+.dcc-im-content h3 { font-weight: 600; }
+.dcc-im-body p { font-size: 13px; color: var(--dcc-secondary); overflow-wrap: anywhere; }
+.dcc-im-body [role="alert"] { color: var(--dcc-danger); }
+
+.dcc-im-pairing,
+.dcc-im-body {
+  flex: 1;
+  min-height: 0;
+  padding: 16px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+}
+
+.dcc-im-body :is(section, form, label) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+
+.dcc-im-channel {
+  border: 1px solid var(--dcc-card-border);
+  border-radius: 12px;
+  background: var(--dcc-card);
+  padding: 10px 12px;
+}
+
+.dcc-im-channel strong { font-weight: 500; }
+.dcc-im-channel p { margin-top: 4px; }
+.dcc-im-body section + section {
+  margin-top: 20px;
+  padding-top: 16px;
+  border-top: 1px solid var(--dcc-divider);
+}
+
+.dcc-im-platforms { flex-wrap: wrap; gap: 6px; }
+.dcc-im-body button { flex-shrink: 0; white-space: nowrap; }
+:is(.dcc-im-content > header, .dcc-im-body) :is(button, input) {
+  border-radius: 8px;
+  min-height: 36px;
+  font-size: 13px;
+}
+
+:is(.dcc-im-content > header, .dcc-im-body) button[aria-label] { min-width: 36px; }
+.dcc-im-content :is(button, input):disabled { opacity: 0.55; }
+.dcc-im-content :is(button, input):focus-visible {
+  outline: var(--dcc-focus-width, 2px) solid var(--dcc-focus, var(--dcc-link));
+  outline-offset: var(--dcc-focus-offset, 2px);
+}
+
+.dcc-im-body :is(.dcc-im-platforms button, input) {
+  color: var(--dcc-text);
+  background: var(--dcc-canvas);
+  border: 1px solid var(--dcc-card-border);
+  padding: 6px 10px;
+}
+
+.dcc-im-platforms button { flex: 1 0 auto; }
+.dcc-im-platforms button:enabled:hover { background: var(--dcc-hover); }
+.dcc-im-platforms button[aria-pressed="true"] {
+  border-color: var(--dcc-border-strong);
+  background: var(--dcc-active);
+  font-weight: 600;
+}
+
+.dcc-im-body label { gap: 6px; color: var(--dcc-secondary); font-size: 13px; }
+.dcc-im-body input { min-width: 0; width: 100%; box-sizing: border-box; }
+.dcc-im-body input[aria-invalid="true"] { border-color: var(--dcc-danger); }
+.dcc-im-body button[type="submit"] {
+  justify-content: center;
+  background: var(--dcc-ink-btn);
+  color: var(--dcc-ink-btn-fg);
+  font-weight: 600;
+}
+
+.dcc-im-pairing > button,
+.dcc-im-body .dcc-im-bridge {
+  min-height: 36px;
+  padding: 6px 12px;
+  border: 1px solid var(--dcc-card-border);
+  border-radius: 8px;
+  background: var(--dcc-canvas);
+  color: var(--dcc-text);
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.dcc-im-pairing > button { margin-bottom: 12px; }
+.dcc-im-pairing > button:hover,
+.dcc-im-bridge:enabled:hover { background: var(--dcc-hover); }
+
+@container im-channel (max-width: 400px) {
+  .dcc-im-content header, .dcc-im-body, .dcc-im-pairing { padding: 12px; }
+  .dcc-im-platforms button { flex-basis: 28%; min-width: max-content; }
+}

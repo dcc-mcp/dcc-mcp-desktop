@@ -1,0 +1,48 @@
+.dcc-micro-tour {
+  --tour-edge: 1px solid var(--dcc-border-strong);
+  isolation: isolate;
+  width: 312px;
+  max-width: calc(100vw - 24px);
+  border: var(--tour-edge);
+  border-radius: 10px;
+  background: var(--dcc-popover);
+  box-shadow: var(--dcc-shadow-pop);
+}
+
+.dcc-micro-tour::after {
+  content: "";
+  position: absolute;
+  left: calc(var(--tour-caret) - 1px);
+  height: 10px;
+  width: 10px;
+  pointer-events: none;
+  transform: translateX(-50%) rotate(45deg);
+  background: var(--dcc-popover);
+}
+.dcc-micro-tour[data-side="top"]::after {
+  bottom: -5px;
+  border-right: var(--tour-edge);
+  border-bottom: var(--tour-edge);
+}
+.dcc-micro-tour[data-side="bottom"]::after {
+  top: -5px;
+  border-left: var(--tour-edge);
+  border-top: var(--tour-edge);
+}
+.dcc-micro-tour .dcc-tour-content {
+  max-height: min(calc(100dvh - 32px), calc(var(--tour-height, 100dvh) - 2px));
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  padding: 16px;
+  container: tour / inline-size;
+}
+[data-tour-highlight] {
+  outline: 2px solid var(--dcc-focus, var(--dcc-link));
+  outline-offset: 2px;
+}
+@container tour (max-width: 255px) {
+  .dcc-micro-tour .dcc-tour-dots { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .dcc-tour-dots span { transition: none; }
+}

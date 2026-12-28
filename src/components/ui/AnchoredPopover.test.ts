@@ -7,6 +7,22 @@ import {
   computeClampedPopoverPosition,
 } from './AnchoredPopover';
 
+describe('overlap-free vertical menu bounds', () => {
+  it.each([[380, 480], [880, 620], [1440, 900], [2560, 1380]])('keeps the trigger reachable at %ix%i', (width, height) => {
+    for (const ratio of [.12, .51, .93]) {
+      const top = Math.round(height * ratio);
+      const anchor = { left: 51, right: 163, width: 112, top, bottom: top + 30, height: 30 };
+      const layout = computeClampedPopoverPosition(anchor, { width: 444, height: 420 },
+        { width, height }, { side: 'bottom', fitAvailable: true, margin: 16 });
+      const actualHeight = Math.min(420, layout.maxHeight!);
+      expect(layout.top).toBeGreaterThanOrEqual(16);
+      expect(layout.top + actualHeight).toBeLessThanOrEqual(height - 16);
+      if (layout.resolvedSide === 'top') expect(layout.top + actualHeight).toBeLessThanOrEqual(anchor.top - 6);
+      else expect(layout.top).toBeGreaterThanOrEqual(anchor.bottom + 6);
+    }
+  });
+});
+
 describe('AnchoredPopover keyboard menus', () => {
   let view: ReturnType<typeof create>;
   afterEach(() => {

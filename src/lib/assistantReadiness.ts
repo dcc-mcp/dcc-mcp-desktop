@@ -1,3 +1,4 @@
+import { hasLocalProgram, installToolId } from './agentInstallViewModel';
 import type { DetectedAgent } from '../types/agent';
 import type { AgentPlatformId } from '../types/guidance';
 import type { CueMeshAgentProfile, CueMeshRuntimeEntry } from '../types/workbench';
@@ -61,10 +62,16 @@ export function assistantReadiness(env: Environment) {
   const { agents, runtimes, inventory, detected, online, preferredId } = env;
   const localState = (id: string): Readiness => {
     const same = (key: string) => canonical(key) === id;
-    const probe = inventory?.probes.find(item => same(item.id));
+    const probes = inventory?.probes.filter(item => same(item.id)) ?? [];
+    const probe = probes[0];
+    if (online && id === 'antigravity' && probes.some(item => item.availability !== probe.availability)) {
+      return 'needs_verification';
+    }
     if (online && probe && probe.availability !== 'missing') return probe.availability;
-    const candidates = detected.filter(item => same(item.id));
-    if (candidates.some(item => item.executable || item.preferred_executable || item.managed_executable) || (online && inventory?.installed.some(same))) {
+    // File extensions identify installed programs, never service identities or admission probes.
+    const sameProgram = (key: string) => same(key) || (id === 'antigravity' && installToolId(key) === id);
+    const candidates = detected.filter(item => sameProgram(item.id));
+    if (candidates.some(hasLocalProgram) || (online && inventory?.installed.some(sameProgram))) {
       return online ? 'needs_verification' : 'offline';
     }
     if (candidates.some(item => item.detected_from?.includes('not_executable'))) return 'not_executable';

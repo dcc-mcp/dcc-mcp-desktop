@@ -49,7 +49,7 @@ describe('interfaceActionCatalog', () => {
     const available = resolveInterfaceActionCatalog(ready);
     const targeted = resolveInterfaceActionCatalog({ ...ready, targetedDispatch: true });
     expect(targeted.filter(item => item.currentlyAvailable).length).toBeLessThanOrEqual(24);
-    for (const id of [...ASSISTANT_ACTIONS, 'manage_sidebar', 'inspect_diagram']) {
+    for (const id of [...ASSISTANT_ACTIONS, 'manage_sidebar', 'compose_home_art', 'inspect_diagram']) {
       expect(targeted.find(item => item.id === id)?.currentlyAvailable).toBe(true);
     }
     expect(targeted.find(item => item.id === 'navigate_view')?.inputs[0].enumValues)
@@ -71,7 +71,7 @@ describe('interfaceActionCatalog', () => {
     expect(management?.inputs.map(input => input.name)).not.toContain('approve');
     for (const restricted of [context, { ...ready, isMobile: true }, { ...ready, cuemeshOnline: false }]) {
       for (const entry of resolveInterfaceActionCatalog(restricted)) {
-        if (entry.id in actionFields || entry.id === 'manage_sidebar') expect(entry.currentlyAvailable).toBe(false);
+        if (entry.id in actionFields || ['manage_sidebar', 'compose_home_art'].includes(entry.id)) expect(entry.currentlyAvailable).toBe(false);
       }
     }
     expect(resolveInterfaceActionCatalog({ ...ready, sidebarAvailable: false })

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cuemeshClient } from '../api/cuemeshClient';
 import i18n from '../i18n';
 import { useWorkbenchStore as store } from './useWorkbenchStore';
+import { policyFixtureResponse } from './sessionPolicy.fixture';
 import type { WorkbenchThread } from '../types/workbench';
 
 vi.mock('../api/workbenchCommands', async load => ({
@@ -24,6 +25,8 @@ function pendingResponse() {
   const received = new Promise<void>(done => { started = done; });
   const bodies: Record<string, unknown>[] = [];
   vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
+    const policy = policyFixtureResponse(url, init);
+    if (policy) return policy;
     if (!String(url).endsWith('/runs') || init.method !== 'POST') {
       throw new Error('Unexpected fixture request');
     }
@@ -77,7 +80,7 @@ describe('persistent execution policy', () => {
       await sending;
       expect(transport.bodies).toHaveLength(1);
       expect(transport.bodies[0].options).toMatchObject({ persistent: true });
-      expect(transport.bodies[0].options).toHaveProperty('permission_mode', 'auto');
+      expect(transport.bodies[0].options).toHaveProperty('permission_mode', 'approval');
     },
   );
 
@@ -90,7 +93,7 @@ describe('persistent execution policy', () => {
     transport.resolve(Response.json({ id: 'run-1', status: 'running' }, { status: 202 }));
     await sending;
     expect(transport.bodies[0].options).not.toHaveProperty('persistent');
-    expect(transport.bodies[0].options).toHaveProperty('permission_mode', 'auto');
+    expect(transport.bodies[0].options).toHaveProperty('permission_mode', 'approval');
 
     store.setState({
       composerText: 'second task',

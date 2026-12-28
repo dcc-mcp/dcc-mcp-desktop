@@ -68,7 +68,9 @@ test('Windows native speech bridge reports an unsupported engine without opening
     const result = spawnSync(powershell, [
       '-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script,
     ], {
-      encoding: 'utf8', timeout: 20_000, windowsHide: true,
+      // The timeout bounds cold PowerShell startup too. The unsupported locale must still
+      // exit successfully with exactly one no_recognizer event and no microphone request.
+      encoding: 'utf8', timeout: 90_000, windowsHide: true,
       env: { ...process.env, DCC_MCP_VOICE_LANGUAGE: 'zz-ZZ' },
     });
     assert.equal(result.error, undefined);

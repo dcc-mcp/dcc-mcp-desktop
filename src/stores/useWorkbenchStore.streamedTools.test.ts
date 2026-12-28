@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cuemeshClient as client, type CueMeshPromptEvent, type CueMeshRunRecord } from '../api/cuemeshClient';
 import { publishedCatalog } from './modelCatalog.fixture';
+import { policyOnlyFetch } from './sessionPolicy.fixture';
 import { parsePersistedMessagesToTurns, useWorkbenchStore as store } from './useWorkbenchStore';
 
 vi.mock('../api/workbenchCommands', async load => ({
@@ -41,7 +42,7 @@ async function startStream() {
 
 beforeEach(() => {
   vi.useFakeTimers();
-  vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('Offline fixture')));
+  vi.stubGlobal('fetch', vi.fn(policyOnlyFetch));
   vi.spyOn(client, 'postTraceLog').mockResolvedValue(undefined);
   vi.spyOn(client, 'startSessionRun').mockResolvedValue(run);
   store.setState({

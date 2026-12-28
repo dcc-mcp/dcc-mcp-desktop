@@ -1,266 +1,143 @@
-import { assistantReadiness } from '../../lib/assistantReadiness';
-import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
-import { useMemo, useState } from 'react';
+import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Check, ExternalLink, RefreshCw, Search } from 'lucide-react';
-import { openExternalUrl } from '../../api/workbenchCommands';
-import {
-  AGENT_PLATFORM_CATALOG,
-  findPlatformCatalogEntry,
-} from '../../config/platformDownloads';
-import type {
-  AgentPlatformId,
-  EngineOpenMode,
-  ReasoningStrengthId,
-} from '../../types/guidance';
-import type { CueMeshRuntimeEntry } from '../../types/workbench';
-import type { DetectedAgent } from '../../types/agent';
+import { Check, RefreshCw, Search } from 'lucide-react';
+import { ExternalSourceIcon } from '../ExternalSourceIcon';
+import { ModelProviderLogo } from '../ModelProviderLogo';
+import { AGENT_PLATFORM_CATALOG } from '../../config/platformDownloads';
+import type { ModelOptionItem } from '../../types/workbench';
+import type { AgentEngineSelection, BotRuntime } from './botRuntime';
+import './agentEnginePicker.css';
 
-const EFFORT_OPTIONS: ReadonlyArray<{ id: ReasoningStrengthId; zh: string; en: string; ja: string }> = [
-  { id: 'default', zh: '默认', en: 'Default', ja: '既定' },
-  { id: 'low', zh: '低', en: 'Low', ja: '低' },
-  { id: 'medium', zh: '中', en: 'Medium', ja: '中' },
-  { id: 'high', zh: '高', en: 'High', ja: '高' },
-  { id: 'xhigh', zh: '极高', en: 'Max', ja: '最高' },
-];
+export type { AgentEngineSelection } from './botRuntime';
 
-export interface AgentEngineSelection {
-  platformId: AgentPlatformId;
-  model: string;
-  effort: ReasoningStrengthId;
-  openMode: EngineOpenMode;
+interface Props {
+  choices: readonly BotRuntime[];
+  value: AgentEngineSelection | null;
+  models: readonly ModelOptionItem[];
+  modelsLoading: boolean;
+  modelsFailed: boolean;
+  status: 'loading' | 'ready' | 'offline';
+  disabled: boolean;
+  onChange: (next: AgentEngineSelection) => void;
+  onRefresh: () => void;
 }
 
-/**
- * Orca-inspired 3-Column Platform / Model / Reasoning Strength Picker.
- * - Uses `.dcc-scroll-none` on narrow platform rail and `.dcc-scroll-thin` on lists so
- *   Windows native thick scrollbars NEVER clip icons or cause horizontal leaks.
- * - Automatically stacks cleanly on narrow AuroraView DCC sidebars (< 520px).
- * - Uninstalled local runtimes display an honest status + 1-click "Official Download ->" link.
- */
-export function AgentEnginePicker({
-  value,
-  onChange,
-  runtimes = [],
-  detectedAgents = [],
-  onRefresh,
-  compact = false,
-}: {
-  value: AgentEngineSelection;
-  onChange: (next: AgentEngineSelection) => void;
-  runtimes?: readonly CueMeshRuntimeEntry[];
-  detectedAgents?: readonly DetectedAgent[];
-  onRefresh?: () => void;
-  compact?: boolean;
+export function RuntimeIcon({ choice }: { choice: BotRuntime }) {
+  // The brand catalog supplies artwork only. Never offer its sample models or fallback platform.
+  const entry = AGENT_PLATFORM_CATALOG.find(item => item.id !== 'cuemesh' && item.id === choice.icon)
+    ?? { id: choice.icon === 'cuemesh' ? 'generic' : choice.icon, accentColor: 'var(--dcc-text)' };
+  const installed = choice.status === 'ready';
+  return <span aria-hidden className="dcc-bot-runtime-icon"
+    style={{ color: installed ? entry.accentColor : 'var(--dcc-secondary)' }}>
+    <ExternalSourceIcon source={entry.id} size={18} />
+  </span>;
+}
+
+function ModelChoices({ choice, models, current, loading, disabled, onChange }: {
+  choice: BotRuntime;
+  models: readonly ModelOptionItem[];
+  current?: string;
+  loading: boolean;
+  disabled: boolean;
+  onChange: Props['onChange'];
 }) {
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
   const [query, setQuery] = useState('');
+  const filter = query.trim().toLowerCase();
+  const matches = models.filter(model => [model.value, model.label].some(text => text.toLowerCase().includes(filter)));
+  const useDefault = t('guidance.createBot.modelDefault', 'Use the assistant’s default model');
+  if (loading) return <p role="status">{t('guidance.createBot.modelLoading', 'Loading available models…')}</p>;
+  if (!models.length) return <p data-testid="bot-runtime-default">{choice.defaultModel || useDefault}</p>;
 
-  const online = useWorkbenchStore(s => s.cuemeshOnline);
-  const agents = useWorkbenchStore(s => s.cuemeshAgents);
-  const inventory = useWorkbenchStore(s => s.assistantInventory);
-  const { status } = assistantReadiness({ online, agents, inventory, runtimes, detected: detectedAgents });
+  return <>
+    <label className="dcc-bot-model-search">
+      <Search size={14} aria-hidden />
+      <input value={query} disabled={disabled} onChange={event => setQuery(event.target.value)}
+        onKeyDown={event => {
+          if (event.key === 'Enter' && !event.ctrlKey && !event.metaKey &&
+              !event.nativeEvent.isComposing && event.keyCode !== 229) event.preventDefault();
+        }}
+        placeholder={t('guidance.createBot.modelSearch', 'Search available models')}
+        aria-label={t('guidance.createBot.modelSearch', 'Search available models')} />
+    </label>
+    {current && <button type="button" className="dcc-bot-default-action" disabled={disabled}
+      onClick={() => onChange({ templateId: choice.templateId })}>{useDefault}</button>}
+    {matches.map(model => {
+      const selected = model.value === (current || choice.defaultModel);
+      return <button key={model.value} type="button" disabled={disabled} aria-pressed={selected}
+        data-model-id={model.value} title={model.value} className="dcc-bot-engine-choice"
+        onClick={() => onChange({
+          templateId: choice.templateId, ...(model.value !== choice.defaultModel && { model: model.value }),
+        })}>
+        <ModelProviderLogo modelId={model.value} size={16} />
+        <span className="dcc-bot-engine-text">
+          <span>{model.label}</span>
+          {model.label !== model.value && <small>{model.value}</small>}
+        </span>
+        {selected && <Check size={14} aria-hidden />}
+      </button>;
+    })}
+    {!matches.length && <p role="status">{t('guidance.enginePicker.noModels', 'No matching models')}</p>}
+  </>;
+}
 
-  const activePlatform = findPlatformCatalogEntry(value.platformId);
-  const activeInstalled = status(activePlatform.id) === 'available';
+export function AgentEnginePicker({
+  choices, value, models, modelsLoading, modelsFailed, status, disabled, onRefresh, onChange,
+}: Props) {
+  const { t } = useTranslation();
+  const active = choices.find(item => item.status === 'ready' && item.templateId === value?.templateId);
+  const ready = choices.some(choice => choice.status === 'ready');
+  const label = t('guidance.createBot.runtime', 'Chat assistant');
+  const states = {
+    ready: t('guidance.assistant.available', 'Available'),
+    checking: t('guidance.createBot.checking', 'Checking availability…'),
+    installedDisconnected: t('guidance.createBot.installedDisconnected', 'Installed, disconnected'),
+    disconnected: t('guidance.createBot.disconnected', 'Disconnected'),
+    unavailable: t('guidance.createBot.unavailable', 'Unavailable'),
+  };
+  const summary = status === 'loading' ? states.checking : status === 'offline' ? states.disconnected
+    : !ready ? t('guidance.createBot.noneReady', 'No chat assistant is available. Check the connection and refresh.')
+    : active ? active.name || label : t('guidance.createBot.chooseRuntime', 'Choose a chat assistant');
 
-  const filteredModels = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return activePlatform.defaultModels.filter((m) => !q || m.toLowerCase().includes(q));
-  }, [activePlatform, query]);
-
-  const lang = (i18n.language || 'zh-CN').toLowerCase();
-  const effortLabel = (opt: (typeof EFFORT_OPTIONS)[number]) =>
-    lang.startsWith('zh') ? opt.zh : lang.startsWith('ja') ? opt.ja : opt.en;
-
-  return (
-    <div
-      data-testid="agent-engine-picker"
-      className="flex flex-col overflow-hidden rounded-[12px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)]"
-    >
-      {/* Search + Refresh Header */}
-      <div className="flex items-center gap-2 border-b border-[var(--dcc-divider)] px-3 py-2">
-        <Search size={13} className="shrink-0 text-[var(--dcc-muted)]" />
-        <input
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          placeholder={t('guidance.enginePicker.searchPlaceholder')}
-          className="min-w-0 flex-1 bg-transparent text-[12.5px] text-[var(--dcc-text)] placeholder:text-[var(--dcc-muted)]"
-        />
-        {onRefresh && (
-          <button
-            type="button"
-            onClick={onRefresh}
-            title={t('guidance.common.refresh')}
-            aria-label={t('guidance.common.refresh')}
-            className="grid h-6 w-6 shrink-0 place-items-center rounded-md text-[var(--dcc-muted)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
-          >
-            <RefreshCw size={12.5} />
-          </button>
-        )}
+  return <section className="dcc-bot-engines" data-testid="agent-engine-picker" aria-label={label}>
+    <header>
+      <span role="status" className="min-w-0">{summary}</span>
+      {active && <small>{states.ready}</small>}
+      <button type="button" onClick={onRefresh} disabled={disabled || status === 'loading'}
+        title={t('guidance.common.refresh', 'Refresh')} aria-label={t('guidance.common.refresh', 'Refresh')}>
+        <RefreshCw size={15} aria-hidden />
+      </button>
+    </header>
+    {choices.length > 0 && <div className="dcc-bot-engine-body">
+      <div className="dcc-bot-engine-rail dcc-scroll-none" role="group" aria-label={label} data-dcc-slot="picker-column">
+        {choices.map((choice, index) => {
+          const name = choice.name || label + ' ' + (index + 1);
+          const description = name + ' · ' + states[choice.status];
+          return <button type="button" key={choice.templateId} data-testid={'engine-platform-' + choice.templateId}
+            title={description} aria-label={description} aria-pressed={active === choice}
+            disabled={disabled || choice.status !== 'ready'}
+            onClick={() => { if (active !== choice) onChange({ templateId: choice.templateId }); }}>
+            <RuntimeIcon choice={choice} />
+          </button>;
+        })}
       </div>
-
-      {/* Responsive Body: horizontal platform strip on narrow DCC docks; crisp 3-col on desktop */}
-      <div
-        className={
-          compact
-            ? 'flex flex-col'
-            : 'grid grid-cols-1 sm:grid-cols-[48px_minmax(0,1fr)_116px]'
-        }
-      >
-        {/* Left / Top Platform Icon Rail (ZERO thick scrollbar) */}
-        <div
-          data-dcc-slot="picker-column"
-          className={
-            compact
-              ? 'dcc-scroll-none flex items-center gap-1.5 overflow-x-auto border-b border-[var(--dcc-divider)] px-2.5 py-2'
-              : 'dcc-scroll-none flex max-h-[212px] flex-row items-center gap-1 overflow-x-auto border-b border-[var(--dcc-divider)] p-1.5 sm:flex-col sm:overflow-y-auto sm:border-b-0 sm:border-r'
-          }
-        >
-          {AGENT_PLATFORM_CATALOG.map((entry) => {
-            const active = entry.id === activePlatform.id;
-            const installed = status(entry.id) === 'available';
-            return (
-              <button
-                key={entry.id}
-                type="button"
-                data-testid={`engine-platform-${entry.id}`}
-                onClick={() =>
-                  onChange({
-                    ...value,
-                    platformId: entry.id,
-                    model: entry.defaultModels[0] ?? '',
-                  })
-                }
-                title={`${entry.name}${installed ? '' : ` (${t(`guidance.assistant.${status(entry.id)}`)})`}`}
-                aria-label={entry.name}
-                className={`grid h-[32px] w-[32px] shrink-0 place-items-center rounded-[8px] font-mono-tabular text-[11.5px] font-bold transition-colors ${
-                  active
-                    ? 'bg-[var(--dcc-active)] ring-1 ring-[var(--dcc-border-strong)]'
-                    : 'hover:bg-[var(--dcc-hover)]'
-                }`}
-                style={{ color: installed ? entry.accentColor : 'var(--dcc-secondary)' }}
-              >
-                {entry.short}
-              </button>
-            );
-          })}
-        </div>
-
-        {/* Middle Model List */}
-        <div
-          data-dcc-slot="picker-column"
-          className={`dcc-scroll-thin flex max-h-[212px] min-w-0 flex-col gap-0.5 overflow-y-auto p-1.5 ${
-            compact ? 'border-b border-[var(--dcc-divider)]' : 'border-b border-[var(--dcc-divider)] sm:border-b-0 sm:border-r'
-          }`}
-        >
-          {activeInstalled ? (
-            filteredModels.length > 0 ? (
-              filteredModels.map((model) => {
-                const selected = value.model === model;
-                return (
-                  <button
-                    key={model}
-                    type="button"
-                    onClick={() => onChange({ ...value, model })}
-                    className={`flex w-full items-center justify-between gap-2 rounded-[7px] px-2.5 py-2 text-left text-[12.5px] transition-colors ${
-                      selected
-                        ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
-                        : 'text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
-                    }`}
-                  >
-                    <span className="min-w-0 flex-1 truncate">{model}</span>
-                    {selected && <Check size={13} className="shrink-0 text-[var(--dcc-text)]" />}
-                  </button>
-                );
-              })
-            ) : (
-              <div className="px-3 py-5 text-center text-[12px] text-[var(--dcc-muted)]">
-                {t('guidance.enginePicker.noModels')}
-              </div>
-            )
-          ) : (
-            <div className="flex flex-col items-start gap-2.5 px-3 py-4">
-              <div className="text-[13px] font-semibold text-[var(--dcc-text)]">
-                {activePlatform.name} · {t(`guidance.assistant.${status(activePlatform.id)}`)}
-              </div>
-              {status(activePlatform.id) === 'missing' && (
-                <>
-                  <p className="text-[11.5px] leading-[1.55] text-[var(--dcc-muted)]">
-                    {t('guidance.enginePicker.missingHint')}
-                  </p>
-                  <button
-                    type="button"
-                    data-testid={`engine-download-${activePlatform.id}`}
-                    onClick={() => void openExternalUrl(activePlatform.downloadUrl)}
-                    className="inline-flex h-[30px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[8px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] px-3 text-[12px] font-medium text-[var(--dcc-text)] transition-colors hover:bg-[var(--dcc-active)]"
-                  >
-                    <span>{t('guidance.common.officialDownload')}</span>
-                    <ExternalLink size={11.5} className="shrink-0" />
-                  </button>
-                </>
-              )}
-            </div>
-          )}
-        </div>
-
-        {/* Right Reasoning Strength Column */}
-        <div
-          data-dcc-slot="picker-column"
-          className={
-            compact
-              ? 'flex flex-wrap items-center gap-1 p-2'
-              : 'dcc-scroll-none flex max-h-[212px] flex-row flex-wrap gap-1 overflow-y-auto p-1.5 sm:flex-col sm:flex-nowrap'
-          }
-        >
-          {!compact && (
-            <div className="hidden px-2 py-1 text-[10.5px] font-medium text-[var(--dcc-muted)] sm:block">
-              {t('guidance.enginePicker.effortTitle')}
-            </div>
-          )}
-          {EFFORT_OPTIONS.map((opt) => {
-            const selected = value.effort === opt.id;
-            return (
-              <button
-                key={opt.id}
-                type="button"
-                onClick={() => onChange({ ...value, effort: opt.id })}
-                className={`flex items-center justify-between gap-2 rounded-[7px] px-2.5 py-1.5 text-left text-[12px] transition-colors ${
-                  selected
-                    ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
-                    : 'text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
-                }`}
-              >
-                <span className="truncate">{effortLabel(opt)}</span>
-                {selected && <Check size={12} className="shrink-0 text-[var(--dcc-text)]" />}
-              </button>
-            );
-          })}
-        </div>
+      <div className="dcc-bot-engine-list dcc-scroll-thin" data-dcc-slot="picker-column">
+        {active && modelsFailed && <p role="status">
+          {t('guidance.createBot.modelsUnavailable', 'Couldn’t load the model list. Use the default model or refresh to try again.')}
+        </p>}
+        {active && <ModelChoices key={active.templateId} choice={active} models={models}
+          current={value?.model} loading={modelsLoading} disabled={disabled} onChange={onChange} />}
+        {choices.map((choice, index) => {
+          if (active) return null;
+          return <button type="button" key={choice.templateId} className="dcc-bot-engine-choice"
+            disabled={disabled || choice.status !== 'ready'} onClick={() => onChange({ templateId: choice.templateId })}>
+            <span className="dcc-bot-engine-text">
+              <span>{choice.name || label + ' ' + (index + 1)}</span>
+              <small>{states[choice.status]}</small>
+            </span>
+          </button>;
+        })}
       </div>
-
-      {/* Footer: Chat vs Terminal Open Mode */}
-      <div className="flex items-center justify-between gap-3 border-t border-[var(--dcc-divider)] px-3 py-2 text-[12px] text-[var(--dcc-muted)]">
-        <span className="shrink-0 whitespace-nowrap">{t('guidance.enginePicker.openMode')}</span>
-        <div className="inline-flex shrink-0 rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-sidebar)] p-0.5">
-          {(['chat', 'terminal'] as const).map((m) => (
-            <button
-              key={m}
-              type="button"
-              onClick={() => onChange({ ...value, openMode: m })}
-              className={`whitespace-nowrap rounded-[6px] px-2.5 py-1 text-[11.5px] transition-colors ${
-                value.openMode === m
-                  ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
-                  : 'text-[var(--dcc-muted)] hover:text-[var(--dcc-text)]'
-              }`}
-            >
-              {m === 'chat'
-                ? t('guidance.enginePicker.modeChat')
-                : t('guidance.enginePicker.modeTerminal')}
-            </button>
-          ))}
-        </div>
-      </div>
-    </div>
-  );
+    </div>}
+  </section>;
 }

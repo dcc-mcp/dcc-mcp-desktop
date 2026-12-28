@@ -1,0 +1,303 @@
+.dcc-project-context {
+  display: flex;
+  align-items: center;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  color: var(--dcc-secondary);
+}
+
+.dcc-context-row {
+  container: project-context / inline-size;
+  inline-size: 100%;
+  block-size: 40px;
+  box-sizing: border-box;
+  gap: var(--dcc-space-4, 4px);
+  padding-inline: var(--dcc-space-4, 4px);
+  font-size: var(--dcc-type-14, 14px);
+  line-height: var(--dcc-leading-14, 20px);
+}
+
+.dcc-project-context > button,
+.dcc-context-options button {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--dcc-space-8, 8px);
+  min-inline-size: 0;
+  flex: 0 0 auto;
+  padding-inline: var(--dcc-space-8, 8px);
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  white-space: nowrap;
+  text-align: start;
+  transition: background-color var(--dcc-press, 100ms) ease, color var(--dcc-press, 100ms) ease;
+}
+
+.dcc-project-context > .dcc-context-trigger {
+  flex: 0 1 auto;
+  min-inline-size: 76px;
+  block-size: 32px;
+  border-radius: var(--dcc-radius-16, 16px);
+}
+
+.dcc-project-context > button > svg,
+.dcc-context-options svg {
+  flex-shrink: 0;
+}
+
+.dcc-context-name,
+.dcc-context-worktree,
+.dcc-context-description > *,
+.dcc-context-options button > small {
+  display: block;
+  min-inline-size: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.dcc-context-name {
+  flex: 1 1 auto;
+}
+
+.dcc-context-worktree {
+  flex: 0 1 auto;
+  max-inline-size: 48%;
+  margin-inline-start: -4px;
+}
+
+.dcc-context-worktree > span {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dcc-context-worktree > svg { display: none; }
+.dcc-context-chevron { opacity: .8; }
+
+.dcc-context-row > [data-context-trigger="location"] {
+  flex-shrink: 0;
+  max-inline-size: min(43%, 16rem);
+  padding-inline: 12px;
+  color: var(--dcc-text);
+  background-color: color-mix(in srgb, var(--dcc-text) 10%, transparent);
+  font-weight: 500;
+}
+
+.dcc-context-row > [data-context-trigger="project"] {
+  max-inline-size: min(48%, 22rem);
+}
+
+.dcc-context-row > [data-context-trigger="branch"] {
+  max-inline-size: min(40%, 22rem);
+}
+
+.dcc-context-row > button > .dcc-context-overflow {
+  display: none;
+}
+
+.dcc-project-context > button:is(:enabled:hover, [aria-expanded="true"]),
+.dcc-context-options button:is(:enabled:hover, [aria-pressed="true"]) {
+  background-color: var(--dcc-hover);
+  color: var(--dcc-text);
+}
+
+.dcc-context-row > [data-context-trigger="location"]:is(:enabled:hover, [aria-expanded="true"]) {
+  background-color: color-mix(in srgb, var(--dcc-text) 16%, transparent);
+}
+
+.dcc-project-context > button:focus-visible,
+.dcc-context-options button:focus-visible,
+.dcc-context-search:focus-within {
+  outline: var(--dcc-focus-width, 2px) solid var(--dcc-focus, var(--dcc-text));
+  outline-offset: var(--dcc-focus-offset, 2px);
+}
+
+.dcc-project-context > button:disabled,
+.dcc-context-options button:disabled {
+  opacity: .6;
+  cursor: not-allowed;
+}
+
+.dcc-context-full {
+  margin-block-end: 6px;
+  padding-inline: 4px;
+  gap: 2px;
+  color: var(--dcc-muted);
+  font-size: 11px;
+  line-height: 16px;
+}
+
+.dcc-context-full > button,
+.dcc-context-full > .dcc-context-trigger {
+  block-size: 24px;
+  border-radius: 6px;
+  gap: 4px;
+  max-inline-size: 180px;
+}
+
+.dcc-context-full > .dcc-context-trigger {
+  min-inline-size: 48px;
+}
+
+.dcc-context-full > .dcc-context-import {
+  margin-inline-start: auto;
+}
+
+.dcc-context-popover {
+  box-sizing: border-box;
+  inline-size: min(312px, calc(100dvw - 24px));
+  background: var(--dcc-popover);
+  color: var(--dcc-text);
+  border: 1px solid var(--dcc-border-strong);
+  border-radius: var(--dcc-radius-12, 12px);
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+}
+
+.dcc-context-options {
+  box-sizing: border-box;
+  max-block-size: min(356px, calc(100dvh - 32px));
+  padding: var(--dcc-space-8, 8px);
+  font-size: var(--dcc-type-14, 14px);
+  line-height: var(--dcc-leading-14, 20px);
+}
+
+.dcc-context-options button {
+  display: flex;
+  inline-size: 100%;
+  min-block-size: 36px;
+  padding-block: 6px;
+  border-radius: var(--dcc-radius-8, 8px);
+}
+
+.dcc-context-options button[aria-pressed="true"] { font-weight: 500; }
+.dcc-context-options button:focus-visible { outline-offset: -2px; }
+
+.dcc-context-options p,
+.dcc-context-options small {
+  color: var(--dcc-secondary);
+  font-size: var(--dcc-type-12, 12px);
+  line-height: var(--dcc-leading-12, 16px);
+  font-weight: 400;
+  overflow-wrap: anywhere;
+}
+
+.dcc-context-options p,
+.dcc-context-current { padding: 8px; }
+
+.dcc-context-description {
+  min-inline-size: 0;
+  flex: 1;
+}
+
+.dcc-context-current {
+  border-block-end: 1px solid var(--dcc-divider);
+}
+
+.dcc-context-search {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding-inline: 8px 4px;
+  margin-block-end: 6px;
+  border-radius: var(--dcc-radius-8, 8px);
+  background: var(--dcc-canvas);
+  color: var(--dcc-secondary);
+}
+
+.dcc-context-search input {
+  inline-size: 100%;
+  min-inline-size: 0;
+  min-block-size: 36px;
+  flex: 1;
+  background: none;
+  color: var(--dcc-text);
+  outline: none;
+}
+
+.dcc-context-search button {
+  inline-size: 32px;
+  min-block-size: 32px;
+  justify-content: center;
+}
+
+@container project-context (min-width: 420px) and (max-width: 579px) {
+  .dcc-context-worktree { flex: none; margin-inline-start: 0; }
+  .dcc-context-worktree > span { display: none; }
+  .dcc-context-worktree > svg { display: block; }
+}
+
+@container project-context (max-width: 419px) {
+  .dcc-context-row > .dcc-context-trigger {
+    gap: 4px;
+    padding-inline: 8px;
+    font-size: 13px;
+  }
+
+  .dcc-context-row > [data-context-trigger="project"] { max-inline-size: none; }
+
+  .dcc-context-row > [data-context-trigger="branch"] {
+    flex: 0 0 32px;
+    min-inline-size: 32px;
+    justify-content: center;
+    padding-inline: 0;
+  }
+
+  .dcc-context-row > [data-context-trigger="branch"] > :not(.dcc-context-overflow) { display: none; }
+  .dcc-context-row > [data-context-trigger="branch"] > .dcc-context-overflow { display: block; }
+}
+
+@media (pointer: coarse) {
+  .dcc-context-row,
+  .dcc-context-row > .dcc-context-trigger,
+  .dcc-context-options button,
+  .dcc-context-search input {
+    min-block-size: var(--dcc-target, 44px);
+  }
+
+  .dcc-context-row > [data-context-trigger="branch"],
+  .dcc-context-search button { min-inline-size: var(--dcc-target, 44px); }
+
+  .dcc-context-row > .dcc-context-trigger { border-radius: var(--dcc-target, 44px); }
+  .dcc-context-row > .dcc-context-trigger:focus-visible { outline-offset: -2px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dcc-project-context > button,
+  .dcc-context-options button { transition: none; }
+}
+
+.dcc-context-options .dcc-registration-track {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: start;
+  width: 32px;
+  height: 19px;
+  padding-inline: 3px;
+  margin-inline-start: auto;
+  border-radius: 12px;
+  color: var(--dcc-secondary);
+  background-color: var(--dcc-active);
+}
+.dcc-registration-track > span {
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background-color: currentColor;
+}
+[aria-checked="true"] > .dcc-registration-track {
+  color: var(--dcc-ink-btn-fg);
+  background-color: var(--dcc-ink-btn);
+  justify-content: end;
+}
+.dcc-context-options [role="switch"] { min-height: 52px; }
+.dcc-context-options [role="switch"] small {
+  white-space: normal;
+  line-height: 1.4;
+}
+@media (forced-colors: active) {
+  .dcc-registration-track { border: 1px solid CanvasText; }
+}

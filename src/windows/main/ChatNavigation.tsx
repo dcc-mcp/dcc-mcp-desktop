@@ -1,4 +1,7 @@
 import { useLayoutEffect, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { usePanelHeight } from './panelHeight';
+import { PanelResizeHandle } from './PanelResizeHandle';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
 import type { ChatLayout } from './useChatLayout';
 import { WorkspaceModeSidebar } from './WorkspaceModeSidebar';
@@ -6,8 +9,11 @@ import { ActivityRail } from './TitlebarAndRail';
 import { InstanceSidebar } from './InstanceSidebar';
 
 /** Animate the actual flex item. Keep the exiting drawer inert until its last visible frame. */
-export function ChatNavigation({ chat }: { chat: ChatLayout }) {
+export function ChatNavigation({ chat, availableHeight = 0 }: { chat: ChatLayout; availableHeight?: number }) {
+  const { t } = useTranslation();
+  const height = usePanelHeight('stackedSidebarHeightPx', availableHeight);
   const { expanded, stacked, leftWidth, drawerWidth } = chat;
+  const resize = stacked && expanded && height.max > height.min;
   const setup = useWorkbenchStore(state => state.dccSetupTargetId);
   const [retained, setRetained] = useState(expanded);
   const root = useRef<HTMLDivElement>(null);
@@ -19,7 +25,7 @@ export function ChatNavigation({ chat }: { chat: ChatLayout }) {
       const target = root.current?.querySelector<HTMLButtonElement>(
         expanded ? '[data-chat-drawer] [data-sidebar-toggle]' : '[data-chat-rail] [data-sidebar-toggle]',
       );
-      (target ?? globalThis.document?.querySelector<HTMLButtonElement>('[data-layout-more]'))
+      (target ?? globalThis.document?.querySelector<HTMLButtonElement>('[data-sidebar-restore], [data-layout-more]'))
         ?.focus({ preventScroll: true });
     }
     if (expanded || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
@@ -39,7 +45,10 @@ export function ChatNavigation({ chat }: { chat: ChatLayout }) {
   return (
     <div ref={root} className="dcc-chat-navigation relative min-h-0 shrink-0 overflow-clip"
       data-expanded={expanded} data-stacked={stacked || undefined}
-      style={stacked ? undefined : { width: leftWidth }}
+      style={stacked ? {
+        height: expanded && availableHeight ? height.value : undefined,
+        transition: height.dragging ? 'none' : undefined,
+      } : { width: leftWidth }}
       onMouseDownCapture={event => {
         if ((event.target as Element).closest('[data-sidebar-toggle]') &&
             event.currentTarget.ownerDocument.activeElement?.matches('.dcc-composer-box textarea')) {
@@ -65,6 +74,9 @@ export function ChatNavigation({ chat }: { chat: ChatLayout }) {
             : <WorkspaceModeSidebar collapsed onToggle={toggle} />}
         </div>
       )}
+      {resize && <div className="absolute inset-x-0 bottom-0 bg-[var(--dcc-sidebar)]">
+        <PanelResizeHandle axis="y" label={t('panelSize.navigationHeight')} {...height.handle} />
+      </div>}
     </div>
   );
 }

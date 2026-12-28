@@ -94,18 +94,24 @@ export function FeedSubscriptionSettingsCard() {
     setSavingQuick(true);
     try {
       const botName = quickName.trim() || `动态订阅 · ${activePlatformSpec.label}`;
-      await saveBotBinding({
-        agentId: 'voxy-lead',
+      const before = useWorkbenchStore.getState();
+      const agentId = before.leadAgentId;
+      const saved = await saveBotBinding({
+        agentId,
         platform: quickPlatform,
         botName,
         webhookUrl: quickWebhook.trim(),
         secretSign: quickSecret.trim(),
         enabled: true,
-        autoReply: true,
+        autoReply: false,
       });
-      const latest = useWorkbenchStore.getState().botBindings;
-      const created = latest.find((b) => b.botName === botName && b.platform === quickPlatform);
-      if (created && !subs.channelIds.includes(created.id)) {
+      const latest = useWorkbenchStore.getState();
+      if (!saved || latest.leadAgentId !== agentId) return;
+      const candidates = latest.botBindings.filter(row => row.agentId === agentId && row.enabled &&
+        row.botName === botName && row.platform === quickPlatform && !before.botBindings.some(old => old.id === row.id));
+      if (candidates.length !== 1) return;
+      const created = candidates[0];
+      if (!subs.channelIds.includes(created.id)) {
         await updateFeedSubscriptions({
           enabled: true,
           channelIds: [...subs.channelIds, created.id],
@@ -160,7 +166,7 @@ export function FeedSubscriptionSettingsCard() {
           </button>
           <button
             type="button"
-            onClick={() => setBotDrawerAgentId('voxy-lead')}
+            onClick={() => setBotDrawerAgentId(useWorkbenchStore.getState().leadAgentId)}
             className="inline-flex items-center gap-1 rounded-full border border-[var(--dcc-border-strong)] bg-[var(--dcc-canvas)] px-3 py-1 text-[11.5px] font-medium text-[var(--dcc-text)] hover:bg-[var(--dcc-hover)]"
           >
             <Link2 size={12} />
@@ -305,6 +311,7 @@ export function FeedSubscriptionSettingsCard() {
                 className="h-[32px] rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 text-[11.5px] text-[var(--dcc-text)]"
               />
               <input
+                type="password" autoComplete="off" spellCheck={false}
                 value={quickWebhook}
                 onChange={(e) => setQuickWebhook(e.target.value)}
                 placeholder={activePlatformSpec.webhookPlaceholder}
@@ -314,6 +321,7 @@ export function FeedSubscriptionSettingsCard() {
             {activePlatformSpec.supportsSignature && (
               <input
                 type="password"
+                autoComplete="off" spellCheck={false}
                 value={quickSecret}
                 onChange={(e) => setQuickSecret(e.target.value)}
                 placeholder="可选加签密钥（钉钉 SEC... / 飞书校验 Secret）"
@@ -324,7 +332,7 @@ export function FeedSubscriptionSettingsCard() {
               {quickPlatform === 'wecom' ? (
                 <button
                   type="button"
-                  onClick={() => setBotDrawerAgentId('voxy-lead')}
+                  onClick={() => setBotDrawerAgentId(useWorkbenchStore.getState().leadAgentId)}
                   className="text-[11px] text-[var(--dcc-feed-accent)] hover:underline"
                 >
                   需要企微扫码智能机器人长连接？点此打开扫码绑定 →

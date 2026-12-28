@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cuemeshClient as client } from '../api/cuemeshClient';
 import { useWorkbenchStore as store } from './useWorkbenchStore';
+import { policyFixtureResponse } from './sessionPolicy.fixture';
 import type { WorkbenchThread } from '../types/workbench';
 
 vi.mock('../api/workbenchCommands', async load => ({
@@ -26,6 +27,8 @@ function pendingResponse() {
   const received = new Promise<void>(done => { started = done; });
   const requests: string[] = [];
   vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
+    const policy = policyFixtureResponse(url, init);
+    if (policy) return policy;
     if (!url.endsWith('/runs') || init.method !== 'POST') throw new Error('Unexpected fixture request');
     requests.push(url);
     started();

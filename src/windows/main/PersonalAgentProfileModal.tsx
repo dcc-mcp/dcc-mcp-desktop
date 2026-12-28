@@ -51,7 +51,8 @@ import { AgentModelSelector } from '../../components/guidance/AgentModelSelector
 import { resolveBotEmblemStyle } from '../../config/workspaceModes';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
 import type { PersonalAgentBackend, StudioAutomationJob } from '../../types/workbench';
-import { ExternalSourceIcon } from '../../components/ExternalSourceIcon';
+import { ProfileProgramChoices } from './ProfileProgramChoices';
+import './PersonalAgentProfileModal.css';
 import {
   BUILT_IN_RUNTIME_OPTIONS,
   getBuiltInRuntimeOption,
@@ -353,7 +354,22 @@ export function PersonalAgentProfileModal() {
 
   if (!agentProfileOpen) return null;
 
-  // Grok Bots `Ctrl+Shift+I` Specialist Bot Details Drawer when a non-lead Bot is active
+  const bindingId = activeSpecialist?.id ?? leadAgentId;
+  const bindLabel = t('agentProfile.bindChannels');
+  const bindingAction = (
+    <button type="button" data-testid="profile-bind-channels" disabled={!bindingId}
+      aria-label={bindLabel} title={bindLabel + ' · ' + (activeSpecialist?.name || agentName)}
+      onClick={() => {
+        setAgentProfileOpen(false);
+        setBotDrawerAgentId(bindingId);
+      }}
+      className="inline-flex min-h-8 shrink-0 items-center gap-2 whitespace-nowrap rounded-lg border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 text-[13px] font-medium text-[var(--dcc-text)] transition-colors hover:border-[var(--dcc-border-strong)] hover:bg-[var(--dcc-hover)] disabled:opacity-60 [@media(pointer:coarse)]:min-h-11">
+      <Link2 size={16} aria-hidden className="shrink-0" />
+      <span>{bindLabel}</span>
+    </button>
+  );
+
+  // A specialist owns its own bindings even when the primary profile uses a different program.
   if (activeSpecialist) {
     const emblem = resolveBotEmblemStyle(activeSpecialist.id);
     const handleSaveSpecialist = async (ev: React.FormEvent) => {
@@ -375,7 +391,7 @@ export function PersonalAgentProfileModal() {
     return (
       <aside
         aria-label="Bot Details Drawer"
-        className="relative flex h-full w-[min(344px,calc(100vw-54px))] shrink-0 flex-col overflow-hidden border-l border-[var(--dcc-divider)] bg-[var(--dcc-pane)] text-[var(--dcc-text)] select-none"
+        className="dcc-profile-drawer relative flex h-full w-[min(344px,calc(100vw-54px))] shrink-0 flex-col overflow-hidden border-l border-[var(--dcc-divider)] bg-[var(--dcc-pane)] text-[var(--dcc-text)] select-none"
       >
         <button
           type="button"
@@ -444,14 +460,7 @@ export function PersonalAgentProfileModal() {
           </label>
 
           <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-            <button
-              type="button"
-              onClick={() => setBotDrawerAgentId(activeSpecialist.id)}
-              className="inline-flex h-[32px] items-center gap-1.5 rounded-[9px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-3 text-[11.5px] text-[var(--dcc-secondary)] hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]"
-            >
-              <Link2 size={12.5} />
-              <span>IM 频道绑定</span>
-            </button>
+            {bindingAction}
 
             <button
               type="submit"
@@ -543,26 +552,24 @@ export function PersonalAgentProfileModal() {
   return (
     <aside
       aria-label={t('cards.personalAgent')}
-      className="relative flex h-full w-[min(344px,calc(100vw-54px))] shrink-0 flex-col overflow-hidden border-l border-[var(--dcc-divider)] bg-[var(--dcc-pane)] text-[var(--dcc-text)] select-none"
+      className="dcc-profile-drawer relative flex h-full w-[min(344px,calc(100vw-54px))] shrink-0 flex-col overflow-hidden border-l border-[var(--dcc-divider)] bg-[var(--dcc-pane)] text-[var(--dcc-text)] select-none"
     >
-      {/* Top Close Button */}
-      <button
-        type="button"
-        onClick={() => setAgentProfileOpen(false)}
-        title="收起智能体侧边栏 (Esc)"
-        className="absolute right-3.5 top-3.5 z-10 grid h-7 w-7 place-items-center rounded-full text-[var(--dcc-muted)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
-      >
-        <X size={15} />
-      </button>
+      <div className="dcc-profile-toolbar flex shrink-0 items-center justify-between gap-2 px-3 py-2">
+        {bindingAction}
+        <button type="button" onClick={() => setAgentProfileOpen(false)}
+          title={t('agentProfile.close')} aria-label={t('agentProfile.close')}
+          className="grid h-8 w-8 shrink-0 place-items-center rounded-full text-[var(--dcc-secondary)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]">
+          <X size={16} aria-hidden />
+        </button>
+      </div>
 
-      {/* Avatar + Name + Calm Muse Micro-Status Header */}
-      <div className="flex shrink-0 flex-col items-center px-5 pb-3 pt-5">
-        <div className="relative">
-          <div className="grid h-[112px] w-[112px] place-items-center overflow-hidden rounded-full border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] shadow-sm">
+      <div className="dcc-scroll-thin flex max-h-[50%] shrink-0 flex-col items-center overflow-x-hidden overflow-y-auto px-4 pb-3">
+        <div className="relative shrink-0">
+          <div className="grid h-20 w-20 place-items-center overflow-hidden rounded-full border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)]">
             {previewState ? (
-              <AssistantAvatar skin={skin} state={previewState} size={96} animate />
+              <AssistantAvatar skin={skin} state={previewState} size={72} animate />
             ) : (
-              <WorkbenchAvatar size={96} animate />
+              <WorkbenchAvatar size={72} animate />
             )}
           </div>
           <button
@@ -582,7 +589,7 @@ export function PersonalAgentProfileModal() {
         {/* 6-Skin Live Animated Switcher + Interactive Multi-State Motion Preview */}
         <div
           data-testid="buddy-six-skin-picker"
-          className="mt-3 flex items-center justify-center gap-1.5"
+          className="mt-3 flex w-full shrink-0 flex-wrap items-center justify-center gap-1.5"
         >
           {FEATURED_BUDDY_SKINS.map((item) => {
             const active = skin === item.id;
@@ -616,7 +623,7 @@ export function PersonalAgentProfileModal() {
 
         <div
           data-testid="buddy-state-motion-strip"
-          className="mt-1.5 flex flex-wrap items-center justify-center gap-1"
+          className="mt-1.5 flex w-full shrink-0 flex-wrap items-center justify-center gap-1"
         >
           {LIVE_PREVIEW_STATES.map((st) => {
             const active = (previewState ?? 'idle') === st.id;
@@ -624,6 +631,7 @@ export function PersonalAgentProfileModal() {
               <button
                 key={st.id}
                 type="button"
+                aria-pressed={active}
                 onClick={() => setPreviewState(st.id === 'idle' ? null : st.id)}
                 className={`whitespace-nowrap rounded-full border px-2 py-[2px] text-[10px] transition-colors ${
                   active
@@ -661,19 +669,17 @@ export function PersonalAgentProfileModal() {
               setRenaming(true);
             }}
             title={t('cards.rename')}
-            className="mt-2 inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[15px] font-semibold tracking-[-0.01em] text-[var(--dcc-text)] hover:bg-[var(--dcc-hover)]"
+            className="mt-2 inline-flex max-w-full shrink-0 items-center gap-1 rounded-md px-2 py-0.5 text-[15px] font-semibold tracking-[-0.01em] text-[var(--dcc-text)] hover:bg-[var(--dcc-hover)]"
           >
-            <span>{agentName}</span>
+            <span className="min-w-0 truncate">{agentName}</span>
           </button>
         )}
 
-        <div className="mt-0.5 flex flex-wrap items-center justify-center gap-1.5 text-[12px] text-[var(--dcc-secondary)]">
-          <span className="inline-flex items-center gap-1.5">
-            <span
-              className={`h-2 w-2 rounded-full ${cuemeshOnline ? 'bg-[#22c55e]' : 'bg-[#ef4444]'}`}
-            />
-            <span>
-              {cuemeshOnline ? 'Connected' : 'Offline'} ·{' '}
+        <div className="mt-1 flex w-full shrink-0 flex-wrap items-center justify-center gap-2 text-[12px] leading-4 text-[var(--dcc-secondary)]">
+          <span className="inline-flex min-w-0 items-center gap-1.5">
+            <span aria-hidden className={`h-2 w-2 shrink-0 rounded-full ${cuemeshOnline ? 'bg-[var(--dcc-connected)]' : 'bg-[var(--dcc-muted)]'}`} />
+            <span className="min-w-0 [overflow-wrap:anywhere]">
+              {t(cuemeshOnline ? 'agentProfile.connected' : 'agentProfile.offline')} ·{' '}
               {getBuiltInRuntimeOption(activeBackend)?.label ?? activeBackend}
             </span>
           </span>
@@ -682,19 +688,20 @@ export function PersonalAgentProfileModal() {
               data-testid="inspector-muse-micro-status"
               className="inline-flex items-center gap-1 rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--dcc-text)]"
             >
-              <span className="dcc-pulse h-1.5 w-1.5 rounded-full bg-[#3b82f6]" />
+              <span className="dcc-pulse h-1.5 w-1.5 rounded-full bg-[var(--dcc-running)]" />
               <span>{museStatus.label}</span>
             </span>
           )}
         </div>
+      </div>
 
-        {/* 4-Tab Segmented Pill Bar */}
-        <div className="mt-3.5 grid w-full grid-cols-4 gap-1 rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] p-1">
+      <div className="shrink-0 px-4 pb-3">
+        <div className="dcc-profile-tabs grid w-full grid-cols-4 gap-1 rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] p-1">
           {[
-            { id: 'activity' as const, icon: ListChecks, title: '主动日程与活动时间线' },
-            { id: 'backend' as const, icon: Cpu, title: '后端引擎与模型配置' },
-            { id: 'identity' as const, icon: Brain, title: 'IDENTITY · SOUL · MEMORY' },
-            { id: 'logs' as const, icon: Terminal, title: '调试与行为追溯日志' },
+            { id: 'activity' as const, icon: ListChecks, title: t('agentProfile.activity') },
+            { id: 'backend' as const, icon: Cpu, title: t('agentProfile.models') },
+            { id: 'identity' as const, icon: Brain, title: t('conversationNav.memory') },
+            { id: 'logs' as const, icon: Terminal, title: t('agentProfile.logs') },
           ].map((tab) => {
             const Icon = tab.icon;
             const active = agentProfileTab === tab.id;
@@ -703,6 +710,8 @@ export function PersonalAgentProfileModal() {
                 key={tab.id}
                 type="button"
                 title={tab.title}
+                aria-label={tab.title}
+                aria-pressed={active}
                 onClick={() => setAgentProfileTab(tab.id)}
                 className={`grid h-[28px] place-items-center rounded-full transition-colors ${
                   active
@@ -710,7 +719,7 @@ export function PersonalAgentProfileModal() {
                     : 'text-[var(--dcc-muted)] hover:text-[var(--dcc-secondary)]'
                 }`}
               >
-                <Icon size={14} />
+                <Icon size={16} aria-hidden />
               </button>
             );
           })}
@@ -718,7 +727,7 @@ export function PersonalAgentProfileModal() {
       </div>
 
       {/* Scrollable Body */}
-      <div className="min-h-0 flex-1 overflow-y-auto border-t border-[var(--dcc-divider)] px-4 py-3.5">
+      <div className="dcc-scroll-thin min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto border-t border-[var(--dcc-divider)] px-4 py-3">
         {/* TAB 1: Scheduled Tasks, Codex-Style Drill-Down Progress Timeline & Activity Stream */}
         {agentProfileTab === 'activity' && selectedAutomation && (
           <div className="space-y-3.5">
@@ -923,15 +932,13 @@ export function PersonalAgentProfileModal() {
               {schedExpanded && (
                 <div className="space-y-1.5">
                   <div className="flex items-start gap-2.5 rounded-[11px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-3 py-2">
-                    <CalendarClock size={15} className="mt-0.5 shrink-0 text-[#f59e0b]" />
+                    <CalendarClock aria-hidden size={16} className="mt-0.5 shrink-0 text-[var(--dcc-secondary)]" />
                     <div className="min-w-0 flex-1">
-                      <div className="truncate text-[12.5px] font-medium text-[var(--dcc-text)]">
-                        CueMesh Proactive Heartbeat Worker
-                      </div>
-                      <div className="text-[11px] text-[var(--dcc-muted)]">
+                      <div className="text-[13px] font-medium text-[var(--dcc-text)]">{t('agentProfile.checkIn')}</div>
+                      <div className="text-[12px] leading-4 text-[var(--dcc-secondary)]">
                         {proactive.enabled
-                          ? `Every ${proactiveIntervalMins}m · Idle memory consolidation ${idleConsolidationMins}m`
-                          : 'Paused · Click Backend tab to enable'}
+                          ? t('agentProfile.checkSchedule', { minutes: proactiveIntervalMins, idle: idleConsolidationMins })
+                          : t('agentProfile.paused')}
                       </div>
                     </div>
                   </div>
@@ -1149,233 +1156,121 @@ export function PersonalAgentProfileModal() {
           </div>
         )}
 
-        {/* TAB 2: Main-chat runtime directory, full models, and proactive config */}
+        {/* Chat programs, models and scheduled checks. */}
         {agentProfileTab === 'backend' && (
-          <div className="space-y-4">
-            <div className="space-y-1.5">
-              <div className="text-[11.5px] font-semibold text-[var(--dcc-secondary)]">
-                {t('cards.backend')} (CueMesh Runtime)
-              </div>
-              <div className="grid grid-cols-2 gap-2">
-                {BUILT_IN_RUNTIME_OPTIONS.map((option) => {
-                  const selected = activeBackend === option.id;
-                  const busy = switchingBackend === option.id;
-                  const runtimeStatus = runtimeStatuses.get(option.id);
-                  const disabled = !runtimeStatus?.selectable;
-                  return (
-                    <button
-                      key={option.id}
-                      type="button"
-                      disabled={Boolean(switchingBackend) || disabled}
-                      onClick={() => void handleBackendSwitch(option.id)}
-                      data-testid={`profile-runtime-${option.id}`}
-                      title={disabled ? `${runtimeStatus?.label ?? '待验证'} · ${runtimeStatus?.detail ?? option.nextSteps}` : option.description}
-                      className={`flex flex-col items-start rounded-[12px] border p-3 text-left transition-colors ${
-                        selected
-                          ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-active)]'
-                          : disabled
-                            ? 'cursor-not-allowed border-[var(--dcc-card-border)] bg-[var(--dcc-card)] opacity-65'
-                            : 'border-[var(--dcc-card-border)] bg-[var(--dcc-card)] hover:border-[var(--dcc-border-strong)]'
-                      }`}
-                    >
-                      <div className="flex w-full min-w-0 items-center justify-between gap-2">
-                        <span className="flex min-w-0 items-center gap-1.5 text-[13px] font-semibold text-[var(--dcc-text)]">
-                          <ExternalSourceIcon source={option.id} size={15} />
-                          <span className="min-w-0 truncate">{option.label}</span>
-                        </span>
-                        {busy ? (
-                          <RefreshCw size={12} className="shrink-0 animate-spin text-[var(--dcc-muted)]" />
-                        ) : (
-                          selected && <Check size={13} className="shrink-0 text-[#22c55e]" />
-                        )}
-                      </div>
-                      <span className="mt-1 line-clamp-2 text-[11px] leading-[1.4] text-[var(--dcc-muted)]">
-                        {option.description}
-                      </span>
-                      <span className="mt-2 flex w-full min-w-0 items-center justify-between gap-2 text-[10px]">
-                        <span className="min-w-0 truncate font-medium text-[var(--dcc-secondary)]">
-                          {runtimeStatus?.label ?? '待验证'}
-                        </span>
-                        <span className="shrink-0 font-mono-tabular text-[var(--dcc-muted)]">
-                          {runtimeStatus?.status === 'available' ? 'ACP · DCC-MCP' : option.nextSteps}
-                        </span>
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-              <div className="rounded-[11px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-2.5 py-2 text-[10.5px] text-[var(--dcc-muted)]">
-                {cuemeshRuntimeDiscoveryPending
-                  ? 'CueMesh 正在验证本机 ACP 入口。验证完成前不可用项保持禁用。'
-                  : '每次切换都会创建新的运行时会话，原会话与输入草稿保留在原归属下。'}
-              </div>
-            </div>
+          <div className="min-w-0 space-y-4">
+            <ProfileProgramChoices
+              selected={activeBackend}
+              switching={switchingBackend}
+              statuses={runtimeStatuses}
+              checking={cuemeshRuntimeDiscoveryPending}
+              onChoose={handleBackendSwitch}
+            />
 
             <AgentModelSelector
               models={modelCatalog.models}
               value={modelCatalog.currentModel}
               onChange={selectModelOption}
-              label="可用模型"
-              emptyLabel="暂无可用模型"
+              label={t('runtimePicker.models')}
+              emptyLabel={t('chat.noModels')}
             />
 
-              {/* Reasoning Effort */}
-              <div className="flex flex-wrap gap-1 pt-1">
-                {modelCatalog.efforts.map((ef) => {
+            {modelCatalog.efforts.length > 0 && (
+              <div className="dcc-profile-options flex flex-wrap gap-1" role="group" aria-label={t('agentProfile.effort')}>
+                {modelCatalog.efforts.map(ef => {
                   const active = ef.value === modelCatalog.currentEffort;
                   return (
-                    <button
-                      key={ef.value}
-                      type="button"
+                    <button key={ef.value} type="button" data-testid={'profile-effort-' + ef.value}
+                      aria-pressed={active} title={ef.label}
                       onClick={() => void selectEffortOption(ef.value)}
-                      className={`rounded-full border px-2.5 py-0.5 text-[11px] transition-colors ${
-                        active
-                          ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
-                          : 'border-[var(--dcc-card-border)] bg-[var(--dcc-card)] text-[var(--dcc-muted)] hover:text-[var(--dcc-text)]'
-                      }`}
-                    >
-                      {ef.label}
-                    </button>
+                      className={`min-h-8 shrink-0 whitespace-nowrap rounded-full border px-2 text-[12px] transition-colors ${
+                        active ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
+                          : 'border-[var(--dcc-card-border)] bg-[var(--dcc-card)] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]'
+                      }`}>{ef.label}</button>
                   );
                 })}
               </div>
+            )}
 
-            {/* Global & Per-Agent Reply Language Policy */}
-            <div className="space-y-2 rounded-[12px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] p-3">
-              <div className="flex items-center justify-between">
-                <div>
-                  <div className="text-[12.5px] font-semibold text-[var(--dcc-text)]">
-                    智能体回复语言 (Reply Language)
-                  </div>
-                  <div className="text-[11px] text-[var(--dcc-muted)]">
-                    同步至全局配置、SOUL.md 与对话思考回执
-                  </div>
-                </div>
-                <span className="rounded bg-[var(--dcc-hover)] px-1.5 py-0.5 font-mono-tabular text-[10.5px] text-[var(--dcc-secondary)]">
-                  {runtimeConfig?.replyLanguage || 'zh-CN'}
-                </span>
-              </div>
-
-              <div className="grid grid-cols-2 gap-1.5 pt-0.5">
-                {(
-                  [
-                    { code: 'zh-CN' as const, label: '简体中文', sub: '全程中文推理与回复' },
-                    { code: 'en-US' as const, label: 'English', sub: 'Full English output' },
-                    { code: 'ja-JP' as const, label: '日本語', sub: '日本語で思考・応答' },
-                    { code: 'auto' as const, label: '自动跟随', sub: '匹配最新提问语言' },
-                  ] as const
-                ).map((opt) => {
-                  const activeLang = runtimeConfig?.replyLanguage || 'zh-CN';
-                  const selected = activeLang === opt.code;
+            <fieldset className="dcc-profile-options min-w-0 space-y-2">
+              <legend className="text-[14px] font-semibold leading-5 text-[var(--dcc-text)]">
+                {t('agentProfile.replyLanguage')}
+              </legend>
+              <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,8rem),1fr))] gap-2">
+                {([
+                  { code: 'zh-CN', label: '简体中文' },
+                  { code: 'en-US', label: 'English' },
+                  { code: 'ja-JP', label: '日本語' },
+                  { code: 'auto', label: t('agentProfile.followQuestion') },
+                ] as const).map(({ code, label }) => {
+                  const selected = (runtimeConfig?.replyLanguage || 'zh-CN') === code;
                   return (
-                    <button
-                      key={opt.code}
-                      type="button"
-                      onClick={() => void setReplyLanguage(opt.code)}
-                      className={`flex flex-col items-start rounded-[9px] border px-2.5 py-1.5 text-left transition-colors ${
-                        selected
-                          ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-active)]'
-                          : 'border-[var(--dcc-divider)] bg-[var(--dcc-canvas)] hover:border-[var(--dcc-border-strong)]'
-                      }`}
-                    >
-                      <div className="flex w-full items-center justify-between text-[12px] font-medium text-[var(--dcc-text)]">
-                        <span>{opt.label}</span>
-                        {selected && <Check size={11.5} className="text-[#22c55e]" />}
-                      </div>
-                      <span className="text-[10px] text-[var(--dcc-muted)]">{opt.sub}</span>
+                    <button key={code} type="button" data-testid={'profile-reply-' + code}
+                      aria-pressed={selected} title={label} onClick={() => void setReplyLanguage(code)}
+                      className={`flex min-h-9 min-w-0 items-center justify-between gap-1 rounded-lg border px-2 py-1 text-left text-[12px] leading-4 transition-colors ${
+                        selected ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] text-[var(--dcc-text)]'
+                          : 'border-[var(--dcc-card-border)] bg-[var(--dcc-card)] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]'
+                      }`}>
+                      <span className="min-w-0 [overflow-wrap:anywhere]">{label}</span>
+                      {selected && <Check size={14} aria-hidden className="shrink-0" />}
                     </button>
                   );
                 })}
               </div>
-            </div>
+            </fieldset>
 
-            {/* Proactive Scheduler Loop Settings */}
-            <div className="space-y-2 rounded-[12px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] p-3">
-              <div className="flex items-center justify-between">
-                <div>
-                  <div className="text-[12.5px] font-semibold text-[var(--dcc-text)]">
-                    主动巡检与睡眠记忆归档 Worker
-                  </div>
-                  <div className="text-[11px] text-[var(--dcc-muted)]">
-                    CueMesh Tokio 后台定时触发 HEARTBEAT.md 与分集整理
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() =>
-                    void updateProactiveSettings({ enabled: !proactive.enabled })
-                  }
-                  className={`h-[22px] w-[40px] rounded-full p-0.5 transition-colors ${
-                    proactive.enabled ? 'bg-[#22c55e]' : 'bg-[var(--dcc-hover)]'
-                  }`}
-                >
-                  <span
-                    className={`block h-[18px] w-[18px] rounded-full bg-white transition-transform ${
-                      proactive.enabled ? 'translate-x-[18px]' : 'translate-x-0'
-                    }`}
-                  />
+            <div className="space-y-3 rounded-xl border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] p-3">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="min-w-0 text-[14px] font-semibold leading-5 text-[var(--dcc-text)]">
+                  {t('agentProfile.checkIn')}
+                </h3>
+                <button type="button" role="switch" data-testid="profile-proactive"
+                  aria-checked={proactive.enabled} aria-label={t('agentProfile.checkIn')}
+                  onClick={() => void updateProactiveSettings({ enabled: !proactive.enabled })}
+                  className="inline-flex min-h-8 shrink-0 items-center justify-center rounded-lg [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11">
+                  <span aria-hidden className={`flex h-5 w-9 items-center rounded-full p-0.5 transition-colors ${
+                    proactive.enabled ? 'bg-[var(--dcc-ink-btn)]' : 'bg-[var(--dcc-active)]'
+                  }`}>
+                    <span className={`h-4 w-4 rounded-full motion-safe:transition-transform ${
+                      proactive.enabled ? 'translate-x-4 bg-[var(--dcc-ink-btn-fg)]' : 'bg-[var(--dcc-muted)]'
+                    }`} />
+                  </span>
                 </button>
               </div>
 
-              <div className="flex items-center justify-between pt-1 text-[11.5px]">
-                <span className="text-[var(--dcc-secondary)]">主动巡检周期</span>
-                <div className="flex items-center gap-1">
-                  {[15, 30, 60, 90].map((mins) => (
-                    <button
-                      key={mins}
-                      type="button"
-                      onClick={() =>
-                        void updateProactiveSettings({ interval_minutes: mins })
-                      }
-                      className={`rounded-md border px-2 py-0.5 font-mono-tabular text-[11px] ${
+              <div className="dcc-profile-options flex flex-wrap items-center justify-between gap-2 text-[12px]">
+                <span className="text-[var(--dcc-secondary)]">{t('agentProfile.interval')}</span>
+                <div role="group" aria-label={t('agentProfile.interval')} className="flex flex-wrap items-center gap-1">
+                  {[15, 30, 60, 90].map(mins => (
+                    <button key={mins} type="button" aria-pressed={proactiveIntervalMins === mins}
+                      title={t('desktopUpdate.minutes', { minutes: mins })}
+                      onClick={() => void updateProactiveSettings({ interval_minutes: mins })}
+                      className={`min-h-8 shrink-0 whitespace-nowrap rounded-md border px-2 font-mono-tabular text-[12px] ${
                         proactiveIntervalMins === mins
                           ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
-                          : 'border-[var(--dcc-divider)] bg-[var(--dcc-canvas)] text-[var(--dcc-muted)]'
-                      }`}
-                    >
-                      {mins}m
-                    </button>
+                          : 'border-[var(--dcc-divider)] bg-[var(--dcc-canvas)] text-[var(--dcc-secondary)]'
+                      }`}>{mins}m</button>
                   ))}
                 </div>
               </div>
 
-              <div className="flex items-center justify-between pt-1 text-[11.5px]">
-                <span className="text-[var(--dcc-secondary)]">DCC 拓扑变化自动感知</span>
-                <button
-                  type="button"
-                  onClick={() =>
-                    void updateProactiveSettings({
-                      auto_on_delta: !(proactive.auto_on_delta ?? true),
-                    })
-                  }
-                  className={`rounded-md border px-2 py-0.5 text-[10.5px] ${
-                    (proactive.auto_on_delta ?? true)
-                      ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
-                      : 'border-[var(--dcc-divider)] bg-[var(--dcc-canvas)] text-[var(--dcc-muted)]'
-                  }`}
-                >
-                  {(proactive.auto_on_delta ?? true) ? '已开启' : '已关闭'}
-                </button>
-              </div>
-
-              <div className="flex items-center justify-between pt-0.5 text-[11.5px]">
-                <span className="text-[var(--dcc-secondary)]">无变化时 [HEARTBEAT_OK] 静默免打扰</span>
-                <button
-                  type="button"
-                  onClick={() =>
-                    void updateProactiveSettings({
-                      silent_when_ok: !(proactive.silent_when_ok ?? true),
-                    })
-                  }
-                  className={`rounded-md border px-2 py-0.5 text-[10.5px] ${
-                    (proactive.silent_when_ok ?? true)
-                      ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
-                      : 'border-[var(--dcc-divider)] bg-[var(--dcc-canvas)] text-[var(--dcc-muted)]'
-                  }`}
-                >
-                  {(proactive.silent_when_ok ?? true) ? '已开启' : '已关闭'}
-                </button>
-              </div>
+              {([
+                { key: 'auto_on_delta', label: t('agentProfile.checkOnChange') },
+                { key: 'silent_when_ok', label: t('agentProfile.quiet') },
+              ] as const).map(({ key, label }) => {
+                const enabled = proactive[key] ?? true;
+                return (
+                  <div key={key} className="dcc-profile-options flex items-center justify-between gap-2 text-[12px] leading-4">
+                    <span className="min-w-0 text-[var(--dcc-secondary)]">{label}</span>
+                    <button type="button" role="switch" aria-checked={enabled} aria-label={label}
+                      onClick={() => void updateProactiveSettings({ [key]: !enabled })}
+                      className={`min-h-8 shrink-0 whitespace-nowrap rounded-md border px-2 ${
+                        enabled ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
+                          : 'border-[var(--dcc-divider)] bg-[var(--dcc-canvas)] text-[var(--dcc-secondary)]'
+                      }`}>{t(enabled ? 'executionPolicy.on' : 'executionPolicy.off')}</button>
+                  </div>
+                );
+              })}
             </div>
           </div>
         )}

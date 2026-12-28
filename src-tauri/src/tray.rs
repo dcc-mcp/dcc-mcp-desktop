@@ -235,6 +235,9 @@ fn show_quick_panel<R: Runtime>(
     }
 
     let _ = window.set_position(Position::Physical(PhysicalPosition::new(x, y)));
+    if crate::desktop_lifecycle::is_exiting(window.app_handle()) {
+        return;
+    }
     let _ = window.show();
     let _ = window.set_focus();
 }
@@ -278,6 +281,9 @@ pub fn show_main_window<R: Runtime>(app: &AppHandle<R>) {
             window.is_minimized().unwrap_or(false),
             window.is_maximized().unwrap_or(false),
         );
+        if crate::desktop_lifecycle::is_exiting(app) {
+            return;
+        }
         if plan.clear_minimized {
             restore_native(window.clone());
         }
@@ -286,6 +292,10 @@ pub fn show_main_window<R: Runtime>(app: &AppHandle<R>) {
         }
         if plan.restore_maximized {
             let _ = window.maximize();
+        }
+        if crate::desktop_lifecycle::is_exiting(app) {
+            let _ = window.hide();
+            return;
         }
         let _ = window.set_focus();
         if let Some(lifecycle) =
@@ -342,7 +352,15 @@ pub async fn toggle_pet_window<R: Runtime>(app: &AppHandle<R>, force: Option<boo
     }
     let _ = window.unminimize();
     let _ = window.set_always_on_top(true);
-    window.show().is_ok()
+    if crate::desktop_lifecycle::is_exiting(app) || window.show().is_err() {
+        return false;
+    }
+    // The asynchronous pet restore can have been queued before the quit sweep.
+    if crate::desktop_lifecycle::is_exiting(app) {
+        let _ = window.hide();
+        return false;
+    }
+    true
 }
 
 /// Windows keeps a minimized window minimized through `show()`/`unminimize()`

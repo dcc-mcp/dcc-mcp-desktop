@@ -25,8 +25,14 @@ test('workbench sendMessage negotiates the native permission mode before run dis
   const send = region(store, 'const runOptions = buildRunOptions({', 'admission.submitted = true;');
   assert.match(send, /syncWorkbenchPermissionMode\(/,
     'sendMessage must negotiate the native ACP permission mode');
-  assert.match(send, /desired: get\(\)\.permissionMode/,
-    'sendMessage must use the live composer mode');
+  assert.match(send, /desired: state\.permissionMode/,
+    'sendMessage must negotiate using the original composer snapshot');
+  assert.match(send, /const permission = await policy\.resolve\(!!engineTurn\)/,
+    'sendMessage must verify the source session even for a confirmed engine change');
+  assert.match(send, /if \(permission && !selected\) runOptions\.permission_mode = permission/,
+    'a different engine cannot inherit the source session permission override');
+  assert.ok(send.indexOf('await policy.resolve(') < send.indexOf('await syncWorkbenchPermissionMode('),
+    'resolve the server policy before negotiating a native runtime');
   const dispatch = region(store, 'admission.submitted = true;', 'void get().refreshActiveLanes();');
   assert.match(dispatch, /startPersonalRun|startSessionRun/);
 });

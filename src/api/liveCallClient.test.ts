@@ -809,6 +809,37 @@ describe('Live voice config and inline approval API clients', () => {
     expect(JSON.parse(String((patchInit as RequestInit).body))).toEqual(configPayload);
   });
 
+  it.each([['auto', 'workspace-write'], ['plan', 'read-only'], [undefined, 'read-only']])(
+    'sends an explicit bounded voice permission for %s', async (permissionMode, expected) => {
+      mockFetch.mockResolvedValueOnce(jsonResponse({ callId: 'voice' }));
+      await startCueMeshLiveSession({ sdp: 'offer', permissionMode });
+      const body = JSON.parse(mockFetch.mock.lastCall![1].body);
+      expect(body.permissionMode).toBe(expected);
+      expect(body).not.toHaveProperty('approval');
+      expect(body).not.toHaveProperty('voice_max_risk');
+    },
+  );
+
+  it.each(['approval', 'default', 'danger-full-access', 'bypassPermissions', 'unknown', ''])(
+    'rejects ambiguous or unsafe %s on every live write', async permissionMode => {
+      const code = permissionMode === 'approval' || permissionMode === 'default' ? 'unsupported' : 'unsafe';
+      await expect(startCueMeshLiveSession({ sdp: 'offer', permissionMode })).rejects.toMatchObject({ code });
+      await expect(updateCueMeshLiveSession('call', { permissionMode })).rejects.toMatchObject({ code: 'unsafe' });
+      await expect(postCueMeshLiveUtterance('call', {
+        text: 'fixture', utteranceId: 'one', permissionMode,
+      })).rejects.toMatchObject({ code: 'unsafe' });
+      expect(mockFetch).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['auto', 'workspace-write', null])('blocks a live reset or unverified widening (%s)', async permissionMode => {
+    await expect(updateCueMeshLiveSession('call', { permissionMode })).rejects.toMatchObject({ code: 'unsafe' });
+    await expect(postCueMeshLiveUtterance('call', {
+      text: 'fixture', utteranceId: 'one', permissionMode,
+    })).rejects.toMatchObject({ code: 'unsafe' });
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
   it('forwards voiceModel and execution model options on startCueMeshLiveSession', async () => {
     mockFetch.mockResolvedValueOnce(
       jsonResponse({
@@ -833,7 +864,7 @@ describe('Live voice config and inline approval API clients', () => {
       voiceModel: 'gpt-realtime',
       model: 'gpt-5.4',
       effort: 'high',
-      permissionMode: 'approval',
+      permissionMode: 'workspace-write',
     });
 
     expect(started.voiceModel).toBe('gpt-realtime');
@@ -845,7 +876,7 @@ describe('Live voice config and inline approval API clients', () => {
       voiceModel: 'gpt-realtime',
       model: 'gpt-5.4',
       effort: 'high',
-      permissionMode: 'approval',
+      permissionMode: 'workspace-write',
     });
   });
 

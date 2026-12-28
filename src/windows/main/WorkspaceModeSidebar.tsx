@@ -1,12 +1,12 @@
 import { BUDDY_NAME } from '../../lib/buddyIdentity';
-import { memo, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import './conversationHistory.css';
+import './workspaceSidebar.css';
 import { useVirtualWindow } from '../../hooks/useVirtualWindow';
 import {
   AlertCircle,
   AudioLines,
   Bell,
-  BookOpen,
   CalendarClock,
   Check,
   ChevronDown,
@@ -19,7 +19,6 @@ import {
   Eye,
   EyeOff,
   FileDiff,
-  Folder,
   FolderPlus,
   GitBranch,
   GitPullRequest,
@@ -35,7 +34,6 @@ import {
   MoreHorizontal,
   PanelLeftClose,
   PanelLeftOpen,
-  Pencil,
   Pin,
   PinOff,
   Plus,
@@ -47,9 +45,7 @@ import {
   SquarePen,
   Sun,
   Trash2,
-  Users,
   X,
-  type LucideIcon,
 } from 'lucide-react';
 import { BotActivityDots, BotGeometricAvatar } from '../../components/BotGeometricAvatar';
 import { DccBrandLogo } from '../../components/DccBrandLogo';
@@ -61,13 +57,16 @@ import {
 import { AssistantAvatar } from '../../components/AssistantAvatar';
 import { resolveMuseMicroStatus } from '../../components/VoxyMascot';
 import i18n from '../../i18n';
-import { personalSidebar } from '../../config/workspaceModes';
+import { personalSidebar, sidebarNavigation, type SidebarDestination } from '../../config/workspaceModes';
+import { SidebarShortcutEditor, shortcutIcons } from './SidebarShortcutEditor';
 import { useNavigationLabels } from './navigationLabels';
 import { useShallow } from 'zustand/react/shallow';
 import { isBusyActivity } from '../../lib/assistantExecution';
 import { WorkbenchAvatar, selectPersonalAppearance, selectThreadActivity } from '../../components/WorkbenchAvatar';
 import { cuemeshClient } from '../../api/cuemeshClient';
 import { PersonalSidebarTabs } from './PersonalSidebarTabs';
+import { isProjectThread, SidebarProjects } from './projects/SidebarProjects';
+import { isLocalProjectDirectory, subscribeProjectRegistry } from '../../api/projectRegistry';
 import { attachPersonalSidebar } from '../../api/manageSidebar';
 import { isLiveCallActive } from '@dcc-mcp/live-call/types';
 import { useLiveCallStore } from '../../stores/useLiveCallStore';
@@ -85,7 +84,7 @@ import {
   useWorkbenchStore,
 } from '../../stores/useWorkbenchStore';
 import { isProactiveThread } from '../../lib/autonomy';
-import { isOrphanEmptySideThread } from '../../lib/threadLifecycle';
+import { isOrphanEmptySideThread, isRawSessionIdTitle } from '../../lib/threadLifecycle';
 import { resolveThreadStatusGlyph } from '../../lib/workbenchNavigation';
 import { useTimelineSynchronizedAnimations } from '../../lib/animationTimelineSync';
 import {
@@ -111,8 +110,6 @@ import { AnchoredPopover } from '../../components/ui/AnchoredPopover';
 import { requestOpenSettingsTab } from './CodeReviewPrView';
 import {
   loadProjectAliases,
-  normalizeProjectKey,
-  resolveProjectDisplayName,
   resolveThreadPlatformBadge,
   saveProjectAlias,
   type ProjectAliasMap,
@@ -182,10 +179,10 @@ const ICON_FILTER_ORDER: LiveExternalSource[] = [
 ];
 
 const museFocus = 'focus-visible:ring-2 focus-visible:ring-[var(--dcc-link)] focus-visible:ring-inset';
-const museIconButton = `grid size-7 shrink-0 place-items-center rounded-lg text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)] [@media(pointer:coarse)]:size-11 ${museFocus}`;
+const museIconButton = `dcc-sidebar-tool grid shrink-0 place-items-center rounded-lg text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)] ${museFocus}`;
 
 function museRow(active = false) {
-  return `flex h-[30px] w-full min-w-0 shrink-0 items-center gap-2 whitespace-nowrap rounded-lg px-2 text-left text-[14px] leading-5 transition-colors [@media(pointer:coarse)]:h-11 ${museFocus} ${
+  return `dcc-sidebar-row flex w-full min-w-0 shrink-0 items-center whitespace-nowrap rounded-lg text-left transition-colors ${museFocus} ${
     active
       ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
       : 'text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
@@ -193,268 +190,191 @@ function museRow(active = false) {
 }
 
 function MuseCount({ children }: { children: ReactNode }) {
-  return <span className="shrink-0 font-mono-tabular text-[12px] text-[var(--dcc-muted)]">{children}</span>;
+  return <span className="dcc-sidebar-caption shrink-0 font-mono-tabular text-[var(--dcc-muted)]">{children}</span>;
 }
 
-function SidebarCustomizeItems({ onClose }: { onClose: () => void }) {
-  const nav = useNavigationLabels();
-  const { layoutOverrides, updateLayoutOverride, setRailView } = useWorkbenchStore();
-  const layout = personalSidebar(layoutOverrides);
-  const items = [
-    ['minimal', nav.minimal],
-    ...(layout.minimal ? [['showWork', nav.work], ['showFeed', nav.feed], ['showUtilities', nav.utilities]] as const : []),
-    ['showExternalSessions', nav.external],
-    ['showCodeReview', nav.assay],
-    ['showSpacesShelf', nav.spaces],
-    ['showSideChats', nav.chats],
-    ['showDccGatewayStrip', nav.statusBar],
-  ] as const;
+// ChatNavigation mounts the rail and the drawer as different React children.
+// Scope the one-shot handoff to that navigation container, never a session or a saved preference.
+const pendingEditors = new WeakSet<Element>();
 
-  return (
-    <>
-      <div className="px-2 py-1 text-[12px] font-medium text-[var(--dcc-muted)]">{nav.customize}</div>
-      {items.map(([key, label]) => (
-        <button
-          key={key}
-          type="button"
-          role="menuitemcheckbox"
-          tabIndex={-1}
-          aria-checked={layout[key]}
-          data-testid={`sidebar-toggle-${key}`}
-          onClick={() => {
-            if (key === 'minimal') updateLayoutOverride({ minimalSidebar: !layout.minimal });
-            else if (layout.minimal) {
-              updateLayoutOverride({ minimalSections: { ...layoutOverrides.minimalSections, [key]: !layout[key] } });
-            } else updateLayoutOverride({ [key]: !layout[key] });
-          }}
-          className={museRow()}
-        >
-          <span className="min-w-0 flex-1 truncate">{label}</span>
-          <span aria-hidden="true" className={`inline-flex h-4 w-7 shrink-0 items-center rounded-full p-0.5 ${
-            layout[key] ? 'bg-[var(--dcc-pr-ready)]' : 'bg-[var(--dcc-divider)]'
-          }`}>
-            <span className={`size-3 rounded-full bg-[var(--dcc-canvas)] ${layout[key] ? 'translate-x-3' : ''}`} />
-          </span>
-        </button>
-      ))}
-      <div className="my-1 border-t border-[var(--dcc-divider)]" role="separator" />
-      <button
-        type="button"
-        role="menuitem"
-        tabIndex={-1}
-        data-testid="sidebar-open-ext-settings"
-        onClick={() => {
-          onClose();
-          requestOpenSettingsTab('external-sessions');
-          setRailView('settings');
-        }}
-        className={museRow()}
-      >
-        <Settings size={15} className="shrink-0" />
-        <span className="min-w-0 flex-1 truncate">{nav.externalSettings}</span>
-      </button>
-    </>
-  );
-}
-
-function MaterialDestinations() {
-  const nav = useNavigationLabels();
-  const open = (view: 'plugins' | 'files') => {
-    useExternalSessionsStore.getState().closeExternalSession();
-    useWorkbenchStore.getState().setRailView(view);
-  };
-  return (
-    <>
-      <button type="button" data-testid="sidebar-nav-plugins" className={museRow()} onClick={() => open('plugins')}>
-        <LayoutGrid size={16} strokeWidth={1.7} className="shrink-0" />
-        <span className="min-w-0 flex-1 truncate">{nav.plugins}</span>
-      </button>
-      <button type="button" data-testid="sidebar-nav-files" className={museRow()} onClick={() => open('files')}>
-        <Layers size={16} strokeWidth={1.7} className="shrink-0" />
-        <span className="min-w-0 flex-1 truncate">{nav.files}</span>
-      </button>
-    </>
-  );
-}
-
-function SidebarMoreItems({
-  showCodeReview, onClose, onCustomize, studio,
-}: {
-  studio: boolean;
-  showCodeReview: boolean;
-  onClose: () => void;
-  onCustomize: () => void;
-}) {
-  const nav = useNavigationLabels();
-  const {
-    railView, personalMemory, personalMemoryGauge, goalsPanelOpen, setGoalsPanelOpen,
-    setRailView, automations, gitDiff, openCodeReviewDiffTab,
-  } = useWorkbenchStore();
-  const closeExternalSession = useExternalSessionsStore((s) => s.closeExternalSession);
-  const goals = (personalMemory?.autonomy_tasks ?? []).filter((task) => task.status !== 'completed');
-  const items: {
-    view: RailViewId | 'goals';
-    label: string;
-    icon: LucideIcon;
-    count?: string | number;
-  }[] = [
-    { view: 'goals', label: nav.goals, icon: CircleDot, count: goals.length },
-    {
-      view: 'memory', label: nav.memory, icon: BookOpen,
-      count: personalMemoryGauge && `${personalMemoryGauge.lines}/${personalMemoryGauge.max_lines}`,
-    },
-    { view: 'automations', label: nav.automations, icon: CalendarClock, count: automations.length },
-  ];
-  const minimal = useWorkbenchStore(s => !studio && s.layoutOverrides.minimalSidebar);
-  if (minimal) items.push({ view: 'settings', label: nav.settings, icon: Settings });
-  if (showCodeReview) items.push({ view: 'assay', label: nav.assay, icon: GitPullRequest });
-
-  return (
-    <>
-      {studio && (
-        <button
-          type="button"
-          role="menuitem"
-          tabIndex={-1}
-          data-testid="sidebar-code-review-btn"
-          onClick={() => { onClose(); openCodeReviewDiffTab(); }}
-          className={museRow()}
-        >
-          <FileDiff size={15} className="shrink-0" />
-          <span className="min-w-0 flex-1 truncate">{nav.changes}</span>
-          {!!gitDiff?.files?.length && (
-            <MuseCount>+{gitDiff.totalAdded} −{gitDiff.totalRemoved}</MuseCount>
-          )}
-        </button>
-      )}
-      {items.map(({ view, label, icon: Icon, count }) => (
-        <button
-          key={view}
-          type="button"
-          role="menuitem"
-          tabIndex={-1}
-          data-testid={`sidebar-nav-${view}`}
-          aria-current={railView === view ? 'page' : undefined}
-          className={museRow(view === 'goals' ? goalsPanelOpen : railView === view)}
-          onClick={() => {
-            onClose();
-            if (view === 'goals') {
-              setGoalsPanelOpen(studio || !goalsPanelOpen);
-            } else {
-              closeExternalSession();
-              setRailView(view);
-            }
-          }}
-        >
-          <Icon size={15} strokeWidth={1.7} className="shrink-0" />
-          <span className="min-w-0 flex-1 truncate">{label}</span>
-          {!!count && <MuseCount>{count}</MuseCount>}
-        </button>
-      ))}
-      <div className="my-1 border-t border-[var(--dcc-divider)]" role="separator" />
-      <button
-        type="button"
-        role="menuitem"
-        tabIndex={-1}
-        data-testid={studio ? 'studio-more-settings' : 'sidebar-more-customize'}
-        onClick={studio ? () => { onClose(); closeExternalSession(); setRailView('settings'); } : onCustomize}
-        onKeyDown={(event) => {
-          if (!studio && event.key === 'ArrowRight') {
-            event.preventDefault();
-            onCustomize();
-          }
-        }}
-        className={museRow()}
-      >
-        {studio ? <Settings size={15} /> : <SlidersHorizontal size={15} className="shrink-0" />}
-        <span className="min-w-0 flex-1 truncate">{studio ? nav.settings : nav.customize}</span>
-        {!studio && <ChevronRight size={13} className="shrink-0" />}
-      </button>
-    </>
-  );
-}
-
-function SidebarMenuTrigger({ customize = false, showCodeReview = false, studio = false }: {
-  studio?: boolean;
-  customize?: boolean;
-  showCodeReview?: boolean;
-}) {
-  const nav = useNavigationLabels();
+function useSidebarEditor(collapsed = false) {
+  const [source, setSource] = useState<'more' | 'footer' | null>(null);
   const trigger = useRef<HTMLButtonElement>(null);
-  const id = useId();
-  const [page, setPage] = useState<'more' | 'customize' | null>(null);
-  const [initialFocus, setInitialFocus] = useState<'first' | 'last'>('first');
-  const active = useWorkbenchStore((s) =>
-    s.goalsPanelOpen || ['memory', 'automations'].includes(s.railView) || (!studio && s.railView === 'assay'),
-  );
-  const open = page !== null;
-  const label = customize ? nav.customize : nav.more;
-  const show = (last = false) => {
-    setInitialFocus(last ? 'last' : 'first');
-    setPage(customize ? 'customize' : 'more');
+  const footer = useRef<HTMLButtonElement>(null);
+  const pending = useRef(false);
+  const restore = useRef<typeof source>(null);
+  useLayoutEffect(() => {
+    if (collapsed) {
+      if (source) setSource(null);
+      return;
+    }
+    if (source) return;
+    const container = trigger.current?.closest?.('.dcc-chat-navigation');
+    if (pending.current || (container && pendingEditors.delete(container))) {
+      pending.current = false;
+      setSource('more');
+    } else if (restore.current) {
+      const destination = restore.current === 'footer' ? footer.current ?? trigger.current : trigger.current;
+      restore.current = null;
+      destination?.focus();
+    }
+  });
+  const close = () => {
+    restore.current = source;
+    setSource(null);
   };
-  const dismiss = () => setPage(null);
+  const customize = (expand?: () => void) => {
+    if (!expand) {
+      setSource('more');
+      return;
+    }
+    const container = trigger.current?.closest?.('.dcc-chat-navigation');
+    if (container) pendingEditors.add(container);
+    else pending.current = true;
+    expand();
+  };
+  return { trigger, footer, source, close, customize, settings: () => setSource('footer') };
+}
+
+type SidebarEditor = ReturnType<typeof useSidebarEditor>;
+
+function railBtn(active: boolean) {
+  return `dcc-sidebar-rail-button relative grid size-[34px] shrink-0 place-items-center rounded-[9px] transition-colors ${museFocus} ${
+    active ? 'bg-[var(--dcc-active)] text-[var(--dcc-text)]'
+      : 'text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
+  }`;
+}
+
+function SidebarNavigation({ editor, studio = false, expand, children }: {
+  editor: SidebarEditor;
+  studio?: boolean;
+  expand?: () => void;
+  children?: ReactNode;
+}) {
+  const nav = useNavigationLabels();
+  const menuId = useId();
+  const [open, setOpen] = useState(false);
+  const [initialFocus, setInitialFocus] = useState<'first' | 'last'>('first');
+  const {
+    layoutOverrides, railView, personalMemory, personalMemoryGauge, goalsPanelOpen, setGoalsPanelOpen,
+    setRailView, automations, gitDiff, openCodeReviewDiffTab, needsYouCount, feedItems,
+  } = useWorkbenchStore();
+  const { profile, pinned, more } = sidebarNavigation(layoutOverrides, studio);
+  const compact = !!expand;
+  const closeExternalSession = useExternalSessionsStore(s => s.closeExternalSession);
+  const dismiss = () => setOpen(false);
   const finish = () => {
     dismiss();
-    trigger.current?.focus({ preventScroll: true });
+    editor.trigger.current?.focus({ preventScroll: true });
+  };
+  const customize = () => {
+    dismiss();
+    editor.customize(expand);
+  };
+  const settings = () => {
+    closeExternalSession();
+    setRailView('settings');
+  };
+  if (!compact && editor.source) {
+    return <SidebarShortcutEditor studio={studio} sections={editor.source === 'footer'} close={editor.close}
+      openSettings={() => { requestOpenSettingsTab('external-sessions'); setRailView('settings'); }} />;
+  }
+
+  const counts: Partial<Record<SidebarDestination, string | number>> = {
+    work: needsYouCount,
+    feed: feedItems.length,
+    goals: (personalMemory?.autonomy_tasks ?? []).filter(task => task.status !== 'completed').length,
+    memory: personalMemoryGauge && `${personalMemoryGauge.lines}/${personalMemoryGauge.max_lines}`,
+    automations: automations.length,
+  };
+  const active = (view: SidebarDestination) => view === 'goals' ? goalsPanelOpen : railView === view;
+  const destination = (view: SidebarDestination, inMenu: boolean) => {
+    const Icon = shortcutIcons[view];
+    const iconOnly = compact && !inMenu;
+    const count = counts[view];
+    const label = nav[view];
+    const id = iconOnly ? 'compact-rail-' + view
+      : view === 'work' ? studio ? 'studio-sidebar-work-btn' : 'sidebar-work-nav-btn'
+      : studio && (view === 'feed' || view === 'assay') ? 'studio-nav-' + view : 'sidebar-nav-' + view;
+    return (
+      <button key={view} type="button" role={inMenu ? 'menuitem' : undefined} tabIndex={inMenu ? -1 : undefined}
+        data-testid={id} data-sidebar-destination={view}
+        title={iconOnly && count ? `${label} · ${count}` : label} aria-label={iconOnly ? label : undefined}
+        aria-current={active(view) ? 'page' : undefined}
+        className={iconOnly ? railBtn(active(view)) : museRow(active(view))}
+        onClick={() => {
+          if (inMenu) finish();
+          if (view === 'goals') setGoalsPanelOpen(studio || !goalsPanelOpen);
+          else if (view === 'work') openCollaboration();
+          else { closeExternalSession(); setRailView(view); }
+        }}>
+        <Icon size={16} strokeWidth={1.7} className="shrink-0" />
+        {!iconOnly && <span className="min-w-0 flex-1 truncate">{label}</span>}
+        {!!count && (iconOnly
+          ? <span className="absolute right-1 top-1 size-1.5 rounded-full bg-[var(--dcc-deferred)]" />
+          : <MuseCount>{count}</MuseCount>)}
+      </button>
+    );
   };
 
+  const highlighted = open || more.some(active);
+  const trigger = (
+    <button ref={editor.trigger} type="button" data-testid={compact ? 'compact-rail-more' : 'sidebar-more-trigger'}
+      title={nav.more} aria-label={nav.more} aria-haspopup="menu"
+      aria-expanded={open} aria-controls={open ? menuId : undefined}
+      onClick={() => { setInitialFocus('first'); setOpen(!open); }}
+      onKeyDown={event => {
+        if (['ArrowDown', 'ArrowUp', 'ArrowRight'].includes(event.key)) {
+          event.preventDefault();
+          setInitialFocus(event.key === 'ArrowUp' ? 'last' : 'first');
+          setOpen(true);
+        }
+      }}
+      className={compact ? railBtn(highlighted) : museRow(highlighted)}>
+      <MoreHorizontal size={16} className="shrink-0" />
+      {!compact && <>
+        <span className="min-w-0 flex-1 truncate">{nav.more}</span>
+        <ChevronRight size={13} className="shrink-0 text-[var(--dcc-muted)]" />
+      </>}
+    </button>
+  );
   return (
     <>
-      <button
-        ref={trigger}
-        type="button"
-        data-testid={customize ? 'sidebar-customize-trigger' : 'sidebar-more-trigger'}
-        title={label}
-        aria-label={label}
-        aria-haspopup="menu"
-        aria-expanded={open}
-        aria-controls={open ? id : undefined}
-        onClick={() => open ? dismiss() : show()}
-        onKeyDown={(event) => {
-          if (['ArrowDown', 'ArrowUp', 'ArrowRight'].includes(event.key)) {
-            event.preventDefault();
-            show(event.key === 'ArrowUp');
-          }
-        }}
-        className={customize ? museIconButton : museRow(active || open)}
-      >
-        {customize ? <SlidersHorizontal size={14} /> : (
-          <>
-            <MoreHorizontal size={16} className="shrink-0" />
-            <span className="min-w-0 flex-1 truncate">{nav.more}</span>
-            <ChevronRight size={13} className="shrink-0 text-[var(--dcc-muted)]" />
-          </>
+      {pinned.map(view => destination(view, false))}
+      {children ? <div className="flex min-w-0 items-center gap-1">
+        <div className="min-w-0 flex-1">{trigger}</div>{children}
+      </div> : trigger}
+      <AnchoredPopover id={menuId} role="menu" ariaLabel={nav.more} initialMenuFocus={initialFocus}
+        open={open} onClose={dismiss} anchorRef={editor.trigger}
+        side="right" offset={16} margin={16} estimatedWidth={224} estimatedHeight={268}
+        dataTestId={studio ? 'engineering-more-nav-menu' : 'sidebar-more-popover'}
+        className="dcc-scroll-thin w-56 overflow-x-hidden overflow-y-auto rounded-xl border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-1.5">
+        {studio && (
+          <button type="button" role="menuitem" tabIndex={-1} data-testid="sidebar-code-review-btn"
+            onClick={() => { finish(); openCodeReviewDiffTab(); }} className={museRow()}>
+            <FileDiff size={15} className="shrink-0" />
+            <span className="min-w-0 flex-1 truncate">{nav.changes}</span>
+            {!!gitDiff?.files?.length && <MuseCount>+${gitDiff.totalAdded} −${gitDiff.totalRemoved}</MuseCount>}
+          </button>
         )}
-      </button>
-      <AnchoredPopover
-        key={page}
-        id={id}
-        role="menu"
-        ariaLabel={page === 'customize' ? nav.customize : nav.more}
-        initialMenuFocus={initialFocus}
-        open={open}
-        onClose={dismiss}
-        anchorRef={trigger}
-        side="right"
-        offset={16}
-        margin={16}
-        estimatedWidth={224}
-        estimatedHeight={268}
-        dataTestId={studio ? 'engineering-more-nav-menu' : page === 'customize' ? 'sidebar-customize-popover' : 'sidebar-more-popover'}
-        className="dcc-scroll-thin w-56 overflow-y-auto rounded-xl border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-1.5"
-      >
-        {page === 'customize' ? <SidebarCustomizeItems onClose={finish} /> : (
-          <SidebarMoreItems
-            studio={studio}
-            showCodeReview={showCodeReview}
-            onClose={finish}
-            onCustomize={() => {
-              setInitialFocus('first');
-              setPage('customize');
-            }}
-          />
+        {more.map(view => destination(view, true))}
+        {(studio || profile === 'minimal') && (
+          <button type="button" role="menuitem" tabIndex={-1} data-testid={studio ? 'studio-more-settings' : 'sidebar-nav-settings'}
+            onClick={() => { finish(); settings(); }} className={museRow()}>
+            <Settings size={15} className="shrink-0" />
+            <span className="min-w-0 flex-1 truncate">{nav.settings}</span>
+          </button>
         )}
+        {(more.length > 0 || studio || profile === 'minimal') &&
+          <div className="my-1 border-t border-[var(--dcc-divider)]" role="separator" />}
+        <button type="button" role="menuitem" tabIndex={-1} data-testid="sidebar-more-customize"
+          onClick={customize}
+          onKeyDown={event => {
+            if (event.key === 'ArrowRight') { event.preventDefault(); customize(); }
+          }} className={museRow()}>
+          <SlidersHorizontal size={15} className="shrink-0" />
+          <span className="min-w-0 flex-1 truncate">{nav.customize}</span>
+        </button>
       </AnchoredPopover>
     </>
   );
@@ -483,7 +403,7 @@ function SidebarGuidanceHelpButton() {
         aria-label={nav.help}
         title={`帮助与 v${bundledVersion} 新功能`}
         onClick={() => setOpen((v) => !v)}
-        className={`relative grid h-7 w-7 shrink-0 place-items-center rounded-[7px] transition-colors ${
+        className={`dcc-sidebar-tool relative grid shrink-0 place-items-center rounded-[7px] transition-colors ${
           open
             ? 'bg-[var(--dcc-active)] text-[var(--dcc-text)]'
             : 'text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
@@ -501,7 +421,7 @@ function SidebarGuidanceHelpButton() {
       {open && (
         <div
           data-testid="sidebar-guidance-menu"
-          className="absolute bottom-[34px] right-0 z-50 w-[214px] rounded-[12px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-1.5 text-[12px] text-[var(--dcc-secondary)]"
+          className="dcc-sidebar-help absolute bottom-full right-0 z-50 mb-2 w-[214px] rounded-[12px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-1.5 text-[12px] text-[var(--dcc-secondary)]"
           style={{ boxShadow: 'var(--dcc-shadow-pop)' }}
         >
           <button
@@ -688,7 +608,7 @@ function UnifiedExternalTimeline({
         <button
           type="button"
           onClick={() => setCollapsed((v) => !v)}
-          className="flex min-w-0 items-center gap-1 text-[11px] font-medium tracking-[0.02em] text-[var(--dcc-muted)] hover:text-[var(--dcc-secondary)]"
+          className="dcc-sidebar-caption flex min-w-0 items-center gap-1 font-medium tracking-[0.02em] text-[var(--dcc-muted)] hover:text-[var(--dcc-secondary)]"
         >
           {collapsed ? <ChevronRight size={11} /> : <ChevronDown size={11} />}
           <span className="truncate">跨端对话</span>
@@ -712,7 +632,7 @@ function UnifiedExternalTimeline({
               title={`全部来源 (${sessions.length})`}
               aria-label="全部跨端来源"
               onClick={() => setSourceFilter('all')}
-              className={`grid h-[24px] w-[24px] place-items-center rounded-[7px] transition-colors ${
+              className={`dcc-sidebar-tool grid shrink-0 place-items-center rounded-[7px] transition-colors ${
                 sourceFilter === 'all'
                   ? 'bg-[var(--dcc-active)] text-[var(--dcc-text)] ring-1 ring-[var(--dcc-border-strong)]'
                   : 'text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
@@ -732,7 +652,7 @@ function UnifiedExternalTimeline({
                   title={`${externalSourceLabel(pid)} (${cnt})`}
                   aria-label={`${externalSourceLabel(pid)} (${cnt})`}
                   onClick={() => setSourceFilter(active ? 'all' : pid)}
-                  className={`grid h-[24px] w-[24px] place-items-center rounded-[7px] transition-all ${
+                  className={`dcc-sidebar-tool grid shrink-0 place-items-center rounded-[7px] transition-all ${
                     active
                       ? 'bg-[var(--dcc-active)] ring-1 ring-[var(--dcc-border-strong)]'
                       : 'opacity-75 hover:bg-[var(--dcc-hover)] hover:opacity-100'
@@ -928,15 +848,14 @@ export function WorkspaceModeSidebar({ collapsed, onToggle, width }: {
 
   // Full-width workspaces (`work` Tasks/PRs & `files` Library), `settings`, `plugins`, and
   // explicit DCC-setup defer to their own full-canvas layouts without a 260px chat sidebar.
-  if (
+  const fullCanvas =
     railView === 'settings' ||
     railView === 'plugins' ||
     railView === 'work' ||
     railView === 'files' ||
-    Boolean(dccSetupTargetId)
-  ) {
-    return null;
-  }
+    Boolean(dccSetupTargetId);
+  const editor = useSidebarEditor(sidebarCollapsed || fullCanvas || workspaceMode !== 'muse');
+  if (fullCanvas) return null;
 
   const effectiveLayout = resolveEffectiveLayoutConfig(workspaceMode, layoutOverrides);
   const sidebar = personalSidebar(layoutOverrides);
@@ -948,7 +867,7 @@ export function WorkspaceModeSidebar({ collapsed, onToggle, width }: {
       return <GrokBotsMiniRail onExpand={toggleSidebar} />;
     }
     if (workspaceMode === 'muse' && !effectiveLayout.showIconRail) {
-      return <MuseCompactRail onExpand={toggleSidebar} sidebar={sidebar} />;
+      return <MuseCompactRail onExpand={toggleSidebar} sidebar={sidebar} editor={editor} />;
     }
     return null;
   }
@@ -976,7 +895,6 @@ export function WorkspaceModeSidebar({ collapsed, onToggle, width }: {
         widthStyle={widthStyle}
         showGatewayStrip={effectiveLayout.showDccGatewayStrip}
         showExternalSessions={effectiveLayout.showExternalSessions}
-        showCodeReview={effectiveLayout.showCodeReview}
         onCollapse={toggleSidebar}
         onSelectMode={(mode) => setWorkspaceMode(mode)}
         onOpenSettings={() => setRailView('settings')}
@@ -988,6 +906,7 @@ export function WorkspaceModeSidebar({ collapsed, onToggle, width }: {
     <MuseSidebar
       widthStyle={widthStyle}
       sidebar={sidebar}
+      editor={editor}
       onCollapse={toggleSidebar}
     />
   );
@@ -1088,7 +1007,8 @@ function MuseSpaces() {
           aria-expanded={expanded}
           data-testid="sidebar-spaces-trigger"
           onClick={() => setExpanded((value) => !value)}
-          className={`flex h-[30px] min-w-0 flex-1 items-center gap-2 rounded-lg px-2 text-[12px] font-medium text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] [@media(pointer:coarse)]:h-11 ${museFocus}`}
+          title={nav.spaces}
+          className={`dcc-sidebar-row dcc-sidebar-caption flex min-w-0 flex-1 items-center rounded-lg font-medium text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] ${museFocus}`}
         >
           <span className="min-w-0 flex-1 truncate text-left">{nav.spaces}</span>
           {expanded ? <ChevronDown size={13} className="shrink-0" /> : <ChevronRight size={13} className="shrink-0" />}
@@ -1186,6 +1106,48 @@ function openMuseThread(threadId: string) {
   void selectThread(threadId);
 }
 
+const projectActions = {
+  onOpenThread: openMuseThread,
+  onStart: async (agentId: string, projectDir: string, revision: number) => {
+    if (!isLocalProjectDirectory(projectDir)) return null;
+    return useWorkbenchStore.getState().createProjectThread(agentId, projectDir, revision);
+  },
+};
+
+// Assign each session to exactly one renderer. Hidden projects remain ordinary history.
+function useSidebarSessions(
+  threads: readonly WorkbenchThread[], personalSessionId: string, activeThreadId: string | null,
+  groupByProject = true,
+) {
+  const showProjects = useWorkbenchStore(s =>
+    !('showProjects' in s.layoutOverrides) || s.layoutOverrides.showProjects !== false);
+  // A connection can change before the replacement roster reaches the store.
+  // Protect project chats shown in ordinary history as well as in the project tree.
+  const revisionOf = cuemeshClient.projectRegistry.getConnectionRevision;
+  const revision = useSyncExternalStore(subscribeProjectRegistry, revisionOf, revisionOf);
+  const stale = useWorkbenchStore(s => s.liveRosterRevision !== revision &&
+    (s.liveRosterRevision !== undefined || s.cuemeshOnline));
+  const current = useMemo(() => threads.filter(thread =>
+    !('archived' in thread && thread.archived) && !(stale && thread.projectDir),
+  ), [threads, stale]);
+  return useMemo(() => {
+    const projectThreads: WorkbenchThread[] = [];
+    const history: WorkbenchThread[] = [];
+    const sessions = new Set<string>();
+    for (const thread of current) {
+      if (isProjectThread(thread, personalSessionId, activeThreadId)) {
+        const session = thread.cuemeshSessionId || thread.id;
+        if (sessions.has(session)) continue;
+        sessions.add(session);
+        if (showProjects) projectThreads.push(thread);
+        if (showProjects && groupByProject) continue;
+      }
+      history.push(thread);
+    }
+    return { showProjects, projectThreads, history, current, revision, stale };
+  }, [current, personalSessionId, activeThreadId, groupByProject, showProjects, revision, stale]);
+}
+
 function openMuseApproval(threadId: string, approvalId: string) {
   openMuseThread(threadId);
   if (typeof window === 'undefined') return;
@@ -1228,6 +1190,22 @@ function museThreadStatus(thread: WorkbenchThread, busy: boolean, live: boolean,
 
 type MuseThreadMenuTarget = ThreadContextMenuTarget & { keyboardTrigger?: HTMLButtonElement };
 
+function useSidebarThreadMenu({ revision, stale }: ReturnType<typeof useSidebarSessions>) {
+  const [ctxMenu, setCtxMenu] = useState<MuseThreadMenuTarget | null>(null);
+  const sidebarRef = useRef<HTMLElement>(null);
+  useLayoutEffect(() => { setCtxMenu(null); }, [revision, stale]);
+  useEffect(() => {
+    if (ctxMenu?.keyboardTrigger) {
+      sidebarRef.current?.querySelector<HTMLElement>('[role="menu"] [role="menuitem"]')?.focus();
+    }
+  }, [ctxMenu]);
+  const closeMenu = () => {
+    ctxMenu?.keyboardTrigger?.focus({ preventScroll: true });
+    setCtxMenu(null);
+  };
+  return { ctxMenu, setCtxMenu, sidebarRef, closeMenu };
+}
+
 const MuseHistoryRow = memo(function MuseHistoryRow({
   thread, active, busy, live, onMenu, nav,
 }: {
@@ -1238,7 +1216,7 @@ const MuseHistoryRow = memo(function MuseHistoryRow({
   live: boolean;
   onMenu: (target: MuseThreadMenuTarget) => void;
 }) {
-  const title = thread.title || nav.untitled;
+  const title = isRawSessionIdTitle(thread.title) ? i18n.t('sidebar.newConversation') : thread.title;
   const time = formatShortThreadTime(thread.updatedAt);
   const prefetch = () => useWorkbenchStore.getState().prefetchThread(thread.id);
   const cancel = () => useWorkbenchStore.getState().cancelPrefetchThread(thread.id);
@@ -1246,7 +1224,7 @@ const MuseHistoryRow = memo(function MuseHistoryRow({
   return (
     <div
       data-active={active || undefined}
-      className="dcc-history-row dcc-history-item relative flex h-8 gap-1 rounded-lg [content-visibility:auto] [@media(pointer:coarse)]:h-11"
+      className="dcc-history-row dcc-history-item dcc-sidebar-history relative flex min-w-0 gap-1 rounded-lg [content-visibility:auto]"
       onContextMenu={(event) => {
         event.preventDefault();
         onMenu({ thread, x: event.clientX, y: event.clientY });
@@ -1256,9 +1234,10 @@ const MuseHistoryRow = memo(function MuseHistoryRow({
         type="button"
         aria-current={active ? 'page' : undefined}
         data-testid="muse-history-thread"
+        aria-keyshortcuts="Shift+F10"
         data-session-id={thread.cuemeshSessionId}
         title={time ? `${title} · ${time}` : title}
-        className={`flex h-full min-w-0 flex-1 items-center gap-2 whitespace-nowrap rounded-lg px-2 text-left text-[13px] leading-5 ${museFocus}`}
+        className={`dcc-sidebar-item flex min-w-0 flex-1 items-center gap-2 whitespace-nowrap rounded-lg px-2 text-left ${museFocus}`}
         onClick={() => openMuseThread(thread.id)}
         onMouseEnter={prefetch}
         onMouseLeave={cancel}
@@ -1282,7 +1261,7 @@ const MuseHistoryRow = memo(function MuseHistoryRow({
         data-testid="muse-history-pin"
         title={thread.pinned ? nav.unpin : nav.pin}
         aria-label={`${thread.pinned ? nav.unpin : nav.pin} · ${title}`}
-        className={`dcc-history-pin grid h-full w-8 shrink-0 place-items-center rounded-lg text-[var(--dcc-muted)] hover:text-[var(--dcc-text)] [@media(pointer:coarse)]:w-11 ${museFocus}`}
+        className={`dcc-history-pin grid w-[28px] shrink-0 place-items-center rounded-lg text-[var(--dcc-muted)] hover:text-[var(--dcc-text)] [@media(pointer:coarse)]:w-[44px] ${museFocus}`}
         onClick={() => useWorkbenchStore.getState().togglePinThread(thread.id)}
       >
         {thread.pinned ? <PinOff size={13} /> : <Pin size={13} />}
@@ -1292,8 +1271,9 @@ const MuseHistoryRow = memo(function MuseHistoryRow({
 });
 
 const MuseHistory = memo(function MuseHistory({
-  personalSessionId, showSideChats, query, onMenu,
+  personalSessionId, showSideChats, query, onMenu, sessions,
 }: {
+  sessions: ReturnType<typeof useSidebarSessions>;
   personalSessionId: string;
   showSideChats: boolean;
   query: string;
@@ -1301,9 +1281,8 @@ const MuseHistory = memo(function MuseHistory({
 }) {
   const nav = useNavigationLabels();
   const {
-    threads, activeThreadId, leadAgentId, railView, pendingApprovalsBySession, resolvingApprovalIds,
+    activeThreadId, leadAgentId, railView, pendingApprovalsBySession, resolvingApprovalIds,
   } = useWorkbenchStore(useShallow((s) => ({
-    threads: s.threads,
     activeThreadId: s.activeThreadId,
     leadAgentId: s.leadAgentId,
     railView: s.railView,
@@ -1316,32 +1295,35 @@ const MuseHistory = memo(function MuseHistory({
   const busy = useBusyThreads();
   const [now, setNow] = useState(Date.now);
   const today = localDay(new Date(now));
+  const { showProjects, projectThreads, history, current } = sessions;
   const groups = useMemo(() => {
     if (!showSideChats) return new Map<string, WorkbenchThread[]>();
     const search = query.trim().toLocaleLowerCase();
-    const chats = threads.filter((thread) =>
+    const chats = history.filter((thread) =>
       thread.id !== personalSessionId &&
       !isOrphanEmptySideThread(thread, activeThreadId) &&
       (!search || thread.title?.toLocaleLowerCase().includes(search)),
     );
     return groupMuseHistory(chats, today, nav.pinned);
-  }, [threads, activeThreadId, personalSessionId, query, today, showSideChats, nav]);
+  }, [history, activeThreadId, personalSessionId, query, today, showSideChats, nav]);
 
   // Only actionable requests from the personal agent belong above history.
   const approvals = useMemo(() => {
     const time = Date.now();
-    return threads.flatMap((thread) => {
+    const seen = new Set<string>();
+    return current.flatMap((thread) => {
       if (thread.isDraft || thread.agentId !== leadAgentId) return [];
       const session = thread.cuemeshSessionId;
       const pending = pendingApprovalsBySession[session];
-      if (!Array.isArray(pending)) return [];
+      if (!Array.isArray(pending) || seen.has(session)) return [];
+      seen.add(session);
       return pending
         .filter((approval) => approval.session_id === session && approval.approval_id &&
           !resolvingApprovalIds[approval.approval_id] &&
           !(approval.expires_at && Date.parse(approval.expires_at) <= time))
         .map((approval) => ({ thread, approval }));
     });
-  }, [threads, leadAgentId, pendingApprovalsBySession, resolvingApprovalIds, now]);
+  }, [current, leadAgentId, pendingApprovalsBySession, resolvingApprovalIds, now]);
 
   // Wake only at a calendar boundary or when the next outstanding request expires.
   useEffect(() => {
@@ -1356,7 +1338,18 @@ const MuseHistory = memo(function MuseHistory({
     return () => window.clearTimeout(timer);
   }, [now, approvals]);
 
-  const heading = 'flex h-7 items-center px-2 text-xs font-medium leading-4 text-[var(--dcc-muted)]';
+  const heading = 'dcc-sidebar-caption flex min-h-[24px] items-center px-2 font-medium text-[var(--dcc-muted)]';
+  const renderThread = (thread: WorkbenchThread) => (
+    <MuseHistoryRow
+      key={thread.id}
+      nav={nav}
+      thread={thread}
+      active={railView === 'home' && !external && activeThreadId === thread.id}
+      busy={busy.has(thread.id)}
+      live={isLiveCallActive(livePhase) && liveSessionId === thread.cuemeshSessionId}
+      onMenu={onMenu}
+    />
+  );
   return (
     <>
       {approvals.length > 0 && (
@@ -1368,7 +1361,7 @@ const MuseHistory = memo(function MuseHistory({
               type="button"
               className={museRow()}
               onClick={() => openMuseApproval(thread.id, approval.approval_id)}
-              title={`${thread.title} · ${approval.title}`}
+              title={`${isRawSessionIdTitle(thread.title) ? i18n.t('sidebar.newConversation') : thread.title} · ${approval.title}`}
             >
               <span className="min-w-0 flex-1 truncate">{approval.title || thread.title}</span>
               <Clock3 role="img" aria-label={nav.waiting} size={13} className="shrink-0 text-[var(--dcc-deferred)]" />
@@ -1376,26 +1369,20 @@ const MuseHistory = memo(function MuseHistory({
           ))}
         </section>
       )}
+      {showProjects && (
+        <SidebarProjects {...projectActions} mode="muse" registry={cuemeshClient.projectRegistry}
+          threads={projectThreads} query={query} renderThread={renderThread} />
+      )}
       {showSideChats && (
         <section aria-label={nav.chats} data-testid="muse-history" className="space-y-2 pt-1">
           {Array.from(groups, ([label, items]) => (
             <section key={label} aria-label={label}>
               <h3 className={heading}>{label}</h3>
-              {items.map((thread) => (
-                <MuseHistoryRow
-                  key={thread.id}
-                  nav={nav}
-                  thread={thread}
-                  active={railView === 'home' && !external && activeThreadId === thread.id}
-                  busy={busy.has(thread.id)}
-                  live={isLiveCallActive(livePhase) && liveSessionId === thread.cuemeshSessionId}
-                  onMenu={onMenu}
-                />
-              ))}
+              {items.map(renderThread)}
             </section>
           ))}
-          {groups.size === 0 && (
-            <div className="px-2 py-2 text-[12px] text-[var(--dcc-muted)]">
+          {groups.size === 0 && projectThreads.length === 0 && (
+            <div className="dcc-sidebar-caption px-2 py-2 text-[var(--dcc-muted)]">
               {query ? i18n.t('conversationNav.noMatch') : nav.noChats}
             </div>
           )}
@@ -1417,25 +1404,20 @@ function useHistoryScroll() {
   };
 }
 
-function MuseSidebar({ widthStyle, sidebar, onCollapse }: {
+function MuseSidebar({ widthStyle, sidebar, onCollapse, editor }: {
+  editor: SidebarEditor;
   widthStyle: { width: string };
   sidebar: ReturnType<typeof personalSidebar>;
   onCollapse: () => void;
 }) {
-  const { showSpacesShelf, showSideChats, showExternalSessions, showCodeReview, showDccGatewayStrip: showGatewayStrip } = sidebar;
+  const { showSpacesShelf, showSideChats, showExternalSessions, showDccGatewayStrip: showGatewayStrip } = sidebar;
   const nav = useNavigationLabels();
   const {
     railView, theme, runtimeConfig, personalMemory, cuemeshAgents, leadAgentId, threads,
-    activeThreadId, instances, feedItems, needsYouCount, setTheme, setRailView, togglePinThread,
+    activeThreadId, instances, setTheme, setRailView, togglePinThread,
     renameThread, deleteThread, archiveThread, forkThread, startFreshSession, attachThreadRef, setAgentProfileOpen,
   } = useWorkbenchStore();
   const onHistoryScroll = useHistoryScroll();
-  const [ctxMenu, setCtxMenu] = useState<MuseThreadMenuTarget | null>(null);
-  const sidebarRef = useRef<HTMLElement>(null);
-  useEffect(() => {
-    if (!ctxMenu?.keyboardTrigger) return;
-    sidebarRef.current?.querySelector<HTMLElement>('[role="menu"] [role="menuitem"]')?.focus();
-  }, [ctxMenu]);
   const [query, setQuery] = useState<string | null>(null);
   const searchTrigger = useRef<HTMLButtonElement>(null);
   const activeExternalSession = useExternalSessionsStore((s) => s.activeSession);
@@ -1445,6 +1427,8 @@ function MuseSidebar({ widthStyle, sidebar, onCollapse }: {
     () => resolvePersonalSessionId(threads, leadAgentId),
     [threads, leadAgentId],
   );
+  const sessions = useSidebarSessions(threads, personalSessionId, activeThreadId);
+  const { ctxMenu, setCtxMenu, sidebarRef, closeMenu } = useSidebarThreadMenu(sessions);
   const personalBusy = useWorkbenchStore((s) => {
     const personal = s.threads.find((thread) => thread.id === personalSessionId);
     return personal?.running && isBusyActivity(selectThreadActivity(s, personal));
@@ -1467,22 +1451,22 @@ function MuseSidebar({ widthStyle, sidebar, onCollapse }: {
       style={widthStyle}
       data-testid="muse-sidebar"
       aria-label={nav.assistant}
-      className="flex h-full shrink-0 select-none flex-col border-r border-[var(--dcc-divider)] bg-[var(--dcc-sidebar)]"
+      className="dcc-sidebar-pane flex h-full shrink-0 select-none flex-col border-r border-[var(--dcc-divider)] bg-[var(--dcc-sidebar)]"
     >
-      <div className="flex h-11 shrink-0 items-center gap-0.5 px-2">
+      <div className="dcc-sidebar-header flex shrink-0 items-center">
         <button
           type="button"
           onClick={() => setAgentProfileOpen(true)}
           data-testid="sidebar-profile"
           title={`${nav.profile} · ${agentName}`}
           aria-label={`${nav.profile} · ${agentName}`}
-          className={`flex min-w-0 flex-1 items-center gap-2 rounded-lg px-1.5 py-1 hover:bg-[var(--dcc-hover)] [@media(pointer:coarse)]:h-11 ${museFocus}`}
+          className={`dcc-sidebar-identity flex min-w-0 flex-1 items-center whitespace-nowrap rounded-lg hover:bg-[var(--dcc-hover)] ${museFocus}`}
         >
           <span className="grid size-[26px] shrink-0 place-items-center rounded-full bg-[var(--dcc-card)]">
             <WorkbenchAvatar size={24} animate />
           </span>
-          <span className="min-w-0 truncate text-[14px] font-medium text-[var(--dcc-text)]">{agentName || BUDDY_NAME}</span>
-          <ChevronDown size={13} className="shrink-0 text-[var(--dcc-muted)]" />
+          <span className="dcc-sidebar-label min-w-0 flex-1 truncate text-left font-medium text-[var(--dcc-text)]" title={agentName || BUDDY_NAME}>{agentName || BUDDY_NAME}</span>
+          <ChevronDown size={13} className="dcc-sidebar-profile-chevron shrink-0 text-[var(--dcc-muted)]" />
         </button>
         <button
           type="button"
@@ -1522,34 +1506,12 @@ function MuseSidebar({ widthStyle, sidebar, onCollapse }: {
         </button>
       </div>
 
-      <nav aria-label={nav.assistant} className="shrink-0 px-2">
-        <button type="button" data-testid="sidebar-new-chat" onClick={startMuseChat} className={museRow()}>
+      <nav aria-label={nav.assistant} className="dcc-sidebar-inset dcc-sidebar-navigation dcc-scroll-thin">
+        <button type="button" data-testid="sidebar-new-chat" title={nav.newChat} onClick={startMuseChat} className={museRow()}>
           <SquarePen size={16} strokeWidth={1.7} className="shrink-0" />
           <span className="min-w-0 flex-1 truncate">{nav.newChat}</span>
         </button>
-        {sidebar.showWork && <button
-          type="button"
-          data-testid="sidebar-work-nav-btn"
-          onClick={openCollaboration}
-          className={museRow()}
-        >
-          <Users size={16} strokeWidth={1.7} className="shrink-0" />
-          <span className="min-w-0 flex-1 truncate">{nav.work}</span>
-          {needsYouCount > 0 && <MuseCount>{needsYouCount}</MuseCount>}
-        </button>}
-        {sidebar.showFeed && <button
-          type="button"
-          data-testid="sidebar-nav-feed"
-          onClick={() => navigate('feed')}
-          className={museRow(railView === 'feed')}
-          aria-current={railView === 'feed' ? 'page' : undefined}
-        >
-          <Compass size={16} strokeWidth={1.7} className="shrink-0" />
-          <span className="min-w-0 flex-1 truncate">{nav.feed}</span>
-          {feedItems.length > 0 && <MuseCount>{feedItems.length}</MuseCount>}
-        </button>}
-        <MaterialDestinations />
-        <SidebarMenuTrigger showCodeReview={showCodeReview} />
+        <SidebarNavigation editor={editor} />
       </nav>
 
       {showSideChats && query !== null && (
@@ -1567,7 +1529,7 @@ function MuseSidebar({ widthStyle, sidebar, onCollapse }: {
                 closeSearch();
               }
             }}
-            className="h-[30px] min-w-0 flex-1 bg-transparent text-[14px] text-[var(--dcc-text)]"
+            className="dcc-sidebar-action dcc-sidebar-label min-h-[30px] min-w-0 flex-1 bg-transparent text-[var(--dcc-text)]"
           />
           <button type="button" title={nav.closeSearch} aria-label={nav.closeSearch} onClick={closeSearch} className={museIconButton}>
             <X size={14} />
@@ -1582,6 +1544,7 @@ function MuseSidebar({ widthStyle, sidebar, onCollapse }: {
         {showExternalSessions && <UnifiedExternalTimeline onOpened={() => setRailView('home')} />}
         {showSpacesShelf && <MuseSpaces />}
         <MuseHistory
+          sessions={sessions}
           personalSessionId={personalSessionId}
           showSideChats={showSideChats}
           query={query ?? ''}
@@ -1591,10 +1554,7 @@ function MuseSidebar({ widthStyle, sidebar, onCollapse }: {
 
       <ThreadContextMenu
         target={ctxMenu}
-        onClose={() => {
-          ctxMenu?.keyboardTrigger?.focus({ preventScroll: true });
-          setCtxMenu(null);
-        }}
+        onClose={closeMenu}
         onRename={(id, title) => void renameThread(id, title)}
         onTogglePin={togglePinThread}
         onReference={(th) => void attachThreadRef(th.cuemeshSessionId, th.title)}
@@ -1605,23 +1565,28 @@ function MuseSidebar({ widthStyle, sidebar, onCollapse }: {
       />
 
       {sidebar.showUtilities && <QuietUpdateCorner expanded />}
-      {(showGatewayStrip || sidebar.showUtilities) && <div className="flex min-h-12 shrink-0 items-center gap-0.5 border-t border-[var(--dcc-divider)] px-2">
+      {(showGatewayStrip || sidebar.showUtilities) && <div className="dcc-sidebar-inset flex min-h-[44px] shrink-0 items-center gap-0.5 border-t border-[var(--dcc-divider)]">
         {showGatewayStrip ? (
           <button
             type="button"
             onClick={() => navigate('files')}
             title={`${nav.devices} · v${getBundledAppVersion()}`}
             aria-label={`${nav.devices} · ${nav.connected} ${connected}`}
-            className={`flex h-7 min-w-0 flex-1 items-center gap-1.5 rounded-lg px-1.5 text-[12px] text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] [@media(pointer:coarse)]:h-11 ${museFocus}`}
+            className={`dcc-sidebar-caption dcc-sidebar-action flex min-h-[24px] min-w-0 flex-1 items-center gap-1 rounded-lg px-1 text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] ${museFocus}`}
           >
             <span className={`size-1.5 shrink-0 rounded-full ${connected ? 'bg-[var(--dcc-connected)]' : 'bg-[var(--dcc-muted)]'}`} />
             <span className="min-w-0 truncate">{connected ? `${nav.connected} ${connected}` : nav.devices}</span>
           </button>
         ) : (
-          <span className="min-w-0 flex-1 truncate px-1.5 text-[12px] text-[var(--dcc-muted)]">v{getBundledAppVersion()}</span>
+          <span className="dcc-sidebar-caption min-w-0 flex-1 truncate px-1.5 text-[var(--dcc-muted)]" title={getBundledAppVersion()}>v{getBundledAppVersion()}</span>
         )}
         {sidebar.showUtilities && <>
-        <div className="[@media(pointer:coarse)]:hidden"><SidebarMenuTrigger customize /></div>
+        <button type="button" ref={editor.footer} data-testid="sidebar-customize-trigger"
+          title={nav.customize} aria-label={nav.customize} aria-expanded={!!editor.source}
+          className={`${museIconButton} [@media(pointer:coarse)]:hidden`}
+          onClick={editor.source ? editor.close : editor.settings}>
+          <SlidersHorizontal size={14} />
+        </button>
         <button
           type="button"
           data-testid="sidebar-footer-settings-btn"
@@ -1653,17 +1618,20 @@ function MuseSidebar({ widthStyle, sidebar, onCollapse }: {
  * maximizing right-pane DCC preview and conversation canvas space while keeping
  * one-click access to personal chat, live DCC viewport, feed, and expand.
  */
-function MuseCompactRail({ onExpand, sidebar }: { onExpand: () => void; sidebar: ReturnType<typeof personalSidebar> }) {
-  const { showCodeReview } = sidebar;
+function MuseCompactRail({ onExpand, sidebar, editor }: {
+  onExpand: () => void;
+  sidebar: ReturnType<typeof personalSidebar>;
+  editor: SidebarEditor;
+}) {
   const nav = useNavigationLabels();
   const {
     railView,
     theme,
+    activeThreadId,
     leadAgentId,
     threads,
     instances,
     runningDccWindows,
-    needsYouCount,
     setTheme,
     setRailView,
     openDccLiveViewportTab,
@@ -1680,27 +1648,21 @@ function MuseCompactRail({ onExpand, sidebar }: { onExpand: () => void; sidebar:
   );
   const hasOnlineDcc = instances.some((i) => i.online);
 
-  const railBtn = (active: boolean) =>
-    `relative grid size-[34px] shrink-0 place-items-center rounded-[9px] transition-colors [@media(pointer:coarse)]:size-11 ${museFocus} ${
-      active
-        ? 'bg-[var(--dcc-active)] text-[var(--dcc-text)]'
-        : 'text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
-    }`;
-
   return (
     <aside
       aria-label={nav.assistant}
       data-testid="muse-compact-rail"
       className="dcc-scroll-none flex h-full w-[52px] shrink-0 flex-col items-center justify-between overflow-x-hidden overflow-y-auto border-r border-[var(--dcc-divider)] bg-[var(--dcc-sidebar)] py-2.5 select-none"
     >
-      <div className="flex flex-col items-center gap-1.5">
+      <div className="flex shrink-0 flex-col items-center gap-1.5">
         <button
           type="button"
-          onClick={() => openMuseThread(personalSessionId)}
-          title={nav.mainChat}
-          data-testid="compact-rail-main-chat"
-          aria-label={nav.mainChat}
-          className={`relative grid size-[38px] shrink-0 place-items-center rounded-[10px] transition-colors [@media(pointer:coarse)]:size-11 ${museFocus} ${
+          data-sidebar-toggle="avatar"
+          onClick={onExpand}
+          title={`${BUDDY_NAME} · ${nav.expand}`}
+          data-testid="compact-rail-avatar"
+          aria-label={`${BUDDY_NAME} · ${nav.expand}`}
+          className={`dcc-sidebar-rail-button relative grid size-[38px] shrink-0 place-items-center rounded-[10px] transition-colors ${museFocus} ${
             railView === 'home'
               ? 'bg-[var(--dcc-active)] ring-1 ring-[var(--dcc-border-strong)]'
               : 'hover:bg-[var(--dcc-hover)]'
@@ -1720,6 +1682,12 @@ function MuseCompactRail({ onExpand, sidebar }: { onExpand: () => void; sidebar:
           <PanelLeftOpen size={15} />
         </button>
 
+        <button type="button" data-testid="compact-rail-main-chat" title={nav.mainChat}
+          aria-label={nav.mainChat} className={railBtn(railView === 'home' && activeThreadId === personalSessionId)}
+          onClick={() => openMuseThread(personalSessionId)}>
+          <MessageCircle size={16} />
+        </button>
+
         <button
           type="button"
           onClick={startMuseChat}
@@ -1728,29 +1696,10 @@ function MuseCompactRail({ onExpand, sidebar }: { onExpand: () => void; sidebar:
           aria-label={nav.newChat}
           className={railBtn(false)}
         >
-          <SquarePen size={15} />
+          <SquarePen size={16} strokeWidth={1.7} />
         </button>
 
-        {sidebar.showWork && <button
-          type="button"
-          data-testid="compact-rail-work"
-          onClick={openCollaboration}
-          title={needsYouCount > 0 ? `${nav.work} · ${needsYouCount}` : nav.work}
-          aria-label={nav.work}
-          className={railBtn(false)}
-        >
-          <Users size={16} />
-          {needsYouCount > 0 && (
-            <span className="absolute right-1 top-1 size-1.5 rounded-full bg-[var(--dcc-deferred)]" />
-          )}
-        </button>}
-
-        <button type="button" data-testid="compact-rail-files" title={nav.files}
-          aria-label={nav.files} className={railBtn(false)} onClick={() => navigate('files')}>
-          <Layers size={16} />
-        </button>
-
-        <div className="my-0.5 h-[1px] w-5 bg-[var(--dcc-divider)]" />
+        <SidebarNavigation editor={editor} expand={onExpand} />
 
         {sidebar.showDccGatewayStrip && (instances.length > 0 || runningDccWindows.length > 0) && <button
           type="button"
@@ -1776,44 +1725,9 @@ function MuseCompactRail({ onExpand, sidebar }: { onExpand: () => void; sidebar:
             <span className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-[var(--dcc-connected)]" />
           )}
         </button>}
-
-        {showCodeReview && (
-          <button
-            type="button"
-            data-testid="compact-rail-assay"
-            onClick={() => navigate('assay')}
-            title={nav.assay}
-            aria-label={nav.assay}
-            className={railBtn(railView === 'assay')}
-          >
-            <GitPullRequest size={15.5} />
-          </button>
-        )}
-
-        {sidebar.showFeed && <button
-          type="button"
-          onClick={() => navigate('feed')}
-          title={nav.feed}
-          data-testid="compact-rail-feed"
-          aria-label={nav.feed}
-          className={railBtn(railView === 'feed')}
-        >
-          <Compass size={15.5} />
-        </button>}
-
-        <button
-          type="button"
-          data-testid="compact-rail-plugins"
-          onClick={() => navigate('plugins')}
-          title={nav.plugins}
-          aria-label={nav.plugins}
-          className={railBtn(railView === 'plugins')}
-        >
-          <LayoutGrid size={15} />
-        </button>
       </div>
 
-      {sidebar.showUtilities && <div className="flex flex-col items-center gap-1.5 border-t border-[var(--dcc-divider)] pt-2">
+      {sidebar.showUtilities && <div className="flex shrink-0 flex-col items-center gap-1.5 border-t border-[var(--dcc-divider)] pt-2">
         <button
           type="button"
           onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
@@ -1883,7 +1797,11 @@ function GrokBotsSidebar({
     moveBotToSection,
     toggleBotSectionCollapsed,
     deleteBotSection,
+    activeThreadId,
   } = useWorkbenchStore();
+  const { showProjects, projectThreads } = useSidebarSessions(
+    threads, resolvePersonalSessionId(threads, leadAgentId), activeThreadId,
+  );
 
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState('');
@@ -2252,7 +2170,7 @@ function GrokBotsSidebar({
       {/* Bot Roster Body */}
       <div
         ref={botRosterScrollRef}
-        className="dcc-scroll-thin flex-1 space-y-4 overflow-y-auto px-2 py-2.5"
+        className="dcc-scroll-thin min-h-0 min-w-0 flex-1 space-y-4 overflow-x-hidden overflow-y-auto px-2 py-2.5"
       >
         <SidebarOnboardingChecklistCard />
 
@@ -2488,6 +2406,10 @@ function GrokBotsSidebar({
             </button>
           </div>
         </section>
+        {showProjects && (
+          <SidebarProjects {...projectActions} mode="grok-bots" registry={cuemeshClient.projectRegistry}
+            threads={projectThreads} />
+        )}
         <PersonalSidebarTabs onThread={openMuseThread} onApproval={openMuseApproval} />
       </div>
 
@@ -2547,6 +2469,7 @@ function GrokBotsSidebar({
 /* ────────────────────────────────────────────────────────────────────────── */
 
 function GrokBotsMiniRail({ onExpand }: { onExpand: () => void }) {
+  const nav = useNavigationLabels();
   const {
     railView,
     skin,
@@ -2602,12 +2525,12 @@ function GrokBotsMiniRail({ onExpand }: { onExpand: () => void }) {
             <button
               key={bot.id}
               type="button"
-              onClick={() => {
+              onClick={bot.id === leadAgentId ? onExpand : () => {
                 setRailView('home');
                 void selectAgent(bot.id);
               }}
-              title={bot.name}
-              aria-label={bot.name}
+              title={bot.id === leadAgentId ? `${bot.name} · ${nav.expand}` : bot.name}
+              aria-label={bot.id === leadAgentId ? `${bot.name} · ${nav.expand}` : bot.name}
               className={`relative grid h-[38px] w-[38px] shrink-0 place-items-center rounded-[11px] transition-all duration-150 active:scale-[0.95] ${
                 active
                   ? 'bg-[var(--dcc-active)] ring-1 ring-[var(--dcc-border-strong)]'
@@ -2676,7 +2599,6 @@ function EngineeringSidebar({
   widthStyle,
   showGatewayStrip,
   showExternalSessions,
-  showCodeReview,
   onCollapse,
   onSelectMode,
   onOpenSettings,
@@ -2684,13 +2606,14 @@ function EngineeringSidebar({
   widthStyle: { width: string };
   showGatewayStrip: boolean;
   showExternalSessions: boolean;
-  showCodeReview: boolean;
   onCollapse: () => void;
   onSelectMode: (mode: WorkspaceModeId) => void;
   onOpenSettings: () => void;
 }) {
   const nav = useNavigationLabels();
+  const newChatLabel = i18n.isInitialized ? i18n.t('sidebar.newConversation') : '新聊天';
   const onHistoryScroll = useHistoryScroll();
+  const editor = useSidebarEditor();
   const workbench = useWorkbenchStore();
   const busyThreads = useBusyThreads();
   const {
@@ -2704,7 +2627,6 @@ function EngineeringSidebar({
     sidebarQuery,
     instances,
     activeLanes,
-    needsYouCount,
     setRailView,
     setSidebarQuery,
     selectThread,
@@ -2749,9 +2671,6 @@ function EngineeringSidebar({
   const filterMenuBtnRef = useRef<HTMLButtonElement | null>(null);
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>(readCollapsedGroups);
   const [projectAliases, setProjectAliases] = useState<ProjectAliasMap>(() => loadProjectAliases());
-  const [renamingProjectKey, setRenamingProjectKey] = useState<string | null>(null);
-  const [projectRenameDraft, setProjectRenameDraft] = useState('');
-  const [ctxMenu, setCtxMenu] = useState<ThreadContextMenuTarget | null>(null);
   const [searchHits, setSearchHits] = useState<
     Array<{
       session_id: string;
@@ -2832,7 +2751,6 @@ function EngineeringSidebar({
   ).length;
 
   const filteredThreads = useMemo(() => {
-    const q = sidebarQuery.trim().toLowerCase();
     return threads.filter((t) => {
       if (t.id === personalSessionId) return false;
       if (t.isDraft || isOrphanEmptySideThread(t, activeThreadId)) return false;
@@ -2846,16 +2764,11 @@ function EngineeringSidebar({
         (isLiveCallActive(livePhase) && liveSessionId === t.cuemeshSessionId);
       if (voiceFilter === 'voice' && !isVoice) return false;
       if (voiceFilter === 'chat' && isVoice) return false;
-      if (!q) return true;
-      return (
-        t.title.toLowerCase().includes(q) ||
-        (t.projectDir || '').toLowerCase().includes(q)
-      );
+      return true;
     });
   }, [
     threads,
     activeThreadId,
-    sidebarQuery,
     priorityOnly,
     showPersonalDispatched,
     onlyScheduled,
@@ -2865,8 +2778,16 @@ function EngineeringSidebar({
     personalSessionId,
   ]);
 
+  const sessions = useSidebarSessions(
+    filteredThreads, personalSessionId, activeThreadId, groupBy === 'project',
+  );
+  const { showProjects, projectThreads, history } = sessions;
+  const { ctxMenu, setCtxMenu, sidebarRef, closeMenu } = useSidebarThreadMenu(sessions);
   const groupedThreads = useMemo(() => {
-    const ordered = [...filteredThreads].sort((a, b) =>
+    const q = sidebarQuery.trim().toLowerCase();
+    const ordered = history.filter(thread => !q || thread.title.toLowerCase().includes(q) ||
+      (isLocalProjectDirectory(thread.projectDir) && thread.projectDir.toLowerCase().includes(q)));
+    ordered.sort((a, b) =>
       sortBy === 'title'
         ? a.title.localeCompare(b.title)
         : Date.parse(b.updatedAt) - Date.parse(a.updatedAt),
@@ -2904,65 +2825,210 @@ function EngineeringSidebar({
     }
     const pinned = ordered.filter((t) => t.pinned);
     const rest = ordered.filter((t) => !t.pinned);
-    const byProject = new Map<string, { rawDir: string; threads: typeof ordered }>();
-    for (const thread of rest) {
-      const raw = thread.projectDir?.trim() || '';
-      const normKey = raw ? normalizeProjectKey(raw) : '__general__';
-      const existing = byProject.get(normKey);
-      if (existing) {
-        existing.threads.push(thread);
-      } else {
-        byProject.set(normKey, { rawDir: raw, threads: [thread] });
-      }
-    }
-    const buckets: Array<{
-      key: string;
-      label: string;
-      rawProjectDir?: string;
-      threads: typeof ordered;
-    }> = [];
-    if (pinned.length > 0) {
-      buckets.push({ key: 'pinned', label: 'Pinned', threads: pinned });
-    }
-    for (const [normKey, entry] of byProject.entries()) {
-      const displayLabel = entry.rawDir
-        ? resolveProjectDisplayName(entry.rawDir, projectAliases)
-        : 'General';
-      buckets.push({
-        key: `proj:${normKey}`,
-        label: displayLabel,
-        rawProjectDir: entry.rawDir || undefined,
-        threads: entry.threads,
-      });
-    }
+    const buckets: Array<{ key: string; label: string; threads: typeof ordered }> = [];
+    if (pinned.length) buckets.push({ key: 'pinned', label: nav.pinned, threads: pinned });
+    if (rest.length) buckets.push({ key: 'proj:__general__', label: nav.chats, threads: rest });
     return buckets;
-  }, [
-    filteredThreads,
-    groupBy,
-    sortBy,
-    livePhase,
-    liveSessionId,
-    personalSessionId,
-    showPrioritySection,
-    projectAliases,
-  ]);
+  }, [history, sidebarQuery, groupBy, sortBy, livePhase, liveSessionId, personalSessionId, showPrioritySection, nav]);
+
+  function renderThread(th: WorkbenchThread, isProjectGroup: boolean) {
+    const title = isRawSessionIdTitle(th.title) ? i18n.t('sidebar.newConversation') : th.title;
+    const active = railView === 'home' && !activeExternalSession && activeThreadId === th.id;
+    const timeLabel = formatShortThreadTime(th.updatedAt);
+    const isLiveNow =
+      isLiveCallActive(livePhase) && liveSessionId === th.cuemeshSessionId;
+    const isVoice =
+      isLiveNow || th.threadKind === 'voice' || Boolean(th.hasVoice);
+    const isBranch = Boolean(th.worktreePath || th.forkedFrom);
+    const platformBadge = resolveThreadPlatformBadge(th, cuemeshAgents);
+    const statusGlyph = resolveThreadStatusGlyph(th, {
+      isBusy: busyThreads.has(th.id),
+      isLiveCall: isLiveNow,
+    });
+    return (
+      <div
+        key={th.id}
+        data-testid={`thread-row-${th.id}`}
+        data-thread-status={statusGlyph}
+        data-project-chat={isProjectGroup || undefined}
+        data-active={active || undefined}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          setCtxMenu({ thread: th, x: e.clientX, y: e.clientY });
+        }}
+        className={`dcc-history-item dcc-sidebar-history dcc-sidebar-item group flex min-w-0 items-center gap-1.5 rounded-lg px-2 py-1 transition-colors ${
+          active
+            ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
+            : 'text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
+        }`}
+      >
+        <button
+          type="button"
+          onClick={() => openMuseThread(th.id)}
+          aria-keyshortcuts="Shift+F10"
+          onKeyDown={event => {
+            if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return;
+            event.preventDefault();
+            event.stopPropagation();
+            const rect = event.currentTarget.getBoundingClientRect();
+            setCtxMenu({ thread: th, x: rect.left, y: rect.bottom, keyboardTrigger: event.currentTarget });
+          }}
+          onMouseEnter={() => prefetchThread(th.id)}
+          onFocus={() => prefetchThread(th.id)}
+          onMouseLeave={() => cancelPrefetchThread(th.id)}
+          onBlur={() => cancelPrefetchThread(th.id)}
+          title={title}
+          aria-current={active ? 'page' : undefined}
+          className={`flex min-w-0 flex-1 items-center gap-2 rounded-md text-left ${museFocus}`}
+        >
+          {statusGlyph === 'running' ? (
+            <SyncedSpinner
+              size={12.5}
+              className="shrink-0 animate-spin text-[var(--dcc-running)]"
+            />
+          ) : statusGlyph === 'live-call' ? (
+            <AudioLines
+              size={13}
+              className="shrink-0 animate-pulse text-[var(--dcc-connected)]"
+            />
+          ) : isVoice ? (
+            <AudioLines
+              size={12.5}
+              className="shrink-0 text-[var(--dcc-brand-cyan)]"
+            />
+          ) : platformBadge.id !== 'cuemesh' || isProjectGroup ? (
+            <span
+              title={platformBadge.label}
+              className="grid size-[16px] shrink-0 place-items-center rounded-[4px] bg-[var(--dcc-active)] font-mono-tabular text-[10px] font-semibold leading-none text-[var(--dcc-text)]"
+            >
+              {platformBadge.short}
+            </span>
+          ) : th.createdByPersonal ? (
+            <Sparkles
+              size={11.5}
+              className="shrink-0 text-[var(--dcc-link)]"
+            />
+          ) : null}
+          <span className="min-w-0 flex-1 truncate" dir="auto">{title}</span>
+          {isProjectGroup && th.pinned && <Pin size={12} aria-label={nav.pinned} className="shrink-0" />}
+        </button>
+
+        <div className="dcc-sidebar-thread-actions flex shrink-0 items-center gap-1">
+          {isBranch && (
+            <span
+              title={
+                isLocalProjectDirectory(th.worktreePath)
+                  ? `Worktree · ${th.worktreePath}`
+                  : nav.branch
+              }
+              className="inline-flex shrink-0 items-center text-[var(--dcc-link)] group-hover:hidden group-focus-within:hidden [@media(pointer:coarse)]:hidden"
+            >
+              <GitBranch size={11.5} />
+            </span>
+          )}
+          {statusGlyph === 'error' && (
+            <AlertCircle
+              size={13}
+              aria-label="需要关注或上次执行失败"
+              className="shrink-0 text-[var(--dcc-failed)]"
+            />
+          )}
+          {statusGlyph === 'branch-error' && (
+            <span
+              aria-label="分支线程失败"
+              className="inline-flex shrink-0 items-center text-[var(--dcc-failed)]"
+            >
+              <GitBranch size={12} />
+            </span>
+          )}
+          {statusGlyph === 'branch-done' && (
+            <span
+              aria-label="分支线程已完成"
+              className="inline-flex shrink-0 items-center gap-0.5 text-[var(--dcc-connected)] group-hover:hidden group-focus-within:hidden [@media(pointer:coarse)]:hidden"
+            >
+              <Check size={11.5} />
+            </span>
+          )}
+          {statusGlyph === 'done' && (
+            <Check
+              size={11.5}
+              aria-label="已完成"
+              className="shrink-0 text-[var(--dcc-connected)] opacity-75 group-hover:hidden group-focus-within:hidden [@media(pointer:coarse)]:hidden"
+            />
+          )}
+          {isLiveNow && (
+            <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--dcc-connected)] group-hover:hidden group-focus-within:hidden [@media(pointer:coarse)]:hidden" />
+          )}
+          {!isLiveNow && isVoice && (
+            <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--dcc-brand-cyan)] group-hover:hidden group-focus-within:hidden [@media(pointer:coarse)]:hidden" />
+          )}
+          {timeLabel && statusGlyph !== 'error' && (
+            <span className="font-mono-tabular text-[10px] text-[var(--dcc-muted)] group-hover:hidden group-focus-within:hidden [@media(pointer:coarse)]:hidden">
+              {timeLabel}
+            </span>
+          )}
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              void attachThreadRef(th.cuemeshSessionId, title);
+            }}
+            title={i18n.t('threadMenu.reference')}
+            className="hidden h-5 w-5 place-items-center rounded text-[var(--dcc-muted)] hover:bg-[var(--dcc-card)] hover:text-[var(--dcc-text)] group-hover:grid group-focus-within:grid [@media(pointer:coarse)]:grid"
+          >
+            <History size={11} />
+          </button>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              togglePinThread(th.id);
+            }}
+            title={th.pinned ? nav.unpin : nav.pin}
+            className="hidden h-5 w-5 place-items-center rounded text-[var(--dcc-muted)] hover:bg-[var(--dcc-card)] hover:text-[var(--dcc-text)] group-hover:grid group-focus-within:grid [@media(pointer:coarse)]:grid"
+          >
+            {th.pinned ? <PinOff size={11} /> : <Pin size={11} />}
+          </button>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              const rect = e.currentTarget.getBoundingClientRect();
+              setCtxMenu({ thread: th, x: Math.max(8, rect.right - 180), y: rect.bottom + 4,
+                keyboardTrigger: e.detail === 0 ? e.currentTarget : undefined });
+            }}
+            title={nav.more}
+            aria-label={`${nav.more} · ${title}`}
+            aria-haspopup="menu"
+            className="hidden h-5 w-5 place-items-center rounded text-[var(--dcc-muted)] hover:bg-[var(--dcc-card)] hover:text-[var(--dcc-text)] group-hover:grid group-focus-within:grid [@media(pointer:coarse)]:grid"
+          >
+            <MoreHorizontal size={11.5} />
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <aside
+      ref={sidebarRef}
       style={widthStyle}
       aria-label="DCC Buddy Threads Sidebar"
-      className="flex h-full shrink-0 flex-col border-r border-[var(--dcc-divider)] bg-[var(--dcc-sidebar)] select-none"
+      className="dcc-sidebar-pane flex h-full shrink-0 flex-col border-r border-[var(--dcc-divider)] bg-[var(--dcc-sidebar)] select-none"
     >
       {/* Workspace menu and filters */}
-      <div className="relative flex h-11 shrink-0 items-center justify-between px-2">
+      <div className="dcc-sidebar-header relative flex shrink-0 items-center justify-between">
         <button
           ref={modeMenuBtnRef}
           type="button"
           onClick={() => setModeMenuOpen((v) => !v)}
-          className="inline-flex items-center gap-1 rounded-[8px] px-2 py-1 text-[13.5px] font-semibold tracking-[-0.015em] text-[var(--dcc-text)] transition-colors hover:bg-[var(--dcc-hover)]"
+          title="研发工作台"
+          aria-expanded={modeMenuOpen}
+          className="dcc-sidebar-identity dcc-sidebar-label inline-flex min-w-0 items-center whitespace-nowrap rounded-[8px] font-semibold text-[var(--dcc-text)] transition-colors hover:bg-[var(--dcc-hover)]"
         >
-          <span className="min-w-0 truncate">研发工作台</span>
-          <ChevronDown size={13} className="text-[var(--dcc-muted)]" />
+          <span className="min-w-0 flex-1 truncate">研发工作台</span>
+          <ChevronDown size={13} className="shrink-0 text-[var(--dcc-muted)]" />
         </button>
 
         <AnchoredPopover
@@ -3011,15 +3077,15 @@ function EngineeringSidebar({
             </button>
         </AnchoredPopover>
 
-        <div className="relative flex items-center gap-1">
+        <div className="dcc-sidebar-controls relative flex shrink-0 items-center">
           <button
             ref={filterMenuBtnRef}
             type="button"
             onClick={() => setFilterMenuOpen((v) => !v)}
             title="分组与排序 (Group By / Sort By)"
             aria-expanded={filterMenuOpen}
-            className={`grid h-7 w-7 place-items-center rounded-[8px] transition-colors ${
-              filterMenuOpen || groupBy !== 'time'
+            className={`dcc-sidebar-tool grid shrink-0 place-items-center rounded-[8px] transition-colors ${
+              filterMenuOpen || priorityOnly || groupBy !== 'time'
                 ? 'bg-[var(--dcc-active)] text-[var(--dcc-text)]'
                 : 'text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
             }`}
@@ -3070,6 +3136,8 @@ function EngineeringSidebar({
                   key={item.key}
                   type="button"
                   data-testid={`sidebar-filter-${item.key}`}
+                  aria-pressed={item.checked}
+                  title={item.label}
                   onClick={item.toggle}
                   className="flex w-full items-center justify-between gap-2 rounded-[7px] px-2 py-1.5 text-left transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
                 >
@@ -3169,8 +3237,9 @@ function EngineeringSidebar({
             type="button"
             onClick={() => setPriorityOnly((v) => !v)}
             title={priorityOnly ? '显示全部会话' : '仅筛选优先事项与运行中会话'}
+            data-testid="studio-priority-toggle"
             aria-pressed={priorityOnly}
-            className={`grid h-7 w-7 place-items-center rounded-full transition-colors ${
+            className={`dcc-sidebar-tool dcc-sidebar-priority grid shrink-0 place-items-center rounded-full transition-colors ${
               priorityOnly
                 ? 'bg-[#2563eb] text-white'
                 : 'text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
@@ -3183,7 +3252,8 @@ function EngineeringSidebar({
             type="button"
             onClick={() => setSearchOpen((v) => !v)}
             title="搜索历史会话"
-            className={`grid h-7 w-7 place-items-center rounded-[8px] transition-colors ${
+            aria-label={nav.search}
+            className={`dcc-sidebar-tool grid shrink-0 place-items-center rounded-[8px] transition-colors ${
               searchOpen || sidebarQuery
                 ? 'bg-[var(--dcc-active)] text-[var(--dcc-text)]'
                 : 'text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
@@ -3197,7 +3267,8 @@ function EngineeringSidebar({
             data-sidebar-toggle
             onClick={onCollapse}
             title="收起会话侧栏 (Ctrl+B)"
-            className="grid h-7 w-7 place-items-center rounded-[8px] text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+            aria-label={nav.collapse}
+            className={museIconButton}
           >
             <PanelLeftClose size={14} />
           </button>
@@ -3206,7 +3277,7 @@ function EngineeringSidebar({
 
       {searchOpen && (
         <div className="space-y-1.5 px-2.5 pb-2">
-          <div className="flex h-[30px] min-w-0 items-center gap-2 rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] pl-2.5 focus-within:border-[var(--dcc-border-strong)]">
+          <div className="dcc-sidebar-action flex min-h-[30px] min-w-0 items-center gap-2 rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] pl-2.5 focus-within:border-[var(--dcc-border-strong)]">
             <Search
               size={12}
               className="pointer-events-none shrink-0 text-[var(--dcc-muted)]"
@@ -3216,7 +3287,7 @@ function EngineeringSidebar({
               value={sidebarQuery}
               onChange={(e) => setSidebarQuery(e.target.value)}
               placeholder="搜索线程标题与历史对话内容…"
-              className="h-full min-w-0 flex-1 bg-transparent pr-1 text-[12px] text-[var(--dcc-text)]"
+              className="dcc-sidebar-label min-w-0 flex-1 bg-transparent pr-1 text-[var(--dcc-text)]"
             />
             {sidebarQuery && (
               <button
@@ -3280,25 +3351,27 @@ function EngineeringSidebar({
       )}
 
       {/* Quick Actions: New Chat + Import + Personal Companion Entry */}
-      <div className="shrink-0 space-y-0.5 px-2 pb-2">
+      <div className="dcc-sidebar-inset dcc-sidebar-navigation dcc-scroll-thin space-y-0.5 pb-2">
         <div className="flex items-center gap-1">
           <button
+            data-tour-anchor="new"
             type="button"
             onClick={() => {
               closeExternalSession();
               setRailView('home');
               void createNewThread(leadAgentId);
             }}
-            className="flex h-[34px] flex-1 items-center gap-2.5 rounded-[9px] px-2.5 text-left text-[13px] text-[var(--dcc-secondary)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)] active:scale-[0.99]"
+            title={newChatLabel}
+            className="dcc-sidebar-row flex min-w-0 flex-1 items-center whitespace-nowrap rounded-[9px] text-left text-[var(--dcc-secondary)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
           >
-            <SquarePen size={15} strokeWidth={1.65} className="shrink-0 opacity-85" />
-            <span>新聊天</span>
+            <SquarePen size={16} strokeWidth={1.7} className="shrink-0" />
+            <span className="min-w-0 flex-1 truncate">{newChatLabel}</span>
           </button>
           <button
             type="button"
             onClick={() => setImportModalOpen(true)}
             title="从本地外部工具手动导入历史"
-            className="grid h-[34px] w-[34px] shrink-0 place-items-center rounded-[9px] text-[var(--dcc-muted)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)] active:scale-[0.95]"
+            className="dcc-sidebar-square grid size-[30px] shrink-0 place-items-center rounded-[9px] text-[var(--dcc-muted)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)] active:scale-[0.95]"
           >
             <Download size={15} strokeWidth={1.65} />
           </button>
@@ -3319,14 +3392,15 @@ function EngineeringSidebar({
               void selectThread(personalSessionId);
             }}
             aria-current={isPersonalSelected ? 'page' : undefined}
-            className="flex min-h-11 min-w-0 flex-1 items-center gap-2.5 rounded-lg text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--dcc-focus)]"
+            title={agentName}
+            className="flex min-h-[44px] min-w-0 flex-1 items-center gap-2 rounded-lg text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--dcc-focus)]"
           >
             <span className="grid h-[44px] w-[44px] shrink-0 place-items-center rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)]">
               <AssistantAvatar {...appearance} animate size={38} />
             </span>
             <span className="flex min-w-0 flex-1 flex-col">
-              <span className="truncate text-[13.5px] font-semibold leading-5 tracking-[-0.01em]">{agentName}</span>
-              <span role="status" data-dcc-status={appearance.state} className="truncate text-[11.5px] leading-4 text-[var(--dcc-secondary)]">
+              <span className="dcc-sidebar-label truncate font-semibold">{agentName}</span>
+              <span role="status" data-dcc-status={appearance.state} className="dcc-sidebar-caption truncate text-[var(--dcc-secondary)]">
                 {status?.label ?? i18n.t('personaStatus.idle')}
               </span>
             </span>
@@ -3337,7 +3411,7 @@ function EngineeringSidebar({
             onClick={() => setGoalsPanelOpen(true)}
             title="查看进行中的目标"
             aria-label={`查看目标，${ongoingGoalsCount} 项进行中`}
-            className={`inline-flex h-[28px] shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-full px-2 font-mono-tabular text-[11.5px] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)] ${
+            className={`dcc-sidebar-caption dcc-sidebar-action inline-flex min-h-[28px] shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-full px-2 font-mono-tabular transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)] ${
               ongoingGoalsCount > 0
                 ? 'border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] text-[var(--dcc-text)]'
                 : 'text-[var(--dcc-muted)] opacity-55 hover:opacity-100'
@@ -3349,36 +3423,7 @@ function EngineeringSidebar({
         </div>
 
         <nav className="space-y-0.5 pt-1" aria-label={nav.studio}>
-          <button type="button" data-testid="studio-sidebar-work-btn" onClick={openCollaboration} className={museRow()}>
-            <Users size={16} strokeWidth={1.7} className="shrink-0" />
-            <span className="min-w-0 flex-1 truncate">{nav.work}</span>
-            {needsYouCount > 0 && <MuseCount>{needsYouCount}</MuseCount>}
-          </button>
-          <button
-            type="button"
-            data-testid="studio-nav-feed"
-            aria-current={railView === 'feed' ? 'page' : undefined}
-            onClick={() => { closeExternalSession(); setRailView('feed'); }}
-            className={museRow(railView === 'feed')}
-          >
-            <Compass size={16} strokeWidth={1.7} className="shrink-0" />
-            <span className="min-w-0 flex-1 truncate">{nav.feed}</span>
-          </button>
-          {showCodeReview && (
-            <button
-              type="button"
-              data-testid="studio-nav-assay"
-              aria-current={railView === 'assay' ? 'page' : undefined}
-              onClick={() => { closeExternalSession(); setRailView('assay'); }}
-              className={museRow(railView === 'assay')}
-            >
-              <GitPullRequest size={16} strokeWidth={1.7} className="shrink-0" />
-              <span className="min-w-0 flex-1 truncate">{nav.assay}</span>
-            </button>
-          )}
-          <MaterialDestinations />
-          <div className="flex min-w-0 items-center gap-1">
-            <div className="min-w-0 flex-1"><SidebarMenuTrigger studio /></div>
+          <SidebarNavigation studio editor={editor}>
             <button
               type="button"
               data-testid="sidebar-open-dcc-viewport"
@@ -3400,7 +3445,7 @@ function EngineeringSidebar({
             >
               <MonitorPlay size={15} />
             </button>
-          </div>
+          </SidebarNavigation>
         </nav>
       </div>
 
@@ -3421,7 +3466,7 @@ function EngineeringSidebar({
               type="button"
               aria-expanded={!botsCollapsed}
               onClick={() => setBotsCollapsed((v) => !v)}
-              className="flex min-w-0 items-center gap-1 text-[11px] font-medium tracking-[0.02em] text-[var(--dcc-muted)] hover:text-[var(--dcc-secondary)]"
+              className="dcc-sidebar-caption flex min-w-0 items-center gap-1 font-medium tracking-[0.02em] text-[var(--dcc-muted)] hover:text-[var(--dcc-secondary)]"
             >
               {botsCollapsed ? <ChevronRight size={11} /> : <ChevronDown size={11} />}
               <span className="truncate">Bots</span>
@@ -3466,6 +3511,7 @@ function EngineeringSidebar({
                       <button
                         type="button"
                         data-testid={`studio-bot-row-${bot.id}`}
+                        title={bot.name}
                         onClick={() => {
                           closeExternalSession();
                           setRailView('home');
@@ -3488,18 +3534,18 @@ function EngineeringSidebar({
                         />
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center justify-between gap-1.5">
-                            <span className="truncate text-[12.5px] font-medium text-[var(--dcc-text)]">
+                            <span className="dcc-sidebar-item min-w-0 flex-1 truncate font-medium text-[var(--dcc-text)]">
                               {bot.name}
                             </span>
                             {botBusy ? (
                               <SyncedSpinner size={11} className="shrink-0 text-[var(--dcc-running)]" />
                             ) : (
-                              <span className="shrink-0 text-[10px] text-[var(--dcc-muted)]">
+                              <span className="dcc-sidebar-caption shrink-0 text-[var(--dcc-muted)]">
                                 {bot.can_chat !== false ? '就绪' : '只读'}
                               </span>
                             )}
                           </div>
-                          <div className="truncate text-[11px] text-[var(--dcc-muted)]">
+                          <div className="dcc-sidebar-caption truncate text-[var(--dcc-muted)]">
                             {botBusy ? '正在回复…' : bot.description || bot.model || '专项智能体'}
                           </div>
                         </div>
@@ -3518,296 +3564,51 @@ function EngineeringSidebar({
           })()}
         </section>
 
-        <div className="border-t border-[var(--dcc-divider)]/60 pt-2">
-          <div className="mb-1 flex items-center justify-between gap-1 px-2 text-[11px] font-medium tracking-[0.02em] text-[var(--dcc-muted)]">
-            <span>项目</span>
-            <button
-              type="button"
-              onClick={() => void createNewThread()}
-              title="新建项目线程"
-              aria-label="新建项目线程"
-              className="grid h-5 w-5 shrink-0 place-items-center rounded-[5px] text-[var(--dcc-muted)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
-            >
-              <Plus size={12.5} />
-            </button>
-          </div>
-        </div>
+        {showProjects && (
+          <SidebarProjects
+            {...projectActions}
+            mode="studio"
+            registry={cuemeshClient.projectRegistry}
+            threads={projectThreads}
+            query={sidebarQuery}
+            sortBy={sortBy}
+            list={groupBy === 'project'}
+            aliases={projectAliases}
+            collapsedGroups={collapsedGroups}
+            onToggleGroup={toggleGroupCollapsed}
+            onRename={(dir, name) => setProjectAliases(saveProjectAlias(dir, name, projectAliases))}
+            renderThread={thread => renderThread(thread, true)}
+          />
+        )}
 
         {showExternalSessions && (
           <UnifiedExternalTimeline onOpened={() => setRailView('home')} />
         )}
 
-        {groupedThreads.length === 0 ? (
-          <div className="px-2.5 py-2 text-[11px] leading-[1.55] text-[var(--dcc-muted)]">
-            {priorityOnly
-              ? '暂无置顶或进行中的本机对话'
-              : '上方可直接查看并接着聊本机跨端对话，或点「新聊天」开启新会话。'}
+        {groupedThreads.length === 0 && (!showProjects || groupBy !== 'project') && (
+          <div className="dcc-sidebar-caption px-2 py-2 text-[var(--dcc-muted)]">
+            {sidebarQuery.trim() ? i18n.t('conversationNav.noMatch') : nav.noChats}
           </div>
-        ) : (
-          groupedThreads.map((group) => {
-            const isCollapsed = Boolean(collapsedGroups[group.key]);
-            const rawProjectDir =
-              'rawProjectDir' in group && typeof group.rawProjectDir === 'string'
-                ? group.rawProjectDir
-                : undefined;
-            const isProjectGroup = groupBy === 'project' && Boolean(rawProjectDir);
-            const isRenamingThisProject = isProjectGroup && renamingProjectKey === group.key;
-
-            const commitProjectAlias = () => {
-              if (!rawProjectDir) {
-                setRenamingProjectKey(null);
-                return;
-              }
-              const nextMap = saveProjectAlias(rawProjectDir, projectRenameDraft, projectAliases);
-              setProjectAliases(nextMap);
-              setRenamingProjectKey(null);
-            };
-
-            return (
-              <section key={group.key} className="space-y-0.5">
-                {isRenamingThisProject ? (
-                  <div className="flex items-center gap-1 px-1.5 py-0.5">
-                    <Folder size={11.5} className="shrink-0 text-[var(--dcc-muted)]" />
-                    <input
-                      autoFocus
-                      data-testid="project-alias-rename-input"
-                      value={projectRenameDraft}
-                      onChange={(e) => setProjectRenameDraft(e.target.value)}
-                      onBlur={commitProjectAlias}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
-                          e.preventDefault();
-                          commitProjectAlias();
-                        } else if (e.key === 'Escape') {
-                          e.preventDefault();
-                          setRenamingProjectKey(null);
-                        }
-                      }}
-                      className="h-[22px] min-w-0 flex-1 rounded-[5px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-canvas)] px-1.5 text-[11px] text-[var(--dcc-text)] focus:outline-none"
-                    />
-                  </div>
-                ) : (
-                  <div className="group/proj flex items-center gap-1 rounded-[6px] px-2 py-0.5 text-[11px] font-medium text-[var(--dcc-muted)] transition-colors hover:bg-[var(--dcc-hover)]/60 hover:text-[var(--dcc-secondary)]">
-                    <button
-                      type="button"
-                      onClick={() => toggleGroupCollapsed(group.key)}
-                      aria-expanded={!isCollapsed}
-                      className="flex min-w-0 flex-1 items-center gap-1 text-left"
-                    >
-                      {isCollapsed ? (
-                        <ChevronRight size={11} className="shrink-0 opacity-75" />
-                      ) : (
-                        <ChevronDown size={11} className="shrink-0 opacity-75" />
-                      )}
-                      {isProjectGroup && <Folder size={11.5} className="shrink-0 opacity-85" />}
-                      <span className="truncate" title={rawProjectDir || group.label}>
-                        {group.label}
-                      </span>
-                    </button>
-                    {isProjectGroup && (
-                      <button
-                        type="button"
-                        data-testid={`project-rename-btn-${group.key}`}
-                        title="重命名项目显示名称（不修改磁盘目录）"
-                        aria-label={`重命名 ${group.label}`}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setRenamingProjectKey(group.key);
-                          setProjectRenameDraft(group.label);
-                        }}
-                        className="grid h-4 w-4 shrink-0 place-items-center rounded text-[var(--dcc-muted)] opacity-0 transition-opacity hover:bg-[var(--dcc-card)] hover:text-[var(--dcc-text)] group-hover/proj:opacity-100 group-focus-within/proj:opacity-100"
-                      >
-                        <Pencil size={10} />
-                      </button>
-                    )}
-                    <span className="shrink-0 font-mono-tabular text-[10px] opacity-70">
-                      {group.threads.length}
-                    </span>
-                  </div>
-                )}
-
-                {!isCollapsed &&
-                  group.threads.map((th) => {
-                    const active = railView === 'home' && !activeExternalSession && activeThreadId === th.id;
-                    const timeLabel = formatShortThreadTime(th.updatedAt);
-                    const isLiveNow =
-                      isLiveCallActive(livePhase) && liveSessionId === th.cuemeshSessionId;
-                    const isVoice =
-                      isLiveNow || th.threadKind === 'voice' || Boolean(th.hasVoice);
-                    const isBranch = Boolean(th.worktreePath || th.forkedFrom);
-                    const platformBadge = resolveThreadPlatformBadge(th, cuemeshAgents);
-                    const statusGlyph = resolveThreadStatusGlyph(th, {
-                      isBusy: busyThreads.has(th.id),
-                      isLiveCall: isLiveNow,
-                    });
-                    return (
-                      <div
-                        key={th.id}
-                        data-testid={`thread-row-${th.id}`}
-                        data-thread-status={statusGlyph}
-                        data-active={active || undefined}
-                        onContextMenu={(e) => {
-                          e.preventDefault();
-                          e.stopPropagation();
-                          setCtxMenu({ thread: th, x: e.clientX, y: e.clientY });
-                        }}
-                        className={`dcc-history-item group flex min-h-8 items-center gap-1.5 rounded-lg px-2 py-1 text-[13px] leading-5 transition-colors [@media(pointer:coarse)]:min-h-11 ${
-                          active
-                            ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
-                            : 'text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
-                        }`}
-                      >
-                        <button
-                          type="button"
-                          onClick={() => {
-                            closeExternalSession();
-                            setRailView('home');
-                            void selectThread(th.id);
-                          }}
-                          onMouseEnter={() => prefetchThread(th.id)}
-                          onFocus={() => prefetchThread(th.id)}
-                          onMouseLeave={() => cancelPrefetchThread(th.id)}
-                          onBlur={() => cancelPrefetchThread(th.id)}
-                          title={th.title}
-                          aria-current={active ? 'page' : undefined}
-                          className="flex min-w-0 flex-1 items-center gap-2 text-left"
-                        >
-                          {statusGlyph === 'running' ? (
-                            <SyncedSpinner
-                              size={12.5}
-                              className="shrink-0 animate-spin text-[var(--dcc-running)]"
-                            />
-                          ) : statusGlyph === 'live-call' ? (
-                            <AudioLines
-                              size={13}
-                              className="shrink-0 animate-pulse text-[var(--dcc-connected)]"
-                            />
-                          ) : isVoice ? (
-                            <AudioLines
-                              size={12.5}
-                              className="shrink-0 text-[var(--dcc-brand-cyan)]"
-                            />
-                          ) : platformBadge.id !== 'cuemesh' || isProjectGroup ? (
-                            <span
-                              title={platformBadge.label}
-                              className="grid h-4 w-4 shrink-0 place-items-center rounded-[4px] font-mono-tabular text-[9.5px] font-semibold"
-                              style={{
-                                backgroundColor: `${platformBadge.color}1e`,
-                                color: 'var(--dcc-text)',
-                              }}
-                            >
-                              {platformBadge.short}
-                            </span>
-                          ) : th.createdByPersonal ? (
-                            <Sparkles
-                              size={11.5}
-                              className="shrink-0 text-[var(--dcc-link)]"
-                            />
-                          ) : null}
-                          <span className="truncate">{th.title}</span>
-                        </button>
-
-                        <div className="flex shrink-0 items-center gap-1">
-                          {isBranch && (
-                            <span
-                              title={
-                                th.worktreePath
-                                  ? `Worktree · ${th.worktreePath}`
-                                  : '分支线程'
-                              }
-                              className="inline-flex shrink-0 items-center text-[var(--dcc-link)] group-hover:hidden group-focus-within:hidden [@media(pointer:coarse)]:hidden"
-                            >
-                              <GitBranch size={11.5} />
-                            </span>
-                          )}
-                          {statusGlyph === 'error' && (
-                            <AlertCircle
-                              size={13}
-                              aria-label="需要关注或上次执行失败"
-                              className="shrink-0 text-[var(--dcc-failed)]"
-                            />
-                          )}
-                          {statusGlyph === 'branch-error' && (
-                            <span
-                              aria-label="分支线程失败"
-                              className="inline-flex shrink-0 items-center text-[var(--dcc-failed)]"
-                            >
-                              <GitBranch size={12} />
-                            </span>
-                          )}
-                          {statusGlyph === 'branch-done' && (
-                            <span
-                              aria-label="分支线程已完成"
-                              className="inline-flex shrink-0 items-center gap-0.5 text-[var(--dcc-connected)] group-hover:hidden group-focus-within:hidden [@media(pointer:coarse)]:hidden"
-                            >
-                              <Check size={11.5} />
-                            </span>
-                          )}
-                          {statusGlyph === 'done' && (
-                            <Check
-                              size={11.5}
-                              aria-label="已完成"
-                              className="shrink-0 text-[var(--dcc-connected)] opacity-75 group-hover:hidden group-focus-within:hidden [@media(pointer:coarse)]:hidden"
-                            />
-                          )}
-                          {isLiveNow && (
-                            <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--dcc-connected)] group-hover:hidden group-focus-within:hidden [@media(pointer:coarse)]:hidden" />
-                          )}
-                          {!isLiveNow && isVoice && (
-                            <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--dcc-brand-cyan)] group-hover:hidden group-focus-within:hidden [@media(pointer:coarse)]:hidden" />
-                          )}
-                          {timeLabel && statusGlyph !== 'error' && (
-                            <span className="font-mono-tabular text-[10px] text-[var(--dcc-muted)] group-hover:hidden group-focus-within:hidden [@media(pointer:coarse)]:hidden">
-                              {timeLabel}
-                            </span>
-                          )}
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              void attachThreadRef(th.cuemeshSessionId, th.title);
-                            }}
-                            title="引用到当前对话"
-                            className="hidden h-5 w-5 place-items-center rounded text-[var(--dcc-muted)] hover:bg-[var(--dcc-card)] hover:text-[var(--dcc-text)] group-hover:grid group-focus-within:grid [@media(pointer:coarse)]:grid"
-                          >
-                            <History size={11} />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              togglePinThread(th.id);
-                            }}
-                            title={th.pinned ? '移出优先事项' : '置顶为优先事项'}
-                            className="hidden h-5 w-5 place-items-center rounded text-[var(--dcc-muted)] hover:bg-[var(--dcc-card)] hover:text-[var(--dcc-text)] group-hover:grid group-focus-within:grid [@media(pointer:coarse)]:grid"
-                          >
-                            {th.pinned ? <PinOff size={11} /> : <Pin size={11} />}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              const rect = e.currentTarget.getBoundingClientRect();
-                              setCtxMenu({ thread: th, x: rect.right - 180, y: rect.bottom + 4 });
-                            }}
-                            title="更多操作（重命名 / 归档 / 删除）"
-                            className="hidden h-5 w-5 place-items-center rounded text-[var(--dcc-muted)] hover:bg-[var(--dcc-card)] hover:text-[var(--dcc-text)] group-hover:grid group-focus-within:grid [@media(pointer:coarse)]:grid"
-                          >
-                            <MoreHorizontal size={11.5} />
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  })}
-              </section>
-            );
-          })
         )}
+        {groupedThreads.map(group => {
+          const isCollapsed = Boolean(collapsedGroups[group.key]);
+          return (
+            <section key={group.key} className="space-y-0.5">
+              <button type="button" aria-expanded={!isCollapsed} onClick={() => toggleGroupCollapsed(group.key)}
+                className={`dcc-sidebar-row dcc-sidebar-caption flex w-full min-w-0 items-center rounded-lg text-left font-medium text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] ${museFocus}`}>
+                {isCollapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
+                <span className="min-w-0 flex-1 truncate">{group.label}</span>
+                <MuseCount>{group.threads.length}</MuseCount>
+              </button>
+              {!isCollapsed && group.threads.map(thread => renderThread(thread, false))}
+            </section>
+          );
+        })}
       </div>
 
       <ThreadContextMenu
         target={ctxMenu}
-        onClose={() => setCtxMenu(null)}
+        onClose={closeMenu}
         onRename={(id, title) => void renameThread(id, title)}
         onTogglePin={togglePinThread}
         onReference={(th) => void attachThreadRef(th.cuemeshSessionId, th.title)}
@@ -3820,7 +3621,7 @@ function EngineeringSidebar({
       {/* Keep updates accessible even when the device strip is disabled. */}
       <QuietUpdateCorner expanded />
       {showGatewayStrip && (
-        <div className="flex shrink-0 items-center justify-between gap-1.5 border-t border-[var(--dcc-divider)] px-2.5 py-2">
+        <div className="dcc-sidebar-inset flex shrink-0 items-center justify-between gap-1 border-t border-[var(--dcc-divider)] py-2">
           <button
             type="button"
             onClick={() => {
@@ -3828,21 +3629,22 @@ function EngineeringSidebar({
               setRailView('plugins');
             }}
             title="管理扩展插件与在线创作软件"
-            className="flex min-w-0 flex-1 items-center gap-2 rounded-[8px] px-1.5 py-1 text-left text-[11.5px] text-[var(--dcc-secondary)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+            aria-label={`空间与设备 · ${instances.length || '就绪'}`}
+            className="dcc-sidebar-action dcc-sidebar-caption flex min-w-0 flex-1 items-center gap-1 whitespace-nowrap rounded-[8px] px-1 py-1 text-left text-[var(--dcc-secondary)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
           >
-            <span className="grid h-6 w-6 shrink-0 place-items-center rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] font-mono-tabular text-[10px] font-semibold text-[var(--dcc-text)]">
-              {(agentName || 'DB').slice(0, 2).toUpperCase()}
+            <span aria-hidden="true" className="grid size-[24px] shrink-0 place-items-center rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] font-mono-tabular text-[10px] font-semibold leading-none text-[var(--dcc-text)]">
+              {Array.from((agentName || 'DB').toUpperCase()).slice(0, 2).join('')}
             </span>
             <span className="min-w-0 flex-1 truncate font-medium text-[var(--dcc-text)]">
               空间与设备
             </span>
-            <span className="inline-flex shrink-0 items-center gap-1 font-mono-tabular text-[10.5px] text-[var(--dcc-muted)]">
+            <span className="dcc-sidebar-gateway-status inline-flex shrink-0 items-center gap-1 font-mono-tabular text-[var(--dcc-muted)]">
               <span
                 className={`h-1.5 w-1.5 rounded-full ${
                   instances.length > 0 ? 'bg-[var(--dcc-connected)]' : 'bg-[var(--dcc-pr-ready)]'
                 }`}
               />
-              {instances.length > 0 ? instances.length : '就绪'}
+              <span>{instances.length > 0 ? instances.length : '就绪'}</span>
             </span>
           </button>
 
@@ -3852,7 +3654,7 @@ function EngineeringSidebar({
               onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
               title={theme === 'dark' ? '切换浅色外观' : '切换深色外观'}
               aria-label="切换明暗主题"
-              className="grid h-7 w-7 shrink-0 place-items-center rounded-[7px] text-[var(--dcc-muted)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+              className={museIconButton}
             >
               {theme === 'dark' ? <Sun size={13} /> : <Moon size={13} />}
             </button>
@@ -3865,7 +3667,7 @@ function EngineeringSidebar({
               }}
               title="设置 (Ctrl+,)"
               aria-label="打开设置"
-              className="grid h-7 w-7 shrink-0 place-items-center rounded-[7px] text-[var(--dcc-muted)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+              className={museIconButton}
             >
               <Settings size={13} />
             </button>

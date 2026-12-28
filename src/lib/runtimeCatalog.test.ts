@@ -42,6 +42,21 @@ describe('DCC Buddy runtime catalog', () => {
     expect(status.selectable).toBe(false);
   });
 
+  it('distinguishes a local install from a missing runtime on the active service', () => {
+    const option = BUILT_IN_RUNTIME_OPTIONS.find(item => item.id === 'codex')!;
+    const detected: DetectedAgent = { id: 'codex', installed: false, display_name: 'Codex', version: '',
+      config_path: null, connected: false, supported_ingress: [], detected_from: ['local executable'] };
+    for (const discovery of [undefined, { id: 'codex', installed: false }]) {
+      expect(resolveRuntimeStatus(option, { detected, discovery })).toMatchObject({
+        status: 'needs_verification', selectable: false,
+      });
+    }
+    detected.detected_from = ['limited search'];
+    expect(resolveRuntimeStatus(option, { detected }).status).toBe('unknown');
+    detected.detected_from = ['not_executable'];
+    expect(resolveRuntimeStatus(option, { detected }).status).toBe('unavailable');
+  });
+
   it('honours CueMesh authentication and verification results over shell detection', () => {
     const option = BUILT_IN_RUNTIME_OPTIONS.find((item) => item.id === 'cursor')!;
     const runtime: CueMeshRuntimeEntry = {

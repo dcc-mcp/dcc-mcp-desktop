@@ -6,6 +6,7 @@ import {
   changeHomeItem, resetHomePreferences, saveHomePreferences, useHomePreferences, type HomeGroup,
 } from './homePreferences';
 import { SnowPreference } from './ComposerSnow';
+import { SeasonPreview } from './occasion/SeasonPreview';
 
 function HomeListSettings({ group }: { group: HomeGroup }) {
   const { t } = useTranslation();
@@ -70,6 +71,7 @@ export default function HomePreferencesDialog({ close }: { close: () => void }) 
           <HomeListSettings group="shortcuts" />
           <HomeListSettings group="gallery" />
           <SnowPreference />
+          <SeasonPreview />
         </div>
         <footer className="flex shrink-0 items-center justify-between gap-2 border-t border-[var(--dcc-divider)] p-3">
           <button type="button" onClick={resetHomePreferences} data-home-reset

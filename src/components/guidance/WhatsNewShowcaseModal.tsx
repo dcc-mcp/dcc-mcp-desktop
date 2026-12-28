@@ -1,3 +1,4 @@
+import { ExternalSourceIcon } from '../ExternalSourceIcon';
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ChevronLeft, ChevronRight, ExternalLink, Sparkles, X } from 'lucide-react';
@@ -55,22 +56,17 @@ function FeatureSchematic({ preset }: { preset: ShowcaseSchematicPreset }) {
     return (
       <div className="grid grid-cols-2 gap-2 text-[11.5px]">
         {[
-          { short: 'A', name: 'Antigravity', meta: 'Gemini 4 · 高', ready: true, color: 'var(--dcc-link)' },
-          { short: '✳', name: 'Claude Code', meta: 'Opus 4.6 · 极高', ready: true, color: 'var(--dcc-warning)' },
-          { short: '◎', name: 'Codex', meta: 'GPT-5.4 · 中', ready: true, color: 'var(--dcc-text)' },
-          { short: 'C', name: 'Cursor Agent', meta: '前往官网下载 ↗', ready: false, color: 'var(--dcc-muted)' },
+          { source: 'antigravity', name: 'Antigravity', meta: 'Gemini 4 · 高', ready: true },
+          { source: 'claude-code', name: 'Claude Code', meta: 'Opus 4.6 · 极高', ready: true },
+          { source: 'codex', name: 'Codex', meta: 'GPT-5.4 · 中', ready: true },
+          { source: 'cursor', name: 'Cursor Agent', meta: '前往官网下载 ↗', ready: false },
         ].map((item) => (
           <div
             key={item.name}
             className="flex items-center justify-between gap-2 rounded-[9px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 py-2"
           >
             <div className="flex min-w-0 items-center gap-2">
-              <span
-                className="grid h-5 w-5 shrink-0 place-items-center rounded bg-[var(--dcc-canvas)] font-mono-tabular text-[10px] font-bold"
-                style={{ color: item.color }}
-              >
-                {item.short}
-              </span>
+              <ExternalSourceIcon source={item.source} size={18} />
               <div className="min-w-0">
                 <div className="truncate font-medium text-[var(--dcc-text)]">{item.name}</div>
                 <div className="truncate font-mono-tabular text-[10px] text-[var(--dcc-muted)]">

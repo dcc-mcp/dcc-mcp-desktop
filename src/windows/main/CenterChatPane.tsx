@@ -49,7 +49,7 @@ import {
   VolumeX,
 } from 'lucide-react';
 import { isLiveCallActive } from '@dcc-mcp/live-call/types';
-import { useLiveCallStore } from '../../stores/useLiveCallStore';
+import { liveCallUnavailableMessage, useLiveCallStore } from '../../stores/useLiveCallStore';
 import { liveChatOptions } from './liveCallControls';
 import { captureCallBinding } from '../../lib/liveCallBinding';
 import { useOverlayOcclusion } from '../../lib/useOverlayOcclusion';
@@ -59,6 +59,7 @@ import { playUiSound } from '../../lib/uiSounds';
 import { AttachedFileCardList } from '../../components/AgUiWidgets';
 import { BotGeometricAvatar } from '../../components/BotGeometricAvatar';
 import { ActivityTraceDisclosure } from '../../components/chat/ActivityTraceDisclosure';
+import { TurnOutputAction, TurnOutputScope } from '../../components/chat/TurnOutputScope';
 import { resolveAssistantTurnPresentation } from '../../lib/assistantTurnPresentation';
 import { GeneratedImageCard } from '../../components/chat/GeneratedImageCard';
 import { InlineApprovalCard } from '../../components/chat/InlineApprovalCard';
@@ -99,6 +100,7 @@ import type { ChatSkinId, ChatTurn } from '../../types/workbench';
 import { AssistantMenu } from './AssistantMenu';
 import './chatLayout.css';
 import { HomeQuestions } from './HomeQuestions';
+import { observeChatSize } from './chatScale';
 import { HomeActions } from './HomeActions';
 import { ComposerSnow } from './ComposerSnow';
 import type { ChatLayout } from './useChatLayout';
@@ -204,16 +206,14 @@ function resolveUserBubbleClass(chatSkin: ChatSkinId): string {
 
 const TurnItem = memo(function TurnItem({
   turn,
+  portrait,
   sessionId,
-  showTimestamp,
-  latestPortrait,
   outcome,
 }: {
-  latestPortrait: boolean;
   outcome?: 'success' | 'failed';
+  portrait?: boolean;
   turn: ChatTurn;
   sessionId: string;
-  showTimestamp: boolean;
 }) {
   const { t } = useTranslation();
   const appearance = useWorkbenchStore(useShallow((state) => selectTurnAppearance(state, turn, sessionId)));
@@ -231,7 +231,7 @@ const TurnItem = memo(function TurnItem({
       useWorkbenchStore.getState().showToast(t('chat.receiptFailed'));
     }
   };
-  const livePortrait = latestPortrait && (turn.streaming || !!outcome);
+  const showIdentity = useWorkbenchStore(state => turn.agentId !== state.leadAgentId);
   const agentName = useWorkbenchStore((state) => turn.agentId === state.leadAgentId
     ? resolveAgentDisplayName(state)
     : state.cuemeshAgents.find((agent) => agent.id === turn.agentId)?.name || turn.agentId);
@@ -344,6 +344,7 @@ const TurnItem = memo(function TurnItem({
     }
   });
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  useOverlayOcclusion(moreMenuOpen);
   const moreMenuBtnRef = useRef<HTMLButtonElement | null>(null);
   const [showAllEditedFiles, setShowAllEditedFiles] = useState(false);
   const editedTotals = useMemo(
@@ -458,13 +459,7 @@ const TurnItem = memo(function TurnItem({
   }
 
   return (
-    <article data-turn-anchor={turn.runId || turn.id} className={`group ${chatSkin === 'compact-td' ? 'space-y-2' : 'space-y-3'}`}>
-      {showTimestamp && turn.timestamp && (
-        <div className="py-1 text-center font-mono-tabular text-[11px] text-[var(--dcc-muted)] select-none">
-          {turn.timestamp}
-        </div>
-      )}
-
+    <article data-turn-anchor={turn.runId || turn.id} className={`dcc-chat-turn group ${chatSkin === 'compact-td' ? 'space-y-2' : 'space-y-3'}`}>
       {/* 1. User Message Card (Skin-aware tail geometry + clean RichMarkdown + Antigravity side quick-actions) */}
       {(cleanUserText || turn.fileRefs.length > 0 || inlinePictures.length > 0 || referenceIds.length > 0) && (
         <div className="group/user flex flex-col items-end gap-1.5">
@@ -623,6 +618,7 @@ const TurnItem = memo(function TurnItem({
             >
               {cleanUserText && (
                 <>
+                  <TurnOutputAction />
                   <button
                     type="button"
                     onClick={() => setQuotedSelection(cleanUserText.slice(0, 140))}
@@ -669,21 +665,25 @@ const TurnItem = memo(function TurnItem({
         }
 
         return (
-      <div data-assistant-turn="true" className="min-w-0 space-y-1.5">
-        <div className="flex min-w-0 items-center gap-1.5 text-[12px] leading-4 text-[var(--dcc-muted)]">
-          <AssistantAvatar {...appearance} state={phase} size={latestPortrait ? 36 : 20} animate={livePortrait} history={!turn.streaming && !outcome} className="shrink-0 object-contain" />
-          <span className="min-w-0 truncate text-[12px] font-medium text-[var(--dcc-secondary)]">{agentName}</span>
-          {presentation.showStatusPill && (
+      <div data-assistant-turn="true" aria-label={agentName} className="min-w-0 space-y-1.5">
+        {!cleanUserText && <TurnOutputAction />}
+        {(portrait || showIdentity) && <div className="dcc-speaker">
+          <AssistantAvatar {...appearance} state={phase} size={portrait ? 36 : 18}
+            animate={portrait && (turn.streaming || !!outcome)} history={!portrait || (!turn.streaming && !outcome)}
+            className="shrink-0 object-contain" />
+          <span className="min-w-0 truncate">{agentName}</span>
+        </div>}
+        {presentation.showStatusPill && (
             <span
               role="status"
               data-turn-status={turn.reconnecting ? 'reconnecting' : turn.interrupted ? 'cancelled' : phase}
-              className="inline-flex shrink-0 items-center whitespace-nowrap rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-pane)] px-2 py-[1px] text-[11px] text-[var(--dcc-secondary)]"
+              className={turn.reconnecting || turn.interrupted || phase === 'waiting' || phase === 'failed'
+                ? 'dcc-reply-state' : 'sr-only'}
             >
               {turn.reconnecting ? t('chat.activity.reconnecting') : turn.interrupted
                 ? t('chat.activity.cancelled') : t(`personaStatus.${phase}`)}
             </span>
           )}
-        </div>
         {reasoningDisplayMode === 'hidden' ? (
           presentation.showTypingIndicator ? (
             <div
@@ -742,6 +742,7 @@ const TurnItem = memo(function TurnItem({
             activity={phase}
             streaming={turn.streaming}
             displayMode={reasoningDisplayMode}
+            requiresApproval={phase === 'waiting' && !turn.interrupted}
             onOpenWebLink={(url, label) => openBrowserTab(url, label)}
           />
         ) : null}
@@ -965,19 +966,16 @@ const TurnItem = memo(function TurnItem({
           </div>
         )}
 
-        {/* Quiet Action Bar: Copy · Read Aloud · Overflow (Fork to New Chat / Quote / Expand) · Timestamp */}
         {!turn.streaming && (turn.replyMarkdown || turn.errorText) && (
-          <div className="relative flex items-center gap-1 px-1 text-[11.5px] text-[var(--dcc-muted)] opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
+          <div className="dcc-reply-actions" role="group" aria-label={t('replyActions.title')}
+            data-active={moreMenuOpen || speakingReply || !!copiedKind || undefined}>
             <button
               type="button"
-              onClick={() => void copyText(turn.replyMarkdown, 'reply')}
+              onClick={() => void copyText(turn.replyMarkdown || turn.errorText || '', 'reply')}
+              aria-label={copiedKind === 'reply' ? t('chat.copied') : t('chat.copyReply')}
               title={copiedKind === 'reply' ? t('chat.copied') : t('chat.copyReply')}
-              className="inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-md px-2 hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
             >
-              {copiedKind === 'reply' ? <Check size={12.5} /> : <Copy size={12.5} />}
-              <span className="hidden sm:inline">
-                {copiedKind === 'reply' ? t('chat.copied') : t('chat.copyReply')}
-              </span>
+              {copiedKind === 'reply' ? <Check size={16} /> : <Copy size={16} />}
             </button>
 
             {turn.replyMarkdown && (
@@ -1008,11 +1006,9 @@ const TurnItem = memo(function TurnItem({
                     preserveDraft: true,
                   });
                 }}
-                title="派发为独立研发任务线程（带独立项目目录与代码变更视图）"
-                className="inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-md px-2 hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+                aria-label={t('replyActions.handoff')} title={t('replyActions.handoff')}
               >
-                <FileCode2 size={12.5} />
-                <span className="hidden sm:inline">转交研发任务</span>
+                <FileCode2 size={16} />
               </button>
             )}
 
@@ -1022,41 +1018,30 @@ const TurnItem = memo(function TurnItem({
                   type="button"
                   onClick={() => toggleReadAloud(turn.replyMarkdown)}
                   aria-pressed={speakingReply}
-                  title={speakingReply ? '停止朗读' : `原文朗读 (${speechRate}x)`}
+                  aria-label={t(speakingReply ? 'replyActions.stop' : 'replyActions.read')}
+                  title={t(speakingReply ? 'replyActions.stop' : 'replyActions.read')}
                   className={`inline-flex h-7 w-7 items-center justify-center rounded-md transition-colors ${
                     speakingReply
                       ? 'bg-[var(--dcc-active)] text-[var(--dcc-text)]'
                       : 'hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
                   }`}
                 >
-                  {speakingReply ? <VolumeX size={13} /> : <Volume2 size={13} />}
+                  {speakingReply ? <VolumeX size={16} /> : <Volume2 size={16} />}
                 </button>
-                <button
+                {(speakingReply || speechRate !== 1) && <button
                   type="button"
                   data-testid="turn-tts-rate-btn"
                   onClick={() => cycleSpeechRate(turn.replyMarkdown)}
-                  title="切换原文朗读速度 (0.85x / 1x / 1.25x / 1.5x / 2x)"
+                  title={t('replyActions.rate')} aria-label={t('replyActions.rate') + ' ' + speechRate + '×'}
                   className={`inline-flex h-6 items-center whitespace-nowrap rounded-md px-1.5 font-mono-tabular text-[10.5px] transition-colors ${
                     speakingReply || speechRate !== 1
                       ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
                       : 'text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
                   }`}
                 >
-                  {speechRate}x
-                </button>
+                  {speechRate}×
+                </button>}
               </>
-            )}
-
-            {(turn.runId || sessionId) && (
-              <button
-                type="button"
-                data-testid="turn-copy-request-id"
-                onClick={() => void copyReceipt()}
-                title={t('chat.copyReceipt')}
-                className="inline-flex h-6 items-center gap-1 whitespace-nowrap rounded-md px-1.5 font-mono-tabular text-[10.5px] text-[var(--dcc-muted)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
-              >
-                <span>ID {(turn.runId || sessionId).slice(-8)}</span>
-              </button>
             )}
 
             <div className="relative">
@@ -1065,24 +1050,26 @@ const TurnItem = memo(function TurnItem({
                 type="button"
                 onClick={() => setMoreMenuOpen((v) => !v)}
                 aria-expanded={moreMenuOpen}
-                title="更多操作（分支到新聊天 / 引用）"
+                aria-haspopup="dialog"
+                aria-label={t('replyActions.more')} title={t('replyActions.more')}
                 className={`inline-flex h-7 w-7 items-center justify-center rounded-md transition-colors ${
                   moreMenuOpen
                     ? 'bg-[var(--dcc-active)] text-[var(--dcc-text)]'
                     : 'hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
                 }`}
               >
-                <MoreHorizontal size={13.5} />
+                <MoreHorizontal size={16} />
               </button>
 
               <AnchoredPopover
-                open={moreMenuOpen}
+                open={moreMenuOpen} role="dialog" ariaLabel={t('replyActions.more')}
                 onClose={() => setMoreMenuOpen(false)}
                 anchorRef={moreMenuBtnRef}
                 side="top"
                 align="start"
-                estimatedWidth={184}
-                estimatedHeight={156}
+                estimatedWidth={206}
+                estimatedHeight={214}
+                fitAvailable
                 className="min-w-[168px] overflow-y-auto rounded-[12px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-1 text-[12px] text-[var(--dcc-text)]"
               >
                   <button
@@ -1094,10 +1081,11 @@ const TurnItem = memo(function TurnItem({
                     className="flex w-full items-center gap-2 whitespace-nowrap rounded-[8px] px-2.5 py-1.5 text-left transition-colors hover:bg-[var(--dcc-hover)]"
                   >
                     <GitFork size={13} className="shrink-0 text-[var(--dcc-secondary)]" />
-                    <span>分支到新聊天</span>
+                    <span>{t('replyActions.fork')}</span>
                   </button>
                   <button
                     type="button"
+                    data-testid="turn-copy-request-id"
                     onClick={() => {
                       setMoreMenuOpen(false);
                       void copyReceipt();
@@ -1133,17 +1121,24 @@ const TurnItem = memo(function TurnItem({
                       className="flex w-full items-center gap-2 whitespace-nowrap rounded-[8px] px-2.5 py-1.5 text-left transition-colors hover:bg-[var(--dcc-hover)]"
                     >
                       <PanelRightOpen size={13} className="shrink-0 text-[var(--dcc-secondary)]" />
-                      <span>在右侧容器展开</span>
+                      <span>{t('replyActions.expand')}</span>
                     </button>
+                  )}
+                  {turn.replyMarkdown && !speakingReply && speechRate === 1 && (
+                    <button type="button" data-testid="turn-tts-rate-btn"
+                      onClick={() => { cycleSpeechRate(turn.replyMarkdown); setMoreMenuOpen(false); }}
+                      className="flex w-full items-center gap-2 whitespace-nowrap rounded-[8px] px-2.5 py-1.5 text-left hover:bg-[var(--dcc-hover)]">
+                      <Volume2 size={13} /><span>{t('replyActions.rate')}</span><span className="ml-auto">1×</span>
+                    </button>
+                  )}
+                  {(turn.timestamp || turn.runId) && (
+                    <div className="dcc-reply-meta">
+                      {turn.timestamp && <time>{turn.timestamp}</time>}
+                      {turn.runId && <code>{turn.runId.slice(-8)}</code>}
+                    </div>
                   )}
               </AnchoredPopover>
             </div>
-
-            {turn.timestamp && (
-              <span className="ml-1 font-mono-tabular text-[11px] text-[var(--dcc-muted)]">
-                {turn.timestamp}
-              </span>
-            )}
           </div>
         )}
       </div>
@@ -1213,6 +1208,7 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
     resolvePendingApproval,
   } = useWorkbenchStore();
   const sidebarCollapsed = chat ? !chat.expanded : storedSidebarCollapsed;
+  const showSidebarOpener = sidebarCollapsed && !chat?.compactRail && !chat?.restoreInTitlebar;
   const rightPaneCollapsed = chat ? !chat.rightOpen : storedRightCollapsed;
   const toggleSidebar = chat?.toggleSidebar ?? toggleStoredSidebar;
   const toggleRightPane = chat?.toggleRightPane ?? toggleStoredRight;
@@ -1228,17 +1224,21 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
   const adaptiveMuseHeader =
     requestedCompact === undefined && !embedded && !mobile && workspaceMode === 'muse' && !effectiveLayout.minimalPersonalHeader;
   const compactHeader = requestedCompact ?? (adaptiveMuseHeader && narrowPane);
+  const trackChatSize = adaptiveMuseHeader || !!chat;
   useLayoutEffect(() => {
     const pane = paneRef.current;
-    if (!pane || !adaptiveMuseHeader) return;
+    if (!pane || !trackChatSize) return;
     // The preview splitter can change the chat width without resizing the window.
-    const measure = () => setNarrowPane(pane.clientWidth < 480);
+    const measure = observeChatSize(pane, setNarrowPane);
     measure();
-    if (typeof ResizeObserver === 'undefined') return;
+    if (typeof ResizeObserver === 'undefined') {
+      window.addEventListener('resize', measure);
+      return () => window.removeEventListener('resize', measure);
+    }
     const observer = new ResizeObserver(measure);
     observer.observe(pane);
     return () => observer.disconnect();
-  }, [adaptiveMuseHeader]);
+  }, [trackChatSize]);
 
   const personalSessionId = useMemo(
     () => resolvePersonalSessionId(threads, leadAgentId),
@@ -1312,6 +1312,11 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
     try {
       if (callActive) {
         await useLiveCallStore.getState().hangUp();
+        return;
+      }
+      const unavailable = liveCallUnavailableMessage();
+      if (unavailable) {
+        showToast(unavailable);
         return;
       }
       const binding = captureCallBinding(useWorkbenchStore.getState);
@@ -1453,7 +1458,7 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
         <header className="dcc-chat-header grid h-[48px] shrink-0 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-1.5 border-b border-[var(--dcc-divider)] px-3 select-none sm:px-4">
           {/* Left: Clean Sidebar Toggle + Back to Main Chat when inside a Side Chat */}
           <div className="flex shrink-0 items-center gap-1">
-            {sidebarCollapsed && (
+            {showSidebarOpener && (
               <button
                 type="button"
                 onClick={toggleSidebar}
@@ -1498,8 +1503,7 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
                 title={t('chat.startFreshTooltip', 'Start Fresh — reset engine context while keeping history (Ctrl+Shift+K)')}
                 className="hidden h-[28px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2 text-[12px] text-[var(--dcc-muted)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)] md:inline-flex"
               >
-                <RotateCcw size={12} className="shrink-0" />
-                <span>{t('chat.startFreshBtn', 'Start Fresh')}</span>
+                <RotateCcw size={15} className="shrink-0" />
               </button>
             )}
             <ThreadIssueHeaderPill
@@ -1516,6 +1520,7 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
             <button
               type="button"
               onClick={() => void createNewThread(leadAgentId)}
+              data-tour-anchor="new"
               title="新建支线对话"
               aria-label="新建支线对话"
               className="hidden h-[28px] w-[28px] shrink-0 place-items-center rounded-[7px] text-[var(--dcc-muted)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)] sm:grid"
@@ -1526,6 +1531,7 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
             <button
               type="button"
               onClick={toggleRightPane}
+              data-tour-anchor="split"
               title={rightPaneCollapsed ? '展开右侧面板 (Ctrl+\\)' : '收起右侧面板 (Ctrl+\\)'}
               aria-label={rightPaneCollapsed ? '展开右侧面板' : '收起右侧面板'}
               className={`grid h-[28px] w-[28px] shrink-0 place-items-center rounded-[7px] transition-colors ${
@@ -1541,7 +1547,7 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
       ) : workspaceMode === 'grok-bots' ? (
         <header className="flex h-[56px] shrink-0 items-center justify-between gap-2 border-b border-[var(--dcc-divider)] px-3 select-none sm:px-4">
           <div className="flex min-w-0 items-center gap-2">
-            {sidebarCollapsed && (
+            {showSidebarOpener && (
               <button
                 type="button"
                 onClick={toggleSidebar}
@@ -1619,7 +1625,7 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
       ) : workspaceMode === 'studio' ? (
         <header className="relative flex h-[50px] shrink-0 items-center justify-between gap-2 border-b border-[var(--dcc-divider)] px-3 select-none sm:px-4">
           <div className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden">
-            {sidebarCollapsed && (
+            {showSidebarOpener && (
               <SurfaceIconButton
                 onClick={toggleSidebar}
                 ariaLabel="展开会话侧栏"
@@ -1717,7 +1723,7 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
               disabled={livePhase === 'connecting' || (voiceListening && !callActive)}
               onClick={() => void handleHeaderToggleLiveCall()}
               ariaLabel={callActive ? '结束实时语音通话' : '开启实时语音通话'}
-              title={livePhase === 'connecting' ? '实时语音通话连接中…' : callActive ? '实时语音通话中 · 点击挂断' : '开启实时语音通话（支持通话中切换环境）'}
+              title={livePhase === 'connecting' ? '实时语音通话连接中…' : callActive ? '实时语音通话中 · 点击挂断' : liveCallUnavailableMessage() || t('liveCall.startHint')}
               className={callActive ? '!text-[var(--dcc-connected)]' : ''}
             >
               {callActive ? <PhoneOff size={13.5} /> : <Phone size={13.5} />}
@@ -1938,12 +1944,11 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
 
             <button
               type="button"
-              onClick={() => setBotDrawerAgentId('voxy-lead')}
-              title="飞书 / 钉钉机器人通道"
+              onClick={() => setBotDrawerAgentId(activeAgentObj?.id || leadAgentId)}
+              title={t('bots.im.title')} aria-label={t('bots.im.title')}
               className="hidden h-[28px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 text-[11.5px] text-[var(--dcc-secondary)] transition-colors hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)] md:inline-flex"
             >
-              <Link2 size={12} />
-              <span>频道</span>
+              <Link2 size={15} />
             </button>
 
             <button
@@ -2060,7 +2065,7 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
           {showWelcome && (
             <div className="dcc-chat-welcome">
               <HomeQuestions landing={landing ? (chat.minimal ? 'minimal' : 'standard') : undefined}
-                portrait={<AssistantAvatar {...appearance} state="idle" size={32} animate={!landing || !composerText} />} />
+                portrait={<AssistantAvatar {...appearance} state="idle" size={32} animate={!landing} />} />
             </div>
           )}
 
@@ -2069,8 +2074,6 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
           )}
           {turns.slice(turnWindow.startIndex, turnWindow.endIndex).map((turn, sliceIdx) => {
             const idx = turnWindow.startIndex + sliceIdx;
-            const prevTs = idx > 0 ? turns[idx - 1]?.timestamp : '';
-            const showTimestamp = idx === 0 || (Boolean(turn.timestamp) && turn.timestamp !== prevTs);
             const isHighlighted =
               highlightedTurnKey === turn.id ||
               highlightedTurnKey === turn.runId ||
@@ -2091,10 +2094,12 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
                     : 'transition-all'
                 }
               >
-                <TurnItem turn={turn} sessionId={activeSessionId} showTimestamp={showTimestamp}
-                  latestPortrait={turn === latestTurn && turn.agentId === leadAgentId}
-                  outcome={turn === latestTurn && turn.runId && lastResult?.runId === turn.runId &&
-                    lastResult.sessionId === activeSessionId ? lastResult.state : undefined} />
+                <TurnOutputScope key={JSON.stringify([activeSessionId, turn.runId || turn.id])}>
+                  <TurnItem turn={turn} sessionId={activeSessionId}
+                    portrait={(mobile || embedded) && turn === latestTurn && turn.agentId === leadAgentId}
+                    outcome={turn === latestTurn && turn.runId && lastResult?.runId === turn.runId &&
+                      lastResult.sessionId === activeSessionId ? lastResult.state : undefined} />
+                </TurnOutputScope>
               </div>
             );
           })}

@@ -69,7 +69,8 @@ describe('externalSessions federation client & store', () => {
     expect(normalizeExternalSourceId('workbuddy-code')).toBe('workbuddy');
     expect(sourceDisplayName('claude-code')).toBe('Claude Code');
     expect(sourceDisplayName('codex')).toBe('Codex');
-    expect(sourceDisplayName('antigravity')).toBe('反重力');
+    expect(normalizeExternalSourceId('反重力')).toBe('antigravity');
+    expect(sourceDisplayName('antigravity')).toBe('Google Antigravity');
     expect(sourceDisplayName('codebuddy')).toBe('CodeBuddy');
     expect(sourceDisplayName('workbuddy')).toBe('WorkBuddy');
     expect(sourceDisplayName('openmausbot')).toBe('OpenMausBot');

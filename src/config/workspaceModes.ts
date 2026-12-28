@@ -52,15 +52,30 @@ export interface WorkspaceLayoutConfig {
 
 type SidebarSection = 'showWork' | 'showFeed' | 'showSpacesShelf' | 'showSideChats'
   | 'showExternalSessions' | 'showCodeReview' | 'showDccGatewayStrip' | 'showUtilities';
+
+const sidebarDestinations = ['work', 'feed', 'plugins', 'files', 'goals', 'memory', 'automations', 'assay'] as const;
+export type SidebarDestination = typeof sidebarDestinations[number];
+type SidebarProfile = 'standard' | 'minimal' | 'studio';
+export interface SidebarNavigationPreference {
+  order: SidebarDestination[];
+  pinned: SidebarDestination[];
+}
+
 export type WorkspaceLayoutOverrides = Partial<WorkspaceLayoutConfig> & {
   minimalSidebar?: boolean;
   minimalSections?: Partial<Record<SidebarSection, boolean>>;
+  sidebarNavigation?: Partial<Record<SidebarProfile, SidebarNavigationPreference>>;
   /** The chat layout is independent of workspace mode and sidebar section filters. */
   chatLayout?: 'standard' | 'minimal';
   showChatHeader?: boolean;
   minimalSidebarOpen?: boolean;
   minimalRightPaneOpen?: boolean;
   minimalHeaderOpen?: boolean;
+  previewWidthPx?: number;
+  widePreviewWidthPx?: number;
+  stackedSidebarHeightPx?: number;
+  stackedPreviewHeightPx?: number;
+  composerHeightPx?: number;
 };
 
 export function chatChrome(layout: WorkspaceLayoutConfig, overrides: WorkspaceLayoutOverrides) {
@@ -73,20 +88,52 @@ export function chatChrome(layout: WorkspaceLayoutConfig, overrides: WorkspaceLa
   };
 }
 
+// Keep a complete order, including unpinned entries. Personal tabs have their own registry.
+export function sidebarNavigation(overrides: WorkspaceLayoutOverrides, studio = false) {
+  const profile: SidebarProfile = studio ? 'studio' : overrides.minimalSidebar ? 'minimal' : 'standard';
+  const minimal = profile === 'minimal';
+  const preference = overrides.sidebarNavigation?.[profile];
+  const defaults: SidebarDestination[] = studio
+    ? ['work', 'feed', 'assay', 'plugins', 'files']
+    : ['work', 'feed', 'plugins', 'files'];
+  const initial = defaults.filter(id => {
+    if (minimal && id === 'work') return overrides.minimalSections?.showWork === true;
+    if (minimal && id === 'feed') return overrides.minimalSections?.showFeed === true;
+    return true;
+  });
+  const known = (ids: SidebarDestination[] | undefined) =>
+    Array.isArray(ids) ? ids.filter(id => sidebarDestinations.includes(id)) : [];
+  const order = [...new Set([...known(preference?.order), ...defaults, ...sidebarDestinations])];
+  const pins = known(preference?.pinned);
+  const intentionalEmpty = Array.isArray(preference?.pinned) && preference.pinned.length === 0;
+  const selected = new Set(pins.length || intentionalEmpty ? pins : initial);
+  const showCodeReview = minimal ? overrides.minimalSections?.showCodeReview === true
+    : overrides.showCodeReview ?? WORKSPACE_MODE_PRESETS[studio ? 'studio' : 'muse'].layout.showCodeReview;
+  const enabled = order.filter(id => id !== 'assay' || showCodeReview);
+  return {
+    profile, order, enabled, showCodeReview,
+    // Keep pin choices even when a separate display option hides the corresponding entry.
+    allPinned: order.filter(id => selected.has(id)),
+    pinned: enabled.filter(id => selected.has(id)),
+    more: enabled.filter(id => !selected.has(id)),
+  };
+}
+
 export function personalSidebar(overrides: WorkspaceLayoutOverrides) {
   const normal = resolveEffectiveLayoutConfig('muse', overrides);
+  const navigation = sidebarNavigation(overrides);
   const minimal = overrides.minimalSidebar === true;
   const visible = (key: SidebarSection, fallback: boolean) =>
     minimal ? overrides.minimalSections?.[key] === true : fallback;
   return {
+    ...navigation,
     minimal,
-    showWork: visible('showWork', true),
-    showFeed: visible('showFeed', true),
+    showWork: navigation.pinned.includes('work'),
+    showFeed: navigation.pinned.includes('feed'),
     showUtilities: visible('showUtilities', true),
     showSpacesShelf: visible('showSpacesShelf', normal.showSpacesShelf),
     showSideChats: visible('showSideChats', normal.showSideChats),
     showExternalSessions: visible('showExternalSessions', normal.showExternalSessions),
-    showCodeReview: visible('showCodeReview', normal.showCodeReview),
     showDccGatewayStrip: visible('showDccGatewayStrip', normal.showDccGatewayStrip),
   };
 }

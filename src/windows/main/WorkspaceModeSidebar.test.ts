@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { parse } from 'postcss';
 import { act, createElement } from 'react';
 import { create } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -9,6 +11,7 @@ import { useDesktopUpdaterStore } from '../../services/desktopUpdater';
 import { ProactiveAgentCardStrip } from '../../components/guidance/ProactiveAgentCardStrip';
 import i18n from '../../i18n';
 import type { WorkbenchThread } from '../../types/workbench';
+import { DccBrandLogo } from '../../components/DccBrandLogo';
 import { WorkspaceModeSidebar } from './WorkspaceModeSidebar';
 
 const proactive = useProactiveAgentStore.getState();
@@ -47,6 +50,7 @@ function history() {
 beforeEach(async () => {
   await i18n.changeLanguage('zh-CN');
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('Offline sidebar fixture')));
   useWorkbenchStore.setState({
     workspaceMode: 'muse', sidebarCollapsed: false, railView: 'home', layoutOverrides: {},
     leadAgentId: 'lead', activeAgentId: 'lead', activeThreadId: personalId,
@@ -71,12 +75,126 @@ afterEach(async () => {
 });
 
 
+describe('Sidebar sizing and accessible names', () => {
+  it('uses local drawer space for density and keeps type metrics independent of DPR and width', () => {
+    const sheet = parse(readFileSync(new URL('./workspaceSidebar.css', import.meta.url), 'utf8'));
+    const base = new Map<string, Record<string, string>>();
+    const containers: string[] = [];
+    sheet.walkRules(rule => {
+      if (rule.parent?.type !== 'root') return;
+      rule.walkDecls(decl => {
+        for (const selector of rule.selectors) {
+          const values = base.get(selector) ?? {};
+          values[decl.prop] = decl.value;
+          base.set(selector, values);
+        }
+      });
+    });
+    sheet.walkAtRules('container', query => {
+      containers.push(query.params);
+      query.walkDecls(decl => expect(decl.prop).not.toMatch(/^(font|line-height|zoom|transform)/));
+    });
+    expect(base.get('.dcc-sidebar-pane')).toMatchObject({
+      container: 'dcc-sidebar / inline-size',
+      '--dcc-sidebar-inset': expect.stringContaining('cqi'),
+      'overflow-x': 'clip',
+    });
+    expect(containers.some(query => query.startsWith('dcc-sidebar '))).toBe(true);
+    for (const [role, size, leading] of [
+      ['row', 'var(--dcc-type-14, 14px)', 'var(--dcc-leading-14, 20px)'],
+      ['item', 'var(--dcc-type-ui, 13px)', 'var(--dcc-leading-14, 20px)'],
+      ['caption', 'var(--dcc-type-12, 12px)', 'var(--dcc-leading-12, 16px)'],
+    ]) {
+      expect(base.get('.dcc-sidebar-' + role)).toMatchObject({ 'font-size': size, 'line-height': leading });
+    }
+    expect(base.get('.dcc-sidebar-row')).toMatchObject({ 'min-height': '30px', 'white-space': 'nowrap' });
+    expect(base.get('.dcc-sidebar-tool')?.flex).toBe('none');
+    expect(base.get('.dcc-sidebar-row > svg')?.flex).toBe('none');
+    expect(base.get('.dcc-sidebar-navigation')).toMatchObject({
+      'min-height': '0', 'overflow-x': 'hidden', 'overflow-y': 'auto',
+    });
+    expect(base.get('.dcc-sidebar-editor .dcc-sidebar-grip')).toMatchObject({
+      flex: 'none', 'touch-action': 'none', cursor: 'grab',
+    });
+    expect(base.get('.dcc-sidebar-check')?.['border-radius']).toBe('50%');
+    expect(base.get('.dcc-sidebar-edit-row[data-drop]::after')?.['pointer-events']).toBe('none');
+  });
+
+  it('keeps the expanded label and icon roles stable across split, minimal and parent-owned widths', () => {
+    const name = 'DCC Buddy · 超长工作室名称 · 制作パイプライン';
+    useWorkbenchStore.setState({
+      runtimeConfig: { ...initial.runtimeConfig, agentName: name },
+      rightPaneCollapsed: true,
+    });
+    mount();
+    const pane = () => byId('muse-sidebar');
+    const check = (width: string) => {
+      expect(pane().props.style.width).toBe(width);
+      expect(pane().props.className).toContain('dcc-sidebar-pane');
+      const profile = byId('sidebar-profile');
+      expect(profile.props['aria-label']).toContain(name);
+      expect(profile.findByProps({ title: name }).props.className).toContain('truncate');
+      const action = byId('sidebar-new-chat');
+      expect(action.props.className).toContain('dcc-sidebar-row');
+      expect(action.props.title).toBe('新对话');
+      expect(action.findByType('svg').props.width).toBe(16);
+      expect(action.findByType('span').props.className).toContain('truncate');
+    };
+    check('min(236px, calc(100vw - 56px))');
+    act(() => useWorkbenchStore.setState({ rightPaneCollapsed: false }));
+    check('min(208px, calc(100vw - 56px))');
+    act(() => useWorkbenchStore.setState({ layoutOverrides: { minimalSidebar: true } }));
+    expect(view.root.findAllByProps({ 'data-testid': 'sidebar-chat-search' })).toHaveLength(0);
+    for (const width of ['198px', '216px', '288px', '100%']) {
+      act(() => view.update(createElement(WorkspaceModeSidebar, { width })));
+      check(width);
+    }
+    act(() => view.update(createElement(WorkspaceModeSidebar, { width: '100%', collapsed: true })));
+    const rail = byId('muse-compact-rail');
+    expect(rail.props.style?.width).toBeUndefined();
+    expect(rail.props.className).toContain('w-[52px]');
+    expect(rail.props.className).not.toContain('dcc-sidebar-pane');
+    expect(byId('compact-rail-new-chat').props['aria-label']).toBe('新对话');
+    expect(byId('compact-rail-new-chat').findByType('svg').props.width).toBe(16);
+  });
+
+  it('keeps the Studio tour action operable and the priority shortcut backed by the filter menu', () => {
+    const createNewThread = vi.fn();
+    useWorkbenchStore.setState({ workspaceMode: 'studio', rightPaneCollapsed: false, createNewThread });
+    mount();
+    const pane = view.root.findByType('aside');
+    expect(pane.props.style.width).toBe('min(216px, calc(100vw - 56px))');
+    expect(pane.props.className).toContain('dcc-sidebar-pane');
+    const action = pane.findByProps({ 'data-tour-anchor': 'new' });
+    expect(action.type).toBe('button');
+    expect(action.props.className).toContain('dcc-sidebar-row');
+    expect(action.findByType('span').props.className).toContain('truncate');
+    expect(action.findByType('svg').props.width).toBe(16);
+    act(() => action.props.onClick());
+    expect(createNewThread).toHaveBeenCalledWith('lead');
+    const mode = pane.findByProps({ title: '研发工作台' });
+    expect(mode.props.className).toContain('min-w-0');
+    expect(mode.findByType('svg').props.className).toContain('shrink-0');
+    const filter = pane.findByProps({ title: '分组与排序 (Group By / Sort By)' });
+    const priority = () => pane.findByProps({ 'data-testid': 'studio-priority-toggle' });
+    act(() => filter.props.onClick());
+    click('sidebar-filter-pinned-only');
+    expect(priority().props['aria-pressed']).toBe(true);
+    act(() => priority().props.onClick());
+    expect(priority().props['aria-pressed']).toBe(false);
+  });
+});
+
 describe('Muse personal navigation', () => {
   it('keeps minimal and full sidebar choices independent across collapse', () => {
     mount();
-    click('sidebar-more-trigger');
-    click('sidebar-more-customize');
+    const customize = () => {
+      click('sidebar-more-trigger');
+      click('sidebar-more-customize');
+    };
+    customize();
     click('sidebar-toggle-minimal');
+    click('sidebar-customize-done');
     const count = (id: string) => view.root.findAllByProps({ 'data-testid': id }).length;
     for (const id of ['sidebar-main-chat', 'sidebar-nav-files', 'sidebar-nav-plugins', 'sidebar-more-trigger']) {
       expect(count(id)).toBe(1);
@@ -84,11 +202,17 @@ describe('Muse personal navigation', () => {
     for (const id of ['sidebar-nav-feed', 'sidebar-work-nav-btn', 'sidebar-spaces-trigger', 'sidebar-footer-settings-btn']) {
       expect(count(id)).toBe(0);
     }
-    click('sidebar-toggle-showFeed');
+    customize();
+    click('sidebar-pin-feed');
+    click('sidebar-customize-done');
     expect(count('sidebar-nav-feed')).toBe(1);
+    customize();
     click('sidebar-toggle-minimal');
+    click('sidebar-customize-done');
     expect(count('sidebar-work-nav-btn')).toBe(1);
+    customize();
     click('sidebar-toggle-minimal');
+    click('sidebar-customize-done');
     act(() => useWorkbenchStore.setState({ sidebarCollapsed: true }));
     expect(count('compact-rail-work')).toBe(0);
     expect(count('compact-rail-feed')).toBe(1);
@@ -176,19 +300,20 @@ describe('Muse personal navigation', () => {
     expect(byId('sidebar-toggle-showCodeReview').props['aria-checked']).toBe(true);
     click('sidebar-toggle-showCodeReview');
     expect(byId('sidebar-toggle-showCodeReview').props['aria-checked']).toBe(false);
-    click('sidebar-more-trigger');
+    expect(useWorkbenchStore.getState().layoutOverrides.showCodeReview).toBeUndefined();
+    click('sidebar-customize-done');
     expect(useWorkbenchStore.getState().overlayOcclusionCount).toBe(0);
     click('sidebar-more-trigger');
     expect(view.root.findAllByProps({ 'data-testid': 'sidebar-nav-assay' })).toHaveLength(0);
     click('sidebar-more-trigger');
     click('sidebar-customize-trigger');
     for (const key of ['showExternalSessions', 'showCodeReview', 'showSpacesShelf', 'showSideChats', 'showDccGatewayStrip']) {
-      expect(byId(`sidebar-toggle-${key}`).props.role).toBe('menuitemcheckbox');
+      expect(byId(`sidebar-toggle-${key}`).props.role).toBe('checkbox');
     }
     click('sidebar-toggle-showCodeReview');
     click('sidebar-toggle-showSpacesShelf');
     click('sidebar-toggle-showSideChats');
-    click('sidebar-customize-trigger');
+    click('sidebar-customize-done');
     expect(view.root.findAllByProps({ 'data-testid': 'sidebar-spaces-trigger' })).toHaveLength(0);
     expect(history()).toHaveLength(0);
     click('sidebar-more-trigger');
@@ -422,6 +547,12 @@ describe('Muse personal navigation', () => {
       expect(group(app)[0].props['aria-expanded']).toBe(false);
       act(() => { group(app)[0].props.onClick(); });
     }
+    const parent = group('blender')[0];
+    const logo = parent.findByType(DccBrandLogo);
+    expect(logo.props.size).toBe(16);
+    expect(logo.props.className).toContain('shrink-0');
+    expect(logo.findByType('img').props.className).toContain('object-contain');
+    expect(parent.findAllByType('span').some(node => node.props.className?.includes('flex-1 truncate'))).toBe(true);
     expect(group('blender')).toHaveLength(2);
     expect(group('zbrush')).toHaveLength(3);
     expect(group('zbrush')[1].props.title).not.toBe(group('zbrush')[2].props.title);

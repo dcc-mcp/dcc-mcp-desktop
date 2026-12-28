@@ -7,6 +7,8 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+pub(crate) mod install_detection;
+
 #[derive(Debug, Clone, Serialize)]
 pub struct DetectedAgent {
     pub id: String,
@@ -62,9 +64,10 @@ pub struct ProvisionOutput {
 }
 
 pub fn scan() -> Vec<DetectedAgent> {
+    let locations = install_detection::InstallLocations::read(|key| env::var_os(key));
     candidates()
         .into_iter()
-        .map(|candidate| candidate.detect())
+        .map(|candidate| candidate.detect(&locations))
         .collect()
 }
 
@@ -245,7 +248,7 @@ impl AgentCandidate {
         }
     }
 
-    fn detect(&self) -> DetectedAgent {
+    fn detect(&self, locations: &install_detection::InstallLocations) -> DetectedAgent {
         let (executable_path, blocked) = self.command.map(discover_command).unwrap_or_default();
         let paths = self
             .config_paths
@@ -253,8 +256,11 @@ impl AgentCandidate {
             .map(|relative| home_config_path(relative))
             .collect::<Vec<_>>();
         let mut result = self.detect_with(executable_path, paths, agent_config_path(self.id).ok());
-        if blocked {
-            result.detected_from.push("not_executable".to_string());
+        // Installation hints must never promote a new path to a launchable command.
+        if result.executable.is_none() {
+            if let Some(hint) = locations.hint(self.id, self.command, blocked) {
+                result.detected_from.push(hint.into());
+            }
         }
         result
     }

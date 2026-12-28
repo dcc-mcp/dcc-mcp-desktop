@@ -26,7 +26,7 @@ const DEFAULT_APPROVAL: CueMeshLiveApprovalConfig = {
 
 export function VoiceModelsConfigCard() {
   const { t } = useTranslation();
-  const { modelCatalog, setPermissionMode, showToast } = useWorkbenchStore();
+  const { modelCatalog, showToast } = useWorkbenchStore();
 
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -80,7 +80,6 @@ export function VoiceModelsConfigCard() {
       setExecutionEffort(saved.execution_effort ?? '');
       const savedApproval = saved.approval ?? approval;
       setApproval(savedApproval);
-      setPermissionMode(savedApproval.mode === 'auto' ? 'auto' : 'approval');
       showToast(t('voiceSettings.savedToast', 'Voice & execution model settings saved'));
     } catch (err) {
       const msg = err instanceof Error ? err.message : t('voiceSettings.saveError');

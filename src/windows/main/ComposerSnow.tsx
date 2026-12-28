@@ -2,7 +2,8 @@ import { memo, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Snowflake } from 'lucide-react';
 import { saveHomePreferences, snowModes, useHomePreferences } from './homePreferences';
-import { inSnowSeason } from './homeSuggestions';
+import { calendarDay } from './occasion/calendar';
+import { useLocalDay } from './occasion/localClock';
 import './composerSnow.css';
 
 export function SnowPreference() {
@@ -11,7 +12,7 @@ export function SnowPreference() {
   return <fieldset className="min-w-0 p-1 text-xs text-[var(--dcc-secondary)]">
     <legend className="flex items-center gap-2 pb-1">
       <Snowflake aria-hidden size={14} className="shrink-0" />
-      <span className="min-w-0 flex-1 truncate">{t('chatLayout.snow')}</span>
+      <span className="min-w-0 flex-1 truncate">{t('occasion.calendar')}</span>
     </legend>
     <div className="grid grid-cols-3 rounded-lg bg-[var(--dcc-inset)] p-0.5">
       {snowModes.map(mode => <button type="button" key={mode} data-snow-mode={mode}
@@ -23,38 +24,37 @@ export function SnowPreference() {
   </fieldset>;
 }
 
-export const ComposerSnow = memo(function ComposerSnow({ empty, background = false }: {
+type Season = ReturnType<typeof calendarDay>;
+
+export const ComposerSnow = memo(function ComposerSnow({ empty, background = false, preview }: {
   empty: boolean;
   background?: boolean;
+  preview?: Exclude<Season, 'studio'>;
 }) {
   const snow = useHomePreferences(state => state.snow);
-  const [season, setSeason] = useState(() => inSnowSeason(new Date()));
+  const date = useLocalDay();
+  const season = preview ?? calendarDay(date);
   const [reduced, setReduced] = useState(() =>
     !!globalThis.window?.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
   useEffect(() => {
-    if (typeof window === 'undefined') return;
-    const query = window.matchMedia?.('(prefers-reduced-motion: reduce)');
-    const check = () => {
-      setSeason(inSnowSeason(new Date()));
-      setReduced(!!query?.matches);
-    };
-    window.addEventListener('focus', check);
+    const query = globalThis.window?.matchMedia?.('(prefers-reduced-motion: reduce)');
+    const check = () => setReduced(!!query?.matches);
     query?.addEventListener?.('change', check);
-    return () => {
-      window.removeEventListener('focus', check);
-      query?.removeEventListener?.('change', check);
-    };
+    return () => query?.removeEventListener?.('change', check);
   }, []);
-  if (snow === 'off' || !empty || !season || reduced) return null;
-  return <div className="dcc-composer-snow" aria-hidden data-snow={snow} data-background={background || undefined}>
-    {Array.from({ length: snow === 'festive' ? 24 : 12 }, (_, index) => (
-      <i key={index} style={{
-        left: `${(index * 37 + 3) % 98}%`,
-        top: background ? `${(index * 17) % 86}%` : undefined,
-        animationDelay: `${-(index * 0.83)}s`,
-        animationDuration: `${5.8 + (index % 4) * 0.7}s`,
-        ['--snow-size' as string]: `${(snow === 'festive' ? 11 : 7) + (index % 3) * 2}px`,
-      }}>✦</i>
-    ))}
+  if (snow === 'off' || !empty || season === 'studio' || reduced) return null;
+  return <div className="dcc-composer-snow" aria-hidden data-snow={snow} data-season={season}
+    data-background={background || undefined}>
+    {Array.from({ length: snow === 'festive' ? 24 : 12 }, (_, index) => {
+      const duration = background ? 16 + (index * 7) % 13 : 4 + (index % 3);
+      const large = index % 3 === 0;
+      return <i key={index} style={{
+        left: ((index * 61.803 + 3) % 98) + '%',
+        animationDelay: -(duration * ((index * .38197 + .16) % 1)) + 's',
+        animationDuration: duration + 's',
+        ['--flake' as string]: (background ? (large ? 21 : 12 + (index % 5)) : 11 + (index % 3)) + 'px',
+        ['--drift' as string]: (index % 2 ? 1 : -1) * (background ? 16 + (index % 5) * 8 : 6) + 'px',
+      }} />;
+    })}
   </div>;
 });

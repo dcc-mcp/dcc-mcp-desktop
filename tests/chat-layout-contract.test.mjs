@@ -53,3 +53,11 @@ test('every built-in workflow ships a small local preview matching the reserved 
     assert.ok(Buffer.byteLength(svg) <= 8192);
   }
 });
+
+test('the feed stays readable with a profile open during a rapid dock transition', () => {
+  const narrow = '(max-width: 959px)';
+  assert.equal(declaration(layout, '.dcc-workbench-panels > .dcc-profile-drawer', 'position', narrow), 'absolute');
+  assert.equal(declaration(layout, '.dcc-workbench-panels:not([data-chat-layout]) > .dcc-workbench-center',
+    'min-width', narrow), 'min(100%, 284px)');
+  assert.match(read('src/windows/main/MainWorkbench.tsx'), /ref=\{panelRow\.ref\}\s+className="dcc-workbench-panels /);
+});

@@ -1,42 +1,76 @@
-/* The empty home shares the seasonal ornament with the composer's outside edge. */
+/* Only the local matte artwork is masked. No canvas, timers or input hit targets. */
 .dcc-composer-snow {
+  --ornament: url('/ornaments/frost.svg');
+  --fall: 38px;
+  --tone: color-mix(in srgb, var(--dcc-text) 64%, var(--dcc-illustration-ice));
+  --strength: .42;
   pointer-events: none;
+  user-select: none;
   position: absolute;
-  inset: -24px 24px auto;
+  inset: -26px 20px auto;
   height: 24px;
   overflow: hidden;
-  color: var(--dcc-secondary);
-  opacity: .48;
+  contain: paint;
 }
 .dcc-composer-snow[data-background] {
   inset: 0;
   height: auto;
   z-index: -1;
-  --snow-fall: 72px;
+  --fall: calc(var(--chat-height, 100dvh) + 40px);
+  mask-image: radial-gradient(ellipse 47% 39% at center, transparent 42%, currentColor 97%);
 }
-.dcc-composer-snow[data-snow="festive"] {
-  color: color-mix(in srgb, var(--dcc-text) 70%, var(--dcc-link));
-  opacity: .8;
+.dcc-composer-snow[data-snow="festive"] { --strength: .69; }
+.dcc-composer-snow[data-season="lunar"] {
+  --ornament: url('/ornaments/petal.svg');
+  --tone: var(--dcc-illustration-vermilion);
 }
+.dcc-composer-snow[data-season="lunar"] i:nth-child(3n) { --tone: var(--dcc-illustration-gold); }
+.dcc-composer-snow[data-season="winter"] i:nth-child(3n) { --ornament: url('/ornaments/crystal.svg'); }
 .dcc-composer-snow i {
   position: absolute;
-  top: -3px;
-  width: var(--snow-size, 8px);
-  height: var(--snow-size, 8px);
-  display: grid;
-  place-items: center;
-  opacity: 0;
-  font-style: normal;
-  font-size: var(--snow-size, 8px);
-  line-height: 1;
-  animation: dcc-buddy-snow 6s ease-in-out infinite;
+  top: -28px;
+  width: var(--flake);
+  height: var(--flake);
+  animation: dcc-ornament-drift linear infinite;
 }
-@keyframes dcc-buddy-snow {
-  0% { transform: translate3d(-4px, -3px, 0) rotate(0deg); opacity: 0; }
-  18% { opacity: .78; }
-  58% { opacity: .62; }
-  100% { transform: translate3d(4px, var(--snow-fall, 25px), 0) rotate(180deg); opacity: 0; }
+.dcc-composer-snow i::before,
+.dcc-composer-snow i::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  mask: var(--ornament) center / contain no-repeat;
+  background: var(--tone);
+  animation: dcc-ornament-turn 13s linear infinite;
+  animation-duration: inherit;
+  animation-delay: inherit;
 }
+.dcc-composer-snow i::after { display: none; }
+.dcc-composer-snow i:nth-child(even)::before { animation-direction: reverse; }
+@container dcc-chat (min-width: 850px) {
+  .dcc-composer-snow[data-background] i::after {
+    display: block;
+    translate: 13cqi 27dvh;
+    scale: .72;
+    opacity: .85;
+    animation-direction: reverse;
+  }
+  .dcc-composer-snow[data-background] i:nth-child(even)::after { translate: -16cqi -23dvh; }
+}
+@container dcc-chat (min-width: 1600px) {
+  .dcc-composer-snow[data-background] i {
+    width: calc(1.38 * var(--flake));
+    height: calc(1.38 * var(--flake));
+  }
+}
+@keyframes dcc-ornament-drift {
+  0% { transform: translate3d(0, 0, 0); opacity: 0; }
+  12% { opacity: var(--strength); }
+  28% { transform: translate3d(var(--drift), calc(.28 * var(--fall)), 0); }
+  62% { transform: translate3d(calc(-.4 * var(--drift)), calc(.62 * var(--fall)), 0); }
+  85% { opacity: var(--strength); }
+  100% { transform: translate3d(var(--drift), var(--fall), 0); opacity: 0; }
+}
+@keyframes dcc-ornament-turn { to { transform: rotate(160deg); } }
 .dcc-composer-box:focus-within .dcc-composer-snow,
 .dcc-chat-body:has(textarea:not(:placeholder-shown)) .dcc-composer-snow { display: none; }
 @media (prefers-reduced-motion: reduce), (forced-colors: active) {

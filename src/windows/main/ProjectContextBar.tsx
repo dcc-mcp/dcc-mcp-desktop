@@ -1,30 +1,24 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  useEffect, useId, useLayoutEffect, useMemo, useRef, useState,
+  type KeyboardEvent, type ReactNode, type RefObject,
+} from 'react';
 import { useTranslation } from 'react-i18next';
+import { useShallow } from 'zustand/react/shallow';
 import {
-  ArrowRight,
-  Check,
-  ChevronDown,
-  ChevronRight,
-  Cloud,
-  Download,
-  Folder,
-  FolderOpen,
-  GitBranch,
-  Laptop,
-  Search,
-  Server,
-  X,
+  ArrowRight, Check, ChevronDown, Cloud, Download, Ellipsis, Folder, FolderOpen,
+  GitBranch, Laptop, Monitor, Search, Server, Settings2, X,
 } from 'lucide-react';
+import { cuemeshClient } from '../../api/cuemeshClient';
 import {
-  inspectGitProjectNative,
-  isTauriRuntime,
-  pickProjectFolderNative,
-  type GitProjectInfoNative,
+  inspectGitProjectNative, isTauriRuntime, pickProjectFolderNative, type GitProjectInfoNative,
 } from '../../api/workbenchCommands';
 import { resolveCueMeshOrigin } from '../../platform/platformAdapter';
 import { loopbackAwareFetch } from '../../api/tauriLoopbackFetch';
+import { AnchoredPopover } from '../../components/ui/AnchoredPopover';
 import { useOverlayOcclusion } from '../../lib/useOverlayOcclusion';
-import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
+import { captureDraftGuard, useWorkbenchStore, type WorkbenchState } from '../../stores/useWorkbenchStore';
+import { OutputRegistrationToggle } from './projects/OutputRegistrationToggle';
+import './projectContextBar.css';
 
 export interface WorkLocationTarget {
   id: string;
@@ -33,6 +27,17 @@ export interface WorkLocationTarget {
   subtitle?: string;
   online?: boolean;
 }
+
+export interface ProjectContextBarProps {
+  mode?: 'full' | 'bound-pill';
+  compactRow?: boolean;
+  explicitlyExpanded?: boolean;
+  onRequestExpand?: () => void;
+  onDismiss?: () => void;
+}
+
+type Picker = 'location' | 'project' | 'branch';
+type ProjectPatch = Parameters<WorkbenchState['updateActiveThreadProject']>[0];
 
 /** Strip Windows verbatim `\\?\` prefix for clean display & storage. */
 export function cleanProjectPath(raw?: string | null): string {
@@ -50,619 +55,476 @@ export function cleanProjectPath(raw?: string | null): string {
 function shortFolderName(path: string): string {
   const normalized = cleanProjectPath(path).replace(/[\\/]+$/, '');
   const parts = normalized.split(/[\\/]/).filter(Boolean);
-  return parts[parts.length - 1] || normalized;
+  return parts[parts.length - 1] || cleanProjectPath(path);
 }
 
-/**
- * Refined Codex / Antigravity-style Workspace & Git Context strip docked above the composer.
- * Uses borderless ghost triggers that stay quiet until hovered or bound to a workspace.
- */
-export function ProjectContextBar({
-  mode = 'full',
-  explicitlyExpanded = false,
-  onRequestExpand,
-  onDismiss,
-}: {
-  mode?: 'full' | 'bound-pill';
-  explicitlyExpanded?: boolean;
-  onRequestExpand?: () => void;
-  onDismiss?: () => void;
-} = {}) {
+// An existing thread owns the whole tuple. Missing fields must not come from a different draft.
+function projectContext(state: WorkbenchState) {
+  const thread = state.threads.find(item => item.id === state.activeThreadId);
+  const draft = !state.activeThreadId;
+  const dir = cleanProjectPath(draft ? state.draftProjectDir : thread?.projectDir);
+  return {
+    owner: JSON.stringify([state.activeThreadId, state.activeAgentId, thread?.agentId,
+      thread?.cuemeshSessionId, thread?.isDraft, state.liveRosterRevision, cuemeshClient.getConnectionRevision()]),
+    unavailable: !draft && !thread,
+    dir,
+    branch: dir ? (draft ? state.draftGitBranch : thread?.gitBranch)?.trim() || '' : '',
+    worktree: dir ? cleanProjectPath(draft ? state.draftWorktreePath : thread?.worktreePath) : '',
+  };
+}
+
+type Context = ReturnType<typeof projectContext>;
+
+function stillCurrent(context: Context) {
+  const now = projectContext(useWorkbenchStore.getState());
+  return !now.unavailable && now.owner === context.owner && now.dir === context.dir &&
+    now.branch === context.branch && now.worktree === context.worktree;
+}
+
+function pathKey(path: string) {
+  const value = cleanProjectPath(path).replace(/\\/g, '/');
+  const normalized = value.replace(/\/+$/, '') || value;
+  return /^(?:[a-z]:|\/\/)/i.test(normalized) ? normalized.toLowerCase() : normalized;
+}
+
+function useProjectSelection(context: Context) {
   const { t } = useTranslation();
-  const {
-    threads,
-    activeThreadId,
-    draftProjectDir,
-    draftGitBranch,
-    draftWorktreePath,
-    updateActiveThreadProject,
-    setImportModalOpen,
-  } = useWorkbenchStore();
+  const [pending, setPending] = useState(false);
+  const [browsing, setBrowsing] = useState(false);
+  const request = useRef(0);
+  // A native folder picker outlives its portal. AnchoredPopover covers the menus themselves.
+  useOverlayOcclusion(browsing);
+  useLayoutEffect(() => {
+    setPending(false);
+    setBrowsing(false);
+    return () => { request.current++; };
+  }, [context.dir, context.branch, context.worktree]);
 
-  const activeThread = useMemo(
-    () => threads.find((th) => th.id === activeThreadId) ?? null,
-    [threads, activeThreadId],
-  );
-
-  const currentProjectDir = cleanProjectPath(activeThread?.projectDir ?? draftProjectDir);
-  const currentBranch = (activeThread?.gitBranch ?? draftGitBranch ?? '').trim();
-  const currentWorktree = cleanProjectPath(activeThread?.worktreePath ?? draftWorktreePath);
-
-  const recentProjects = useMemo(() => {
-    const seen = new Set<string>();
-    const list: string[] = [];
-    for (const th of threads) {
-      const cleaned = cleanProjectPath(th.projectDir);
-      if (cleaned && !seen.has(cleaned.toLowerCase())) {
-        seen.add(cleaned.toLowerCase());
-        list.push(cleaned);
+  async function select(choice: ProjectPatch | string | null) {
+    if (pending || !stillCurrent(context)) return;
+    const id = ++request.current;
+    const ownsDraft = captureDraftGuard(useWorkbenchStore.getState());
+    const current = () => id === request.current && stillCurrent(context) && ownsDraft(useWorkbenchStore.getState());
+    setPending(true);
+    try {
+      if (choice === null) {
+        setBrowsing(true);
+        choice = await pickProjectFolderNative();
+        if (!current() || !choice) return;
+        setBrowsing(false);
+      }
+      let patch: ProjectPatch;
+      if (typeof choice === 'string') {
+        const dir = cleanProjectPath(choice);
+        if ((!dir && choice) || pathKey(dir) === pathKey(context.dir)) return;
+        const info = dir ? await inspectGitProjectNative(dir) : null;
+        if (!current()) return;
+        patch = {
+          projectDir: cleanProjectPath(info?.path) || dir,
+          gitBranch: info?.isGit ? info.branch?.trim() || '' : '',
+          worktreePath: '',
+        };
+      } else {
+        patch = choice;
+      }
+      await useWorkbenchStore.getState().updateActiveThreadProject(patch);
+    } catch {
+      if (current()) useWorkbenchStore.getState().showToast(t('projectBar.updateFailed', 'Couldn’t update the project. Try again.'));
+    } finally {
+      if (id === request.current) {
+        setPending(false);
+        setBrowsing(false);
       }
     }
-    return list.slice(0, 8);
-  }, [threads]);
-
-  const [locationMenuOpen, setLocationMenuOpen] = useState(false);
-  const [locationQuery, setLocationQuery] = useState('');
-  const [remotePeers, setRemotePeers] = useState<WorkLocationTarget[]>([]);
-  const [cloudSubtitle, setCloudSubtitle] = useState<string | null>(null);
-  const [cloudOnline, setCloudOnline] = useState(false);
-  const [activeLocationId, setActiveLocationId] = useState<string>('local');
-  const [projectMenuOpen, setProjectMenuOpen] = useState(false);
-  const [branchMenuOpen, setBranchMenuOpen] = useState(false);
-  const [manualPath, setManualPath] = useState('');
-  const [gitInfo, setGitInfo] = useState<GitProjectInfoNative | null>(null);
-  const barRef = useRef<HTMLDivElement | null>(null);
-
-  useOverlayOcclusion(locationMenuOpen || projectMenuOpen || branchMenuOpen);
-
-  const workLocations = useMemo<WorkLocationTarget[]>(
-    () => [
-      {
-        id: 'local',
-        kind: 'local',
-        label: t('projectBar.thisComputer', 'This Computer'),
-        online: true,
-      },
-      {
-        id: 'cloud',
-        kind: 'cloud',
-        label: t('projectBar.cloud', 'Cloud'),
-        subtitle: cloudSubtitle || t('projectBar.defaultEnv', 'Default environment'),
-        online: cloudOnline,
-      },
-      ...remotePeers,
-    ],
-    [t, cloudSubtitle, cloudOnline, remotePeers],
-  );
-
-  // Discover remote federated / relay compute hosts from CueMesh when opening Work Location menu.
-  useEffect(() => {
-    if (!locationMenuOpen) return;
-    let cancelled = false;
-    const origin = resolveCueMeshOrigin();
-    void loopbackAwareFetch(`${origin}/api/v1/relay/status`)
-      .then((res) => (res.ok ? res.json() : null))
-      .then(
-        (
-          data: {
-            peers?: Array<{ node_id?: string; label?: string; online?: boolean }>;
-            cloud_url?: string;
-          } | null,
-        ) => {
-          if (cancelled || !data) return;
-          setCloudSubtitle(data.cloud_url ? data.cloud_url.replace(/^https?:\/\//, '') : null);
-          setCloudOnline(Boolean(data.cloud_url));
-          const peers: WorkLocationTarget[] = [];
-          if (Array.isArray(data.peers)) {
-            for (const peer of data.peers) {
-              const id = peer.node_id || peer.label;
-              if (!id) continue;
-              peers.push({
-                id: `remote:${id}`,
-                kind: 'remote',
-                label: peer.label || id,
-                subtitle: peer.node_id,
-                online: peer.online !== false,
-              });
-            }
-          }
-          setRemotePeers(peers);
-        },
-      )
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
-  }, [locationMenuOpen]);
-
-  const activeLocation = useMemo(
-    () => workLocations.find((loc) => loc.id === activeLocationId) ?? workLocations[0],
-    [workLocations, activeLocationId],
-  );
-
-  const filteredLocations = useMemo(() => {
-    const q = locationQuery.trim().toLowerCase();
-    if (!q) return workLocations;
-    return workLocations.filter(
-      (loc) =>
-        loc.label.toLowerCase().includes(q) ||
-        (loc.subtitle || '').toLowerCase().includes(q),
-    );
-  }, [workLocations, locationQuery]);
-
-  const filteredRecentProjects = useMemo(() => {
-    const q = manualPath.trim().toLowerCase();
-    if (!q) return recentProjects;
-    return recentProjects.filter((p) => p.toLowerCase().includes(q));
-  }, [recentProjects, manualPath]);
-
-  // Close popovers on outside click.
-  useEffect(() => {
-    if (!locationMenuOpen && !projectMenuOpen && !branchMenuOpen) return undefined;
-    const onPointerDown = (ev: MouseEvent) => {
-      if (barRef.current && !barRef.current.contains(ev.target as Node)) {
-        setLocationMenuOpen(false);
-        setProjectMenuOpen(false);
-        setBranchMenuOpen(false);
-      }
-    };
-    window.addEventListener('mousedown', onPointerDown);
-    return () => window.removeEventListener('mousedown', onPointerDown);
-  }, [locationMenuOpen, projectMenuOpen, branchMenuOpen]);
-
-  // Automatically inspect Git branch & worktrees whenever the project directory changes.
-  useEffect(() => {
-    if (!currentProjectDir) {
-      setGitInfo(null);
-      return;
-    }
-    let cancelled = false;
-    void inspectGitProjectNative(currentProjectDir).then((info) => {
-      if (cancelled || !info) return;
-      setGitInfo(info);
-      if (!currentBranch && info.branch) {
-        void updateActiveThreadProject({
-          projectDir: info.path,
-          gitBranch: info.branch,
-        });
-      }
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [currentProjectDir]);
-
-  const selectProjectDirectory = async (rawDir: string) => {
-    const cleaned = cleanProjectPath(rawDir);
-    setProjectMenuOpen(false);
-    setManualPath('');
-    if (!cleaned) {
-      await updateActiveThreadProject({ projectDir: '', gitBranch: '', worktreePath: '' });
-      setGitInfo(null);
-      return;
-    }
-    const info = await inspectGitProjectNative(cleaned);
-    setGitInfo(info);
-    await updateActiveThreadProject({
-      projectDir: info?.path || cleaned,
-      gitBranch: info?.branch || '',
-      worktreePath: '',
-    });
-  };
-
-  const handleBrowseNativeFolder = async () => {
-    const picked = await pickProjectFolderNative();
-    if (picked) {
-      await selectProjectDirectory(picked);
-    }
-  };
-
-  if (mode === 'bound-pill' && currentProjectDir) {
-    return (
-      <div
-        ref={barRef}
-        data-testid="personal-bound-workspace-pill"
-        className="mb-1.5 flex items-center gap-1.5 px-1 text-[11px] text-[var(--dcc-muted)]"
-      >
-        <button
-          type="button"
-          onClick={() => onRequestExpand?.()}
-          title={`${currentProjectDir} · 点击展开工作区与分支切换`}
-          className="inline-flex h-[24px] max-w-[260px] items-center gap-1.5 rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 text-[11px] text-[var(--dcc-secondary)] transition-colors hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]"
-        >
-          <FolderOpen size={11.5} className="shrink-0 text-[var(--dcc-link)]" />
-          <span className="truncate font-medium">{shortFolderName(currentProjectDir)}</span>
-          {currentBranch && (
-            <span className="inline-flex shrink-0 items-center gap-0.5 font-mono-tabular text-[10px] text-[var(--dcc-muted)]">
-              <GitBranch size={10} />
-              <span>{currentBranch}</span>
-            </span>
-          )}
-        </button>
-        <button
-          type="button"
-          onClick={() => void selectProjectDirectory('')}
-          aria-label="解绑当前代码项目目录"
-          title="解绑代码目录，回到纯净个人助理对话"
-          className="grid h-[20px] w-[20px] shrink-0 place-items-center rounded-full text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
-        >
-          <X size={11} />
-        </button>
-      </div>
-    );
   }
 
-  return (
-    <div
-      ref={barRef}
-      data-testid="project-context-bar"
-      data-explicit-open={explicitlyExpanded || undefined}
-      className="relative mb-1.5 flex items-center gap-0.5 px-1 text-[11.5px] text-[var(--dcc-muted)]"
-    >
-      {/* Work Location Switcher (`This Computer` / `Cloud` / `Remote Hosts`) */}
-      <div className="relative shrink-0">
-        <button
-          type="button"
-          onClick={() => {
-            setProjectMenuOpen(false);
-            setBranchMenuOpen(false);
-            setLocationMenuOpen((v) => !v);
-          }}
-          className={`inline-flex h-[24px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2 text-[11px] transition-colors ${
-            locationMenuOpen
-              ? 'bg-[var(--dcc-active)] text-[var(--dcc-text)]'
-              : 'text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
-          }`}
-        >
-          {activeLocation.kind === 'cloud' ? (
-            <Cloud size={12} className="shrink-0" />
-          ) : activeLocation.kind === 'remote' ? (
-            <span className="relative inline-flex shrink-0">
-              <Server size={12} />
-              <span
-                className={`absolute -bottom-0.5 -right-0.5 h-1.5 w-1.5 rounded-full ${
-                  activeLocation.online ? 'bg-[#22c55e]' : 'bg-[var(--dcc-muted)]'
-                }`}
-              />
-            </span>
-          ) : (
-            <Laptop size={12} className="shrink-0 opacity-80" />
-          )}
-          <span>{activeLocation.label}</span>
-        </button>
+  return { pending, select };
+}
 
-        {locationMenuOpen && (
-          <div
-            className="absolute bottom-[30px] left-0 z-40 w-[244px] rounded-[12px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-1.5 text-[11.5px] text-[var(--dcc-text)]"
-            style={{ boxShadow: 'var(--dcc-shadow-pop)' }}
-          >
-            <div className="relative mb-1">
-              <Search
-                size={11.5}
-                className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--dcc-muted)]"
-              />
-              <input
-                type="text"
-                value={locationQuery}
-                onChange={(e) => setLocationQuery(e.target.value)}
-                placeholder={t('projectBar.locationPlaceholder', 'Filter locations…')}
-                className="h-[28px] w-full rounded-[8px] bg-[var(--dcc-canvas)] pl-7 pr-2 text-[11.5px] text-[var(--dcc-text)] outline-none placeholder:text-[var(--dcc-muted)] focus:ring-1 focus:ring-[var(--dcc-focus-border)]"
-              />
-            </div>
-            <div className="space-y-0.5">
-              {filteredLocations.map((loc) => {
-                const selected = loc.id === activeLocation.id;
-                return (
-                  <button
-                    key={loc.id}
-                    type="button"
-                    onClick={() => {
-                      setActiveLocationId(loc.id);
-                      setLocationMenuOpen(false);
-                    }}
-                    className={`flex w-full items-center justify-between gap-2 rounded-[8px] px-2 py-1.5 text-left transition-colors ${
-                      selected
-                        ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
-                        : 'text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
-                    }`}
-                  >
-                    <span className="flex min-w-0 items-center gap-2">
-                      {loc.kind === 'cloud' ? (
-                        <Cloud size={12.5} className="shrink-0 text-[var(--dcc-muted)]" />
-                      ) : loc.kind === 'remote' ? (
-                        <Server size={12.5} className="shrink-0 text-[var(--dcc-muted)]" />
-                      ) : (
-                        <Laptop size={12.5} className="shrink-0 text-[var(--dcc-muted)]" />
-                      )}
-                      <span className="truncate">{loc.label}</span>
-                      {loc.subtitle && (
-                        <span className="truncate text-[10px] text-[var(--dcc-muted)]">
-                          {loc.subtitle}
-                        </span>
-                      )}
-                    </span>
-                    {selected ? (
-                      <Check size={12} className="shrink-0 text-[#22c55e]" />
-                    ) : loc.kind !== 'local' ? (
-                      <ChevronRight size={11.5} className="shrink-0 text-[var(--dcc-muted)]" />
-                    ) : null}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        )}
-      </div>
+function useProjectGit(context: Context, compact: boolean, open: boolean) {
+  const [info, setInfo] = useState<GitProjectInfoNative | null>();
+  const inspect = !!context.dir && (!compact || open);
+  useEffect(() => {
+    setInfo(undefined);
+    if (!inspect) return;
+    const ownsDraft = captureDraftGuard(useWorkbenchStore.getState());
+    let cancelled = false;
+    void inspectGitProjectNative(context.dir).then(result => {
+      if (cancelled) return;
+      if (!stillCurrent(context) || !ownsDraft(useWorkbenchStore.getState())) return setInfo(null);
+      setInfo(result);
+      // Only the detailed editor may hydrate missing project metadata.
+      if (!compact && !context.branch && !context.worktree && result?.isGit && result.branch) {
+        void useWorkbenchStore.getState().updateActiveThreadProject({
+          projectDir: cleanProjectPath(result.path) || context.dir, gitBranch: result.branch,
+        });
+      }
+    }, () => { if (!cancelled) setInfo(null); });
+    return () => { cancelled = true; };
+  }, [inspect, compact, context]);
+  return info;
+}
 
-      {/* Project Workspace Dropdown */}
-      <div className="relative min-w-0 max-w-[180px] shrink">
-        <button
-          type="button"
-          onClick={() => {
-            setLocationMenuOpen(false);
-            setBranchMenuOpen(false);
-            setProjectMenuOpen((v) => !v);
-          }}
-          title={currentProjectDir || t('projectBar.selectProject', 'Select workspace')}
-          className={`flex h-[24px] max-w-full min-w-0 items-center gap-1.5 overflow-hidden rounded-md px-2 text-[11px] transition-colors ${
-            projectMenuOpen
-              ? 'bg-[var(--dcc-active)] text-[var(--dcc-text)]'
-              : currentProjectDir
-                ? 'text-[var(--dcc-text)] hover:bg-[var(--dcc-hover)]'
-                : 'text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
-          }`}
-        >
-          <Folder size={12} className="shrink-0 opacity-80" />
-          <span className="min-w-0 truncate font-medium">
-            {currentProjectDir
-              ? shortFolderName(currentProjectDir)
-              : t('projectBar.selectProject', 'Select workspace')}
-          </span>
-          <ChevronDown size={10.5} className="shrink-0 opacity-55" />
-        </button>
+function LocationIcon({ kind, compact }: { kind: WorkLocationTarget['kind']; compact: boolean }) {
+  const Icon = kind === 'cloud' ? Cloud : kind === 'remote' ? Server : compact ? Monitor : Laptop;
+  return <Icon size={compact ? 16 : 13} aria-hidden />;
+}
 
-        {projectMenuOpen && (
-          <div
-            className="absolute bottom-[30px] left-0 z-40 w-[300px] rounded-[12px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-1.5 text-[11.5px] text-[var(--dcc-text)]"
-            style={{ boxShadow: 'var(--dcc-shadow-pop)' }}
-          >
-            {/* Unified search / paste-path input at top (no nested bordered chrome) */}
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (manualPath.trim()) {
-                  void selectProjectDirectory(manualPath);
-                }
-              }}
-              className="relative mb-1 flex min-w-0 items-center gap-1"
-            >
-              <Search
-                size={12}
-                className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--dcc-muted)]"
-              />
-              <input
-                type="text"
-                autoFocus
-                value={manualPath}
-                onChange={(e) => setManualPath(e.target.value)}
-                placeholder={t(
-                  'projectBar.pathPlaceholder',
-                  'Search or paste folder path…',
-                )}
-                className="h-[29px] min-w-0 flex-1 rounded-[8px] bg-[var(--dcc-canvas)] pl-7 pr-2 text-[11.5px] text-[var(--dcc-text)] outline-none placeholder:text-[var(--dcc-muted)] focus:ring-1 focus:ring-[var(--dcc-focus-border)]"
-              />
-              {manualPath.trim() && (
-                <button
-                  type="submit"
-                  title={t('projectBar.apply', 'Apply')}
-                  aria-label={t('projectBar.apply', 'Apply')}
-                  className="grid h-[29px] w-[29px] shrink-0 place-items-center rounded-[6px] bg-[var(--dcc-active)] text-[var(--dcc-text)] hover:bg-[var(--dcc-hover)]"
-                >
-                  <ArrowRight size={11.5} />
-                </button>
-              )}
-            </form>
+function LocationChoices({ active, onSelect }: {
+  active: WorkLocationTarget;
+  onSelect: (location: WorkLocationTarget) => void;
+}) {
+  const { t } = useTranslation();
+  const [query, setQuery] = useState('');
+  const [peers, setPeers] = useState<WorkLocationTarget[]>([]);
+  const [cloud, setCloud] = useState<string>();
+  // The picker only mounts on an explicit request. Discovery never changes the selection.
+  useEffect(() => {
+    let cancelled = false;
+    const origin = resolveCueMeshOrigin();
+    void loopbackAwareFetch(origin + '/api/v1/relay/status')
+      .then(res => res.ok ? res.json() : null)
+      .then((data: { cloud_url?: string; peers?: { node_id?: string; label?: string; online?: boolean }[] } | null) => {
+        if (cancelled || !data) return;
+        setCloud(data.cloud_url?.replace(/^https?:\/\//, ''));
+        const found = new Map<string, WorkLocationTarget>();
+        for (const peer of Array.isArray(data.peers) ? data.peers : []) {
+          const id = peer.node_id || peer.label;
+          if (id) found.set(id, {
+            id: 'remote:' + id, kind: 'remote', label: peer.label || id,
+            subtitle: peer.node_id, online: peer.online !== false,
+          });
+        }
+        setPeers([...found.values()]);
+      }).catch(() => undefined);
+    return () => { cancelled = true; };
+  }, []);
 
-            {isTauriRuntime() && (
-              <button
-                type="button"
-                onClick={() => void handleBrowseNativeFolder()}
-                className="flex w-full items-center gap-2 whitespace-nowrap rounded-[8px] px-2 py-1.5 text-left text-[11.5px] font-medium text-[var(--dcc-text)] transition-colors hover:bg-[var(--dcc-hover)]"
-              >
-                <FolderOpen size={13} className="shrink-0 text-[var(--dcc-secondary)]" />
-                <span>{t('projectBar.selectProject', 'Choose local folder…')}</span>
-              </button>
-            )}
+  const locations: WorkLocationTarget[] = [
+    { id: 'local', kind: 'local', label: t('projectBar.thisComputer', 'This Computer'), online: true },
+    { id: 'cloud', kind: 'cloud', label: t('projectBar.cloud', 'Cloud'),
+      subtitle: cloud || t('projectBar.defaultEnv', 'Default environment'), online: !!cloud },
+    ...peers,
+  ];
+  const filter = query.trim().toLowerCase();
+  const matches = locations.filter(item =>
+    [item.label, item.subtitle].some(value => value?.toLowerCase().includes(filter)));
+  return <>
+    <label className="dcc-context-search">
+      <Search size={14} aria-hidden />
+      <input value={query} onChange={event => setQuery(event.target.value)}
+        aria-label={t('projectBar.locationLabel', 'Work location')}
+        placeholder={t('projectBar.locationPlaceholder', 'Filter locations…')} />
+    </label>
+    {matches.map(item => (
+      <button key={item.id} type="button" disabled={!item.online} aria-pressed={item.id === active.id}
+        title={item.subtitle || item.label} onClick={() => onSelect(item)}>
+        <LocationIcon kind={item.kind} compact />
+        <span className="dcc-context-description">
+          <span>{item.label}</span>
+          {item.subtitle && item.subtitle !== item.label && <small>{item.subtitle}</small>}
+        </span>
+        {!item.online && <small>{t('projectBar.offline', 'Offline')}</small>}
+        {item.id === active.id && <Check size={14} aria-hidden />}
+      </button>
+    ))}
+    {!matches.length && <p role="status">{t('projectBar.noLocations', 'No matching locations')}</p>}
+  </>;
+}
 
-            {filteredRecentProjects.length > 0 && (
-              <div className="mt-1 border-t border-[var(--dcc-divider)] pt-1">
-                <div className="flex items-center justify-between px-2 py-0.5 text-[10px] font-medium text-[var(--dcc-muted)]">
-                  <span>{t('projectBar.recent', 'Recent')}</span>
-                  {currentProjectDir && (
-                    <button
-                      type="button"
-                      onClick={() => void selectProjectDirectory('')}
-                      className="inline-flex items-center gap-0.5 text-[10px] text-[var(--dcc-muted)] hover:text-[var(--dcc-text)]"
-                    >
-                      <X size={10} />
-                      <span>{t('projectBar.clear', 'Clear')}</span>
-                    </button>
-                  )}
-                </div>
-                <div className="max-h-[172px] space-y-0.5 overflow-y-auto pt-0.5">
-                  {filteredRecentProjects.map((proj) => {
-                    const selected = proj.toLowerCase() === currentProjectDir.toLowerCase();
-                    return (
-                      <button
-                        key={proj}
-                        type="button"
-                        onClick={() => void selectProjectDirectory(proj)}
-                        className={`flex w-full items-center justify-between gap-2 rounded-[8px] px-2 py-1.5 text-left transition-colors ${
-                          selected
-                            ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
-                            : 'text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
-                        }`}
-                      >
-                        <div className="flex min-w-0 flex-1 items-center gap-2">
-                          <Folder size={12} className="shrink-0 opacity-65" />
-                          <div className="min-w-0 flex-1">
-                            <div className="truncate text-[11.5px] text-[var(--dcc-text)]">
-                              {shortFolderName(proj)}
-                            </div>
-                            <div className="truncate font-mono-tabular text-[9.5px] text-[var(--dcc-muted)]">
-                              {proj}
-                            </div>
-                          </div>
-                        </div>
-                        {selected && <Check size={12} className="shrink-0 text-[#22c55e]" />}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-          </div>
-        )}
-      </div>
+function ProjectChoices({ dir, onSelect, onExpand }: {
+  dir: string;
+  onSelect: (path: string | null) => void;
+  onExpand?: () => void;
+}) {
+  const { t } = useTranslation();
+  const [query, setQuery] = useState('');
+  const threads = useWorkbenchStore(state => state.threads);
+  const recent = useMemo(() => {
+    const paths = new Map<string, string>();
+    for (const thread of threads) {
+      if (thread.isDraft) continue;
+      const path = cleanProjectPath(thread.projectDir);
+      const key = pathKey(path);
+      if (path && !paths.has(key)) paths.set(key, path);
+      if (paths.size === 8) break;
+    }
+    return [...paths.values()];
+  }, [threads]);
+  const matches = recent.filter(path => path.toLowerCase().includes(query.trim().toLowerCase()));
+  return <>
+    <form className="dcc-context-search" onSubmit={event => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (query.trim()) onSelect(query);
+    }}>
+      <Search size={14} aria-hidden />
+      <input value={query} onChange={event => setQuery(event.target.value)}
+        aria-label={t('projectBar.projectDirLabel', 'Project directory')}
+        placeholder={t('projectBar.pathPlaceholder', 'Search or paste folder path…')} />
+      {query.trim() && <button type="submit" aria-label={t('projectBar.apply', 'Apply')}>
+        <ArrowRight size={14} aria-hidden />
+      </button>}
+    </form>
+    {isTauriRuntime() && <button type="button" onClick={() => onSelect(null)}>
+      <FolderOpen size={16} aria-hidden />
+      <span className="truncate">{t('projectBar.selectProject', 'Choose local folder…')}</span>
+    </button>}
+    {matches.length > 0 && <p>{t('projectBar.recent', 'Recent')}</p>}
+    {matches.map(path => {
+      const selected = pathKey(path) === pathKey(dir);
+      return <button key={path} type="button" aria-pressed={selected} title={path} onClick={() => onSelect(path)}>
+        <Folder size={16} aria-hidden />
+        <span className="dcc-context-description"><span>{shortFolderName(path)}</span><small>{path}</small></span>
+        {selected && <Check size={14} aria-hidden />}
+      </button>;
+    })}
+    {dir && <button type="button" onClick={() => onSelect('')} title={dir}>
+      <X size={15} aria-hidden /><span className="truncate">{t('projectBar.clearProject', 'Disconnect project')}</span>
+    </button>}
+    <OutputRegistrationToggle />
+    {onExpand && <button type="button" onClick={onExpand}>
+      <Settings2 size={15} aria-hidden /><span className="truncate">{t('projectBar.workspaceDetails', 'Workspace details')}</span>
+    </button>}
+  </>;
+}
 
-      {/* Git Branch & Worktree Selector Pill (auto-populated from Git repo) */}
-      {(currentBranch || (gitInfo && gitInfo.isGit)) && (
-        <div className="relative min-w-0 max-w-[155px] shrink">
-          <button
-            type="button"
-            onClick={() => {
-              setLocationMenuOpen(false);
-              setProjectMenuOpen(false);
-              setBranchMenuOpen((v) => !v);
-            }}
-            title={currentWorktree ? `Worktree: ${currentWorktree}` : currentBranch}
-            className={`flex h-[24px] max-w-full min-w-0 items-center gap-1 overflow-hidden rounded-md px-2 font-mono-tabular text-[11px] transition-colors ${
-              branchMenuOpen
-                ? 'bg-[var(--dcc-active)] text-[var(--dcc-text)]'
-                : 'text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
-            }`}
-          >
-            <GitBranch size={11.5} className="shrink-0 opacity-80" />
-            <span className="min-w-0 truncate">{currentBranch || gitInfo?.branch || 'HEAD'}</span>
-            {currentWorktree && (
-              <span className="hidden rounded bg-[var(--dcc-active)] px-1 text-[9px] text-[var(--dcc-muted)] sm:inline">
-                wt
-              </span>
-            )}
-            <ChevronDown size={10} className="shrink-0 opacity-55" />
-          </button>
+function BranchChoices({ context, info, onSelect }: {
+  context: Context;
+  info: GitProjectInfoNative | null | undefined;
+  onSelect: (patch: ProjectPatch) => void;
+}) {
+  const { t } = useTranslation();
+  const { dir, branch, worktree } = context;
+  const trees = info?.isGit && Array.isArray(info.worktrees)
+    ? info.worktrees.filter(item => cleanProjectPath(item?.path)) : [];
+  const branches = info?.isGit && Array.isArray(info.branches)
+    ? [...new Set(info.branches.filter(name => name?.trim()))] : [];
+  return <>
+    <div className="dcc-context-description dcc-context-current" title={worktree || dir}>
+      {branch && <span>{branch}</span>}
+      <small>{worktree || dir}</small>
+    </div>
+    {info === undefined ? <p role="status">{t('projectBar.loadingBranches', 'Loading branches…')}</p>
+      : !trees.length && !branches.length && <p role="status">
+        {t('projectBar.noBranches', 'No branches or worktrees available')}
+      </p>}
+    {trees.length > 0 && <p>{t('projectBar.worktrees', 'Worktrees')}</p>}
+    {trees.map(item => {
+      const path = cleanProjectPath(item.path);
+      const selected = pathKey(path) === pathKey(worktree || dir);
+      return <button type="button" key={path} title={path} aria-pressed={selected}
+        onClick={() => onSelect({ projectDir: dir, gitBranch: item.branch?.trim() || '', worktreePath: path })}>
+        <FolderOpen size={15} aria-hidden />
+        <span className="dcc-context-description">
+          <span>{item.branch || shortFolderName(path)}</span><small>{path}</small>
+        </span>
+        {selected && <Check size={14} aria-hidden />}
+      </button>;
+    })}
+    {branches.length > 0 && <p>{t('projectBar.branchLabel', 'Git branch')}</p>}
+    {branches.map(name => (
+      <button type="button" key={name} title={name} aria-pressed={name === branch}
+        onClick={() => onSelect({
+          projectDir: dir, gitBranch: name, ...(worktree && name !== branch ? { worktreePath: '' } : {}),
+        })}>
+        <GitBranch size={15} aria-hidden />
+        <span className="min-w-0 flex-1 truncate">{name}</span>
+        {name === branch && <Check size={14} aria-hidden />}
+      </button>
+    ))}
+  </>;
+}
 
-          {branchMenuOpen && (
-            <div
-              className="absolute bottom-[30px] left-0 z-40 w-[264px] rounded-[12px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-1.5 text-[11.5px] text-[var(--dcc-text)]"
-              style={{ boxShadow: 'var(--dcc-shadow-pop)' }}
-            >
-              {gitInfo && gitInfo.worktrees.length > 0 && (
-                <div className="mb-1 space-y-0.5">
-                  <div className="px-2 py-0.5 text-[10px] font-medium uppercase tracking-wide text-[var(--dcc-muted)]">
-                    Worktrees
-                  </div>
-                  <div className="max-h-[120px] space-y-0.5 overflow-y-auto">
-                    {gitInfo.worktrees.map((wt) => {
-                      const active =
-                        cleanProjectPath(wt.path).toLowerCase() ===
-                        (currentWorktree || currentProjectDir).toLowerCase();
-                      return (
-                        <button
-                          key={wt.path}
-                          type="button"
-                          onClick={() => {
-                            setBranchMenuOpen(false);
-                            void updateActiveThreadProject({
-                              projectDir: currentProjectDir,
-                              gitBranch: wt.branch || currentBranch,
-                              worktreePath: cleanProjectPath(wt.path),
-                            });
-                          }}
-                          className={`flex w-full items-center justify-between gap-2 rounded-[8px] px-2 py-1.5 text-left transition-colors ${
-                            active
-                              ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
-                              : 'text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
-                          }`}
-                        >
-                          <div className="min-w-0 flex-1">
-                            <div className="truncate font-mono-tabular text-[11px]">
-                              {wt.branch || shortFolderName(wt.path)}
-                            </div>
-                            <div className="truncate text-[9.5px] text-[var(--dcc-muted)]">
-                              {shortFolderName(wt.path)}
-                            </div>
-                          </div>
-                          {active && <Check size={11.5} className="shrink-0 text-[#22c55e]" />}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
+function PickerPanel({ id, label, anchor, close, last, children }: {
+  id: string;
+  label: string;
+  anchor: RefObject<HTMLButtonElement | null>;
+  close: (restoreFocus?: boolean) => void;
+  last: boolean;
+  children: ReactNode;
+}) {
+  const body = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    // fitAvailable hides the portal until its first measurement.
+    const focus = () => {
+      const panel = body.current;
+      if (!panel) return;
+      const items = Array.from(panel.querySelectorAll<HTMLElement>('input, button:enabled'));
+      (items.at(last ? -1 : 0) ?? panel).focus();
+    };
+    if (typeof window === 'undefined' || !window.requestAnimationFrame) return focus();
+    const frame = window.requestAnimationFrame(focus);
+    return () => window.cancelAnimationFrame(frame);
+  }, [last]);
 
-              {gitInfo && gitInfo.branches.length > 0 && (
-                <div className="space-y-0.5 border-t border-[var(--dcc-divider)] pt-1">
-                  <div className="px-2 py-0.5 text-[10px] font-medium uppercase tracking-wide text-[var(--dcc-muted)]">
-                    {t('projectBar.branchLabel', 'Branches')}
-                  </div>
-                  <div className="max-h-[120px] space-y-0.5 overflow-y-auto">
-                    {gitInfo.branches.slice(0, 15).map((br) => {
-                      const selected = br === currentBranch;
-                      return (
-                        <button
-                          key={br}
-                          type="button"
-                          onClick={() => {
-                            setBranchMenuOpen(false);
-                            void updateActiveThreadProject({
-                              projectDir: currentProjectDir,
-                              gitBranch: br,
-                            });
-                          }}
-                          className={`flex w-full items-center justify-between gap-2 rounded-[8px] px-2 py-1 text-left font-mono-tabular text-[11px] transition-colors ${
-                            selected
-                              ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
-                              : 'text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
-                          }`}
-                        >
-                          <span className="truncate">{br}</span>
-                          {selected && <Check size={11.5} className="shrink-0 text-[#22c55e]" />}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
-        </div>
-      )}
+  function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 || event.defaultPrevented) return;
+    const { key, currentTarget, target } = event;
+    if (key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      close(true);
+      return;
+    }
+    if (!['ArrowUp', 'ArrowDown', 'Home', 'End', 'Tab'].includes(key)) return;
+    const items = Array.from(currentTarget.querySelectorAll<HTMLElement>('input, button:enabled'));
+    const index = items.indexOf(target as HTMLElement);
+    if (key === 'Tab') {
+      if (!items.length || (event.shiftKey ? index <= 0 : index === items.length - 1)) close(true);
+      return;
+    }
+    if ((key === 'Home' || key === 'End') && (target as HTMLElement).tagName === 'INPUT') return;
+    if (!items.length) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const next = key === 'Home' ? 0 : key === 'End' ? items.length - 1
+      : key === 'ArrowUp' ? (index <= 0 ? items.length - 1 : index - 1) : (index + 1) % items.length;
+    items[next].focus();
+  }
 
-      {/* Read-only Ecosystem Importer Ghost Action */}
-      <button
-        type="button"
-        onClick={() => setImportModalOpen(true)}
-        title={t(
-          'importer.openTooltip',
-          'Import sessions & memories from Codex, Claude Code, or Antigravity',
-        )}
-        className="ml-auto inline-flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-2 text-[11px] text-[var(--dcc-muted)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
-      >
-        <Download size={11.5} className="shrink-0 opacity-80" />
+  return <AnchoredPopover open anchorRef={anchor} id={id} ariaLabel={label} role="dialog"
+    side="top" align="start" offset={6} margin={12} fitAvailable estimatedWidth={312} estimatedHeight={356}
+    onClose={() => close()} className="dcc-context-popover dcc-scroll-thin" dataTestId="project-context-popover">
+    <div ref={body} tabIndex={-1} onKeyDown={onKeyDown} className="dcc-context-options">
+      {children}
+    </div>
+  </AnchoredPopover>;
+}
+
+export function ProjectContextBar(props: ProjectContextBarProps = {}) {
+  const context = useWorkbenchStore(useShallow(projectContext));
+  // Reset queries, location and pending native actions on owner changes, including draft materialization.
+  return <ProjectControls key={context.owner} {...props} context={context} />;
+}
+
+function ProjectControls({
+  context, mode = 'full', compactRow = false, explicitlyExpanded = false, onRequestExpand, onDismiss,
+}: ProjectContextBarProps & { context: Context }) {
+  const { t } = useTranslation();
+  const [opened, setOpened] = useState<{ kind: Picker; context: Context; last: boolean } | null>(null);
+  // An owner can rebind its project while a picker is waiting. Do not probe the replacement.
+  const picker = opened?.context === context ? opened.kind : null;
+  const [location, setLocation] = useState<WorkLocationTarget | null>(null);
+  const anchor = useRef<HTMLButtonElement>(null);
+  const panelId = useId();
+  const { dir, branch, worktree } = context;
+  const { select, pending } = useProjectSelection(context);
+  const info = useProjectGit(context, compactRow, picker === 'branch');
+  const locked = context.unavailable || pending;
+  const local = t('projectBar.thisComputer', 'This Computer');
+  const active = location || { id: 'local', kind: 'local' as const, label: local };
+  const locationName = active.kind === 'local' ? local : active.kind === 'cloud'
+    ? t('projectBar.cloud', 'Cloud') : active.label;
+  const projectName = dir ? shortFolderName(dir) : compactRow
+    ? t('projectBar.chooseProject', 'Choose project') : t('projectBar.selectProject', 'Select workspace');
+  const branchName = branch || (!compactRow && info?.isGit ? info.branch?.trim() : '');
+  const worktreeLabel = t('projectBar.worktree', 'Worktree');
+  const branchLabel = t('projectBar.branchLabel', 'Git branch');
+  const branchTitle = [branchName, worktree && worktreeLabel + ' · ' + worktree].filter(Boolean).join(' · ');
+  const showBranch = dir && (branchName || worktree || (!compactRow && info?.isGit));
+  const labels = {
+    location: t('projectBar.locationLabel', 'Work location'),
+    project: t('projectBar.projectDirLabel', 'Project directory'),
+    branch: branchLabel,
+  };
+
+  useLayoutEffect(() => { setOpened(null); }, [compactRow, mode]);
+
+  function close(restoreFocus = false) {
+    if (restoreFocus) anchor.current?.focus({ preventScroll: true });
+    setOpened(null);
+  }
+
+  function choose(choice: string | ProjectPatch | null) {
+    close(true);
+    void select(choice);
+  }
+
+  function trigger(kind: Picker, title: string, content: ReactNode) {
+    const expanded = picker === kind;
+    return <button type="button" data-context-trigger={kind} className="dcc-context-trigger"
+      aria-haspopup="dialog" aria-controls={expanded ? panelId : undefined} aria-expanded={expanded}
+      aria-label={labels[kind] + ' · ' + title} title={title} disabled={locked}
+      onClick={event => {
+        anchor.current = event.currentTarget;
+        setOpened(expanded ? null : { kind, context, last: false });
+      }}
+      onKeyDown={event => {
+        if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 || event.defaultPrevented) return;
+        if (event.key === 'Escape' && expanded) {
+          event.preventDefault();
+          event.stopPropagation();
+          close(true);
+        } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+          event.preventDefault();
+          event.stopPropagation();
+          anchor.current = event.currentTarget;
+          setOpened({ kind, context, last: event.key === 'ArrowUp' });
+        }
+      }}>
+      {content}
+      {(compactRow || kind !== 'location') && <ChevronDown className="dcc-context-chevron" size={12} aria-hidden />}
+      {compactRow && kind === 'branch' && <Ellipsis className="dcc-context-overflow" size={16} aria-hidden />}
+    </button>;
+  }
+
+  if (!compactRow && mode === 'bound-pill' && dir) {
+    return <div data-testid="personal-bound-workspace-pill"
+      className="mb-1.5 flex min-w-0 items-center gap-1.5 px-1 text-[11px] text-[var(--dcc-muted)]">
+      <button type="button" onClick={onRequestExpand} title={dir}
+        className="inline-flex h-[24px] min-w-0 max-w-[260px] items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]">
+        <FolderOpen size={12} className="shrink-0" aria-hidden />
+        <span className="min-w-0 truncate font-medium">{projectName}</span>
+        {branch && <><GitBranch size={11} className="shrink-0" aria-hidden />
+          <span className="min-w-0 truncate font-mono-tabular">{branch}</span></>}
+      </button>
+      <button type="button" disabled={locked} onClick={() => void select('')}
+        aria-label={t('projectBar.clearProject', 'Disconnect project')}
+        className="grid size-5 shrink-0 place-items-center rounded-full hover:bg-[var(--dcc-hover)]">
+        <X size={11} aria-hidden />
+      </button>
+    </div>;
+  }
+
+  return <div className={compactRow ? 'dcc-project-context dcc-context-row' : 'dcc-project-context dcc-context-full'}
+    data-testid={compactRow ? 'project-context-row' : 'project-context-bar'}
+    data-explicit-open={explicitlyExpanded || undefined} aria-busy={pending || undefined}>
+    {trigger('location', locationName, <>
+      <LocationIcon kind={active.kind} compact={compactRow} />
+      <span className="dcc-context-name">{locationName}</span>
+    </>)}
+    {trigger('project', dir || projectName, <>
+      <Folder size={compactRow ? 16 : 13} aria-hidden />
+      <span className="dcc-context-name">{projectName}</span>
+    </>)}
+    {showBranch && trigger('branch', branchTitle || branchLabel, <>
+      <GitBranch size={compactRow ? 16 : 13} aria-hidden />
+      <span className="dcc-context-name">{branchName || (worktree ? shortFolderName(worktree) : branchLabel)}</span>
+      {worktree && <span className="dcc-context-worktree">
+        <span>· {compactRow ? worktreeLabel : 'wt'}</span>
+        {compactRow && <FolderOpen size={14} aria-hidden />}
+      </span>}
+    </>)}
+    {!compactRow && <>
+      <button type="button" className="dcc-context-import" onClick={() => useWorkbenchStore.getState().setImportModalOpen(true)}
+        title={t('importer.openTooltip', 'Import sessions & memories from Codex, Claude Code, or Antigravity')}>
+        <Download size={12} aria-hidden />
         <span>{t('importer.buttonLabel', 'Import')}</span>
       </button>
-      {onDismiss && (
-        <button
-          type="button"
-          onClick={onDismiss}
-          aria-label="收起代码工作区条"
-          title="收起代码工作区条"
-          className="grid h-[22px] w-[22px] shrink-0 place-items-center rounded-md text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
-        >
-          <X size={11.5} />
-        </button>
-      )}
-    </div>
-  );
+      {onDismiss && <button type="button" onClick={onDismiss} aria-label={t('projectBar.collapseWorkspace', 'Hide workspace details')}>
+        <X size={12} aria-hidden />
+      </button>}
+    </>}
+    {picker && <PickerPanel key={picker} id={panelId} label={labels[picker]}
+      anchor={anchor} close={close} last={opened.last}>
+      {picker === 'location' && <LocationChoices active={active} onSelect={item => {
+        setLocation(item);
+        close(true);
+      }} />}
+      {picker === 'project' && <ProjectChoices dir={dir} onSelect={choose}
+        onExpand={compactRow && onRequestExpand ? () => { close(true); onRequestExpand(); } : undefined} />}
+      {picker === 'branch' && <BranchChoices context={context} info={info} onSelect={choose} />}
+    </PickerPanel>}
+  </div>;
 }

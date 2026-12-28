@@ -1,3 +1,5 @@
+import { engineRunOptions, type EngineRunOptions } from './engineOptions';
+
 // CueMesh deserializes RunOptions with deny_unknown_fields. Server capabilities are
 // discovered from /api/v1/runtime; desktop-only preferences such as orchestration
 // and emulator settings must stay out of this object.
@@ -12,6 +14,10 @@ export type CueMeshRuntimeCapabilitiesSource = {
 };
 
 const scalarOptions = ['model', 'effort', 'tier', 'permission_mode'] as const;
+type StandardOptions = Partial<Record<typeof scalarOptions[number], string>> & {
+  skill_ids?: string[];
+  persistent?: boolean;
+};
 
 /** Resolve the continuous-execution wire policy from runtime capabilities. */
 export function resolveRunCapabilities(
@@ -29,9 +35,11 @@ export function resolveRunCapabilities(
 export function cueMeshRunOptions(
   source?: Readonly<Record<string, unknown>>,
   capabilities: CueMeshRunCapabilities = { persistent: false },
-): Record<string, string | string[] | boolean> {
-  const wire: Record<string, string | string[] | boolean> = {};
+  owner?: { agentId?: string; sessionId?: string },
+): EngineRunOptions | StandardOptions {
+  const wire: StandardOptions = {};
   if (!source) return wire;
+  if ('execution' in source) return engineRunOptions(source, owner);
   for (const key of scalarOptions) {
     const value = source[key];
     if (value == null) continue;

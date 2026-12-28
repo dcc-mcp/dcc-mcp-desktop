@@ -19,7 +19,7 @@
         "backgroundColor": "#18181b",
         "width": 1360,
         "height": 840,
-        "minWidth": 860,
+        "minWidth": 380,
         "minHeight": 580,
         "decorations": false,
         "resizable": true,

@@ -1,4 +1,7 @@
 import { act, createElement as h } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { AgentThreadIssuePill, AgentThreadOutputsPopover } from '@auroraview/agent-ui/deliverables';
+import { AgentSubagentHeaderControl } from '@auroraview/agent-ui/subagents';
 import { create } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
 import { HeaderPopoverBoundary } from './HeaderPopoverBoundary';
@@ -7,6 +10,19 @@ const occlusion = vi.hoisted(() => vi.fn());
 vi.mock('../../lib/useOverlayOcclusion', () => ({ useOverlayOcclusion: occlusion }));
 
 afterEach(() => { vi.unstubAllGlobals(); vi.clearAllMocks(); });
+
+it('keeps shared triggers directly under the responsive header tool selectors', () => {
+  const controls = [
+    h(AgentThreadIssuePill, {}),
+    h(AgentThreadOutputsPopover, { items: [] }),
+    h(AgentSubagentHeaderControl, { workers: [] }),
+  ];
+  for (const children of controls) {
+    const markup = renderToStaticMarkup(h(HeaderPopoverBoundary, { children }));
+    // The narrow toolbar rule targets .dcc-chat-header-tools > div > button.
+    expect(markup).toMatch(/^<div class="[^"]*\bdcc-chat-header-tools\b[^"]*"><div\b[^>]*><button\b/);
+  }
+});
 
 it('closes a shared popover without losing focus to a native surface or swallowing IME Escape', () => {
   const doc = new EventTarget();

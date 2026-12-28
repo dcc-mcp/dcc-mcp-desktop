@@ -293,14 +293,14 @@ export function RailSecondaryView({ onReturnToChat }: { onReturnToChat?: () => v
           <section className="space-y-2.5 border-t border-[var(--dcc-divider)] pt-5">
             <div className="flex items-center justify-between">
               <h2 className="text-[13.5px] font-semibold text-[var(--dcc-text)]">
-                外部消息通道触发器 ({botBindings.length})
+                消息通道 ({botBindings.length})
               </h2>
               <button
                 type="button"
-                onClick={() => setBotDrawerAgentId('voxy-lead')}
+                onClick={() => setBotDrawerAgentId(useWorkbenchStore.getState().leadAgentId)}
                 className="text-[12px] text-[var(--dcc-link)] hover:underline"
               >
-                + 新增飞书 / 钉钉通道
+                + 添加通道
               </button>
             </div>
             <div className="space-y-2">
@@ -314,18 +314,20 @@ export function RailSecondaryView({ onReturnToChat }: { onReturnToChat?: () => v
                       <PlatformPill platform={b.platform} />
                       <strong className="text-[13.5px] text-[var(--dcc-text)]">{b.botName}</strong>
                       <span className="font-mono-tabular text-[11px] text-[var(--dcc-muted)]">
-                        → {runtimeConfig?.agentName || BUDDY_NAME}
+                        → {b.agentId === useWorkbenchStore.getState().leadAgentId
+                          ? runtimeConfig?.agentName || BUDDY_NAME
+                          : useWorkbenchStore.getState().cuemeshAgents.find(agent => agent.id === b.agentId)?.name || b.agentId}
                       </span>
                     </div>
                     <div className="font-mono-tabular text-[11px] text-[var(--dcc-muted)]">
-                      {b.callbackUrl}
+                      {b.cuemeshChannelId ? b.platform : b.autoReply === false ? '仅发送通知' : '接收状态待验证'}
                     </div>
                   </div>
 
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
-                      onClick={() => setBotDrawerAgentId('voxy-lead')}
+                      onClick={() => setBotDrawerAgentId(b.agentId)}
                       className="rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-3 py-1.5 text-[12px] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]"
                     >
                       <Bot size={13} className="mr-1 inline" />
@@ -367,4 +369,4 @@ export function RailSecondaryView({ onReturnToChat }: { onReturnToChat?: () => v
       <CodexSettingsWorkspace onReturnToChat={onReturnToChat} />
     </div>
   );
-}
+}

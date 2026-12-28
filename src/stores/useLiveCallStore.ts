@@ -4,6 +4,8 @@
  */
 
 import { create } from 'zustand';
+import { liveStartPermission } from '../api/liveCallPolicy';
+import { SessionPolicyError } from '../api/sessionPolicy';
 import {
   CueMeshLiveError,
   LIVE_CALL_CLEANUP_TIMEOUT_MS,
@@ -26,7 +28,6 @@ import {
 } from '../api/liveCallClient';
 import {
   dialVoiceCall,
-  type PeerConnectionLike,
   type VoiceDeps,
   type VoiceDial,
 } from '@dcc-mcp/live-call/peer';
@@ -50,21 +51,20 @@ import {
 } from '@dcc-mcp/live-call/ringback';
 import {
   createLiveOptionSync, emptyLiveOptions, sameLiveTarget,
-  type LiveCallRunOptionsSync, type LiveOptionState,
+  type LiveCallPermission, type LiveCallRunOptionsSync, type LiveOptionState,
 } from './liveCallOptions';
 export type { LiveCallRunOptionsSync } from './liveCallOptions';
 import { describeLiveCallError } from '@dcc-mcp/live-call';
 import { isLiveCallActive, type LiveCallPhase, type LiveDccTarget } from '@dcc-mcp/live-call/types';
 import type { CallBinding } from '../lib/liveCallBinding';
+import {
+  blocksLiveCallRetry, isLiveCallMediaIssue, liveCallMediaAvailable, LiveCallMediaError,
+  liveCallMediaMessage, liveCallVoiceDeps, requireLiveCallMedia, type LiveCallMediaIssue,
+} from '../lib/liveCallMedia';
 import i18n from '../i18n';
 import { playUiSound } from '../lib/uiSounds';
 import { classifyTurnFailure, isDraftThreadId } from '../lib/threadLifecycle';
 import { logTelemetry } from '../lib/telemetryLogger';
-
-const browserVoiceDeps: VoiceDeps = {
-  getUserMedia: (constraints) => navigator.mediaDevices.getUserMedia(constraints),
-  createPeerConnection: (config) => new RTCPeerConnection(config) as unknown as PeerConnectionLike,
-};
 
 /**
  * Optional test/automation overrides so Vitest, CDP fake-audio capture harnesses,
@@ -89,8 +89,9 @@ export function configureLiveCallTransportForTest(hooks: LiveCallTransportHooks 
   transportHooks = hooks;
 }
 
-function resolveVoiceDeps(): VoiceDeps {
-  return transportHooks?.voiceDeps ?? browserVoiceDeps;
+/** Check before materializing a draft as well as at the actual dial boundary. */
+export function liveCallUnavailableMessage(): string | null {
+  return liveCallMediaAvailable(transportHooks?.voiceDeps) ? null : liveCallMediaMessage('unavailable', i18n.t);
 }
 
 function resolveLiveClient() {
@@ -120,11 +121,13 @@ function readCustomRingtone() {
 }
 
 type DisconnectReason =
+  | LiveCallMediaIssue
   | 'transport' | 'channel' | 'expired' | 'remote' | 'replaced' | 'denied'
   | 'runtimeChanged' | 'media' | 'target' | 'diagnostics' | 'timeout' | 'start';
 
 interface DialAttempt {
   controller: AbortController;
+  policy?: LiveCallPermission;
   options: StartCallOptions;
   previous: RetryContext | null;
   recovery: LiveStartRecovery;
@@ -246,6 +249,7 @@ function serviceFailure(cause: unknown): DisconnectReason | undefined {
 
 function disconnect(reason: DisconnectReason, remoteClosed = false, message?: string) {
   if (!attempt) return;
+  const mediaIssue = isLiveCallMediaIssue(reason) ? reason : null;
   const state = useLiveCallStore.getState();
   const callId = activeCallId;
   const { options, connected, agentId, previous, recovery } = attempt;
@@ -276,12 +280,23 @@ function disconnect(reason: DisconnectReason, remoteClosed = false, message?: st
   useLiveCallStore.setState({
     ...idleCall,
     phase: remoteClosed ? 'ended' : 'error',
-    caption: message || i18n.t(`liveCall.disconnect.${reason}`),
-    retrySessionId: sessionId || null,
+    mediaIssue,
+    caption: mediaIssue ? liveCallMediaMessage(mediaIssue, i18n.t) : message || i18n.t(`liveCall.disconnect.${reason}`),
+    retrySessionId: blocksLiveCallRetry(mediaIssue) ? null : sessionId || null,
   });
 }
 
+function policyCaption(cause: SessionPolicyError) {
+  const key = cause.code === 'unsupported' ? 'policyUnsupported' : 'policyUnverified';
+  const fallback = i18n.t(`executionPolicy.status.${cause.code}`, { defaultValue: i18n.t('liveCall.disconnect.denied') });
+  return i18n.t(`liveCall.disconnect.${key}`, { defaultValue: fallback });
+}
+
 function terminalFailure(cause: unknown) {
+  if (cause instanceof SessionPolicyError) {
+    disconnect('denied', false, policyCaption(cause));
+    return true;
+  }
   const reason = serviceFailure(cause);
   if (reason !== 'expired' && reason !== 'runtimeChanged' && reason !== 'target') return false;
   disconnect(reason, reason !== 'target');
@@ -295,12 +310,13 @@ function installOptionSync(owner: DialAttempt, callId: string, sessionId: string
     useLiveCallStore.getState().activeSessionId === sessionId;
   const settings: ReturnType<typeof createLiveOptionSync> = createLiveOptionSync({
     callId, sessionId, target, agentId: owner.agentId, signal: owner.controller.signal,
+    permission: owner.policy?.mode,
     modelRevision: receipt?.modelRevision,
     current: () => current() && owner.settings === settings,
     state: useLiveCallStore.getState,
     publish: useLiveCallStore.setState,
-    patch: ({ model, effort, permissionMode, expectedModelRevision }) =>
-      resolveLiveClient().updateSession(callId, { model, effort, permissionMode, expectedModelRevision }, connection),
+    patch: ({ model, effort, expectedModelRevision }) =>
+      resolveLiveClient().updateSession(callId, { model, effort, expectedModelRevision }, connection),
     read: () => resolveLiveClient().getSession(callId, connection),
     terminal: terminalFailure,
   }, receipt?.revision);
@@ -319,6 +335,7 @@ function startElapsedTimer() {
 }
 
 export interface StartCallOptions {
+  resolvePolicy?: (sessionId: string | null, agentId?: string | null) => Promise<LiveCallPermission>;
   /** Explicit dials can never toggle a call already started by another entry. */
   binding?: CallBinding;
   sessionId?: string | null;
@@ -386,6 +403,7 @@ function interruptFailure(cause: unknown): LiveInterruptStatus {
 interface LiveCallStoreState extends LiveOptionState {
   activeAgentId: string | null;
   retrySessionId: string | null;
+  mediaIssue: LiveCallMediaIssue | null;
   retryCall: (options?: LiveCallRunOptionsSync) => Promise<void>;
   dismissDisconnect: () => void;
   phase: LiveCallPhase;
@@ -737,6 +755,10 @@ function submitUtterance(text: string, utteranceId: string) {
   const callId = activeCallId;
   const turns = activeTurns;
   if (!text || !callId || !turns) return;
+  if (attempt?.policy && !attempt.policy.current()) {
+    terminalFailure(new SessionPolicyError('stale'));
+    return;
+  }
   if (attempt?.options.binding?.targetAvailable?.() === false) {
     disconnect('target');
     return;
@@ -780,6 +802,7 @@ const idleCall = {
   activeAgentId: null,
   activeSessionId: null,
   retrySessionId: null,
+  mediaIssue: null,
   activeDccTarget: null,
   activeEnvironmentLabel: null,
   activeProjectDir: null,
@@ -807,6 +830,10 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
   ringbackStyle: readSavedRingback(),
 
   syncRunOptions: async (options) => {
+    if (attempt?.policy && !attempt.policy.current()) {
+      terminalFailure(new SessionPolicyError('stale'));
+      return;
+    }
     await attempt?.settings?.sync(options);
   },
 
@@ -823,6 +850,8 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
     const target = requested && !isDraftThreadId(requested) ? requested : null;
     if (callId && env.sessionId !== undefined && !target) return;
     const nextSessionId = target ?? prev.activeSessionId;
+    // The live endpoint cannot transfer a verified session policy to another chat.
+    if (attempt?.policy && nextSessionId !== prev.activeSessionId) return;
     const nextField = (value: string | null | undefined, current: string | null) =>
       value === undefined && nextSessionId === prev.activeSessionId ? current : value?.trim() || null;
     const nextLabel = nextField(env.environmentLabel, prev.activeEnvironmentLabel);
@@ -891,6 +920,9 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
       if (ack?.callId !== callId || ack.sessionId !== nextSessionId) {
         throw new CueMeshLiveError('session_unconfirmed', 'Voice session change was not confirmed.', 0);
       }
+      if (attempt?.policy && (!attempt.policy.current() || ack.permissionMode !== attempt.policy.mode)) {
+        throw new SessionPolicyError('unverified');
+      }
       confirmedSessionSyncToken = token;
       commit(ack);
     } catch (cause) {
@@ -951,14 +983,14 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
   },
 
   dismissDisconnect: () => {
-    if (!retry || attempt) return;
-    retry.recovery.discard();
+    if (attempt || (!retry && !get().mediaIssue)) return;
+    retry?.recovery.discard();
     retry = null;
     set(idleCall);
   },
 
   retryCall: async (options) => {
-    if (!retry || attempt) return;
+    if (!retry || attempt || blocksLiveCallRetry(get().mediaIssue)) return;
     const saved = retry.options;
     if (options && options.sessionId !== saved.sessionId) return;
     if (saved.binding && !saved.binding.stillCurrent(saved.sessionId)) {
@@ -972,6 +1004,11 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
 
   toggleCall: async (options = {}) => {
     if (attempt || isLiveCallActive(get().phase)) return;
+    const voiceDeps = transportHooks?.voiceDeps;
+    if (!liveCallMediaAvailable(voiceDeps)) {
+      set({ ...idleCall, phase: 'error', mediaIssue: 'unavailable', caption: liveCallMediaMessage('unavailable', i18n.t) });
+      return;
+    }
     const { binding } = options;
     const dccTarget = binding?.dccTarget && { ...binding.dccTarget };
     const previous = retry && retry.options.sessionId === options.sessionId ? retry : null;
@@ -991,7 +1028,10 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
     const owner: DialAttempt = {
       controller: new AbortController(),
       recovery: previous?.recovery ?? new LiveStartRecovery(),
-      options: { ...options, binding: binding && { ...binding, dccTarget } },
+      options: {
+        ...options, binding: binding && { ...binding, dccTarget },
+        resolvePolicy: options.resolvePolicy ?? previous?.options.resolvePolicy,
+      },
       previous,
       connected: false,
     };
@@ -1032,9 +1072,23 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
 
     try {
       if (cancelled()) return;
-      const dialed = await withLiveDeadline(dialVoiceCall(resolveVoiceDeps(), {
+      const safeSessionId = isDraftThreadId(options.sessionId) ? null : (options.sessionId ?? null);
+      const { resolvePolicy } = owner.options;
+      if (resolvePolicy) {
+        const policy = await withLiveDeadline(resolvePolicy(safeSessionId, options.agentId), 10_000, signal);
+        if (cancelled()) return;
+        if (!policy.current() || !policy.selected()) throw new SessionPolicyError('stale');
+        owner.policy = policy;
+        const stop = policy.watch(() => {
+          if (!cancelled()) terminalFailure(new SessionPolicyError('unverified'));
+        });
+        signal.addEventListener('abort', stop, { once: true });
+      }
+      const requestedPerm = owner.policy?.mode ?? liveStartPermission(options.permissionMode);
+      if (!owner.policy && requestedPerm !== 'read-only') throw new SessionPolicyError('unverified');
+      const dialed = await withLiveDeadline(dialVoiceCall(liveCallVoiceDeps(voiceDeps), {
         signal,
-        onMediaEnded: () => fail('media'),
+        onMediaEnded: () => fail(liveCallMediaAvailable(voiceDeps) ? 'media' : 'unavailable'),
         onEventsChannelClosed: () => fail('channel'),
         onEventsChannelOpen: () => clearTimeout(owner.channelTimer),
         onRemoteTrack: (track) => {
@@ -1102,6 +1156,7 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
       }
 
       activeDial = dialed;
+      requireLiveCallMedia(voiceDeps);
       dialed.setMuted(get().muted);
       set({ audioStream: dialed.stream as unknown as MediaStream });
 
@@ -1123,11 +1178,9 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
           ? options.modelLabel?.trim() || effectiveModel
           : effectiveModel;
       const effectiveEffort = options.effort?.trim() || liveCfg?.execution_effort?.trim() || null;
-      const requestedPerm = options.permissionMode?.trim() || null;
       const effectiveVoice = options.voice?.trim() || liveCfg?.voice?.trim() || null;
       const effectiveVoiceModel = options.voiceModel?.trim() || liveCfg?.voice_model?.trim() || null;
 
-      const safeSessionId = isDraftThreadId(options.sessionId) ? null : (options.sessionId ?? null);
       let previousCallId: string | undefined;
       if (previous?.callId && !(await previous.cleanup)) {
         if (cancelled()) return;
@@ -1158,14 +1211,22 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
         fail('runtimeChanged', true);
         return;
       }
+      if (owner.policy && (!owner.policy.current() || !owner.policy.selected())) throw new SessionPolicyError('stale');
+      requireLiveCallMedia(voiceDeps);
       logTelemetry({ category: 'live-call', action: previous ? 'live.retry.dispatch' : 'live.dial.dispatch',
         meta: { bound: !!dccTarget, scopedCleanup: !!previousCallId } });
       const start = resolveLiveClient().startSession({
         sdp: dialed.offerSdp,
         signal,
         recovery: owner.recovery,
-        stillCurrent: () => !cancelled() && binding?.stillCurrent(safeSessionId) !== false &&
-          sameLiveTarget(dccTarget, binding?.dccTarget) && (!dccTarget || binding?.targetAvailable?.() !== false),
+        stillCurrent: () => {
+          if (cancelled()) return false;
+          // The client can await target verification before it posts the offer.
+          requireLiveCallMedia(voiceDeps);
+          return (!owner.policy || (owner.policy.current() && owner.policy.selected())) &&
+            binding?.stillCurrent(safeSessionId) !== false &&
+            sameLiveTarget(dccTarget, binding?.dccTarget) && (!dccTarget || binding?.targetAvailable?.() !== false);
+        },
         ...(dccTarget && { dccTarget }),
         sessionId: safeSessionId,
         agentId: options.agentId ?? null,
@@ -1207,6 +1268,22 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
         return;
       }
       owner.agentId = started.agentId ?? options.agentId ?? undefined;
+      if (started.permissionMode !== undefined && started.permissionMode !== requestedPerm) {
+        throw new SessionPolicyError('unverified');
+      }
+      if (owner.policy) {
+        // The pinned start receipt omits permissionMode. Verify the scoped GET
+        // before applying an answer or subscribing to server-owned utterances.
+        const [confirmed] = await withLiveDeadline(Promise.all([
+          resolveLiveClient().getSession(started.callId, activeConnection),
+          owner.policy.verify(started.sessionId),
+        ]), 10_000, signal);
+        if (cancelled()) return;
+        if (!owner.policy.current() || !owner.policy.selected() || !owner.agentId ||
+            confirmed?.callId !== started.callId || confirmed.sessionId !== started.sessionId ||
+            confirmed.agentId !== owner.agentId || !sameLiveTarget(dccTarget, confirmed.dccTarget) ||
+            confirmed.permissionMode !== requestedPerm) throw new SessionPolicyError('unverified');
+      }
       const turns = createLiveTurns(started.callId, activeConnection);
       activeTurns = turns;
       const resolvedModel = started.model === undefined ? effectiveModel : started.model;
@@ -1222,11 +1299,12 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
         activeModel: resolvedModel,
         activeModelLabel: resolvedLabel,
         activeEffort: started.effort ?? effectiveEffort,
-        activePermissionMode: started.permissionMode ?? requestedPerm,
+        activePermissionMode: owner.policy?.mode ?? started.permissionMode ?? null,
       });
 
       await withLiveDeadline(dialed.applyAnswer(started.sdp), 15_000, signal);
       if (cancelled()) return;
+      if (owner.policy && (!owner.policy.current() || !owner.policy.selected())) throw new SessionPolicyError('stale');
       if (binding?.stillCurrent(safeSessionId) === false) {
         fail('target');
         return;
@@ -1244,6 +1322,7 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
         }
       };
 
+      let rejectedModelUtterance: string | undefined;
       const stop = resolveLiveClient().subscribeEvents(started.callId, (ev) => {
         if (cancelled() || activeTurns !== turns ||
             (ev.data.callId != null && ev.data.callId !== started.callId) ||
@@ -1257,7 +1336,8 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
           return;
         }
         if (ev.event === 'live.options.updated' || ev.event === 'live.options.rejected' || ev.event === 'live.run.model') {
-          owner.settings?.event(ev);
+          const denied = owner.settings?.event(ev);
+          if (denied) rejectedModelUtterance = denied;
           return;
         }
         if (dccTarget && ev.event === 'live.transcript.done' && binding?.targetAvailable?.() === false) {
@@ -1267,7 +1347,11 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
         if (ev.event === 'live.transcript.rejected') {
           if (ev.data.code === 'dcc_target_changed' || ev.data.code === 'instance_unavailable') fail('target');
           else if (ev.data.code === 'not_found') fail('expired', true);
-          else set({ phase: 'live', caption: i18n.t('liveCall.utteranceFailed'), progressLabel: '' });
+          else if (owner.policy && (ev.data.code === 'forbidden' || ev.data.code === 'auth_required')) {
+            // A denied spoken model switch also produces a transcript rejection.
+            if (!rejectedModelUtterance || rejectedModelUtterance !== ev.data.utteranceId) fail('denied');
+            rejectedModelUtterance = undefined;
+          } else set({ phase: 'live', caption: i18n.t('liveCall.utteranceFailed'), progressLabel: '' });
           return;
         }
         if (!turns.accept(ev)) return;
@@ -1380,7 +1464,14 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
         origin: started.origin,
         connection: started.connection,
         onResume: () => {
-          if (!cancelled()) void owner.settings?.refresh();
+          if (cancelled()) return;
+          if (owner.policy) {
+            void withLiveDeadline(owner.policy.verify(started.sessionId), 10_000, signal).catch((error) => {
+              if (!cancelled()) terminalFailure(error instanceof SessionPolicyError
+                ? error : new SessionPolicyError('unverified'));
+            });
+          }
+          void owner.settings?.refresh(true);
         },
         onError: (cause) => {
           if (cancelled() || terminalFailure(cause)) return;
@@ -1404,6 +1495,14 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
       }
     } catch (error) {
       if (cancelled()) return;
+      if (error instanceof SessionPolicyError) {
+        fail('denied', false, policyCaption(error));
+        return;
+      }
+      if (error instanceof LiveCallMediaError) {
+        fail(error.issue);
+        return;
+      }
       const reason = serviceFailure(error);
       fail(reason ?? 'start', false, reason ? undefined : describeLiveCallError(error));
     }

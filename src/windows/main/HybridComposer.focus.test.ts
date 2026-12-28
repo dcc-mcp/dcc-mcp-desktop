@@ -406,3 +406,23 @@ describe('Muse draft composer focus', () => {
     expect(useWorkbenchStore.getState().composerFocusConsumedSeq).toBe(1);
   });
 });
+
+it('clears the landing spot for queued controls while preserving the draft and input', () => {
+  vi.stubGlobal('document', Object.assign(new EventTarget(), {
+    querySelector: () => null, getElementById: () => null,
+  }));
+  useWorkbenchStore.setState({ composerText: 'keep me', queuedPrompts: [] });
+  act(() => { view = create(createElement(HybridComposer, { home: true })); });
+  const input = view!.root.findByProps({ 'data-testid': 'composer-input' });
+  const mascot = () => view!.root.findAllByProps({ 'data-testid': 'composer-buddy' });
+  expect(mascot()).toHaveLength(1);
+  const queued = { id: 'test', threadId: 'draft-a', text: 'first', createdAt: '10:01' };
+  act(() => useWorkbenchStore.setState({ queuedPrompts: [queued] }));
+  expect(mascot()).toHaveLength(0);
+  expect(view!.root.findAllByProps({ title: '编辑排队消息' })).toHaveLength(1);
+  expect(view!.root.findAllByProps({ title: '删除排队消息' })).toHaveLength(1);
+  act(() => useWorkbenchStore.setState({ queuedPrompts: [{ ...queued, threadId: 'other' }] }));
+  expect(mascot()).toHaveLength(1);
+  expect(view!.root.findByProps({ 'data-testid': 'composer-input' })).toBe(input);
+  expect(useWorkbenchStore.getState().composerText).toBe('keep me');
+});

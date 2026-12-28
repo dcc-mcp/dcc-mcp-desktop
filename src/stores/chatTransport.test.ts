@@ -3,6 +3,7 @@ import { cuemeshClient as client, type CueMeshPromptEvent } from '../api/cuemesh
 import type { WorkbenchThread } from '../types/workbench';
 import { useWorkbenchStore as store, parsePersistedMessagesToTurns } from './useWorkbenchStore';
 import { RunReviewRequired } from '../api/runReview';
+import { policyOnlyFetch } from './sessionPolicy.fixture';
 
 vi.mock('../api/workbenchCommands', async load => ({
   ...await load<typeof import('../api/workbenchCommands')>(),
@@ -25,7 +26,7 @@ const event = (seq: number, event_type: string, data: CueMeshPromptEvent['data']
 });
 
 beforeEach(() => {
-  vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('No external requests in fixture'); }));
+  vi.stubGlobal('fetch', vi.fn(policyOnlyFetch));
   vi.spyOn(client, 'postTraceLog').mockResolvedValue(undefined);
   vi.spyOn(client, 'startSessionRun').mockResolvedValue(run);
   vi.spyOn(client, 'getRun').mockResolvedValue({ ...run, status: 'completed', output: 'done' });

@@ -1,9 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import i18n from '../i18n';
 
 const invokeMock = vi.fn();
+const proofMock = vi.fn();
+const proof = ({ request }: { request: { origin: string; operation: string } }) =>
+  Promise.resolve({ ...request, verified: true });
 
 vi.mock('@tauri-apps/api/core', () => ({
-  invoke: (...args: unknown[]) => invokeMock(...args),
+  invoke: (command: string, ...args: unknown[]) => command === 'verify_dcc_setup_host'
+    ? proofMock(...args) : invokeMock(command, ...args),
 }));
 
 vi.mock('./tauriLoopbackFetch', () => ({
@@ -11,6 +16,15 @@ vi.mock('./tauriLoopbackFetch', () => ({
 }));
 
 import { CueMeshClient } from './cuemeshClient';
+import * as commands from './workbenchCommands';
+
+const origin = 'http://127.0.0.1:7474';
+const host = {
+  online: true, mode: 'inproc', bind: '127.0.0.1:7474', loopback_url: origin, port: 7474,
+  lan_enabled: false, token_required: false, web_bundle_hosted: true, version: '0.17.0', home_dir: '',
+};
+const local = () => new CueMeshClient(origin, origin);
+const studio = () => new CueMeshClient(origin, 'http://127.0.0.1:17475');
 
 describe('CueMeshClient DCC setup fallback', () => {
   const originalFetch = globalThis.fetch;
@@ -18,23 +32,32 @@ describe('CueMeshClient DCC setup fallback', () => {
 
   beforeEach(() => {
     invokeMock.mockReset();
-    (globalThis as Record<string, unknown>).window = { __TAURI_INTERNALS__: {} };
+    proofMock.mockReset().mockImplementation(proof);
+    vi.spyOn(commands, 'getCueMeshHostStatus').mockResolvedValue(host);
+    (globalThis as Record<string, unknown>).window = {
+      __TAURI_INTERNALS__: {}, location: { search: '' }, localStorage: { getItem: () => null },
+    };
+    globalThis.fetch = vi.fn();
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
     globalThis.fetch = originalFetch;
     (globalThis as Record<string, unknown>).window = originalWindow;
   });
 
-  it('falls back to the native command for a network fetch failure', async () => {
+  it('uses read-only native inspection without contacting a missing Studio service', async () => {
     globalThis.fetch = vi.fn(async () => {
       throw new TypeError('Failed to fetch');
     }) as unknown as typeof fetch;
     invokeMock.mockResolvedValue({ ok: true, dccId: 'blender' });
 
-    await expect(new CueMeshClient('http://gateway', 'http://bridge').getDccSetupStatus('blender'))
+    await expect(local().getDccSetupStatus('blender'))
       .resolves.toMatchObject({ dccId: 'blender' });
-    expect(invokeMock).toHaveBeenCalledWith('inspect_dcc_setup', { dcc: 'blender' });
+    expect(fetch).not.toHaveBeenCalled();
+    expect(invokeMock).toHaveBeenCalledExactlyOnceWith('inspect_dcc_setup', { dcc: 'blender' });
+    await expect(studio().getDccSetupStatus('blender')).rejects.toThrow(i18n.t('dccSetupTransport.unavailable'));
+    expect(invokeMock).toHaveBeenCalledTimes(1);
   });
 
   it('keeps HTTP business errors on the HTTP path instead of invoking native fallback', async () => {
@@ -43,18 +66,280 @@ describe('CueMeshClient DCC setup fallback', () => {
     )) as unknown as typeof fetch;
 
     await expect(new CueMeshClient('http://gateway', 'http://bridge').getDccSetupStatus('blender'))
-      .rejects.toThrow('Setup status failed (500)');
+      .rejects.toThrow(i18n.t('dccSetupTransport.statusFailed', { status: 500 }));
     expect(invokeMock).not.toHaveBeenCalled();
   });
 
-  it('falls back when the packaged loopback invoke rejects with a transport string', async () => {
+  it('does not use an external loopback transport error to authorize native inspection', async () => {
     globalThis.fetch = vi.fn(async () => {
       throw 'Loopback HTTP request failed: connection refused';
     }) as unknown as typeof fetch;
-    invokeMock.mockResolvedValue({ ok: true, dccId: 'blender' });
+    await expect(studio().getDccSetupStatus('blender')).rejects.toThrow(i18n.t('dccSetupTransport.unavailable'));
+    expect(proofMock).not.toHaveBeenCalled();
+    expect(invokeMock).not.toHaveBeenCalled();
+  });
 
-    await expect(new CueMeshClient('http://gateway', 'http://bridge').getDccSetupStatus('blender'))
-      .resolves.toMatchObject({ dccId: 'blender' });
-    expect(invokeMock).toHaveBeenCalledWith('inspect_dcc_setup', { dcc: 'blender' });
+  it.each([true, false, undefined])('avoids the embedded POST and sends exactly one native request with execute=%s', async (execute) => {
+    const request = { dcc: 'blender', dccPath: 'C:/Fixture Host/host.exe', ...(execute === undefined ? {} : { execute }) };
+    const result = { ok: true, dccId: 'blender', executed: execute === true, command: 'synthetic plan' };
+    vi.mocked(fetch).mockResolvedValue(new Response(null, { status: 405, headers: { Allow: 'GET, HEAD' } }));
+    invokeMock.mockResolvedValue(result);
+
+    await expect(local().installDccAdapter(request)).resolves.toEqual(result);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(proofMock).toHaveBeenCalledExactlyOnceWith({
+      request: { origin, operation: 'install-adapter' },
+    });
+    expect(invokeMock).toHaveBeenCalledExactlyOnceWith('install_dcc_adapter', { request });
+  });
+
+  it.each(['install', 'configure'])('never repeats the %s write when delivery is uncertain', async (action) => {
+    vi.mocked(fetch).mockRejectedValue(new TypeError('Failed to fetch'));
+    const client = studio();
+    const write = action === 'install'
+      ? client.installDccAdapter({ dcc: 'blender', execute: true })
+      : client.configureDccApp({ dcc: 'blender', executablePath: 'fixture.exe' });
+    await expect(write).rejects.toThrow();
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(invokeMock).not.toHaveBeenCalled();
+  });
+
+  it('does not turn a structured HTTP 404 into a local change', async () => {
+    vi.mocked(fetch).mockResolvedValue(Response.json({ error: 'denied' }, { status: 404 }));
+    await expect(studio().installDccAdapter({ dcc: 'blender', execute: true })).rejects.toThrow();
+    expect(invokeMock).not.toHaveBeenCalled();
+  });
+
+  it('inspects without saving configuration and keeps the exact configure and install inputs', async () => {
+    const client = local();
+    const dcc = '3dsmax';
+    const setup = { ok: true, dccId: dcc };
+    const request = {
+      dcc, executablePath: 'C:\\Synthetic Host\\host.exe', customEndpointUrl: '', transport: 'ue_http' as const,
+    };
+    const install = { dcc, dccPath: 'C:\\Synthetic Host\\host.exe', execute: false };
+    vi.mocked(fetch).mockImplementation(async () => new Response('', { status: 404 }));
+    invokeMock.mockResolvedValueOnce(setup).mockResolvedValueOnce(setup)
+      .mockResolvedValueOnce({ ...setup, executed: false, command: 'synthetic plan' });
+
+    await expect(client.getDccSetupStatus(dcc)).resolves.toEqual(setup);
+    expect(invokeMock).toHaveBeenCalledExactlyOnceWith('inspect_dcc_setup', { dcc });
+    expect(proofMock).toHaveBeenCalledExactlyOnceWith({
+      request: { origin, operation: 'setup-status' },
+    });
+    const configure = client.configureDccApp(request);
+    const unchanged = { ...request };
+    request.dcc = 'another-host';
+    request.customEndpointUrl = 'changed';
+    await expect(configure).resolves.toEqual(setup);
+    expect(invokeMock).toHaveBeenNthCalledWith(2, 'configure_dcc_setup', { request: unchanged });
+    const plan = client.installDccAdapter(install);
+    install.execute = true;
+    install.dccPath = 'changed';
+    await expect(plan).resolves.toMatchObject({ executed: false });
+    expect(invokeMock).toHaveBeenNthCalledWith(3, 'install_dcc_adapter', {
+      request: { dcc, dccPath: unchanged.executablePath, execute: false },
+    });
+    expect(fetch).not.toHaveBeenCalled();
+    expect(proofMock).toHaveBeenNthCalledWith(2, {
+      request: { origin, operation: 'configure-app' },
+    });
+    expect(invokeMock).toHaveBeenCalledTimes(3);
+  });
+
+  it('uses an external Studio API for all three operations without HEAD probes or native commands', async () => {
+    vi.mocked(commands.getCueMeshHostStatus).mockResolvedValue({ ...host, mode: 'external' });
+    const client = local();
+    const setup = { ok: true, dccId: 'blender', configuredExecutablePath: null };
+    const result = { ...setup, executed: true, outputSummary: 'complete', command: 'synthetic' };
+    const request = { dcc: 'blender', customEndpointUrl: 'https://studio.invalid/fixture', transport: 'mcp' as const };
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json(setup)).mockResolvedValueOnce(Response.json(setup))
+      .mockResolvedValueOnce(Response.json(result));
+    await expect(client.getDccSetupStatus('blender')).resolves.toEqual(setup);
+    await expect(client.configureDccApp(request)).resolves.toEqual(setup);
+    await expect(client.installDccAdapter({ dcc: 'blender', execute: true })).resolves.toEqual(result);
+    expect(vi.mocked(fetch).mock.calls.map(([url, init]) => [url, init?.method, init?.body])).toEqual([
+      [origin + '/api/dcc/setup-status?dcc=blender', 'GET', undefined],
+      [origin + '/api/dcc/configure-app', 'POST', JSON.stringify(request)],
+      [origin + '/api/dcc/install-adapter', 'POST', '{"dcc":"blender","execute":true}'],
+    ]);
+    expect(invokeMock).not.toHaveBeenCalled();
+  });
+
+  it.each([401, 403, 404, 405, 500, 502])('never converts a JSON denial (%s) into another operation', async status => {
+    vi.mocked(fetch).mockImplementation(async () => Response.json({ error: 'private-rejection' }, { status }));
+    const client = studio();
+    for (const run of [
+      () => client.getDccSetupStatus('blender'),
+      () => client.configureDccApp({ dcc: 'blender', executablePath: '' }),
+      () => client.installDccAdapter({ dcc: 'blender', execute: true }),
+    ]) {
+      await expect(run()).rejects.toThrow(expect.not.stringContaining('private-rejection'));
+    }
+    expect(invokeMock).not.toHaveBeenCalled();
+    expect(fetch).toHaveBeenCalledTimes(3);
+  });
+
+  it('refuses redirects, ambiguous HTTP responses and HEAD-only evidence', async () => {
+    const denied = [
+      new Response(null, { status: 404 }),
+      new Response(null, { status: 405 }),
+      new Response('denied', { status: 405 }),
+      new Response(' ', { status: 404 }),
+      new Response(null, { status: 405, headers: { Allow: 'GET, HEAD, POST' } }),
+      new Response(null, { status: 404, headers: { 'Content-Type': 'application/json' } }),
+      new Response('', { status: 405, headers: { 'Content-Type': 'application/problem+json' } }),
+      new Response(null, { status: 404, headers: { 'WWW-Authenticate': 'Bearer' } }),
+      new Response(null, { status: 405, headers: { Location: '/signin' } }),
+      new Response(null, { status: 405, headers: { 'Content-Length': '23' } }),
+      new Response(null, { status: 405, headers: { 'Content-Range': 'bytes 0-0/1' } }),
+      new Response(null, { status: 405, headers: { 'Retry-After': '1' } }),
+      Object.defineProperty(new Response(null, { status: 405 }), 'redirected', { value: true }),
+      Object.defineProperty(new Response(null, { status: 404 }), 'url', { value: 'https://other.invalid/path' }),
+      new Response(null, { status: 204 }),
+      new Response('not JSON', { status: 200 }),
+      Response.json({ ok: false, error: 'policy denied' }),
+      Response.json({ ok: true, dccId: 'blender', executed: false }),
+    ];
+    for (const response of denied) {
+      vi.mocked(fetch).mockResolvedValueOnce(response);
+      await expect(studio().installDccAdapter({ dcc: 'blender', execute: true })).rejects.toThrow();
+    }
+    expect(fetch).toHaveBeenCalledTimes(denied.length);
+    expect(invokeMock).not.toHaveBeenCalled();
+  });
+
+  it('does not replay a timed-out POST or a malformed native receipt', async () => {
+    const client = local();
+    for (const error of [
+      'Loopback HTTP request failed: timed out',
+      new DOMException('timeout', 'TimeoutError'),
+      new DOMException('aborted', 'AbortError'),
+      new Error('private-response'),
+    ]) {
+      vi.mocked(fetch).mockRejectedValueOnce(error);
+      await expect(studio().installDccAdapter({ dcc: 'blender', execute: true })).rejects.toThrow(i18n.t('dccSetupTransport.unconfirmed'));
+    }
+    expect(invokeMock).not.toHaveBeenCalled();
+    vi.mocked(fetch).mockImplementation(async () => new Response(null, { status: 405 }));
+    invokeMock.mockRejectedValueOnce('private-response').mockResolvedValueOnce({ ok: true, dccId: 'blender', executed: true });
+    await expect(client.installDccAdapter({ dcc: 'blender', execute: true })).rejects.toThrow(i18n.t('dccSetupTransport.unconfirmed'));
+    await expect(client.installDccAdapter({ dcc: 'blender', execute: false })).rejects.toThrow(i18n.t('dccSetupTransport.planFailed'));
+    expect(invokeMock).toHaveBeenCalledTimes(2);
+    expect(fetch).toHaveBeenCalledTimes(4);
+  });
+
+  it('keeps browser, remote, authenticated, relay, explicit and separate bridge requests on HTTP', async () => {
+    const remote = 'https://remote.invalid';
+    const bridge = 'http://127.0.0.1:17475';
+    const result = { ok: true, dccId: 'blender', executed: false };
+    for (const client of [
+      new CueMeshClient(remote, remote),
+      new CueMeshClient(remote + '/r/node', remote + '/r/node'),
+      new CueMeshClient(origin, bridge),
+      new CueMeshClient(remote, origin),
+      new CueMeshClient(origin, origin, 'synthetic-account'),
+      new CueMeshClient(bridge, bridge),
+    ]) {
+      vi.mocked(fetch).mockResolvedValueOnce(Response.json(result)).mockResolvedValueOnce(new Response(null, { status: 405 }))
+        .mockRejectedValueOnce(new TypeError('Failed to fetch'));
+      await expect(client.installDccAdapter({ dcc: 'blender' })).resolves.toEqual(result);
+      expect(fetch).toHaveBeenLastCalledWith(client.getStudioBridgeUrl() + '/api/dcc/install-adapter',
+        expect.objectContaining({ method: 'POST', headers: { 'Content-Type': 'application/json' } }));
+      await expect(client.configureDccApp({ dcc: 'blender' })).rejects.toThrow();
+      await expect(client.getDccSetupStatus('blender')).rejects.toThrow();
+    }
+    vi.mocked(fetch).mockImplementation(async () => new Response(null, { status: 404 }));
+    window.location.search = '?cuemesh=' + encodeURIComponent(origin);
+    await expect(local().installDccAdapter({ dcc: 'blender', execute: true })).rejects.toThrow();
+    (globalThis as Record<string, unknown>).window = { location: { search: '' } };
+    await expect(local().installDccAdapter({ dcc: 'blender', execute: true })).rejects.toThrow();
+    expect(commands.getCueMeshHostStatus).not.toHaveBeenCalled();
+    expect(invokeMock).not.toHaveBeenCalled();
+  });
+
+  it('cannot grant a local write from an unverified, external or stale listener', async () => {
+    vi.mocked(fetch).mockImplementation(async () => new Response(null, { status: 405 }));
+    for (const status of [
+      null, { ...host, online: false }, { ...host, mode: 'external' }, { ...host, lan_enabled: true },
+      { ...host, token_required: true }, { ...host, port: 9898 }, { ...host, bind: '0.0.0.0:7474' },
+      { ...host, loopback_url: 'http://127.0.0.1:9898' },
+    ]) {
+      vi.mocked(commands.getCueMeshHostStatus).mockResolvedValue(status);
+      await expect(local().installDccAdapter({ dcc: 'blender', execute: true })).rejects.toThrow();
+    }
+    vi.mocked(commands.getCueMeshHostStatus).mockResolvedValueOnce(host)
+      .mockResolvedValueOnce({ ...host, mode: 'external' });
+    await expect(local().configureDccApp({ dcc: 'blender', executablePath: '' })).rejects.toThrow();
+    expect(invokeMock).not.toHaveBeenCalled();
+  });
+
+  it.each(['bridge', 'base', 'account', 'managed'])('stops if the %s changes during ownership verification', async change => {
+    const client = local();
+    proofMock.mockImplementationOnce(async args => {
+      if (change === 'bridge') client.setEndpoint(origin, undefined, 'http://127.0.0.1:17475');
+      if (change === 'account') client.setEndpoint(origin, 'synthetic-account');
+      if (change === 'managed') window.location.search = '?cuemesh=' + encodeURIComponent(origin);
+      if (change === 'base') {
+        client.setEndpoint('https://other.invalid');
+        client.setEndpoint(origin);
+      }
+      return proof(args);
+    });
+    await expect(client.installDccAdapter({ dcc: 'blender', execute: true })).rejects.toThrow(i18n.t('dccSetupTransport.changed'));
+    expect(fetch).not.toHaveBeenCalled();
+    expect(invokeMock).not.toHaveBeenCalled();
+  });
+
+  it('checks the endpoint before POST, before invoking native and after completion', async () => {
+    const client = local();
+    const hostCheck = vi.mocked(commands.getCueMeshHostStatus);
+    const changed = async () => {
+      client.setEndpoint('https://other.invalid');
+      return host;
+    };
+    const write = () => client.configureDccApp({ dcc: 'blender', customEndpointUrl: '' });
+    hostCheck.mockImplementationOnce(changed);
+    await expect(write()).rejects.toThrow(i18n.t('dccSetupTransport.changed'));
+    expect(fetch).not.toHaveBeenCalled();
+    client.setEndpoint(origin);
+    vi.mocked(fetch).mockImplementation(async () => new Response(null, { status: 405 }));
+    hostCheck.mockResolvedValueOnce(host).mockImplementationOnce(changed);
+    await expect(write()).rejects.toThrow(i18n.t('dccSetupTransport.changed'));
+    expect(invokeMock).not.toHaveBeenCalled();
+    client.setEndpoint(origin);
+    invokeMock.mockImplementationOnce(async () => {
+      await changed();
+      return { ok: true, dccId: 'blender' };
+    });
+    await expect(write()).rejects.toThrow(i18n.t('dccSetupTransport.changed'));
+    expect(invokeMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not post to an unconfirmed or stale managed port', async () => {
+    for (const snapshot of [null, { ...host, port: 9743 }, { ...host, online: false }]) {
+      vi.mocked(commands.getCueMeshHostStatus).mockResolvedValueOnce(snapshot);
+      await expect(local().installDccAdapter({ dcc: 'blender', execute: true })).rejects.toThrow();
+    }
+    expect(fetch).not.toHaveBeenCalled();
+    expect(invokeMock).not.toHaveBeenCalled();
+  });
+
+  it('never defaults a missing DCC or coerces an invalid execution flag', async () => {
+    const client = local();
+    await expect(client.installDccAdapter({ dcc: ' ', execute: true })).rejects.toThrow();
+    await expect(client.configureDccApp({ dcc: '', customEndpointUrl: '' })).rejects.toThrow();
+    await expect(client.installDccAdapter({ dcc: 'blender', execute: 'true' as unknown as boolean })).rejects.toThrow();
+    expect(fetch).not.toHaveBeenCalled();
+    expect(invokeMock).not.toHaveBeenCalled();
+  });
+
+  it('preserves a negative Studio receipt without authorizing native execution', async () => {
+    const refused = { ok: false, dccId: 'blender', executed: false, error: 'declined', outputSummary: 'declined' };
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json(refused));
+    await expect(studio().installDccAdapter({ dcc: 'blender', execute: true })).resolves.toMatchObject({
+      ok: false, dccId: 'blender', executed: false,
+    });
+    expect(invokeMock).not.toHaveBeenCalled();
   });
 });

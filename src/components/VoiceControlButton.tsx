@@ -71,9 +71,10 @@ export async function buildVoiceControlContext(
 interface Props {
   disabled: boolean;
   context: () => Promise<VoiceContext>;
+  onError?: (message: string) => void;
 }
 
-export function VoiceControlButton({ disabled, context }: Props) {
+export function VoiceControlButton({ disabled, context, onError }: Props) {
   const { t } = useTranslation();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -88,10 +89,12 @@ export function VoiceControlButton({ disabled, context }: Props) {
       await invoke('open_voice_control', { request });
     } catch (cause) {
       const key = String(cause);
-      setError(t(key === 'install_required' ? 'composer.voiceInstall'
+      const message = t(key === 'install_required' ? 'composer.voiceInstall'
         : key === 'already_running' ? 'composer.voiceActive'
         : key === 'shared_endpoint' ? 'composer.voiceLocalOnly'
-        : 'composer.voiceUnavailable'));
+        : 'composer.voiceUnavailable');
+      setError(message);
+      onError?.(message);
     } finally {
       setBusy(false);
     }
@@ -105,10 +108,10 @@ export function VoiceControlButton({ disabled, context }: Props) {
       title={error || t('composer.voiceControl')}
       disabled={disabled || busy}
       aria-busy={busy}
-      className="inline-flex h-[30px] max-w-[168px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2 text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)] disabled:opacity-50"
+      className="grid size-[30px] shrink-0 place-items-center whitespace-nowrap rounded-full text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)] disabled:opacity-50"
     >
       {error ? <CircleAlert size={15} className="shrink-0 text-[var(--dcc-warning)]" /> : <AudioLines size={15} />}
-      {error && <span role="status" className="min-w-0 truncate text-[11px]">{error}</span>}
+      {error && <span role="status" className="sr-only">{error}</span>}
     </button>
   );
 }

@@ -1,0 +1,185 @@
+.dcc-create-bot-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: grid;
+  place-items: center;
+  background: color-mix(in srgb, var(--dcc-pane) 70%, transparent);
+  backdrop-filter: blur(2px);
+}
+
+.dcc-create-bot {
+  container: new-bot / inline-size;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  width: min(540px, calc(100vw - 24px));
+  max-height: calc(100vh - 32px);
+  max-height: calc(100dvh - 32px);
+  min-width: 0;
+  overflow: hidden;
+  color: var(--dcc-text);
+  background: var(--dcc-popover);
+  border-radius: var(--dcc-radius-16, 16px);
+  border: 1px solid var(--dcc-border-strong);
+  box-shadow: var(--dcc-shadow-pop);
+  font-size: var(--dcc-type-14, 14px);
+  line-height: var(--dcc-leading-14, 20px);
+}
+
+.dcc-create-bot > header,
+.dcc-create-bot > footer,
+.dcc-create-bot-identity {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.dcc-create-bot > header,
+.dcc-create-bot > footer {
+  justify-content: space-between;
+  padding: 12px 20px;
+}
+
+.dcc-create-bot > header { border-bottom: 1px solid var(--dcc-divider); }
+.dcc-create-bot > footer { border-top: 1px solid var(--dcc-divider); }
+.dcc-create-bot h2 { font-size: 16px; line-height: 24px; font-weight: 600; }
+
+.dcc-create-bot :is(button, input, textarea, select) { min-width: 0; }
+.dcc-create-bot svg { flex-shrink: 0; }
+.dcc-create-bot button { transition: background-color var(--dcc-press, 100ms) ease; }
+.dcc-create-bot :is(button:focus-visible, textarea:focus-visible, select:focus-visible),
+.dcc-create-bot-identity input:focus-visible,
+.dcc-create-bot-outgoing input:focus-visible,
+.dcc-create-bot .dcc-bot-model-search:focus-within {
+  outline: 2px solid var(--dcc-focus, var(--dcc-text));
+  outline-offset: 2px;
+}
+.dcc-create-bot .dcc-bot-engines button:focus-visible { outline-offset: -2px; }
+.dcc-create-bot > header button,
+.dcc-create-bot > footer button,
+.dcc-create-bot-avatars button,
+.dcc-create-bot-presets button,
+.dcc-create-bot-trigger {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  min-height: 36px;
+  border-radius: 8px;
+  text-align: left;
+  color: var(--dcc-secondary);
+}
+
+.dcc-create-bot > header button { justify-content: center; width: 36px; flex: none; }
+.dcc-create-bot > footer button { font-size: 13px; padding-inline: 8px; }
+.dcc-create-bot > header button:hover,
+.dcc-create-bot > footer button:first-child:hover,
+.dcc-create-bot .dcc-create-bot-trigger:enabled:hover,
+.dcc-create-bot-avatars button:is(:enabled:hover, [aria-pressed="true"]),
+.dcc-create-bot-presets button:enabled:hover { background: var(--dcc-hover); color: var(--dcc-text); }
+.dcc-create-bot > footer button[type="submit"] {
+  flex: none;
+  background: var(--dcc-ink-btn);
+  color: var(--dcc-ink-btn-fg);
+  font-weight: 600;
+  padding-inline: 16px;
+  white-space: nowrap;
+}
+.dcc-create-bot > footer button[type="submit"]:disabled {
+  background: var(--dcc-active);
+  color: var(--dcc-muted);
+  cursor: not-allowed;
+}
+.dcc-create-bot kbd { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; }
+
+.dcc-create-bot > form {
+  min-height: 0;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  padding: 16px 20px;
+}
+
+.dcc-create-bot fieldset {
+  min-inline-size: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  border: none;
+  padding: 0;
+  margin: 0;
+}
+
+.dcc-create-bot-identity > div { min-width: 0; flex: 1; }
+.dcc-create-bot-identity input {
+  display: block;
+  width: 100%;
+  padding: 4px;
+  background: none;
+  border-radius: 4px;
+  font-size: 13px;
+  text-overflow: ellipsis;
+}
+.dcc-create-bot-identity input:first-child { font-size: 18px; line-height: 24px; font-weight: 600; }
+.dcc-create-bot-avatar {
+  display: grid;
+  position: relative;
+  place-items: center;
+  width: 52px;
+  height: 52px;
+  flex: none;
+  background: var(--dcc-card);
+  border: 1px solid var(--dcc-card-border);
+  border-radius: 12px;
+}
+.dcc-create-bot-avatar > span:last-child {
+  position: absolute;
+  inset: auto -4px -4px auto;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  border: 1px solid var(--dcc-border-strong);
+  background: var(--dcc-popover);
+}
+
+.dcc-create-bot-avatars { display: flex; flex-wrap: wrap; gap: 4px; }
+.dcc-create-bot-presets { display: grid; gap: 8px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.dcc-create-bot-avatars button, .dcc-create-bot-presets button { padding: 8px; overflow-wrap: anywhere; }
+.dcc-create-bot-presets small, .dcc-create-bot-presets strong { display: block; }
+.dcc-create-bot textarea,
+.dcc-create-bot .dcc-create-bot-trigger,
+.dcc-create-bot-outgoing :is(input, select) {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 8px 12px;
+  border: 1px solid var(--dcc-card-border);
+  background: var(--dcc-canvas);
+  color: var(--dcc-text);
+  border-radius: 8px;
+}
+.dcc-create-bot textarea { resize: none; min-height: 80px; line-height: 1.55; }
+.dcc-create-bot label,
+.dcc-create-bot small { font-size: 12px; line-height: 18px; color: var(--dcc-secondary); }
+.dcc-create-bot-runtime > label { display: block; margin-bottom: 4px; }
+.dcc-create-bot-outgoing { display: grid; gap: 8px; margin-top: 8px; }
+.dcc-create-bot-outgoing label { min-width: 0; }
+.dcc-create-bot-outgoing input { margin-top: 4px; }
+.dcc-create-bot-channel > small,
+.dcc-create-bot [role="alert"] { display: block; margin-top: 4px; color: var(--dcc-warning); overflow-wrap: anywhere; }
+
+@container new-bot (max-width: 420px) {
+  .dcc-create-bot > :is(header, footer, form) { padding: 12px; }
+  .dcc-create-bot-presets { grid-template-columns: minmax(0, 1fr); }
+  .dcc-create-bot kbd { display: none; }
+  .dcc-create-bot-identity input:first-child { font-size: 16px; }
+}
+
+@media (pointer: coarse) {
+  .dcc-create-bot > header button,
+  .dcc-create-bot > footer button,
+  .dcc-create-bot .dcc-create-bot-trigger { min-width: 44px; min-height: 44px; }
+}
+@media (prefers-reduced-motion: reduce) { .dcc-create-bot button { transition: none; } }

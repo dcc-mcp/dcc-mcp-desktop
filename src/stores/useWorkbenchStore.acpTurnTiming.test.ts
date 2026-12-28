@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cuemeshClient, type CueMeshPromptEvent } from '../api/cuemeshClient';
 import { classifyTurnFailure } from '../lib/threadLifecycle';
 import { publishedCatalog as catalog } from './modelCatalog.fixture';
+import { policyOnlyFetch } from './sessionPolicy.fixture';
 import { useWorkbenchStore } from './useWorkbenchStore';
 
 const initialState = useWorkbenchStore.getState();
@@ -39,6 +40,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   vi.setSystemTime(failedAtMs);
   vi.stubGlobal('localStorage', { getItem: () => null, setItem: vi.fn() });
+  vi.stubGlobal('fetch', vi.fn(policyOnlyFetch));
   vi.spyOn(cuemeshClient, 'postTraceLog').mockResolvedValue(undefined);
   vi.spyOn(cuemeshClient, 'startSessionRun').mockResolvedValue({
     id: 'run_timing_1',

@@ -31,6 +31,14 @@ afterEach(() => {
 });
 
 describe('artifact and review reads', () => {
+  it('keeps a failed Library listing distinct from an empty legacy artifact list', async () => {
+    const signal = new AbortController().signal;
+    request.mockResolvedValueOnce(Response.json({})).mockResolvedValueOnce(Response.json({ artifacts: [] }));
+    await expect(artifacts.listMagpieArtifacts({ requireList: true, signal })).rejects.toThrow('Invalid artifact list');
+    expect(request.mock.lastCall?.[1]).toMatchObject({ redirect: 'error', cache: 'no-store', signal });
+    await expect(artifacts.listMagpieArtifacts({ requireList: true })).resolves.toEqual([]);
+  });
+
   it('keeps the title and project intact when response chunks split a UTF-8 character', async () => {
     const items = [{ id: 'render', title: 'Café', project_id: 'A & B', version: 3 }];
     const bytes = new TextEncoder().encode(JSON.stringify({ artifacts: items }));

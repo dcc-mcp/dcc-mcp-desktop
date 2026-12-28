@@ -224,7 +224,7 @@ export function GatewayCenterPluginPanel({ compact = false }: { compact?: boolea
               <span
                 className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-mono-tabular text-[11px] font-medium ${
                   gatewayOnline
-                    ? 'border-[#22c55e]/35 bg-[#22c55e]/10 text-[#16a34a] dark:text-[#4ade80]'
+                    ? 'border-[var(--dcc-connected)]/35 bg-[var(--dcc-connected)]/10 text-[var(--dcc-text)]'
                     : 'border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] text-[var(--dcc-muted)]'
                 }`}
               >
@@ -497,7 +497,7 @@ export function GatewayCenterPluginPanel({ compact = false }: { compact?: boolea
                         onClick={() => void handleInstallBridge(dcc)}
                         className={`shrink-0 rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors ${
                           dcc.bridge_installed
-                            ? 'border-[#22c55e]/35 bg-[#22c55e]/10 text-[#16a34a] dark:text-[#4ade80]'
+                            ? 'border-[var(--dcc-connected)]/35 bg-[var(--dcc-connected)]/10 text-[var(--dcc-text)]'
                             : 'border-[var(--dcc-card-border)] bg-[var(--dcc-card)] text-[var(--dcc-text)] hover:border-[var(--dcc-border-strong)]'
                         }`}
                       >
@@ -555,7 +555,7 @@ export function GatewayCenterPluginPanel({ compact = false }: { compact?: boolea
                   onClick={() => void handleProvisionAgent(ag, !ag.connected)}
                   className={`shrink-0 rounded-full border px-3 py-1 text-[11.5px] font-medium transition-colors disabled:opacity-40 ${
                     ag.connected
-                      ? 'border-[#22c55e]/35 bg-[#22c55e]/10 text-[#16a34a] dark:text-[#4ade80]'
+                      ? 'border-[var(--dcc-connected)]/35 bg-[var(--dcc-connected)]/10 text-[var(--dcc-text)]'
                       : 'border-[var(--dcc-card-border)] bg-[var(--dcc-card)] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]'
                   }`}
                 >

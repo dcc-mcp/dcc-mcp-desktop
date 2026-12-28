@@ -13,7 +13,9 @@ import bridge from './cueMeshSurface.json';
 import { actionFields, ASSISTANT_ACTIONS, isAssistantAction, libraryKinds, type AssistantAction } from './assistantActions';
 import { MANAGE_SIDEBAR_INPUT_SCHEMA, SIDEBAR_OPERATIONS } from './personalSidebar/contract';
 
-export const INTERFACE_ACTION_CATALOG_VERSION = '1.1.0';
+import { HOME_ART_SCHEMA, layouts, palettes, scenes } from './homeArt';
+
+export const INTERFACE_ACTION_CATALOG_VERSION = '1.2.0';
 
 const views = [
   'home', 'work', 'feed', 'memory', 'agents', 'files', 'automations', 'assay', 'plugins', 'settings',
@@ -120,6 +122,21 @@ export const INTERFACE_ACTION_CATALOG: readonly InterfaceActionDefinition[] = [
     inputs: actionFields[id].map(name => assistantInput(id, name)),
     summary: descriptions[id][0], returns: descriptions[id][1],
   })),
+  {
+    id: 'compose_home_art', surface: 'chat', kind: 'write', callable: true,
+    availability: 'desktop_only', permission: 'surface_bridge',
+    inputs: [
+      { name: 'operation', type: 'enum', required: true, enumValues: ['inspect', 'compose'], description: 'Inspect the local occasion before composing.' },
+      { name: 'date', type: 'string', required: false, description: 'Local civil date from inspect.' },
+      { name: 'scene', type: 'enum', required: false, enumValues: scenes, description: 'Keep the scene from inspect.' },
+      { name: 'palette', type: 'enum', required: false, enumValues: palettes, description: 'Illustration palette.' },
+      { name: 'layout', type: 'enum', required: false, enumValues: layouts, description: 'Drawing layout.' },
+      { name: 'accents', type: 'array', required: false, description: 'One to three different built-in motifs.' },
+    ],
+    inputSchema: HOME_ART_SCHEMA,
+    returns: 'Current date and design, or an explicit refusal.',
+    summary: 'Arrange the local New Chat illustration for today in the current desktop window.',
+  },
   {
     id: 'manage_sidebar', surface: 'sidebar', kind: 'write', callable: true,
     availability: 'desktop_only', permission: 'user_confirmation',
@@ -453,7 +470,8 @@ export function resolveInterfaceActionCatalog(
         unavailableReason: 'mobile_layout',
       };
     }
-    if ((isAssistantAction(entry.id) || entry.id === 'manage_sidebar') && !context.scopedSession) {
+    const scoped = isAssistantAction(entry.id) || entry.id === 'manage_sidebar' || entry.id === 'compose_home_art';
+    if (scoped && !context.scopedSession) {
       return { ...entry, currentlyAvailable: false, unavailableReason: 'no_active_session' };
     }
     if (entry.id === 'manage_sidebar' && !context.sidebarAvailable) {
@@ -462,7 +480,6 @@ export function resolveInterfaceActionCatalog(
     // The linked service publishes the full catalog, but dispatches a fixed subset.
     // An automation tool with the same name may accept a different scope and schema.
     if (!bridge.actions.includes(entry.id) && !context.targetedDispatch) {
-      const scoped = isAssistantAction(entry.id) || entry.id === 'manage_sidebar';
       return { ...entry, currentlyAvailable: false, unavailableReason:
         scoped ? 'targeted_dispatch_unavailable' : 'bridge_action_unavailable' };
     }

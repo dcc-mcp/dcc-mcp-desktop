@@ -63,6 +63,21 @@ beforeEach(() => {
   act(() => { view = create(createElement(HybridComposer)); });
 });
 
+it('explains unavailable calling before creating a session or opening the microphone', async () => {
+  vi.stubGlobal('navigator', { mediaDevices: {} });
+  const showToast = vi.fn();
+  const materializeDraftThread = vi.fn();
+  act(() => { useWorkbenchStore.setState({
+    threads: [{ ...thread('a'), isDraft: true }], showToast, materializeDraftThread,
+  }); });
+  const call = view.root.findByProps({ 'data-call-trigger': true });
+  expect(call.props['aria-disabled']).toBe(true);
+  await act(async () => { call.props.onClick(); });
+  expect(showToast).toHaveBeenCalledWith(i18n.t('liveCall.disconnect.unavailable'));
+  expect(materializeDraftThread).not.toHaveBeenCalled();
+  expect(start).not.toHaveBeenCalled();
+});
+
 afterEach(() => {
   act(() => { view?.unmount(); });
   useWorkbenchStore.setState(initial, true);

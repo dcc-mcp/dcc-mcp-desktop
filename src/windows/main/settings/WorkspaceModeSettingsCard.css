@@ -1,0 +1,72 @@
+.dcc-workspace-mode-choices {
+  display: grid;
+  min-width: 0;
+  gap: 12px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+}
+
+.dcc-workspace-layout-options {
+  display: grid;
+  min-width: 0;
+  gap: 8px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+}
+
+.dcc-workspace-mode-preview {
+  display: grid;
+  grid-template-columns: 27% minmax(0, 1fr);
+  width: 100%;
+  height: 80px;
+  overflow: hidden;
+  border: 1px solid var(--dcc-card-border);
+  border-radius: 8px;
+  background: var(--dcc-canvas);
+  color: var(--dcc-muted);
+}
+
+.dcc-workspace-mode-preview[data-split] {
+  grid-template-columns: 27% minmax(0, 1fr) 25%;
+}
+
+[aria-pressed="true"] > .dcc-workspace-mode-preview {
+  color: var(--dcc-link);
+}
+
+.dcc-workspace-mode-preview > span {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 8px;
+  padding: 8px;
+}
+
+.dcc-workspace-mode-preview > span:first-child {
+  border-right: 1px solid var(--dcc-divider);
+  background: var(--dcc-sidebar);
+}
+
+.dcc-workspace-mode-preview > span:nth-child(3) {
+  border-left: 1px solid var(--dcc-divider);
+  background: var(--dcc-pane);
+}
+
+.dcc-workspace-mode-preview > span > span {
+  height: 4px;
+  flex-shrink: 0;
+  border-radius: 4px;
+  background: var(--dcc-muted);
+  opacity: 0.3;
+}
+
+.dcc-workspace-mode-preview > span > span:first-child {
+  background: currentColor;
+  opacity: 0.8;
+}
+
+.dcc-workspace-mode-preview .dcc-workspace-mode-input {
+  margin-top: auto;
+  height: 12px;
+  border: 1px solid var(--dcc-border-strong);
+  background: var(--dcc-card);
+  opacity: 1;
+}

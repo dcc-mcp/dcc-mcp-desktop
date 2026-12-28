@@ -212,7 +212,7 @@
   .dcc-composer-actions .dcc-composer-extra[data-open] {
     display: flex;
   }
-  .dcc-composer-actions .dcc-composer-extra :is([data-testid="composer-skin-btn"], [data-testid="unified-execution-mode-toggle"]) {
+  .dcc-composer-actions .dcc-composer-extra [data-testid="unified-execution-mode-toggle"] {
     display: inline-flex;
   }
   .dcc-composer-actions :is(.dcc-steer, .dcc-send) {

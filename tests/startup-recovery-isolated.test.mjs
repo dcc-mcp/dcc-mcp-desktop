@@ -23,25 +23,28 @@ function run(args, env = {}) {
   });
 }
 
-function startPreview(port) {
-  return spawn(node, [vite, 'preview', '--host', '127.0.0.1', '--port', String(port), '--strictPort'], {
+function startPreview(port, output) {
+  return spawn(node, [vite, 'preview', '--outDir', output, '--host', '127.0.0.1', '--port', String(port), '--strictPort'], {
     cwd: root,
     stdio: ['ignore', 'pipe', 'pipe'],
   });
 }
 
 async function waitForServer(url, proc) {
-  for (let i = 0; i < 60; i += 1) {
+  // Reuse the preview harness's cold-start budget. Keep the app recovery assertions independent.
+  const budget = Number(process.env.CDP_STARTUP_TIMEOUT_MS) || 35_000;
+  const deadline = Date.now() + Math.min(240_000, Math.max(9_000, budget));
+  while (Date.now() < deadline) {
     if (proc.exitCode !== null) throw new Error(`preview exited: ${proc.exitCode}`);
     try {
-      const res = await fetch(url);
+      const res = await fetch(url, { signal: AbortSignal.timeout(3_000) });
       if (res.ok) return res;
     } catch {
       // Server is still starting.
     }
     await new Promise((resolve) => setTimeout(resolve, 150));
   }
-  throw new Error('preview server did not become ready');
+  throw new Error('Preview server did not become ready before the startup deadline');
 }
 
 const waitFor = async (cdp, expression, timeoutMs = 15000) => {
@@ -83,7 +86,19 @@ const recoveryProbeScript = `
 `;
 
 test('isolated frontend startup recovery keeps ledger intact, renders localized guidance, supports refresh/keyboard/narrow viewports, and links exact releases', async (t) => {
-  const build = run([vite, 'build']);
+  // A concurrent audit may be reading the production output. Give this fixture its own directory.
+  const output = fs.mkdtempSync(path.join(os.tmpdir(), 'dcc-buddy-startup-build-'));
+  let server;
+  t.after(async () => {
+    if (server && server.exitCode === null && server.signalCode === null) {
+      await new Promise((resolve) => {
+        server.once('exit', resolve);
+        if (!server.kill('SIGTERM')) resolve();
+      });
+    }
+    fs.rmSync(output, { recursive: true, force: true, maxRetries: 4, retryDelay: 250 });
+  });
+  const build = run([vite, 'build', '--outDir', output]);
   assert.equal(build.status, 0, build.stderr);
   if (!findBrowserBinary()) {
     t.skip('No Chromium/Chrome/Edge binary is available for the isolated startup recovery test');
@@ -91,8 +106,7 @@ test('isolated frontend startup recovery keeps ledger intact, renders localized 
   }
   const port = 19700 + Math.floor(Math.random() * 400);
   const origin = `http://127.0.0.1:${port}`;
-  const server = startPreview(port);
-  t.after(() => server.kill('SIGTERM'));
+  server = startPreview(port, output);
   await waitForServer(origin, server);
 
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'startup-recovery-'));

@@ -35,6 +35,13 @@ export async function dispatchScopedAction(
       event.agentId !== state.leadAgentId) return reject('denied');
   const age = Date.now() - Date.parse(event.createdAt);
   if (!Number.isFinite(age) || age < -5_000 || age > 120_000 || !current()) return reject('stale');
+  if (event.action === 'compose_home_art') {
+    const bound = await bindDesktopRead(event, current);
+    if (bound.status !== 'ok') return reject(bound.status);
+    const { composeHomeArt } = await import('../occasion/artDirection');
+    if (!bound.scope.current()) return reject('stale');
+    return composeHomeArt(event.params, state.leadAgentId, state.liveRosterRevision);
+  }
   if (event.action === 'manage_sidebar') {
     if (!isSidebarAvailable()) return reject('profile_unavailable');
     const bound = await bindDesktopRead(event, current);

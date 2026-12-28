@@ -1,20 +1,5 @@
-import type { ComponentType } from 'react';
 import { Bot, Box } from 'lucide-react';
-import Claude from '@lobehub/icons/es/Claude';
-import ClaudeCode from '@lobehub/icons/es/ClaudeCode';
-import Codex from '@lobehub/icons/es/Codex';
-import Cursor from '@lobehub/icons/es/Cursor';
-import GeminiCLI from '@lobehub/icons/es/GeminiCLI';
-import GithubCopilot from '@lobehub/icons/es/GithubCopilot';
-import Goose from '@lobehub/icons/es/Goose';
-import HermesAgent from '@lobehub/icons/es/HermesAgent';
-import Kimi from '@lobehub/icons/es/Kimi';
-import Kiro from '@lobehub/icons/es/Kiro';
-import Magpie from '@lobehub/icons/es/Magpie';
-import OpenCode from '@lobehub/icons/es/OpenCode';
-import OpenClaw from '@lobehub/icons/es/OpenClaw';
-import Pi from '@lobehub/icons/es/Pi';
-import Qwen from '@lobehub/icons/es/Qwen';
+import { agentBrandMark } from './agentBrandMarks';
 import {
   DCC_ECOSYSTEM_CATALOG,
   DCC_OFFICIAL_LOGO_MAP,
@@ -29,26 +14,6 @@ interface IntegrationIconProps {
   size?: number;
   muted?: boolean;
 }
-
-type AgentIconComponent = ComponentType<{ size?: number; className?: string }>;
-
-const AGENT_ICONS: Record<string, AgentIconComponent> = {
-  codex: Codex,
-  'claude-code': ClaudeCode,
-  'claude-desktop': Claude,
-  'gemini-cli': GeminiCLI,
-  'github-copilot': GithubCopilot,
-  cursor: Cursor,
-  opencode: OpenCode,
-  'kimi-cli': Kimi,
-  'qwen-code': Qwen,
-  goose: Goose,
-  'hermes-agent': HermesAgent,
-  'kiro-cli': Kiro,
-  openclaw: OpenClaw,
-  pi: Pi,
-  magpie: Magpie,
-};
 
 function normalizeIntegrationId(integrationId: string) {
   return integrationId
@@ -69,18 +34,21 @@ export default function IntegrationIcon({
   const normalizedId = normalizeIntegrationId(integrationId);
 
   if (kind === 'agent') {
-    const AgentGlyph = AGENT_ICONS[normalizedId];
+    const mark = agentBrandMark(normalizedId);
+    const AgentGlyph = mark?.Icon;
 
     return (
       <span
-        className={`inline-flex shrink-0 items-center justify-center overflow-hidden rounded-[8px] ${muted ? 'opacity-45 grayscale' : ''}`}
+        role="img"
+        aria-label={mark?.label ?? integrationId}
+        className={`inline-flex shrink-0 items-center justify-center leading-none ${muted ? 'opacity-45 grayscale' : ''}`}
         style={{ width: size, height: size }}
         title={integrationId}
       >
         {AgentGlyph ? (
-          <AgentGlyph size={size} />
+          <AgentGlyph size={size} aria-hidden="true" />
         ) : (
-          <Bot size={Math.max(15, size - 8)} aria-hidden="true" className="text-[#b7e5ef]" />
+          <Bot size={Math.max(15, size - 8)} aria-hidden="true" className="text-[var(--dcc-secondary)]" />
         )}
       </span>
     );
@@ -111,7 +79,7 @@ export default function IntegrationIcon({
           className="h-full w-full object-contain p-1"
         />
       ) : (
-        <Box size={Math.max(14, size - 8)} aria-hidden="true" className="text-[#a7c7cd]" />
+        <Box size={Math.max(14, size - 8)} aria-hidden="true" className="text-[var(--dcc-secondary)]" />
       )}
     </span>
   );

@@ -7,7 +7,8 @@ import { fileURLToPath } from 'node:url';
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const bridge = readFileSync(join(root, 'scripts/dcc-buddy-live-bridge.mjs'), 'utf8');
 const client = readFileSync(join(root, 'src/api/cuemeshClient.ts'), 'utf8');
-const composer = readFileSync(join(root, 'src/windows/main/HybridComposer.tsx'), 'utf8');
+const composer = ['HybridComposer.tsx', 'composer/ComposerModelPicker.tsx']
+  .map(file => readFileSync(join(root, 'src/windows/main', file), 'utf8')).join('\n');
 
 test('composer renders the custom runtimes section once', () => {
   assert.equal(

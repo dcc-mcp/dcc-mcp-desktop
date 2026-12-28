@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { openExternalUrl } from '../../../api/workbenchCommands';
 import { AGENT_PLATFORM_CATALOG } from '../../../config/platformDownloads';
+import { ExternalSourceIcon } from '../../../components/ExternalSourceIcon';
 import {
   formatOrchestrationPolicyDirective,
   loadOrchestrationPolicy,
@@ -235,29 +236,21 @@ export function OrchestrationSettingsPage() {
                       ? `${platform.name}`
                       : `${platform.name} — ${t('guidance.common.officialDownload')}`
                   }
-                  className={`inline-flex h-[26px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[7px] border px-2 text-[11.5px] transition-colors ${
+                  className={`inline-flex min-h-[30px] min-w-0 max-w-full shrink-0 items-center gap-2 whitespace-nowrap rounded-[7px] border px-2 text-[12px] transition-colors ${
                     stubActive
                       ? 'border-[var(--dcc-connected)]/35 bg-[var(--dcc-canvas)] text-[var(--dcc-text)]'
                       : 'border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] text-[var(--dcc-secondary)] hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]'
                   }`}
                 >
+                  <ExternalSourceIcon source={platform.id} size={16} />
+                  <span className="min-w-0 truncate font-medium">{platform.name}</span>
                   <span
-                    className="grid h-4 w-4 shrink-0 place-items-center rounded-[4px] font-mono-tabular text-[9.5px] font-semibold"
-                    style={{
-                      backgroundColor: `${platform.accentColor}20`,
-                      color: 'var(--dcc-text)',
-                    }}
-                  >
-                    {platform.short}
-                  </span>
-                  <span className="font-medium">{platform.name}</span>
-                  <span
-                    className={`text-[10.5px] ${
+                    className={`shrink-0 text-[11px] ${
                       stubActive
                         ? 'text-[var(--dcc-connected)]'
                         : ready
                           ? 'text-[var(--dcc-secondary)]'
-                          : 'text-[var(--dcc-muted)]'
+                          : 'text-[var(--dcc-secondary)]'
                     }`}
                   >
                     {stubActive

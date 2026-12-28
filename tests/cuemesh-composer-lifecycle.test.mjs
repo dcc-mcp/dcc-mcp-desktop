@@ -42,7 +42,20 @@ export default i18n;`,
     builder.onLoad({ filter: /.*/, namespace: 'mock' }, ({ path }) => {
       const sources = {
         css: '',
-        tauri: 'export const invoke = (...args) => globalThis.__desktopTestInvoke(...args);',
+        tauri: `export const invoke = (command, args) => {
+          if (command !== 'cuemesh_request' || args.request.kind !== 'session_policy') {
+            return globalThis.__desktopTestInvoke(command, args);
+          }
+          if (globalThis.__desktopPolicyRead) return globalThis.__desktopPolicyRead(args);
+          const { session_id, agent_id } = args.request;
+          return Promise.resolve({ revision: null, data: {
+            account: { account_id: 'qa', subject_id: 'qa-owner' },
+            session: { id: session_id, agent_id, status: 'open' }, policy_status: 200,
+            policy: { session_id, account_id: 'qa', provider: 'generic-acp', revision: 0,
+              configured: null, effective: null, desired: null, sync_state: 'unsupported',
+              revoked: false, proven_callable: false, capabilities: { provider: 'generic-acp' } },
+          } });
+        };`,
         workspace: `import React from 'react';
           export function AgentWorkspace({history, children, preview}) { return React.createElement('test-workspace', null, history, children, preview); }`,
         Thread: `import React, {useState} from 'react';
@@ -91,6 +104,64 @@ function deferred() {
   const promise = new Promise((accept, decline) => { resolve = accept; reject = decline; });
   return { promise, resolve, reject };
 }
+
+test('alternate policy proof is visible and unauthenticated or revoked submissions stop before create_run', async () => {
+  const previous = [globalThis.window, globalThis.localStorage, globalThis.__desktopTestInvoke,
+    globalThis.__desktopPolicyRead, globalThis.IS_REACT_ACT_ENVIRONMENT];
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  globalThis.window = { setTimeout: () => 1, clearTimeout() {}, addEventListener() {}, removeEventListener() {} };
+  globalThis.localStorage = { getItem: () => null, setItem() {} };
+  const operations = [];
+  const reads = [];
+  const session = { id: 'bound', agent_id: 'qa', status: 'open' };
+  const baseUrl = 'http://127.0.0.1:17475';
+  globalThis.__desktopTestInvoke = async (command, args) => {
+    if (command === 'cuemesh_discover') return { base_url: baseUrl, token_required: false };
+    operations.push(args.request);
+    const data = {
+      agents: { agents: [{ id: 'qa', name: 'QA', type: 'generic', capabilities: { acp: 'supported' } }] },
+      runtimes: { runtimes: [{ agent_id: 'qa', entrypoints: { acp: { available: true, protocol: 'claude-cli' } } }] },
+      sessions: { sessions: [session] }, runs: { runs: [] }, dcc_instances: { instances: [] },
+      session_acp_options: { configOptions: [] }, messages: { messages: [], event_cursor: -1 },
+      events: { events: [], next_after: args.request.after },
+    }[args.request.kind];
+    if (!data) throw new Error('Unexpected request ' + args.request.kind);
+    return { data, revision: null };
+  };
+  globalThis.__desktopPolicyRead = async args => {
+    reads.push(args);
+    if (reads.length === 2) throw new Error('policy_forbidden');
+    const revoked = reads.length > 2;
+    return { data: { account: { account_id: 'qa', subject_id: 'qa-owner' }, session, policy_status: 200,
+      policy: { session_id: 'bound', account_id: 'qa', provider: 'claude-cli', revision: revoked ? 2 : 1,
+        desired: { permission_mode: 'plan' }, configured: revoked ? null : { permission_mode: 'plan' }, effective: null,
+        sync_state: revoked ? 'revoked' : 'configured', revoked, proven_callable: false,
+        capabilities: { provider: 'claude-cli', can_readback_native: true, can_apply_permission_mode: true,
+          supported_permission_modes: ['default', 'plan', 'acceptEdits'] } } }, revision: null };
+  };
+  let renderer;
+  try {
+    const Component = await loadCueMeshComponent();
+    await act(async () => { renderer = create(React.createElement(Component, { visible: true, onManageLocal() {} })); await flushTasks(); });
+    await act(async () => { renderer.root.findByType('test-sidebar').props.onSession('bound'); await flushTasks(); });
+    assert.equal(renderer.root.findAllByProps({ 'data-session-policy': 'configured' }).length, 1);
+    const reference = { name: 'sample.png', type: 'image/png' };
+    await act(async () => renderer.root.findByType('test-reference-picker').props.onChange(reference));
+    for (const text of ['first', 'retry']) {
+      await act(async () => { await assert.rejects(renderer.root.findByType('test-thread').props.onSend(text), isMessageNotSentError); });
+    }
+    assert.ok(reads.length >= 3);
+    assert.ok(reads.every(args => args.baseUrl === baseUrl && args.request.agent_id === 'qa' && args.request.session_id === 'bound'));
+    assert.ok(!operations.some(op => op.kind === 'create_run' || op.kind === 'set_session_acp_option'));
+    assert.ok(!operations.some(op => op.kind === 'upload_image'));
+    assert.equal(renderer.root.findByType('test-reference-picker').props.file, reference);
+    assert.equal(renderer.root.findAllByProps({ 'data-session-policy': 'revoked' }).length, 1);
+  } finally {
+    if (renderer) await act(async () => renderer.unmount());
+    [globalThis.window, globalThis.localStorage, globalThis.__desktopTestInvoke,
+      globalThis.__desktopPolicyRead, globalThis.IS_REACT_ACT_ENVIRONMENT] = previous;
+  }
+});
 
 test('an active run reconciles its persisted messages by run identity without hiding older identical messages', async () => {
   const previousWindow = globalThis.window;

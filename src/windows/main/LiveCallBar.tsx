@@ -23,7 +23,8 @@ import {
   type LiveCallPhase,
 } from '@dcc-mcp/live-call/types';
 import type { RingbackStyle } from '@dcc-mcp/live-call/ringback';
-import type { LiveCallHangupSummary, LiveCallTranscriptTurn, LiveInterruptStatus } from '../../stores/useLiveCallStore';
+import { useLiveCallStore, type LiveCallHangupSummary, type LiveCallTranscriptTurn, type LiveInterruptStatus } from '../../stores/useLiveCallStore';
+import { blocksLiveCallRetry, liveCallMediaMessage } from '../../lib/liveCallMedia';
 import type { ModelFeedback } from '../../stores/liveCallOptions';
 import { RichMarkdown } from '../../components/RichMarkdown';
 import './LiveCallBar.css';
@@ -284,6 +285,7 @@ export const LiveCallBar = memo(function LiveCallBar({
   const interruptStatusId = useId();
 
   const active = isLiveCallActive(phase);
+  const mediaIssue = useLiveCallStore(state => state.mediaIssue);
   const connected = phase === 'live' || phase === 'thinking';
   const isError = phase === 'error';
   // Automatically reveal live streaming text output whenever speaker is muted (silent mode)
@@ -482,17 +484,19 @@ export const LiveCallBar = memo(function LiveCallBar({
         </>
       )}
 
-      {!active && onRetry && (
+      {!active && (onRetry || onDismiss) && (
         <div className="flex min-w-0 items-center gap-2 border-t border-[var(--dcc-divider)] px-3 py-2">
           <span role="alert" className="min-w-0 flex-1 break-words text-xs leading-4 text-[var(--dcc-text)]">
-            {caption || t(PHASE_I18N_KEY[phase])}
+            {mediaIssue ? liveCallMediaMessage(mediaIssue, t) : caption || t(PHASE_I18N_KEY[phase])}
           </span>
-          <button
-            type="button" data-testid="live-call-retry" disabled={retryDisabled} onClick={onRetry}
-            className="h-8 shrink-0 whitespace-nowrap rounded-lg border border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] px-3 text-xs text-[var(--dcc-text)] hover:bg-[var(--dcc-hover)]"
-          >
-            {t(retryElsewhere ? 'liveCall.returnToCall' : 'liveCall.retry')}
-          </button>
+          {onRetry && !blocksLiveCallRetry(mediaIssue) && (
+            <button
+              type="button" data-testid="live-call-retry" disabled={retryDisabled} onClick={onRetry}
+              className="h-8 shrink-0 whitespace-nowrap rounded-lg border border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] px-3 text-xs text-[var(--dcc-text)] hover:bg-[var(--dcc-hover)]"
+            >
+              {t(retryElsewhere ? 'liveCall.returnToCall' : 'liveCall.retry')}
+            </button>
+          )}
           {onDismiss && (
             <button type="button" onClick={onDismiss} aria-label={t('liveCall.dismiss')}
               className="grid h-8 w-8 shrink-0 place-items-center rounded-lg text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)]">
@@ -650,7 +654,7 @@ export const LiveCallBar = memo(function LiveCallBar({
       )}
 
       {/* Subtle inline 1-line subtitle when compact (speaker ON, collapsed) or error detail */}
-      {!showTextDrawer && (active || !onRetry) && (heard || caption) && (
+      {!showTextDrawer && (active || (!onRetry && !onDismiss)) && (heard || caption) && (
         <div className="border-t border-[var(--dcc-divider)]/70 px-3 py-1.5 text-[11.5px]">
           {heard && !isError ? (
             <div className="truncate text-[11px] text-[var(--dcc-muted)]">

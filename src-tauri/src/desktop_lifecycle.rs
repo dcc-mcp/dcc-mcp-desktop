@@ -7,16 +7,12 @@
 //!    clients while same-version launches wake up the existing main window via `ipckit`.
 //! 2. Safe eviction of legacy pre-`sidecarkit` (`<= 0.1.2`) invisible `dcc-mcp-desktop` processes
 //!    on Windows upgrade when holding the global session lock.
-//! 3. `ManagedSidecarGroup` + deterministic 4-step exit pipeline:
-//!    - Step 1: Close embedded native child WebView2 (`browser_webview::destroy_embedded_browser`)
-//!    - Step 2: Gracefully drain embedded `CueMeshHostManager` (`cuemesh_server::serve_until`)
-//!    - Step 3: Shut down owned `BuddySidecarManager`, owned `SidecarManager`, `AgentSessionManager`
-//!      process trees, `VoiceManager` process tree, and `ManagedSidecarGroup`
-//!    - Step 4: Drop `SidecarRuntime` (immediately releasing the OS lock & control pipe) before
-//!      invoking `app.exit(code)`
+//! 3. Explicit exits hide all owned windows and retire child WebViews on the event thread.
+//!    A single worker stops owned services, releases the election lease and exits Tauri.
+//!    The updater can synchronously join the very same teardown.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::{Arc, Mutex, Once, OnceLock};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -85,6 +81,63 @@ pub fn sanitize_startup_detail(detail: &str) -> String {
 
 static WAKEUP_APP_HANDLE: OnceLock<AppHandle<Wry>> = OnceLock::new();
 
+struct ExitGate {
+    intent: AtomicU8,
+    frontend: Once,
+    services: Once,
+}
+
+impl Default for ExitGate {
+    fn default() -> Self {
+        Self {
+            intent: AtomicU8::new(Self::RUNNING),
+            frontend: Once::new(),
+            services: Once::new(),
+        }
+    }
+}
+
+impl ExitGate {
+    const RUNNING: u8 = 0;
+    const STOPPING: u8 = 1;
+    const QUITTING: u8 = 2;
+
+    fn claim_quit(&self) -> bool {
+        self.intent.swap(Self::QUITTING, Ordering::AcqRel) != Self::QUITTING
+    }
+
+    fn mark_stopping(&self) {
+        let _ = self.intent.compare_exchange(
+            Self::RUNNING,
+            Self::STOPPING,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        );
+    }
+
+    fn is_exiting(&self) -> bool {
+        self.intent.load(Ordering::Acquire) != Self::RUNNING
+    }
+
+    fn is_draining(&self) -> bool {
+        self.is_exiting() && !self.services.is_completed()
+    }
+
+    fn prepare(&self, close: impl FnOnce()) {
+        self.frontend.call_once(close);
+    }
+
+    fn drain(&self, stop: impl FnOnce(), release: impl FnOnce()) {
+        self.mark_stopping();
+        // Another updater hook must observe completion before replacing files.
+        // In particular, a losing caller must never take the election lease.
+        self.services.call_once(|| {
+            stop();
+            release();
+        });
+    }
+}
+
 pub enum SingleInstanceBootstrap {
     /// Proceed with starting Tauri and attach this `DesktopLifecycleState` to `app.manage(...)`.
     Primary(Arc<DesktopLifecycleState>),
@@ -97,8 +150,8 @@ pub enum SingleInstanceBootstrap {
 pub struct DesktopLifecycleState {
     runtime: Mutex<Option<Box<SidecarRuntime>>>,
     sidecar_group: Option<ManagedSidecarGroup>,
-    shutting_down: AtomicBool,
-    subsystems_cleaned: AtomicBool,
+    exit: ExitGate,
+    event_thread: OnceLock<std::thread::ThreadId>,
     startup_phase: Mutex<StartupPhase>,
     window_visible: AtomicBool,
     daemon_ready: AtomicBool,
@@ -109,8 +162,8 @@ impl DesktopLifecycleState {
         Self {
             runtime: Mutex::new(runtime),
             sidecar_group: ManagedSidecarGroup::new().ok(),
-            shutting_down: AtomicBool::new(false),
-            subsystems_cleaned: AtomicBool::new(false),
+            exit: ExitGate::default(),
+            event_thread: OnceLock::new(),
             startup_phase: Mutex::new(StartupPhase::Electing),
             window_visible: AtomicBool::new(false),
             daemon_ready: AtomicBool::new(false),
@@ -146,6 +199,9 @@ impl DesktopLifecycleState {
     /// Only callers that confirmed the main window is actually visible may use this;
     /// routine startup progress must keep using `set_startup_phase`.
     pub fn reveal_startup_phase<R: Runtime>(&self, app: &AppHandle<R>) {
+        if self.is_shutting_down() {
+            return;
+        }
         {
             let mut current = self
                 .startup_phase
@@ -170,7 +226,8 @@ impl DesktopLifecycleState {
                 .startup_phase
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if *current != StartupPhase::WindowRevealed
+            if self.is_shutting_down()
+                || *current != StartupPhase::WindowRevealed
                 || !self.window_visible.load(Ordering::Relaxed)
                 || !(self.daemon_ready.load(Ordering::Relaxed) || buddy_disabled)
             {
@@ -228,6 +285,7 @@ impl DesktopLifecycleState {
             .startup_phase
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let visible = visible && !self.is_shutting_down();
         self.window_visible.store(visible, Ordering::Release);
         if !visible && *current == StartupPhase::Ready {
             *current = StartupPhase::WindowRevealed;
@@ -276,6 +334,9 @@ impl DesktopLifecycleState {
     /// Returns `true` only when a visible window was confirmed; a resident but
     /// non-ready instance cannot silently claim to be healthy.
     pub fn activate_existing_window<R: Runtime>(&self, app: &AppHandle<R>) -> bool {
+        if self.is_shutting_down() {
+            return false;
+        }
         let Some(window) = app.get_window("main") else {
             self.mark_window_missing(app);
             crate::startup_diagnostic("wakeup_activation=no_main_window");
@@ -283,6 +344,9 @@ impl DesktopLifecycleState {
             return false;
         };
         crate::tray::show_main_window(app);
+        if self.is_shutting_down() {
+            return false;
+        }
         let visible =
             window.is_visible().unwrap_or(false) && !window.is_minimized().unwrap_or(false);
         self.mark_window_visible(app, visible);
@@ -299,11 +363,17 @@ impl DesktopLifecycleState {
     }
 
     pub fn is_shutting_down(&self) -> bool {
-        self.shutting_down.load(Ordering::Acquire)
+        self.exit.is_exiting()
+    }
+
+    fn on_event_thread(&self) -> bool {
+        self.event_thread
+            .get()
+            .is_none_or(|id| *id == std::thread::current().id())
     }
 
     pub fn mark_shutting_down(&self) {
-        self.shutting_down.store(true, Ordering::Release);
+        self.exit.mark_stopping();
     }
 
     pub fn register_sidecar(
@@ -326,7 +396,7 @@ impl DesktopLifecycleState {
 
     /// Explicitly drops the active `SidecarRuntime`, stopping the `ipckit` control server
     /// and unlocking the OS single-instance lock file immediately before process exit.
-    pub fn release_instance_lock(&self) {
+    fn release_instance_lock(&self) {
         let taken = self
             .runtime
             .lock()
@@ -361,61 +431,182 @@ pub(crate) fn is_isolated_mode() -> bool {
         .is_some_and(|raw| matches!(raw.trim(), "1" | "true" | "TRUE" | "yes" | "YES"))
 }
 
+// Sidecarkit's wakeup callback has no return value. A transport ACK during a
+// drain therefore cannot prove that the old process actually showed a window.
+// Keep the Windows handoff signal until the OS releases the entire process,
+// including the profile lease that outlives Tauri's final event.
+#[cfg(windows)]
+mod relaunch {
+    use super::*;
+    use sha2::{Digest, Sha256};
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+    use windows_sys::Win32::System::Threading::{
+        CreateEventW, OpenEventW, SetEvent, WaitForSingleObject,
+    };
+
+    static OWNER: OnceLock<OwnedHandle> = OnceLock::new();
+
+    fn name(layout: &EndpointLayout) -> Vec<u16> {
+        let key = Sha256::digest(layout.control_endpoint.as_bytes());
+        format!("Local\\DccBuddy.Exit.{key:x}")
+            .encode_utf16()
+            .chain([0])
+            .collect()
+    }
+
+    pub(super) fn install(layout: &EndpointLayout) {
+        let name = name(layout);
+        // SAFETY: The name is NUL-terminated. The event is manual reset and
+        // initially unsignaled. It has the default process security descriptor.
+        let handle = unsafe { CreateEventW(std::ptr::null(), 1, 0, name.as_ptr()) };
+        if !handle.is_null() {
+            // SAFETY: CreateEventW returned a new handle owned by this process.
+            let _ = OWNER.set(unsafe { OwnedHandle::from_raw_handle(handle) });
+        }
+    }
+
+    pub(super) fn announce() {
+        if let Some(handle) = OWNER.get() {
+            // SAFETY: OWNER keeps this event valid for the process lifetime.
+            unsafe { SetEvent(handle.as_raw_handle()) };
+        }
+    }
+
+    pub(super) fn observe(layout: &EndpointLayout) -> Option<OwnedHandle> {
+        const SYNCHRONIZE: u32 = 0x0010_0000;
+        let name = name(layout);
+        // SAFETY: name lives through the call. Only wait access is requested.
+        let handle = unsafe { OpenEventW(SYNCHRONIZE, 0, name.as_ptr()) };
+        if handle.is_null() {
+            return None;
+        }
+        // SAFETY: This new handle is owned and closed exactly once by the caller.
+        Some(unsafe { OwnedHandle::from_raw_handle(handle) })
+    }
+
+    pub(super) fn draining(handle: &OwnedHandle) -> bool {
+        // SAFETY: Non-blocking query of a borrowed event handle.
+        unsafe { WaitForSingleObject(handle.as_raw_handle(), 0) == WAIT_OBJECT_0 }
+    }
+
+    pub(super) fn active(layout: &EndpointLayout) -> bool {
+        observe(layout).as_ref().is_some_and(draining)
+    }
+}
+
+fn after_previous_exit(
+    deadline: std::time::Instant,
+    mut elect: impl FnMut() -> Option<SingleInstanceBootstrap>,
+) -> SingleInstanceBootstrap {
+    loop {
+        if let Some(result) = elect() {
+            return result;
+        }
+        if std::time::Instant::now() >= deadline {
+            return SingleInstanceBootstrap::PeerWakeupFailed(
+                "DCC Buddy is still closing. Try opening it again shortly.".into(),
+            );
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 /// Elect single-instance ownership via `sidecarkit` before building the Tauri application.
 pub fn bootstrap_single_instance() -> SingleInstanceBootstrap {
     if is_isolated_mode() {
         return SingleInstanceBootstrap::Primary(Arc::new(DesktopLifecycleState::new(None)));
     }
 
+    after_previous_exit(
+        std::time::Instant::now() + Duration::from_secs(18),
+        try_election,
+    )
+}
+
+fn try_election() -> Option<SingleInstanceBootstrap> {
     let Ok(spec) = desktop_service_spec() else {
-        return SingleInstanceBootstrap::Primary(Arc::new(DesktopLifecycleState::new(None)));
+        return Some(SingleInstanceBootstrap::Primary(Arc::new(
+            DesktopLifecycleState::new(None),
+        )));
     };
     let policy = desktop_election_policy();
     let layout = EndpointLayout::resolve(&spec);
+    #[cfg(windows)]
+    if relaunch::active(&layout) {
+        return None;
+    }
 
     let wakeup_cb: WakeupCallback = Arc::new(|payload| {
-        if let Some(app) = WAKEUP_APP_HANDLE.get() {
-            if let Some(state) = app.try_state::<Arc<DesktopLifecycleState>>() {
-                state.activate_existing_window(app);
-            } else {
-                crate::tray::show_main_window(app);
+        let Some(app) = WAKEUP_APP_HANDLE.get().filter(|app| !is_exiting(app)) else {
+            return;
+        };
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            let state = handle.state::<Arc<DesktopLifecycleState>>();
+            if !state.activate_existing_window(&handle) || state.is_shutting_down() {
+                return;
             }
             if let Some(route) = payload.filter(|r| !r.trim().is_empty() && r != "show_main") {
-                let _ = tauri::Emitter::emit(app, "open-main-route", route);
+                let _ = handle.emit("open-main-route", route);
             }
-        }
+        });
     });
 
-    match SidecarRuntime::start_with_wakeup(spec, &policy, Some(wakeup_cb)) {
-        Ok(BootstrapOutcome::Running(runtime)) => {
-            sidecarkit::cleanup_old_binary();
-            evict_legacy_pre_sidecarkit_peers();
-            SingleInstanceBootstrap::Primary(Arc::new(DesktopLifecycleState::new(Some(runtime))))
-        }
-        Ok(BootstrapOutcome::Adopted(peer)) | Ok(BootstrapOutcome::YieldToNewer(peer)) => {
-            let transport = IpcKitControlTransport::new();
-            let result = transport.request_wakeup(
-                &layout.control_endpoint,
-                Some("show_main".to_string()),
-                Duration::from_millis(900),
-            );
-            crate::startup_diagnostic(&format!(
-                "single_instance_delegated version={} protocol={} wakeup_requested={}",
-                sanitize_startup_detail(&peer.version.to_string()),
-                peer.protocol_major,
-                matches!(result, Ok(true))
-            ));
-            peer_wakeup_outcome(result)
-        }
-        Err(error) => {
-            // Never brick desktop startup if a transient filesystem permission error occurs in temp/runtime dir.
-            crate::startup_diagnostic(&format!(
-                "single_instance_election_degraded: {}",
-                sanitize_startup_detail(&error.to_string())
-            ));
-            SingleInstanceBootstrap::Primary(Arc::new(DesktopLifecycleState::new(None)))
-        }
-    }
+    Some(
+        match SidecarRuntime::start_with_wakeup(spec, &policy, Some(wakeup_cb)) {
+            Ok(BootstrapOutcome::Running(runtime)) => {
+                // An upgrade can have requested the old owner's eviction during
+                // election. Never inherit its signaled event or open its profile.
+                #[cfg(windows)]
+                if relaunch::active(&layout) {
+                    return None;
+                }
+                #[cfg(windows)]
+                relaunch::install(&layout);
+                sidecarkit::cleanup_old_binary();
+                evict_legacy_pre_sidecarkit_peers();
+                SingleInstanceBootstrap::Primary(Arc::new(DesktopLifecycleState::new(Some(
+                    runtime,
+                ))))
+            }
+            Ok(BootstrapOutcome::Adopted(peer)) | Ok(BootstrapOutcome::YieldToNewer(peer)) => {
+                // Keep the observed handle only for the duration of the ACK. Drop it
+                // before polling again so it cannot extend the old signal's lifetime.
+                #[cfg(windows)]
+                let peer_exit = relaunch::observe(&layout);
+                let transport = IpcKitControlTransport::new();
+                let result = transport.request_wakeup(
+                    &layout.control_endpoint,
+                    Some("show_main".to_string()),
+                    Duration::from_millis(900),
+                );
+                #[cfg(windows)]
+                if peer_exit.as_ref().is_some_and(relaunch::draining) || relaunch::active(&layout) {
+                    return None;
+                }
+                crate::startup_diagnostic(&format!(
+                    "single_instance_delegated version={} protocol={} wakeup_requested={}",
+                    sanitize_startup_detail(&peer.version.to_string()),
+                    peer.protocol_major,
+                    matches!(result, Ok(true))
+                ));
+                peer_wakeup_outcome(result)
+            }
+            Err(error) => {
+                #[cfg(windows)]
+                if relaunch::active(&layout) {
+                    return None;
+                }
+                // Never brick desktop startup if a transient filesystem permission error occurs in temp/runtime dir.
+                crate::startup_diagnostic(&format!(
+                    "single_instance_election_degraded: {}",
+                    sanitize_startup_detail(&error.to_string())
+                ));
+                SingleInstanceBootstrap::Primary(Arc::new(DesktopLifecycleState::new(None)))
+            }
+        },
+    )
 }
 
 fn peer_wakeup_outcome(result: sidecarkit::Result<bool>) -> SingleInstanceBootstrap {
@@ -468,6 +659,7 @@ pub fn report_unready_startup<R: Runtime>(app: &AppHandle<R>, detail: &str) {
 /// Register the live `AppHandle<Wry>` so `Wakeup` IPC requests focus the main window and
 /// `EvictedByNewer` / `DevTakeover` shutdown signals run the 4-step graceful exit pipeline.
 pub fn attach_app_handle(app: &AppHandle<Wry>, state: &Arc<DesktopLifecycleState>) {
+    let _ = state.event_thread.set(std::thread::current().id());
     let _ = WAKEUP_APP_HANDLE.set(app.clone());
 
     let maybe_signal = state
@@ -488,10 +680,7 @@ pub fn attach_app_handle(app: &AppHandle<Wry>, state: &Arc<DesktopLifecycleState
                     return;
                 }
                 let code = signal.recommended_exit_code();
-                spawn_teardown_deadline_watchdog(code);
-                shutdown_all_subsystems(&app_for_evict, reason);
-                spawn_exit_watchdog(code);
-                app_for_evict.exit(code);
+                request_exit(&app_for_evict, code, reason);
             });
     }
 }
@@ -501,31 +690,97 @@ pub fn is_exiting<R: Runtime>(app: &AppHandle<R>) -> bool {
         .is_some_and(|st| st.is_shutting_down())
 }
 
-/// Idempotent 4-step subsystem teardown (Steps 1..=3 + instance lock release).
-/// Safe to invoke from `quit_app`, Tray `"quit"`, `app_updater`, `sidecarkit` eviction,
-/// and `RunEvent::Exit`.
-pub fn shutdown_all_subsystems<R: Runtime>(app: &AppHandle<R>, reason: ShutdownReason) {
-    if let Some(lifecycle) = app.try_state::<Arc<DesktopLifecycleState>>() {
-        lifecycle.mark_shutting_down();
-        if lifecycle.subsystems_cleaned.swap(true, Ordering::AcqRel) {
-            lifecycle.release_instance_lock();
-            return;
+pub fn is_draining<R: Runtime>(app: &AppHandle<R>) -> bool {
+    app.try_state::<Arc<DesktopLifecycleState>>()
+        .is_some_and(|state| state.exit.is_draining())
+}
+
+fn hide_owned_windows<R: Runtime>(
+    app: &AppHandle<R>,
+    mut hide: impl FnMut(&tauri::Window<R>) -> bool,
+) {
+    // The main window may have a child WebView and no WebviewWindow wrapper.
+    // Hide the main surface first, including any native child, then all auxiliaries.
+    let mut windows = app.windows();
+    let main = windows.remove("main");
+    let mut failed = false;
+    for window in main.into_iter().chain(windows.into_values()) {
+        if !hide(&window) {
+            failed = true;
         }
     }
+    if failed {
+        crate::startup_diagnostic("desktop exit could not hide every owned window");
+    }
+    if let Some(state) = app.try_state::<Arc<DesktopLifecycleState>>() {
+        state.mark_window_visible(app, false);
+    }
+}
 
-    // Remove our discovery entry before shutting down transport dependencies.
+fn close_frontend<R: Runtime>(app: &AppHandle<R>) {
+    if let Some(gate) = app.try_state::<crate::DeferredWebviews>() {
+        gate.0.close();
+    }
+    crate::browser_webview::destroy_embedded_browser(app);
+}
+
+fn prepare_frontend<R: Runtime>(app: &AppHandle<R>, state: &DesktopLifecycleState) {
+    if state.exit.frontend.is_completed() {
+        return;
+    }
+    if state.on_event_thread() {
+        state.exit.prepare(|| close_frontend(app));
+        return;
+    }
+    // The installer can enter from a blocking worker. Dispatch COM cleanup before
+    // taking the service guard, so a simultaneous RunEvent::Exit can finish it too.
+    let handle = app.clone();
+    if app
+        .run_on_main_thread(move || {
+            let state = handle.state::<Arc<DesktopLifecycleState>>();
+            state.exit.prepare(|| close_frontend(&handle));
+        })
+        .is_ok()
+    {
+        state.exit.frontend.wait();
+    } else {
+        crate::startup_diagnostic("desktop teardown event loop unavailable");
+    }
+}
+
+/// Synchronous barrier for the updater and final event-loop cleanup. Explicit
+/// quit calls this on a blocking worker after hiding and closing the child view.
+pub fn shutdown_all_subsystems<R: Runtime>(app: &AppHandle<R>, reason: ShutdownReason) {
+    let Some(state) = app.try_state::<Arc<DesktopLifecycleState>>() else {
+        close_frontend(app);
+        stop_owned_services(app);
+        return;
+    };
+    state.mark_shutting_down();
+    prepare_frontend(app, &state);
+    state.exit.drain(
+        || {
+            stop_owned_services(app);
+            state.shutdown_sidecar_group(reason);
+        },
+        || state.release_instance_lock(),
+    );
+}
+
+fn stop_owned_services<R: Runtime>(app: &AppHandle<R>) {
     #[cfg(windows)]
     dcc_mcp_desktop::embedded_assistant::shutdown(app);
+    if let Some(runtime) = app.try_state::<Arc<crate::script_automation::ScriptAutomationRuntime>>()
+    {
+        runtime.shutdown();
+    }
 
-    // Step 1: Close embedded native child WebView2 before parent window / profile teardown.
-    crate::browser_webview::destroy_embedded_browser(app);
-
-    // Step 2: Gracefully stop embedded in-process CueMesh server & withdraw endpoint discovery.
+    // Withdraw the host and finish its bounded drain before retiring its dependencies.
     if let Some(cuemesh) = app.try_state::<Arc<crate::cuemesh_host::CueMeshHostManager<R>>>() {
         cuemesh.shutdown();
     }
 
-    // Step 3: Stop owned sidecars & child process trees (never touching external/adopted daemons).
+    // Each manager retains its existing owned-versus-adopted process checks.
     if let Some(buddy) = app.try_state::<Arc<crate::sidecar::BuddySidecarManager<R>>>() {
         buddy.shutdown();
     }
@@ -543,12 +798,6 @@ pub fn shutdown_all_subsystems<R: Runtime>(app: &AppHandle<R>, reason: ShutdownR
     }
     if let Some(live_calls) = app.try_state::<crate::live_call::LiveCallState>() {
         live_calls.stop_all();
-    }
-
-    // Step 4: Sweep ManagedSidecarGroup and release the SidecarRuntime instance lock immediately.
-    if let Some(lifecycle) = app.try_state::<Arc<DesktopLifecycleState>>() {
-        lifecycle.shutdown_sidecar_group(reason);
-        lifecycle.release_instance_lock();
     }
 }
 
@@ -592,12 +841,55 @@ fn spawn_exit_watchdog(exit_code: i32) {
     let _ = exit_code;
 }
 
-/// Execute the complete 4-step graceful exit pipeline and terminate the Tauri event loop.
-pub fn perform_graceful_app_exit<R: Runtime>(app: &AppHandle<R>, exit_code: i32) {
+fn hide_then_drain(
+    hide: impl FnOnce(),
+    close: impl FnOnce(),
+    drain: impl FnOnce() + Send + 'static,
+) {
+    hide();
+    close();
+    let _worker = tauri::async_runtime::spawn_blocking(drain);
+}
+
+fn drain_and_exit<R: Runtime>(app: AppHandle<R>, reason: ShutdownReason, code: i32) {
+    shutdown_all_subsystems(&app, reason);
+    spawn_exit_watchdog(code);
+    app.exit(code);
+}
+
+fn request_exit<R: Runtime>(app: &AppHandle<R>, exit_code: i32, reason: ShutdownReason) {
+    let state = app.state::<Arc<DesktopLifecycleState>>();
+    if !state.exit.claim_quit() {
+        return;
+    }
+    #[cfg(windows)]
+    relaunch::announce();
     spawn_teardown_deadline_watchdog(exit_code);
-    shutdown_all_subsystems(app, ShutdownReason::AdminStop);
-    spawn_exit_watchdog(exit_code);
-    app.exit(exit_code);
+    let handle = app.clone();
+    let begin = move || {
+        let worker = handle.clone();
+        hide_then_drain(
+            || hide_owned_windows(&handle, |window| window.hide().is_ok()),
+            || prepare_frontend(&handle, &handle.state::<Arc<DesktopLifecycleState>>()),
+            move || drain_and_exit(worker, reason, exit_code),
+        );
+    };
+    if state.on_event_thread() {
+        begin();
+    } else if app.run_on_main_thread(begin).is_err() {
+        // The event loop can disappear during eviction. Still drain owned work
+        // instead of issuing an exit that our own in-flight guard would veto.
+        crate::startup_diagnostic("desktop exit dispatch unavailable");
+        let handle = app.clone();
+        let _worker = tauri::async_runtime::spawn_blocking(move || {
+            drain_and_exit(handle, ShutdownReason::AdminStop, exit_code);
+        });
+    }
+}
+
+/// Both confirmed frontend quit and the tray's explicit Quit use one exit owner.
+pub fn perform_graceful_app_exit<R: Runtime>(app: &AppHandle<R>, exit_code: i32) {
+    request_exit(app, exit_code, ShutdownReason::AdminStop);
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -766,6 +1058,9 @@ try {{ $vi = $_.MainModule.FileVersionInfo; if ($null -ne $vi) {{ $ver = if ($vi
         }
     }
 }
+
+#[cfg(test)]
+mod exit_tests;
 
 #[cfg(test)]
 mod tests {

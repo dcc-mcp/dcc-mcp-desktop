@@ -66,7 +66,9 @@ async function bundleVirtualEntry(stdinContents) {
             if (
               args.kind === 'entry-point' ||
               path.isAbsolute(args.path) ||
-              args.path.startsWith('@auroraview/agent-ui')
+              args.path.startsWith('@auroraview/agent-ui') ||
+              args.path === '@dcc-mcp/live-call' ||
+              args.path.startsWith('@dcc-mcp/live-call/')
             ) {
               return null;
             }

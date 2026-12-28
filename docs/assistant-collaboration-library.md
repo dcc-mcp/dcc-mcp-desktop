@@ -1,5 +1,7 @@
 # DCC Buddy Collaboration and Library actions
 
+[Projects, Bots and the Library](./project-and-output-api.md) covers opt-in output registration, scoped discovery and primary assistant tools.
+
 Desktop exports `ASSISTANT_ACTIONS`, `AssistantActionParams`, `isAssistantAction`, `handleAssistantAction` and `navigateCollaborationInbox` from [desktopActions.ts](../src/windows/main/assistant/desktopActions.ts). The surface dispatcher supplies the original `ClientSurfaceActionEvent` and owns delivery of the returned JSON to that request's authenticated caller. Unrecognized actions return `null`. Keep titles, source and project names, IDs, counts, and results out of the general client snapshot.
 
 Desktop registers these actions in the [interface catalog](../src/lib/interfaceActionCatalog.ts). A request must include the active snapshot's `clientId` as `targetClientId`, the lead agent, the current session, and a recent creation time. Desktop drops responses after a stream disconnect, account change or workspace replacement. The action result endpoint correlates each response using `actionId`, `seq` and `action`. The server requirements below apply to live calls.

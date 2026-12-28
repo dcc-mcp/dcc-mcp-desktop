@@ -1,0 +1,129 @@
+.dcc-policy-sheet {
+  width: min(334px, calc(100vw - 34px));
+  max-height: calc(100dvh - 34px);
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--dcc-text);
+  padding: 8px;
+}
+.dcc-policy-sheet header,
+.dcc-policy-sheet footer,
+.dcc-policy-sheet button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.dcc-policy-sheet header,
+.dcc-policy-sheet footer,
+.dcc-policy-continuation { justify-content: space-between; }
+.dcc-policy-sheet header { padding: 6px 8px 2px; }
+.dcc-policy-sheet h3, .dcc-policy-choice strong { font-weight: 600; }
+.dcc-policy-sheet p, .dcc-policy-sheet header span, .dcc-policy-choice span span {
+  color: var(--dcc-muted);
+  font-size: 12px;
+}
+.dcc-policy-sheet p { padding: 2px 8px 8px; }
+.dcc-policy-sheet svg { flex-shrink: 0; }
+.dcc-policy-sheet button {
+  flex-shrink: 0;
+  padding: 6px 8px;
+  border-radius: 6px;
+  text-align: left;
+  white-space: nowrap;
+}
+.dcc-policy-sheet button:enabled:hover { background: var(--dcc-hover); }
+.dcc-policy-sheet button:focus-visible {
+  outline: 2px solid var(--dcc-focus, var(--dcc-link));
+  outline-offset: -2px;
+}
+.dcc-policy-choice, .dcc-policy-continuation { width: 100%; }
+.dcc-policy-choice span span { display: block; white-space: normal; }
+.dcc-policy-choice[aria-checked="true"] { background: var(--dcc-active); }
+.dcc-policy-sheet footer {
+  border-top: 1px solid var(--dcc-divider);
+  padding-top: 6px;
+  margin-top: 6px;
+  font-size: 12px;
+}
+.dcc-policy-sheet footer button { min-height: 30px; }
+.dcc-policy-sheet [data-policy-apply] {
+  padding-inline: 14px;
+  background: var(--dcc-ink-btn);
+  color: var(--dcc-ink-btn-fg);
+}
+.dcc-policy-sheet [data-policy-apply]:enabled:hover {
+  background: var(--dcc-ink-btn);
+  opacity: .9;
+}
+.dcc-policy-sheet button:disabled { opacity: .55; cursor: not-allowed; }
+
+.dcc-policy-sheet .dcc-policy-choice { align-items: flex-start; border-radius: 10px; }
+.dcc-policy-sheet .dcc-policy-choice > svg { margin-top: 3px; }
+.dcc-policy-sheet .dcc-policy-choice strong { font-size: 13.5px; font-weight: 550; }
+.dcc-policy-choice > span > span { white-space: normal; }
+.dcc-policy-sheet .dcc-policy-choice[data-policy-choice="full"] {
+  color: var(--dcc-failed);
+}
+.dcc-policy-sheet .dcc-policy-choice[data-policy-choice="full"] strong {
+  color: inherit;
+}
+.dcc-access-review {
+  color: var(--dcc-text);
+  background: var(--dcc-popover);
+  border: 1px solid var(--dcc-border-strong);
+  border-radius: 20px;
+  box-shadow: var(--dcc-shadow-pop);
+  margin: auto;
+  width: min(528px, calc(100vw - 24px));
+  max-height: calc(100dvh - 32px);
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  padding: clamp(14px, 3vw, 24px);
+}
+.dcc-access-review::backdrop {
+  background: color-mix(in srgb, var(--dcc-canvas) 72%, transparent);
+}
+.dcc-access-review h2,
+.dcc-access-review li {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  line-height: 1.4;
+}
+.dcc-access-review h2 { font-size: 18px; font-weight: 600; }
+.dcc-access-review p {
+  padding: 0;
+  color: var(--dcc-secondary);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+  line-height: 1.6;
+}
+.dcc-access-review > p { margin-block: 12px; }
+.dcc-access-review ul {
+  background: var(--dcc-card);
+  border: 1px solid var(--dcc-card-border);
+  border-radius: 12px;
+  padding: 0 14px;
+  list-style: none;
+}
+.dcc-access-review li { padding-block: 11px; }
+.dcc-access-review li + li { border-top: 1px solid var(--dcc-divider); }
+.dcc-access-review li > svg { color: var(--dcc-link); }
+.dcc-access-review strong { font-size: 14px; font-weight: 600; }
+.dcc-access-review footer { justify-content: flex-end; padding: 0; margin-top: 18px; border-top: none; }
+.dcc-access-review footer button {
+  background: var(--dcc-hover);
+  min-height: 36px;
+  padding-inline: 16px;
+  border-radius: 18px;
+}
+.dcc-access-review [data-confirm-access] {
+  color: var(--dcc-text);
+  background: color-mix(in srgb, var(--dcc-failed) 18%, var(--dcc-popover));
+  border: 1px solid color-mix(in srgb, var(--dcc-failed) 48%, transparent);
+}
+.dcc-access-review [data-confirm-access] > svg { color: var(--dcc-failed); }
+.dcc-access-review button:focus-visible { outline: 2px solid var(--dcc-link); outline-offset: 2px; }

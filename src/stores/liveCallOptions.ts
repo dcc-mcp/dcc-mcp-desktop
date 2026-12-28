@@ -8,6 +8,16 @@ import {
 } from '../api/liveCallClient';
 import type { LiveDccTarget } from '@dcc-mcp/live-call/types';
 import type { LiveAcpModel } from './liveAcpModel';
+import type { LivePermission } from '../api/liveCallPolicy';
+import { SessionPolicyError } from '../api/sessionPolicy';
+
+export interface LiveCallPermission {
+  readonly mode: LivePermission;
+  current(): boolean;
+  selected(): boolean;
+  verify(admittedSession: string): Promise<void>;
+  watch(stop: () => void): () => void;
+}
 
 export interface LiveCallRunOptionsSync {
   /** With no model this attaches a read-only observer. Only a local selection carries both. */
@@ -51,6 +61,7 @@ interface OptionSyncDeps {
   agentId?: string;
   target?: LiveDccTarget;
   signal: AbortSignal;
+  permission?: LivePermission;
   current: () => boolean;
   state: () => LiveOptionState;
   publish: (state: Partial<LiveOptionState>) => void;
@@ -141,11 +152,16 @@ export function createLiveOptionSync(deps: OptionSyncDeps, initialRevision?: num
   function accept(receipt: CueMeshLiveOptionsReceipt | null, requested?: LiveCallRunOptionsSync) {
     if (!deps.current() || !receipt || receipt.callId !== deps.callId || receipt.sessionId !== deps.sessionId ||
         (deps.agentId && receipt.agentId !== undefined && receipt.agentId !== deps.agentId) ||
-        (receipt.dccTarget !== undefined && !sameLiveTarget(deps.target, receipt.dccTarget)) ||
-        (receipt.effort !== undefined && receipt.effort !== null && typeof receipt.effort !== 'string') ||
-        (receipt.permissionMode !== undefined && receipt.permissionMode !== null && typeof receipt.permissionMode !== 'string') ||
-        (receipt.model !== null && (typeof receipt.model !== 'string' || !receipt.model.trim()))) return false;
+        (receipt.dccTarget !== undefined && !sameLiveTarget(deps.target, receipt.dccTarget))) return false;
     if (receipt.lastSeq !== undefined && (!validCounter(receipt.lastSeq) || receipt.lastSeq < lastSeq)) return false;
+    // Permission-only updates do not advance modelRevision on the pinned service.
+    if (deps.permission && receipt.permissionMode !== deps.permission) {
+      deps.terminal(new SessionPolicyError('unverified'));
+      return false;
+    }
+    if ((receipt.effort !== undefined && receipt.effort !== null && typeof receipt.effort !== 'string') ||
+        (receipt.permissionMode != null && !['read-only', 'workspace-write'].includes(receipt.permissionMode)) ||
+        (receipt.model !== null && (typeof receipt.model !== 'string' || !receipt.model.trim()))) return false;
     const current = deps.state();
     const model = receipt.model?.trim() || null;
     const previous = liveModel === undefined ? current.activeModel : liveModel;
@@ -211,6 +227,10 @@ export function createLiveOptionSync(deps: OptionSyncDeps, initialRevision?: num
       lastSeq = seq;
       readGeneration++;
       deps.publish({ modelFeedback: feedback });
+      // A matching second transcript rejection belongs to this model command only.
+      if (kind === 'live.options.rejected' && feedback === 'denied' && typeof data.utteranceId === 'string') {
+        return data.utteranceId;
+      }
       return;
     }
     if (kind !== 'live.options.updated') return;
@@ -218,20 +238,27 @@ export function createLiveOptionSync(deps: OptionSyncDeps, initialRevision?: num
     accept({ callId: deps.callId, sessionId: deps.sessionId, ...data, lastSeq: seq });
   }
 
-  async function refresh() {
+  async function refresh(requirePermission = false) {
     const before = ++readGeneration;
     try {
       const snapshot = await withLiveDeadline(deps.read(), optionTimeout, deps.signal);
-      if (!deps.current() || before !== readGeneration || !sameLiveTarget(deps.target, snapshot.dccTarget)) return false;
+      if (!deps.current() || before !== readGeneration) return false;
+      if (requirePermission && deps.permission && (snapshot?.callId !== deps.callId ||
+          snapshot.sessionId !== deps.sessionId || snapshot.agentId !== deps.agentId ||
+          snapshot.permissionMode !== deps.permission || !sameLiveTarget(deps.target, snapshot.dccTarget))) {
+        throw new SessionPolicyError('unverified');
+      }
+      if (!sameLiveTarget(deps.target, snapshot.dccTarget)) return false;
       return accept(snapshot);
     } catch (cause) {
-      if (deps.current() && before === readGeneration) deps.terminal(cause);
+      if (!deps.current() || before !== readGeneration || deps.terminal(cause)) return false;
+      if (requirePermission && deps.permission) deps.terminal(new SessionPolicyError('unverified'));
       return false;
     }
   }
 
   async function writeExecution(scope: LiveAcpModel, changes: LiveCallRunOptionsSync) {
-    const { model, effort, permissionMode } = changes;
+    const { model, effort } = changes;
     const previous = deps.state().activeModel;
     const initial = liveModel;
     const current = () => deps.current() && execution === scope && scope.current() && !queued?.model;
@@ -255,7 +282,7 @@ export function createLiveOptionSync(deps: OptionSyncDeps, initialRevision?: num
           (liveModel !== initial && liveModel !== model)) return;
       const before = confirmations;
       try {
-        const ack = await wait(deps.patch({ model, effort, permissionMode }));
+        const ack = await wait(deps.patch({ model, effort }));
         if (!current()) return;
         if (before === confirmations || ack?.revision !== undefined) {
           if (!accept(ack, changes) || liveModel !== model) return;
@@ -302,9 +329,9 @@ export function createLiveOptionSync(deps: OptionSyncDeps, initialRevision?: num
     const before = confirmations;
     let feedback: ModelFeedback | null = null;
     try {
-      const { model, effort, permissionMode } = changes;
+      const { model, effort } = changes;
       const ack = await withLiveDeadline(deps.patch({
-        model, effort, permissionMode,
+        model, effort,
         ...(callScoped && model && { expectedModelRevision: revision }),
       }), optionTimeout, deps.signal);
       if (!deps.current()) return;
@@ -342,6 +369,11 @@ export function createLiveOptionSync(deps: OptionSyncDeps, initialRevision?: num
 
   async function sync(options: LiveCallRunOptionsSync) {
     if (!deps.current() || options.sessionId !== deps.sessionId) return;
+    // Permission changes require a newly verified dial, never a model PATCH.
+    if (options.permissionMode !== undefined && options.permissionMode !== deps.state().activePermissionMode) {
+      deps.terminal(new SessionPolicyError('unverified'));
+      return;
+    }
     const scope = options.execution;
     if (scope === null) {
       execution = undefined;
@@ -369,7 +401,7 @@ export function createLiveOptionSync(deps: OptionSyncDeps, initialRevision?: num
         return;
       }
     }
-    const { activeModel, pendingModel, activeEffort, activePermissionMode } = deps.state();
+    const { activeModel, pendingModel, activeEffort } = deps.state();
     const model = options.model?.trim();
     const changes: LiveCallRunOptionsSync = {};
     if (model && model !== (pendingModel ?? activeModel)) {
@@ -381,7 +413,6 @@ export function createLiveOptionSync(deps: OptionSyncDeps, initialRevision?: num
       changes.modelLabel = options.modelLabel?.trim() || model;
     }
     if (options.effort && options.effort !== activeEffort) changes.effort = options.effort;
-    if (options.permissionMode && options.permissionMode !== activePermissionMode) changes.permissionMode = options.permissionMode;
     if (!Object.keys(changes).length) return;
     readGeneration++;
     executionRead = undefined;

@@ -148,6 +148,42 @@ it('recovers every panel independently via More and restores separate persistent
   expect(after.threads[0]).toBe(session);
 });
 
+it('keeps a restore target after a manual fold without adding chrome to a fresh Minimal layout', () => {
+  mount();
+  act(() => chat.selectLayout('minimal'));
+  expect(chat).toMatchObject({ expanded: false, leftWidth: 0, restoreInTitlebar: false });
+  act(() => chat.toggleSidebar());
+  expect(chat.expanded).toBe(true);
+  click({ 'data-drawer-toggle': 'collapse' });
+  expect(chat).toMatchObject({ expanded: false, leftWidth: 52, compactRail: true });
+  const before = saved.get(WORKBENCH_PREFS);
+  act(() => { view.update(h(Fixture, { width: 380 })); });
+  expect(chat).toMatchObject({ expanded: false, leftWidth: 0, restoreInTitlebar: true });
+  act(() => { view.update(h(Fixture, { width: 1440 })); });
+  expect(chat.compactRail).toBe(true);
+  expect(saved.get(WORKBENCH_PREFS)).toBe(before);
+  click({ 'data-drawer-toggle': 'expand' });
+  expect(chat.expanded).toBe(true);
+  act(() => chat.setPanels({ sidebarCollapsed: true }, true));
+  expect(chat).toMatchObject({ leftWidth: 0, compactRail: false });
+  act(() => chat.resetLayout());
+  expect(chat).toMatchObject({ expanded: false, leftWidth: 0 });
+});
+
+it('recovers a folded rail from the title bar in a stacked desktop window', async () => {
+  const { CustomTitlebar } = await vi.importActual<typeof import('./TitlebarAndRail')>('./TitlebarAndRail');
+  function Surface() {
+    chat = useChatLayout({ state: useWorkbenchStore(), width: 380, active: true, widePreview: false, leaveWidePreview: () => {} });
+    return h('div', {}, h(CustomTitlebar, { chat }), h(ChatNavigation, { chat }));
+  }
+  act(() => { view = create(h(Surface)); });
+  click({ 'data-sidebar-restore': true });
+  expect(chat.expanded).toBe(true);
+  expect(find({ 'data-sidebar-restore': true })).toHaveLength(0);
+  click({ 'data-drawer-toggle': 'collapse' });
+  expect(find({ 'data-sidebar-restore': true })).toHaveLength(1);
+});
+
 it('keeps an exiting drawer inert, handles rapid toggles and never changes preferences on resize', () => {
   mount();
   click({ 'data-drawer-toggle': 'collapse' });

@@ -1,5 +1,6 @@
 import { publishedCatalog } from './modelCatalog.fixture';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { policyOnlyFetch } from './sessionPolicy.fixture';
 import { cuemeshClient, type CueMeshRunRecord } from '../api/cuemeshClient';
 import { discoverLiveDccs } from '../api/workbenchCommands';
 import type { WorkbenchThread } from '../types/workbench';
@@ -42,7 +43,7 @@ function delayAdmission() {
 
 beforeEach(() => {
   id = 'slow-' + ++attempt;
-  vi.stubGlobal('fetch', vi.fn(() => { throw new Error('Network disabled'); }));
+  vi.stubGlobal('fetch', vi.fn(policyOnlyFetch));
   vi.spyOn(cuemeshClient, 'postTraceLog').mockResolvedValue(undefined);
   vi.spyOn(cuemeshClient, 'cancelRun').mockResolvedValue(undefined);
   vi.spyOn(cuemeshClient, 'watchSessionRun').mockImplementation(async ({ runId, sessionId }) =>

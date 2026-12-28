@@ -1,0 +1,169 @@
+/* The composer owns the surrounding card. Measure this layer, not the window. */
+.dcc-setup-invitation {
+  container: dcc-invitation / inline-size;
+  width: 100%;
+  min-width: 0;
+  flex: none;
+  color: var(--dcc-text);
+  background: var(--dcc-pane);
+  border-bottom: 1px solid var(--dcc-divider);
+}
+
+.dcc-setup-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas: "copy pager" "actions actions";
+  align-items: center;
+  gap: 4px 8px;
+  padding: 8px 12px;
+}
+
+.dcc-setup-copy {
+  grid-area: copy;
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+}
+
+.dcc-setup-copy > span {
+  flex: none;
+  display: flex;
+}
+
+.dcc-setup-copy p {
+  margin: 0;
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+  line-height: 1.5;
+  font-weight: 500;
+}
+
+.dcc-setup-count {
+  display: inline-block;
+  vertical-align: middle;
+  margin-inline-start: 6px;
+  padding: 2px 6px;
+  border-radius: var(--dcc-radius-1, 4px);
+  font-size: 12px;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+  background: var(--dcc-active);
+  color: var(--dcc-secondary);
+}
+
+.dcc-setup-actions,
+.dcc-nudge-pager {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.dcc-setup-actions {
+  grid-area: actions;
+  justify-content: flex-end;
+}
+
+.dcc-nudge-pager {
+  grid-area: pager;
+  color: var(--dcc-secondary);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.dcc-setup-actions button,
+.dcc-nudge-pager button,
+.dcc-setup-menu button {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  min-height: 32px;
+  min-width: 32px;
+  padding: 4px 8px;
+  white-space: nowrap;
+  border-radius: var(--dcc-radius-2, 8px);
+  color: var(--dcc-secondary);
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 500;
+}
+
+.dcc-setup-actions button:hover,
+.dcc-nudge-pager button:hover,
+.dcc-setup-menu button:is(:hover, :focus-visible),
+.dcc-setup-actions button[aria-expanded="true"] {
+  background: var(--dcc-hover);
+  color: var(--dcc-text);
+}
+
+.dcc-setup-actions .dcc-setup-open {
+  background: var(--dcc-ink-btn);
+  color: var(--dcc-ink-btn-fg);
+  padding-inline: 12px;
+  font-weight: 600;
+}
+
+.dcc-setup-actions .dcc-setup-open:hover {
+  background: var(--dcc-ink-btn);
+  color: var(--dcc-ink-btn-fg);
+  opacity: 0.9;
+}
+
+.dcc-setup-menu {
+  width: 216px;
+  overflow-y: auto;
+  background: var(--dcc-popover);
+  border: 1px solid var(--dcc-border-strong);
+  border-radius: var(--dcc-radius-3, 12px);
+  padding: 4px;
+}
+
+.dcc-setup-menu button {
+  width: 100%;
+  justify-content: flex-start;
+  min-height: var(--dcc-target, 44px);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: start;
+  font-size: 14px;
+  line-height: 20px;
+}
+
+:is(.dcc-setup-actions, .dcc-nudge-pager, .dcc-setup-menu) button:focus-visible {
+  outline: var(--dcc-focus-width, 2px) solid var(--dcc-focus, var(--dcc-link));
+  outline-offset: var(--dcc-focus-offset, 2px);
+}
+
+@container dcc-invitation (min-width: 460px) {
+  .dcc-setup-row {
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    grid-template-areas: "copy pager actions";
+  }
+}
+
+@container dcc-invitation (width < 460px) {
+  .dcc-setup-row {
+    padding: 8px;
+  }
+
+  .dcc-setup-actions button,
+  .dcc-nudge-pager button {
+    min-height: var(--dcc-target, 44px);
+    min-width: var(--dcc-target, 44px);
+  }
+
+  .dcc-setup-actions button {
+    font-size: 14px;
+    line-height: 20px;
+  }
+}
+
+@media (pointer: coarse) {
+  :is(.dcc-setup-actions, .dcc-nudge-pager) button {
+    min-width: var(--dcc-target, 44px);
+    min-height: var(--dcc-target, 44px);
+  }
+}

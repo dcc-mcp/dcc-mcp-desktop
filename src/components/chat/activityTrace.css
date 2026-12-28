@@ -1,0 +1,174 @@
+.dcc-activity-trace {
+  --av-agent-muted: var(--dcc-muted);
+  --av-agent-running: var(--dcc-secondary);
+  --av-agent-warning: var(--dcc-warning);
+  --av-agent-error: var(--dcc-failed);
+  min-width: 0;
+  max-width: 100%;
+  color: var(--dcc-muted);
+  font-size: 14px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.dcc-activity-trace :is(.av-agent-streaming-card, .av-agent-activity-card, .av-agent-sources-card) {
+  margin: 0;
+  overflow: visible;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: inherit;
+  box-shadow: none;
+  font: inherit;
+  transition: none;
+}
+
+.dcc-activity-trace .av-agent-streaming-card .av-agent-streaming-header {
+  min-width: 0;
+  padding: 0;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.dcc-activity-trace .av-agent-streaming-header .av-agent-streaming-toggle {
+  flex: 0 1 auto;
+}
+
+.dcc-activity-trace .av-agent-streaming-header-actions .dcc-trace-live {
+  gap: 4px;
+}
+
+.dcc-activity-trace :is(.av-agent-streaming-toggle, .av-agent-activity-summary, .dcc-trace-live, .dcc-trace-outcome) {
+  display: flex;
+  align-items: center;
+  min-height: 28px;
+  max-width: 100%;
+  min-width: 0;
+  gap: 8px;
+  margin: 0;
+  padding: 4px 0;
+  color: inherit;
+  background: transparent;
+  font: inherit;
+  text-align: start;
+}
+
+.dcc-activity-trace :is(.av-agent-streaming-titles, .av-agent-activity-title) {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.dcc-activity-trace :is(.av-agent-streaming-title, .av-agent-activity-title, .av-agent-activity-status, .av-agent-streaming-status) {
+  overflow: visible;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  font: inherit;
+  color: inherit;
+}
+
+.dcc-activity-trace .av-agent-streaming-meta {
+  flex: 0 1 auto;
+  min-width: 0;
+  flex-wrap: wrap;
+  gap: 4px;
+  font: inherit;
+}
+
+.dcc-activity-trace :is(.av-agent-streaming-elapsed, [data-activity-clock]) {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  color: var(--dcc-muted);
+}
+
+.dcc-activity-trace :is(.av-agent-streaming-dot, .av-agent-activity-label, .av-agent-activity-kind) {
+  display: none;
+}
+
+.dcc-activity-trace :is(.av-agent-streaming-toggle, .av-agent-activity-summary):is(:hover, [aria-expanded="true"]) {
+  color: var(--dcc-text);
+  background: transparent;
+}
+
+.dcc-activity-trace button:focus-visible {
+  outline: var(--dcc-focus-width, 2px) solid var(--dcc-focus, var(--dcc-link));
+  outline-offset: -2px;
+}
+
+.dcc-activity-trace .av-agent-streaming-card[data-variant="borderless"] .av-agent-streaming-body,
+.dcc-activity-trace .av-agent-activity-details {
+  min-width: 0;
+  margin: 0 0 4px 8px;
+  padding: 0 0 0 12px;
+  border: 0;
+  border-inline-start: 1px solid var(--dcc-divider);
+  color: var(--dcc-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.dcc-activity-trace .dcc-trace-entry {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 8px;
+  align-items: baseline;
+  min-width: 0;
+  padding-block: 4px;
+}
+
+.dcc-activity-trace .dcc-trace-entry > span:last-child {
+  color: var(--dcc-muted);
+}
+
+.dcc-activity-trace .dcc-trace-entry[data-status="failed"] > span:last-child {
+  color: var(--dcc-failed);
+}
+
+.dcc-activity-trace .dcc-trace-entry[data-status="pending"] > span:last-child {
+  color: var(--dcc-warning);
+}
+
+.dcc-activity-trace .av-agent-activity-detail pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: transparent;
+}
+
+.dcc-activity-trace :is(.av-agent-source-pill, .av-agent-source-entry, .av-agent-source-entry-title) {
+  max-width: 100%;
+  min-width: 0;
+}
+
+.dcc-activity-trace .av-agent-source-entry-head {
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.dcc-activity-trace .av-agent-streaming-card[data-status="error"] .av-agent-streaming-status,
+.dcc-activity-trace[data-status="error"] .dcc-trace-outcome {
+  color: var(--dcc-failed);
+}
+
+.dcc-activity-trace .av-agent-streaming-card[data-status="paused"] .av-agent-streaming-status,
+.dcc-activity-trace[data-status="paused"] .dcc-trace-outcome {
+  color: var(--dcc-warning);
+}
+
+.dcc-activity-trace .dcc-trace-live .av-agent-dots {
+  flex: none;
+  color: var(--dcc-warning);
+}
+
+@media (pointer: coarse) {
+  .dcc-activity-trace button {
+    min-height: var(--dcc-target, 44px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dcc-activity-trace :is(.av-agent-dot, .av-agent-streaming-dot, button) {
+    animation: none;
+    transition: none;
+    transform: none;
+  }
+}

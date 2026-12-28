@@ -1118,6 +1118,128 @@ fn workbench_http_client() -> &'static reqwest::Client {
     })
 }
 
+fn dcc_setup_http_client() -> &'static reqwest::Client {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .no_proxy()
+            .redirect(Policy::none())
+            .retry(reqwest::retry::never())
+            .timeout(Duration::from_secs(120))
+            .build()
+            .expect("failed to initialize DCC setup HTTP client")
+    })
+}
+
+fn dcc_setup_path(path: &str) -> bool {
+    matches!(
+        path,
+        "/api/dcc/setup-status" | "/api/dcc/configure-app" | "/api/dcc/install-adapter"
+    )
+}
+
+fn dcc_setup_redirected(requested: &Url, received: &Url, status: reqwest::StatusCode) -> bool {
+    status.is_redirection() || requested != received
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+enum DccSetupOperation {
+    SetupStatus,
+    ConfigureApp,
+    InstallAdapter,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DccSetupCheck {
+    origin: String,
+    operation: DccSetupOperation,
+}
+
+#[derive(Serialize)]
+pub struct DccSetupReceipt {
+    origin: String,
+    operation: DccSetupOperation,
+    verified: bool,
+}
+
+fn dcc_setup_caller(label: &str, window: &str, url: &Url, dev: Option<&Url>) -> bool {
+    if label != "main"
+        || window != "main"
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || !matches!(url.path(), "/" | "/index.html")
+        || url.query_pairs().any(|(key, _)| {
+            matches!(key.as_ref(), "cuemesh" | "bridge" | "mobile")
+        })
+    {
+        return false;
+    }
+    match (url.scheme(), url.host_str(), url.port()) {
+        ("tauri", Some("localhost"), None) | ("http" | "https", Some("tauri.localhost"), None) => {
+            true
+        }
+        ("http" | "https", Some("127.0.0.1" | "localhost" | "[::1]"), _) => {
+            dev.is_some_and(|configured| configured.origin() == url.origin())
+        }
+        _ => false,
+    }
+}
+
+fn dcc_setup_receipt(
+    request: DccSetupCheck,
+    host: &crate::cuemesh_host::CueMeshHostStatus,
+    hosted: Option<(String, bool, bool)>,
+) -> Option<DccSetupReceipt> {
+    let (origin, false, false) = hosted? else {
+        return None;
+    };
+    if !host.online
+        || host.mode != "inproc"
+        || host.lan_enabled
+        || host.token_required
+        || host.port == 0
+        || host.bind != format!("127.0.0.1:{}", host.port)
+        || origin != format!("http://{}", host.bind)
+        || host.loopback_url != origin
+        || request.origin != origin
+    {
+        return None;
+    }
+    Some(DccSetupReceipt {
+        origin,
+        operation: request.operation,
+        verified: true,
+    })
+}
+
+/// Check the local workbench and the in-process listener without HTTP, discovery
+/// or a setup operation. A public status response cannot issue this receipt.
+#[tauri::command]
+pub async fn verify_dcc_setup_host(
+    webview: tauri::Webview,
+    host: State<'_, Arc<CueMeshHostManager<Wry>>>,
+    request: DccSetupCheck,
+) -> Result<DccSetupReceipt, &'static str> {
+    const DENIED: &str = "DCC setup host is unavailable";
+    let dev = if tauri::is_dev() {
+        webview.app_handle().config().build.dev_url.as_ref()
+    } else {
+        None
+    };
+    let url = webview.url().map_err(|_| DENIED)?;
+    if !dcc_setup_caller(webview.label(), webview.window().label(), &url, dev) {
+        return Err(DENIED);
+    }
+    dcc_setup_receipt(
+        request,
+        &host.snapshot(),
+        crate::cuemesh_host::hosted_loopback_endpoint(),
+    )
+    .ok_or(DENIED)
+}
+
 fn validate_loopback_http_url(raw: &str) -> Result<(Url, String), String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.len() > 8192 || trimmed.chars().any(char::is_control) {
@@ -1190,7 +1312,13 @@ pub async fn cuemesh_workbench_fetch(
         && headers
             .as_ref()
             .is_some_and(|values| values.keys().any(|key| key.eq_ignore_ascii_case("range")));
-    let mut req = workbench_http_client().request(req_method, parsed_url);
+    let setup_url = dcc_setup_path(parsed_url.path()).then(|| parsed_url.clone());
+    let client = if setup_url.is_some() {
+        dcc_setup_http_client()
+    } else {
+        workbench_http_client()
+    };
+    let mut req = client.request(req_method, parsed_url);
     let mut has_auth = false;
     if let Some(hdrs) = headers {
         for (key, value) in hdrs {
@@ -1214,6 +1342,12 @@ pub async fn cuemesh_workbench_fetch(
         .await
         .map_err(|error| format!("Loopback HTTP request failed: {error}"))?;
     let status = resp.status().as_u16();
+    if setup_url
+        .as_ref()
+        .is_some_and(|url| dcc_setup_redirected(url, resp.url(), resp.status()))
+    {
+        return Err("DCC setup redirects are not permitted".into());
+    }
     if workspace_file
         && status == 404
         && (resp.headers().contains_key("www-authenticate")
@@ -2284,6 +2418,133 @@ mod tests {
         assert!(rejected.is_none());
 
         let _ = server_task.await;
+    }
+
+    #[test]
+    fn dcc_setup_check_binds_only_private_embedded_routes() {
+        let origin = "http://127.0.0.1:19324";
+        let host = crate::cuemesh_host::CueMeshHostStatus {
+            online: true,
+            mode: "inproc".into(),
+            bind: "127.0.0.1:19324".into(),
+            loopback_url: origin.into(),
+            port: 19324,
+            lan_enabled: false,
+            token_required: false,
+            web_bundle_hosted: false,
+            version: "fixture".into(),
+            home_dir: String::new(),
+            sse_token: None,
+            last_error: None,
+        };
+        let owned = || Some((origin.to_string(), false, false));
+        let request = |origin: &str, operation: &str| {
+            serde_json::from_value::<DccSetupCheck>(json!({
+                "origin": origin, "operation": operation
+            }))
+            .unwrap()
+        };
+        for operation in ["setup-status", "configure-app", "install-adapter"] {
+            let proof = dcc_setup_receipt(request(origin, operation), &host, owned()).unwrap();
+            assert_eq!(
+                json!(proof),
+                json!({"origin":origin, "operation":operation, "verified":true})
+            );
+            for endpoint in [
+                None,
+                Some((origin.to_string(), true, false)),
+                Some((origin.to_string(), false, true)),
+                Some(("http://127.0.0.1:19325".to_string(), false, false)),
+            ] {
+                assert!(dcc_setup_receipt(request(origin, operation), &host, endpoint).is_none());
+            }
+        }
+        for other in [
+            "http://localhost:19324",
+            "http://127.0.0.1:19325",
+            "http://127.0.0.1:19324/",
+            "http://127.0.0.1:19324?bridge=other",
+            "http://127.0.0.1:19324/r/node",
+            "https://example.invalid",
+        ] {
+            assert!(dcc_setup_receipt(request(other, "install-adapter"), &host, owned()).is_none());
+        }
+        for field in ["online", "mode", "lan_enabled", "token_required", "bind", "port"] {
+            let mut stale = host.clone();
+            match field {
+                "online" => stale.online = false,
+                "mode" => stale.mode = "external".into(),
+                "lan_enabled" => stale.lan_enabled = true,
+                "token_required" => stale.token_required = true,
+                "bind" => stale.bind = "0.0.0.0:19324".into(),
+                _ => stale.port = 0,
+            }
+            assert!(dcc_setup_receipt(request(origin, "configure-app"), &stale, owned()).is_none());
+        }
+    }
+
+    #[test]
+    fn dcc_setup_check_cannot_carry_a_write_or_credentials() {
+        let origin = "http://127.0.0.1:19324";
+        for extra in ["execute", "headers", "body", "dccPath", "token"] {
+            let mut input = json!({"origin":origin, "operation":"install-adapter"});
+            input[extra] = json!("unexpected");
+            assert!(serde_json::from_value::<DccSetupCheck>(input).is_err());
+        }
+        for operation in ["refresh-scene", "install_dcc_adapter", "/api/dcc/install-adapter"] {
+            let input = json!({"origin":origin, "operation":operation});
+            assert!(serde_json::from_value::<DccSetupCheck>(input).is_err());
+        }
+        // Keep the HTTP transport usable by other modules without a setup flag.
+        let _: fn() -> &'static reqwest::Client = workbench_http_client;
+        let http = WorkbenchLoopbackHttpResponse {
+            status: 405,
+            headers: BTreeMap::from([("x-dcc-buddy-setup-check".to_string(), "1".to_string())]),
+            body: String::new(),
+        };
+        assert!(serde_json::from_value::<DccSetupCheck>(json!(http)).is_err());
+    }
+
+    #[test]
+    fn dcc_setup_check_requires_the_local_main_workbench() {
+        let app = Url::parse("http://tauri.localhost/index.html").unwrap();
+        assert!(dcc_setup_caller("main", "main", &app, None));
+        assert!(!dcc_setup_caller("tray", "main", &app, None));
+        assert!(!dcc_setup_caller("main", "pet", &app, None));
+        let dev = Url::parse("http://localhost:1420/").unwrap();
+        assert!(dcc_setup_caller("main", "main", &dev, Some(&dev)));
+        assert!(!dcc_setup_caller("main", "main", &dev, None));
+        for uri in [
+            "https://example.invalid/",
+            "http://localhost:1421/",
+            "http://tauri.localhost/r/node",
+            "http://tauri.localhost/?cuemesh=other",
+            "http://tauri.localhost/?bridge=other",
+            "http://tauri.localhost/?mobile=1",
+        ] {
+            let url = Url::parse(uri).unwrap();
+            assert!(!dcc_setup_caller("main", "main", &url, Some(&dev)));
+        }
+    }
+
+    #[test]
+    fn dcc_setup_rejects_redirects_and_changed_final_urls() {
+        use reqwest::StatusCode;
+        let url = Url::parse("http://127.0.0.1:19324/api/dcc/install-adapter").unwrap();
+        assert!(!dcc_setup_redirected(&url, &url, StatusCode::OK));
+        assert!(dcc_setup_redirected(
+            &url,
+            &url,
+            StatusCode::TEMPORARY_REDIRECT
+        ));
+        for other in [
+            "http://127.0.0.1:19325/api/dcc/install-adapter",
+            "http://127.0.0.1:19324/api/dcc/configure-app",
+            "https://studio.invalid/api/dcc/install-adapter",
+        ] {
+            let final_url = Url::parse(other).unwrap();
+            assert!(dcc_setup_redirected(&url, &final_url, StatusCode::OK));
+        }
     }
 
     #[tokio::test]

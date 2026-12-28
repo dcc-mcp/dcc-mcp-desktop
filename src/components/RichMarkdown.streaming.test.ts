@@ -182,14 +182,17 @@ describe('RichMarkdown stream', () => {
   it('keeps the open code fence and its copy text in sync after a rewrite', async () => {
     const start = '```ts\n' + 'let n = 1;\n'.repeat(200);
     render(start + 'alpha');
+    const toggle = tree.root.findByProps({ 'data-output-toggle': true });
+    expect(toggle.props['aria-expanded']).toBe(false);
+    act(() => { toggle.props.onClick(); });
     render(start + 'alpha pending');
     render(start + 'beta');
     expect(output()).toContain('beta');
     expect(output()).not.toContain('alpha');
     const writeText = vi.fn().mockResolvedValue(undefined);
     vi.stubGlobal('navigator', { clipboard: { writeText } });
-    const buttons = tree.root.findAllByType('button');
-    await act(async () => { buttons[1].props.onClick(); });
+    const copy = tree.root.findByProps({ 'data-output-copy': true });
+    await act(async () => { await copy.props.onClick(); });
     expect(writeText).toHaveBeenCalledWith(start.slice(6) + 'beta');
     render(start + 'beta pending');
     render(start + 'beta pending\n```\n\nDone', { streaming: false });

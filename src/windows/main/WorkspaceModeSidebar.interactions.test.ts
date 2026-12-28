@@ -132,7 +132,8 @@ describe('Workspace sidebar navigation', () => {
     const preventDefault = vi.fn();
     act(() => { byId('sidebar-more-customize').props.onKeyDown({ key: 'ArrowRight', preventDefault }); });
     expect(preventDefault).toHaveBeenCalledOnce();
-    expect(byId('sidebar-customize-popover').props.role).toBe('menu');
+    expect(hasId('sidebar-more-popover')).toBe(false);
+    expect(byId('sidebar-customize-inline').props.role).toBe('group');
     expect(useWorkbenchStore.getState().overlayOcclusionCount).toBe(1);
     click(byId('sidebar-open-ext-settings'));
     expect(consumePendingSettingsTab()).toBe('external-sessions');
@@ -320,18 +321,22 @@ describe('Session references', () => {
     expect(selectThread).not.toHaveBeenCalled();
   });
 
-  it('refreshes external sessions only while enabled in the customization menu', () => {
+  it('refreshes external sessions only after confirming that sidebar section', () => {
     useWorkbenchStore.setState({ workspaceMode: 'muse' });
     const { refreshSessions } = useExternalSessionsStore.getState();
     mount();
     expect(refreshSessions).not.toHaveBeenCalled();
     click(byId('sidebar-customize-trigger'));
     click(byId('sidebar-toggle-showExternalSessions'));
+    expect(refreshSessions).not.toHaveBeenCalled();
+    click(byId('sidebar-customize-done'));
     expect(hasId('unified-external-timeline')).toBe(true);
     expect(refreshSessions).toHaveBeenCalledOnce();
     act(() => { vi.advanceTimersByTime(15_000); });
     expect(refreshSessions).toHaveBeenCalledTimes(2);
+    click(byId('sidebar-customize-trigger'));
     click(byId('sidebar-toggle-showExternalSessions'));
+    click(byId('sidebar-customize-done'));
     expect(hasId('unified-external-timeline')).toBe(false);
     act(() => { vi.advanceTimersByTime(30_000); });
     expect(refreshSessions).toHaveBeenCalledTimes(2);

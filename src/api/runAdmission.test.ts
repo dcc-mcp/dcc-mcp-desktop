@@ -50,6 +50,45 @@ describe('cueMeshRunOptions', () => {
   });
 });
 
+describe('engine selection wire options', () => {
+  const execution = Object.freeze({
+    engine_id: 'codex', agent_id: 'reviewer', session_id: 'ses_qa', revision: 'opaque',
+    confirmed: true, context: 'none',
+  } as const);
+  const selected = Object.freeze({ model: 'model-one', execution });
+
+  it('preserves an exact, detached engine selection snapshot', () => {
+    const wire = cueMeshRunOptions(selected);
+    expect(wire).toEqual(selected);
+    if (!('execution' in wire)) throw new Error('Missing execution');
+    expect(wire.execution).not.toBe(execution);
+  });
+
+  it.each(['effort', 'tier', 'skill_ids', 'permission_mode', 'persistent', 'orchestration', 'runtime_fallback', 'other'])(
+    'refuses conflicting %s instead of dropping it or the engine', key => {
+      const input = Object.freeze({ ...selected, [key]: 'extra' });
+      expect(() => cueMeshRunOptions(input)).toThrow();
+      expect(input.execution).toBe(execution);
+    },
+  );
+
+  it.each([
+    { confirmed: false }, { confirmed: 'true' }, { context: null }, { context: 'all' },
+    { agent_id: '' }, { session_id: 'draft:reviewer:1' }, { revision: ' ' },
+    { engine_id: 'other' }, { args: ['extra'] }, { model: 'untrusted' },
+  ])('rejects invalid execution field case %#', invalid => {
+    expect(() => cueMeshRunOptions({ ...selected, execution: { ...execution, ...invalid } })).toThrow();
+  });
+
+  it.each([null, undefined, false, 'codex', [], {}])('rejects incomplete execution case %#', value => {
+    expect(() => cueMeshRunOptions({ model: selected.model, execution: value })).toThrow();
+  });
+
+  it.each([undefined, null, '', 'default', ' model-one', 'model-one '])('rejects inexact or missing model case %#', model => {
+    expect(() => cueMeshRunOptions({ model, execution })).toThrow();
+  });
+});
+
 describe('CueMesh run admission', () => {
   it('uses the same strict options for personal, session and steer requests', async () => {
     const bodies: Record<string, unknown>[] = [];

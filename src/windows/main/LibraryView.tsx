@@ -16,7 +16,7 @@ import {
 } from '@auroraview/agent-ui/deliverables';
 import { DccBrandLogo } from '../../components/DccBrandLogo';
 import { ResourceSpace, type OpenResource } from '../../components/resources/ResourceSpace';
-import { resolvePreviewableMediaUrl } from '../../components/RichMarkdown';
+import { libraryKinds } from '../../lib/assistantActions';
 import { useTranslation } from 'react-i18next';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
 import { useLibrarySearch } from './library/useLibrarySearch';
@@ -24,7 +24,6 @@ import type { LibraryEntry } from './library/projection';
 
 const ZH_DELIVERABLE_LABELS: Partial<AgentDeliverableLabels> = {
   libraryTitle: '资源库',
-  searchPlaceholder: '搜索产物或工单号…',
   filesSection: '文件',
   mediaSection: '媒体',
   facetAll: '全部',
@@ -45,24 +44,22 @@ const ZH_DELIVERABLE_LABELS: Partial<AgentDeliverableLabels> = {
   previewAction: '预览',
   jumpToTurnAction: '定位',
   emptyTitle: '暂无产物',
-  emptyHint: '生成的视频、图片、3D 资产与交互 Space 会自动归档于此。',
 };
 
-function toAgentDeliverableItem({ record, timestamp, location, thread }: LibraryEntry): AgentDeliverableItem {
-  const previewUrl = location.type === 'media' ? resolvePreviewableMediaUrl(location.value)?.url : null;
+function toAgentDeliverableItem({ record, timestamp, location, thread, locator }: LibraryEntry): AgentDeliverableItem {
+  // Only already-published raster bytes can be displayed without a fresh service grant.
+  const previewUrl = !locator && location.type === 'picture' ? location.read() : null;
   return {
     id: record.id,
     kind: record.kind,
     title: record.title,
     path: record.path,
     previewUrl,
-    snippet: record.snippet ?? null,
     createdAt: timestamp,
     sizeBytes: record.size_bytes ?? null,
     durationMs: record.duration_ms ?? null,
     sessionId: thread?.cuemeshSessionId ?? null,
     parentSessionId: record.parent_session_id ?? null,
-    sessionTitle: record.session_title ?? null,
     messageId: record.message_id ?? null,
     turnIndex: record.turn_index ?? null,
     agentId: record.agent_id ?? null,
@@ -82,9 +79,15 @@ export function LibraryView() {
   const {
     query, kind, project, projects, scope, text, local, ready, searchState, rows, filtered, loading,
     setKind, searchLocal, jumpToMessage, loadLibrary, openItem, changeProject, changeQuery,
-  } = useLibrarySearch(host, t('materials.notLoaded'));
+    outputsOnly, canSearch, partial, truncated,
+  } = useLibrarySearch(host, t('materials.notLoaded'), t('materials.previewUnavailable'));
   const [facet, setFacet] = useState<AgentDeliverableFacet>('all');
   const items = useMemo(() => filtered.map(toAgentDeliverableItem), [filtered]);
+  // The Files section can resolve legacy resources directly. Keep scoped locators on the checked opener.
+  const resources = useMemo(() => items.filter((_, index) => !filtered[index].locator), [items, filtered]);
+  const status = !ready ? 'offline' : searchState === 'searching' ? 'searching' : loading ? 'loading'
+    : partial ? 'partial' : truncated ? 'truncated'
+    : searchState === 'done' ? 'searched' : searchState === 'idle' ? 'ready' : searchState;
 
   const systemSlot = (open: OpenResource) => (
     <div className="space-y-5">
@@ -195,8 +198,8 @@ export function LibraryView() {
   );
 
   return (
-    <ResourceSpace key={host.liveRosterRevision} connectionRevision={host.liveRosterRevision}
-      ready={ready} local={local} items={items} onOpenArtifact={(item) => void openItem(item, 'preview')}>
+    <ResourceSpace key={JSON.stringify([host.liveRosterRevision, host.leadAgentId])} connectionRevision={host.liveRosterRevision}
+      ready={ready} local={local} items={resources} onOpenArtifact={(item) => void openItem(item, 'preview')}>
       {(open) => <>
       <div className="shrink-0 space-y-2 px-4 pt-3">
         <h1 className="text-base font-semibold text-[var(--dcc-text)]">{t('materials.title')}</h1>
@@ -205,26 +208,33 @@ export function LibraryView() {
           void searchLocal();
         }}>
           <input type="search" aria-label={t('materials.search')} placeholder={t('materials.search')} value={query}
-            className="h-9 min-w-0 flex-[1_1_14rem] rounded-lg bg-[var(--dcc-card)] px-3"
+            className="h-9 min-w-0 flex-[1_1_14rem] rounded-lg bg-[var(--dcc-card)] px-3 [@media(pointer:coarse)]:min-h-11"
             onChange={(event) => changeQuery(event.currentTarget.value)} />
-          <select value={kind} aria-label={t('materials.type')} className="h-9 max-w-full rounded-lg bg-[var(--dcc-card)] px-2"
-            onChange={(event) => setKind(event.currentTarget.value)}>
+          <select value={kind} aria-label={t('materials.type')} className="h-9 min-w-0 max-w-full truncate rounded-lg bg-[var(--dcc-card)] px-2 [@media(pointer:coarse)]:min-h-11"
+            onChange={(event) => { setKind(event.currentTarget.value); setFacet('all'); }}>
             {['all','sent','text','link','file','image','output'].map((key) =>
               <option key={key} value={key}>{t('materials.' + key)}</option>)}
+            <optgroup label={t('materials.output')}>
+              {libraryKinds.map((key) =>
+                <option key={key} value={'output:' + key}>{t('materials.generated.' + key)}</option>)}
+            </optgroup>
           </select>
-          <select value={project} aria-label={t('materials.project')} className="h-9 min-w-0 max-w-48 truncate rounded-lg bg-[var(--dcc-card)] px-2"
+          <select value={project} aria-label={t('materials.project')} className="h-9 min-w-0 max-w-48 truncate rounded-lg bg-[var(--dcc-card)] px-2 [@media(pointer:coarse)]:min-h-11"
             onChange={(event) => changeProject(event.currentTarget.value)}>
             <option value="">{t('materials.allProjects')}</option>
             {projects.map((key) => <option value={key} key={key}>{key}</option>)}
           </select>
-          {local && <button type="submit" disabled={!text || searchState === 'searching' || !scope.length}
-            className="h-9 shrink-0 whitespace-nowrap rounded-lg bg-[var(--dcc-active)] px-3 disabled:opacity-50">
+          {local && <button type="submit" disabled={!canSearch || searchState === 'searching'}
+            className="h-9 shrink-0 whitespace-nowrap rounded-lg bg-[var(--dcc-active)] px-3 disabled:opacity-50 [@media(pointer:coarse)]:min-h-11">
             {t('materials.local')}
           </button>}
         </form>
-        <p className="pb-2 text-xs text-[var(--dcc-muted)]" role="status">{t('materials.' + searchState)}</p>
+        <p className="pb-2 text-xs text-[var(--dcc-secondary)]" role="status">
+          {t('materials.' + status)}
+          {status === 'partial' && truncated && ' ' + t('materials.truncated')}
+        </p>
       </div>
-      {kind !== 'output' && (kind !== 'all' || text) && (
+      {!outputsOnly && (kind !== 'all' || text) && (
         <div className={'dcc-scroll-thin min-h-0 overflow-y-auto px-4 pb-2 ' + (kind === 'all' ? 'max-h-[34vh]' : 'flex-1')}>
           {rows.length === 0 && <p className="py-3 text-sm text-[var(--dcc-muted)]">{t('materials.empty')}</p>}
           {rows.map((item) => (
@@ -240,12 +250,15 @@ export function LibraryView() {
           ))}
         </div>
       )}
-      {(kind === 'all' || kind === 'output') && <AgentDeliverableLibrary
+      {(kind === 'all' || outputsOnly) && <AgentDeliverableLibrary
         items={items}
         loading={loading}
         activeFacet={facet}
-        onFacetChange={setFacet}
-        onPreview={open}
+        onFacetChange={(next) => {
+          if (kind.startsWith('output:')) setKind('output');
+          setFacet(next);
+        }}
+        onPreview={(item) => void openItem(item, 'preview')}
         onJumpToTurn={(item) => void openItem(item, 'origin')}
         onRefresh={() => void loadLibrary()}
         onCreateSpace={() => {
@@ -253,7 +266,8 @@ export function LibraryView() {
           openArtifactTab();
         }}
         systemSlot={systemSlot(open)}
-        labels={{ ...ZH_DELIVERABLE_LABELS, libraryTitle: t('materials.output') }}
+        labels={{ ...ZH_DELIVERABLE_LABELS, libraryTitle: t('materials.output'),
+          emptyHint: t('materials.outputHint'), searchPlaceholder: t('materials.outputSearch') }}
         className="flex-1"
       />}
       </>}

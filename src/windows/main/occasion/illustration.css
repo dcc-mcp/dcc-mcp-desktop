@@ -1,0 +1,87 @@
+.dcc-illustrated-greeting {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  min-width: 0;
+  text-align: center;
+  margin-bottom: calc(8px + 12px * var(--chat-growth, 0));
+}
+.dcc-illustrated-greeting .dcc-welcome-heading {
+  width: 100%;
+  margin-bottom: 0;
+}
+.dcc-home-art {
+  display: grid;
+  position: relative;
+  place-items: center;
+  flex: none;
+  width: min(100%, calc(380px + 226px * var(--chat-growth, 0)));
+  aspect-ratio: 23 / 6;
+  margin: 0 auto calc(8px + 5px * var(--chat-growth, 0));
+  pointer-events: none;
+  user-select: none;
+  --art-shadow: var(--dcc-illustration-shadow);
+}
+.dcc-home-art[data-palette="ice"] {
+  --art-ink: var(--dcc-illustration-ice);
+  --art-light: var(--dcc-illustration-snow);
+  --art-accent: var(--dcc-illustration-copper);
+}
+.dcc-home-art[data-palette="vermilion"] {
+  --art-ink: var(--dcc-illustration-vermilion);
+  --art-light: var(--dcc-illustration-silk);
+  --art-accent: var(--dcc-illustration-gold);
+  --art-shadow: var(--dcc-illustration-lacquer);
+}
+.dcc-home-art[data-palette="jade"] {
+  --art-ink: var(--dcc-illustration-jade);
+  --art-light: var(--dcc-illustration-foam);
+  --art-accent: var(--dcc-illustration-copper);
+}
+.dcc-home-art[data-palette="ochre"] {
+  --art-ink: var(--dcc-illustration-ochre);
+  --art-light: var(--dcc-illustration-paper);
+  --art-accent: var(--dcc-illustration-gold);
+}
+.dcc-home-art > svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+.dcc-art-portrait {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  top: 13%;
+  width: 19%;
+  aspect-ratio: 1;
+}
+.dcc-art-portrait > :first-child {
+  width: 100% !important;
+  height: 100% !important;
+}
+.dcc-history-link {
+  padding: 5px 8px;
+  margin-top: calc(3px + 4px * var(--chat-growth, 0));
+  font-size: calc(12px + 4px * var(--chat-growth, 0));
+  line-height: 1.5;
+  color: var(--dcc-secondary);
+}
+.dcc-history-link:is(:hover, :focus-visible) {
+  color: var(--dcc-text);
+  background: var(--dcc-hover);
+}
+.dcc-history-link:focus-visible { outline: 2px solid var(--dcc-link); outline-offset: 2px; }
+.dcc-season-preview { --chat-height: 100px; padding-block: 8px; }
+.dcc-season-preview .dcc-home-art { margin-bottom: 0; }
+.dcc-season-preview .dcc-composer-snow i { animation-duration: 8s !important; }
+@container dcc-chat (max-width: 540px) {
+  .dcc-home-art { width: min(100%, 300px); }
+  .dcc-history-link { max-width: min(100%, 92cqi); }
+}
+@media (max-height: 650px) {
+  .dcc-illustrated-greeting .dcc-home-art { width: min(100%, 242px); }
+}
+@media (max-height: 490px), (forced-colors: active) {
+  .dcc-illustrated-greeting .dcc-home-art { display: none; }
+}

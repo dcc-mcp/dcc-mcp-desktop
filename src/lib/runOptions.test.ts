@@ -24,7 +24,7 @@ describe('buildRunOptions', () => {
     expect(options).toEqual({ permission_mode: 'approval' });
   });
 
-  it('does not depend on how the catalog was discovered', () => {
+  it('maps legacy Auto to bounded workspace edits even for an ACP catalog', () => {
     // Previously only `source === 'run_options'` sent anything, so a catalog
     // discovered through ACP options silently dropped the user's model choice.
     const acp = buildRunOptions({
@@ -32,7 +32,7 @@ describe('buildRunOptions', () => {
       permissionMode: 'auto',
     });
     expect(acp.model).toBe('gpt-5-codex');
-    expect(acp.permission_mode).toBe('auto');
+    expect(acp.permission_mode).toBe('workspace-write');
   });
 
   it('trims whitespace and drops empty values', () => {

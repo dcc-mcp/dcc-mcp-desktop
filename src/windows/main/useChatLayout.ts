@@ -5,6 +5,7 @@ import {
 import { isProactiveTurn } from '../../lib/autonomy';
 import type { WorkbenchState } from '../../stores/useWorkbenchStore';
 import type { WorkbenchPanels } from './workbenchPanels';
+import { centerMinimum, clampSize, HANDLE_SIZE, PREVIEW_MIN, sidebarMaximum, SIDEBAR_MIN } from './panelSizing';
 
 type ChatRoute = Pick<WorkbenchState, 'threads' | 'leadAgentId' | 'activeThreadId' | 'newChatThreadId' |
   'pendingApprovalsBySession' | 'personalHasMore'>;
@@ -24,18 +25,20 @@ export function isNewChat(state: ChatRoute): boolean {
 interface LayoutOptions {
   state: WorkbenchState;
   width: number;
+  sidebarWidth?: number;
   active: boolean;
   widePreview: boolean;
   leaveWidePreview: () => void;
 }
 
-export function chatDimensions(width: number, sidebarWidth: number, separateRail: boolean) {
+export function chatDimensions(width: number, sidebarWidth: number, separateRail: boolean, inset = 0, setupWidth = 0) {
   const stacked = width < 720;
   const compact = width < 1080;
-  const sidebar = Math.max(198, Math.min(320, sidebarWidth));
-  const splitSidebar = Math.max(198, sidebar - 28);
-  // When even a compact split cannot fit, explicitly opened panels take turns.
-  const exclusive = stacked || width < splitSidebar + (separateRail ? 48 : 0) + 360 + 320 + 7;
+  const sidebar = clampSize(sidebarWidth, SIDEBAR_MIN, 320);
+  const splitSidebar = Math.max(SIDEBAR_MIN, sidebar - 28);
+  // Only the minimum tracks decide visibility. A drag must never dismiss the other pane.
+  const left = setupWidth || SIDEBAR_MIN + HANDLE_SIZE + (separateRail ? 48 : 0);
+  const exclusive = stacked || width < left + inset + centerMinimum(width) + PREVIEW_MIN + HANDLE_SIZE;
   return { stacked, compact, exclusive, sidebar, splitSidebar };
 }
 
@@ -53,17 +56,21 @@ export function panelOverrides(minimal: boolean, patch: Partial<WorkbenchPanels>
 }
 
 /** Keep responsive constraints and the temporary history drawer out of saved conversation preferences. */
-export function useChatLayout({ state, width, active, widePreview, leaveWidePreview }: LayoutOptions) {
+export function useChatLayout({ state, width, sidebarWidth, active, widePreview, leaveWidePreview }: LayoutOptions) {
   const { workspaceMode, layoutOverrides: overrides, updateLayoutOverride, dccSetupTargetId } = state;
   const config = resolveEffectiveLayoutConfig(workspaceMode, overrides);
   const { minimal, headerOpen } = chatChrome(config, overrides);
   const fresh = active && isNewChat(state);
   const separateRail = config.showIconRail && !minimal && !fresh;
   const setupWidth = 264;
+  const centerInset = workspaceMode === 'studio' && !minimal && !fresh ? 8 : 0;
   const { stacked, compact, exclusive, sidebar, splitSidebar } = chatDimensions(
-    width, dccSetupTargetId ? setupWidth + 28 : config.sidebarWidthPx, separateRail,
+    width, config.sidebarWidthPx, separateRail, centerInset, dccSetupTargetId ? setupWidth : 0,
   );
   const [historyOpen, setHistoryOpen] = useState(false);
+  // Folding an open drawer leaves a way back. Hiding it in Customize stays chat-only.
+  const [folded, setFolded] = useState(false);
+  useLayoutEffect(() => setFolded(false), [active, minimal, workspaceMode, dccSetupTargetId]);
   const temporary = fresh || compact;
   useLayoutEffect(() => {
     setHistoryOpen(false);
@@ -82,16 +89,25 @@ export function useChatLayout({ state, width, active, widePreview, leaveWidePrev
   const expanded = dccSetupTargetId ? !state.sidebarCollapsed :
     !(widePreview && rightRequested) && (temporary ? historyOpen : !state.sidebarCollapsed);
   const rightOpen = rightRequested && (!exclusive || !expanded);
-  const rail = !fresh && !minimal && !stacked && !dccSetupTargetId;
-  const activityRail = rail && (separateRail || (workspaceMode === 'studio' && !expanded));
+  const restore = !dccSetupTargetId && !expanded &&
+    (folded || (!fresh && (!minimal || overrides.minimalSidebarOpen === true)));
+  const restoreInTitlebar = stacked && restore;
+  const rail = !stacked && !dccSetupTargetId && ((!fresh && !minimal) || restore);
+  const activityRail = rail && (separateRail || (!expanded &&
+    (workspaceMode === 'studio' || (workspaceMode === 'muse' && config.showIconRail))));
   const compactRail = rail && !expanded && !activityRail;
-  const drawerWidth = dccSetupTargetId ? setupWidth : rightOpen ? splitSidebar : sidebar;
+  const preferred = sidebarWidth ?? overrides.sidebarWidthPx;
+  const drawerWidth = stacked ? width : dccSetupTargetId ? setupWidth : clampSize(
+    Number.isFinite(preferred) ? preferred : rightOpen ? splitSidebar : sidebar,
+    SIDEBAR_MIN, sidebarMaximum(width, centerInset + (activityRail ? 48 : 0), rightOpen),
+  );
   const leftWidth = (activityRail ? 48 : 0) + (expanded ? drawerWidth :
     compactRail ? workspaceMode === 'grok-bots' ? 56 : 52 : 0);
 
   function setPanels(patch: Partial<WorkbenchPanels>, customize = false) {
     const changes = { ...patch };
     if (changes.sidebarCollapsed !== undefined) {
+      if (customize) setFolded(false);
       if (!changes.sidebarCollapsed) leaveWidePreview();
       if (temporary) {
         setHistoryOpen(!changes.sidebarCollapsed);
@@ -109,22 +125,31 @@ export function useChatLayout({ state, width, active, widePreview, leaveWidePrev
 
   function selectLayout(layout: 'standard' | 'minimal') {
     leaveWidePreview();
+    setFolded(false);
     setHistoryOpen(false);
     updateLayoutOverride({ chatLayout: layout });
   }
 
   function resetLayout() {
     leaveWidePreview();
+    setFolded(false);
     setHistoryOpen(false);
-    updateLayoutOverride(minimal
+    const visibility = minimal
       ? { minimalSidebarOpen: undefined, minimalRightPaneOpen: undefined, minimalHeaderOpen: undefined }
-      : { defaultSidebarOpen: undefined, defaultRightPaneOpen: undefined, showChatHeader: undefined });
+      : { defaultSidebarOpen: undefined, defaultRightPaneOpen: undefined, showChatHeader: undefined };
+    updateLayoutOverride({
+      ...visibility, sidebarWidthPx: undefined, previewWidthPx: undefined, widePreviewWidthPx: undefined,
+      stackedSidebarHeightPx: undefined, stackedPreviewHeightPx: undefined, composerHeightPx: undefined,
+    });
   }
 
   return {
-    fresh, minimal, headerOpen, stacked, expanded, rightOpen, activityRail, compactRail,
-    leftWidth, drawerWidth, setPanels, selectLayout, resetLayout,
-    toggleSidebar: () => setPanels({ sidebarCollapsed: expanded }),
+    fresh, minimal, headerOpen, stacked, expanded, rightOpen, activityRail, compactRail, restoreInTitlebar,
+    leftWidth, drawerWidth, centerInset, setPanels, selectLayout, resetLayout,
+    toggleSidebar: () => {
+      setFolded(expanded);
+      setPanels({ sidebarCollapsed: expanded });
+    },
     toggleRightPane: () => setPanels({ rightPaneCollapsed: rightOpen }),
     toggleHeader: () => updateLayoutOverride(minimal
       ? { minimalHeaderOpen: !headerOpen } : { showChatHeader: !headerOpen }),

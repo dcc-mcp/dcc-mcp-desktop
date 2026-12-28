@@ -28,7 +28,7 @@ function buildHeaders(extra: Record<string, string> = {}): Record<string, string
   return token ? { ...extra, Authorization: `Bearer ${token}` } : extra;
 }
 
-async function requestJson<T>(
+export async function requestJson<T>(
   path: string,
   init: RequestInit = {},
 ): Promise<T> {

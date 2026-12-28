@@ -5,6 +5,7 @@ import { cuemeshClient } from '../api/cuemeshClient';
 import * as commands from '../api/workbenchCommands';
 import { parsePersistedMessagesToTurns, useWorkbenchStore as store } from './useWorkbenchStore';
 import { mergeTimelinePages, updateLiveHistory } from '../lib/personalTimeline';
+import { policyOnlyFetch } from './sessionPolicy.fixture';
 import { selectWorkbenchAppearance } from '../components/WorkbenchAvatar';
 import { publishedCatalog } from './modelCatalog.fixture';
 
@@ -48,6 +49,7 @@ function page(items: typeof messages, more: boolean, cursor = 600) {
   } as Awaited<ReturnType<typeof cuemeshClient.getPersonalTimeline>>;
 }
 function setup() {
+  vi.stubGlobal('fetch', vi.fn(policyOnlyFetch));
   store.setState({
     activeAgentId: lead, leadAgentId: lead, activeThreadId: id,
     personalEarliestSeq: 51, personalHasMore: true, personalEpisodes: [],
@@ -60,6 +62,7 @@ function setup() {
     opts?.beforeSeq ? page(messages.slice(0, 50), false) : page(current, true));
 }
 afterEach(() => {
+  vi.unstubAllGlobals();
   store.setState(initial, true);
   vi.restoreAllMocks();
 });

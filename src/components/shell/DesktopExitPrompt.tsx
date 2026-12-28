@@ -1,22 +1,13 @@
 import { useEffect, useState } from 'react';
 import { Minimize2, Power, ShieldCheck, X } from 'lucide-react';
 import { isTauriRuntime, quitApp, windowHide } from '../../api/workbenchCommands';
-import { playUiSound } from '../../lib/uiSounds';
-import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
-
-async function performGracefulPetQuit(): Promise<void> {
-  notifyModal('closed');
-  useWorkbenchStore.getState().setExitingState('quitting');
-  playUiSound('call-end');
-  await new Promise<void>((resolve) => window.setTimeout(resolve, 420));
-  await quitApp();
-}
+import { useTranslation } from 'react-i18next';
 
 export type DesktopCloseBehavior = 'ask' | 'minimize_to_tray' | 'quit_app';
 
 const CLOSE_BEHAVIOR_KEY = 'dcc_buddy_close_behavior_v1';
 
-type ModalMode = 'closed' | 'close_choice' | 'confirm_quit';
+type ModalMode = 'closed' | 'close_choice' | 'confirm_quit' | 'retry_quit';
 
 let currentModalMode: ModalMode = 'closed';
 const modalListeners = new Set<(mode: ModalMode) => void>();
@@ -53,7 +44,21 @@ export function setDesktopCloseBehavior(next: DesktopCloseBehavior): void {
   }
 }
 
+let quitRequested = false;
+
+function requestFullQuit(): void {
+  if (quitRequested) return;
+  quitRequested = true;
+  notifyModal('closed');
+  // Native code hides the windows and owns the shutdown sequence.
+  void quitApp().catch(() => {
+    quitRequested = false;
+    notifyModal('retry_quit');
+  });
+}
+
 export function requestDesktopWindowClose(): void {
+  if (quitRequested) return;
   if (!isTauriRuntime()) {
     window.close();
     return;
@@ -64,13 +69,14 @@ export function requestDesktopWindowClose(): void {
     return;
   }
   if (behavior === 'quit_app') {
-    void performGracefulPetQuit();
+    requestFullQuit();
     return;
   }
   notifyModal('close_choice');
 }
 
 export function openDesktopQuitConfirm(): void {
+  if (quitRequested) return;
   if (!isTauriRuntime()) {
     window.close();
     return;
@@ -97,14 +103,13 @@ export function useDesktopExitModalOpen(): boolean {
 export function DesktopExitPromptModal() {
   const [mode, setMode] = useState<ModalMode>(() => currentModalMode);
   const [rememberChoice, setRememberChoice] = useState(false);
-  const [quitting, setQuitting] = useState(false);
+  const { t } = useTranslation();
 
   useEffect(() => {
     const listener = (next: ModalMode) => {
       setMode(next);
       if (next !== 'closed') {
         setRememberChoice(false);
-        setQuitting(false);
       }
     };
     modalListeners.add(listener);
@@ -125,17 +130,16 @@ export function DesktopExitPromptModal() {
     windowHide();
   };
 
-  const handleFullQuit = async () => {
+  const handleFullQuit = () => {
     if (mode === 'close_choice' && rememberChoice) {
       setDesktopCloseBehavior('quit_app');
     }
-    setQuitting(true);
-    await performGracefulPetQuit();
+    requestFullQuit();
   };
 
   return (
     <div
-      onClick={() => !quitting && notifyModal('closed')}
+      onClick={closeDesktopExitModal}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-[2px]"
     >
       <div
@@ -143,7 +147,7 @@ export function DesktopExitPromptModal() {
         aria-modal="true"
         aria-labelledby="dcc-exit-dialog-title"
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-[432px] rounded-[16px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] p-5 text-[var(--dcc-text)]"
+        className="dcc-scroll-thin max-h-[calc(100dvh-32px)] w-full max-w-[min(432px,calc(100vw-24px))] overflow-y-auto rounded-[16px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] p-5 text-[var(--dcc-text)]"
         style={{ boxShadow: 'var(--dcc-shadow-pop)' }}
       >
         <div className="flex items-start justify-between gap-3">
@@ -152,19 +156,17 @@ export function DesktopExitPromptModal() {
               id="dcc-exit-dialog-title"
               className="text-[15.5px] font-semibold tracking-[-0.01em] text-[var(--dcc-text)]"
             >
-              {mode === 'confirm_quit' ? '彻底退出 DCC Buddy？' : '关闭 DCC Buddy 窗口'}
+              {mode === 'close_choice' ? t('desktopClose.choose') : t('desktopClose.confirm')}
             </h2>
-            <p className="text-[12.5px] leading-[1.55] text-[var(--dcc-muted)]">
-              {mode === 'confirm_quit'
-                ? '退出时将通过 sidecarkit 统一关闭本客户端托管的 CueMesh、网关及子进程树，不会影响正在运行的 DCC 软件或外部独立服务。'
-                : '请选择关闭窗口时的行为（随时可在「设置」中修改）：'}
+            <p role={mode === 'retry_quit' ? 'alert' : undefined} className="text-[12.5px] leading-[1.55] text-[var(--dcc-muted)]">
+              {mode === 'retry_quit' ? t('desktopClose.failed')
+                : mode === 'confirm_quit' ? t('desktopClose.background') : t('desktopClose.description')}
             </p>
           </div>
           <button
             type="button"
-            disabled={quitting}
             onClick={() => notifyModal('closed')}
-            aria-label="取消关闭"
+            aria-label={t('desktopClose.cancel')}
             className="rounded-lg p-1 text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
           >
             <X size={15} />
@@ -179,7 +181,7 @@ export function DesktopExitPromptModal() {
               onChange={(e) => setRememberChoice(e.target.checked)}
               className="accent-[var(--dcc-text)]"
             />
-            <span>记住我的选择，下次点击关闭按钮时直接执行</span>
+            <span>{t('desktopClose.remember')}</span>
           </label>
         )}
 
@@ -187,32 +189,29 @@ export function DesktopExitPromptModal() {
           {mode === 'close_choice' ? (
             <button
               type="button"
-              disabled={quitting}
               onClick={handleMinimizeToTray}
-              className="inline-flex h-[34px] items-center gap-1.5 rounded-[10px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-3.5 text-[12.5px] font-medium text-[var(--dcc-secondary)] transition-colors hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]"
+              className="inline-flex h-[34px] shrink-0 items-center whitespace-nowrap gap-1.5 rounded-[10px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-3.5 text-[12.5px] font-medium text-[var(--dcc-secondary)] transition-colors hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]"
             >
               <Minimize2 size={13.5} />
-              <span>最小化到托盘</span>
+              <span>{t('desktopClose.tray')}</span>
             </button>
           ) : (
             <button
               type="button"
-              disabled={quitting}
               onClick={() => notifyModal('closed')}
-              className="inline-flex h-[34px] items-center rounded-[10px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-3.5 text-[12.5px] font-medium text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]"
+              className="inline-flex h-[34px] shrink-0 items-center whitespace-nowrap rounded-[10px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-3.5 text-[12.5px] font-medium text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]"
             >
-              取消
+              {t('desktopClose.cancel')}
             </button>
           )}
 
           <button
             type="button"
-            disabled={quitting}
-            onClick={() => void handleFullQuit()}
-            className="inline-flex h-[34px] items-center gap-1.5 rounded-[10px] bg-[var(--dcc-ink-btn)] px-3.5 text-[12.5px] font-medium text-[var(--dcc-ink-btn-fg)] transition-opacity hover:opacity-90 disabled:opacity-60"
+            onClick={handleFullQuit}
+            className="inline-flex h-[34px] shrink-0 items-center whitespace-nowrap gap-1.5 rounded-[10px] bg-[var(--dcc-ink-btn)] px-3.5 text-[12.5px] font-medium text-[var(--dcc-ink-btn-fg)] transition-opacity hover:opacity-90 disabled:opacity-60"
           >
             <Power size={13.5} />
-            <span>{quitting ? '正在安全关闭服务…' : '彻底退出并关闭托管服务'}</span>
+            <span>{mode === 'retry_quit' ? t('desktopClose.retry') : t('desktopClose.quit')}</span>
           </button>
         </div>
       </div>
@@ -251,7 +250,7 @@ export function DesktopCloseBehaviorCard() {
     {
       id: 'quit_app',
       title: '彻底退出并关闭托管服务',
-      desc: '通过 sidecarkit 统一排空并回收所有本客户端拉起的子服务与进程树。',
+      desc: '窗口会立即关闭，DCC Buddy 会在后台安全停止自己启动的服务。',
     },
   ];
 
@@ -261,10 +260,10 @@ export function DesktopCloseBehaviorCard() {
         <div>
           <h2 className="flex items-center gap-2 text-[13.5px] font-semibold text-[var(--dcc-text)]">
             <ShieldCheck size={15} className="text-[var(--dcc-secondary)]" />
-            <span>窗口关闭行为与服务生命周期托管 (sidecarkit 0.3.0)</span>
+            <span>关闭窗口时</span>
           </h2>
           <p className="mt-0.5 text-[11.5px] text-[var(--dcc-muted)]">
-            支持新版本自动接管旧客户端实例，并在退出时安全清理托管的 CueMesh、网关及子进程树，不影响外部 DCC 软件。
+            退出时会保留外部服务和你打开的 DCC 软件。
           </p>
         </div>
 

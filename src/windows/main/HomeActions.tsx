@@ -1,6 +1,6 @@
-import { useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Box, ClipboardCheck, ImageOff, ListChecks, ScanSearch } from 'lucide-react';
+import { Box, ChevronDown, ClipboardCheck, ImageOff, Lightbulb, ListChecks, ScanSearch } from 'lucide-react';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
 import { useHomePreferences, visibleItems, type HomeItem } from './homePreferences';
 import { withSuggestion } from './homeSuggestions';
@@ -21,6 +21,9 @@ function WorkflowPreview({ id }: { id: HomeItem }) {
 export function HomeActions() {
   const { t } = useTranslation();
   const preferences = useHomePreferences();
+  const regionId = useId();
+  const toggle = useRef<HTMLButtonElement>(null);
+  const [expanded, setExpanded] = useState(false);
   const threadId = useWorkbenchStore(state => state.activeThreadId);
   const shortcuts = visibleItems(preferences.shortcuts);
   const workflows = visibleItems(preferences.gallery);
@@ -31,25 +34,41 @@ export function HomeActions() {
     const prompt = t((existing ? 'homeIdeas.' : 'chatLayout.') + id + 'Draft');
     const draft = withSuggestion(state.composerText, prompt);
     if (draft !== state.composerText) state.setComposerText(draft);
+    setExpanded(false);
     globalThis.document?.querySelector<HTMLTextAreaElement>('.dcc-chat-pane .dcc-composer-box textarea')
       ?.focus({ preventScroll: true });
   }
   if (!shortcuts.length && !workflows.length) return null;
   return (
-    <div className="dcc-home-actions mx-auto flex w-full min-w-0 flex-col gap-4">
-      {shortcuts.length > 0 && (
-        <section aria-label={t('chatLayout.shortcuts')} className="flex min-w-0 flex-wrap justify-center gap-2">
-          {shortcuts.map(id => {
-            const Icon = shortcutIcons[id as keyof typeof shortcutIcons];
-            return <button key={id} type="button" data-home-shortcut={id} onClick={() => prepare(id)}
-              className="inline-flex min-h-8 max-w-full shrink-0 items-center gap-2 whitespace-nowrap rounded-full border border-[var(--dcc-card-border)] px-3 text-xs text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]">
-              <Icon aria-hidden size={14} className="shrink-0" /><span className="min-w-0 truncate">{t('chatLayout.' + id)}</span>
-            </button>;
-          })}
-        </section>
-      )}
+    <div className="dcc-home-actions mx-auto flex w-full min-w-0 flex-col gap-4"
+      onKeyDown={event => {
+        if (!expanded || event.key !== 'Escape' || event.defaultPrevented ||
+            event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+        event.preventDefault();
+        event.stopPropagation();
+        setExpanded(false);
+        toggle.current?.focus({ preventScroll: true });
+      }}>
+      <section aria-label={t('chatLayout.shortcuts')} className="dcc-home-shortcuts">
+        {shortcuts.map(id => {
+          const Icon = shortcutIcons[id as keyof typeof shortcutIcons];
+          const label = t('chatLayout.' + id);
+          return <button key={id} type="button" data-home-shortcut={id} onClick={() => prepare(id)}
+            aria-label={label} title={label}>
+            <Icon aria-hidden size={16} />
+            <span className="min-w-0 truncate">{label}</span>
+          </button>;
+        })}
+        {workflows.length > 0 && <button ref={toggle} type="button" data-testid="home-inspiration"
+          aria-expanded={expanded} aria-controls={regionId} aria-label={t('homeIdeas.discover')}
+          title={t('chatLayout.gallery')} onClick={() => setExpanded(value => !value)}>
+          <Lightbulb aria-hidden size={16} />
+          <span className="min-w-0 truncate">{t('homeIdeas.discover')}</span>
+          <ChevronDown aria-hidden size={13} />
+        </button>}
+      </section>
       {workflows.length > 0 && (
-        <section aria-label={t('chatLayout.gallery')} className="dcc-workflow-gallery">
+        <section id={regionId} hidden={!expanded} aria-label={t('chatLayout.gallery')} className="dcc-workflow-gallery">
           {workflows.map(id => (
             <button key={id} type="button" data-home-workflow={id} onClick={() => prepare(id)}
               className="min-w-0 rounded-xl border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] text-left hover:border-[var(--dcc-border-strong)]">

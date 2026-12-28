@@ -21,8 +21,9 @@ import { ImageDownload } from './chat/ChatAttachments';
 import remarkMath from 'remark-math';
 import { AgentActivityList, AgentAttachmentCard, AgentDiffPreview, parseAgentActivityFences } from '@auroraview/agent-ui';
 import { attachmentName, canOpenChatPathExternally, canPreviewChatFileRef, canPreviewChatHref, canPreviewChatLink } from '../lib/chatAttachments';
-import { publicActivityText } from '../lib/chatActivity';
+import { publicReceiptText } from './chat/activityTrace';
 import { MathExpression, markOpenBlocks, safeWidget } from './chat/TranscriptBlocks';
+import { FoldedOutput, longOutput } from './chat/FoldedOutput';
 import {
   AlertTriangle,
   CalendarCheck2,
@@ -506,6 +507,7 @@ function CodeBlockCard({
   lang,
   code,
   incomplete,
+  foldCode,
   surface = 'chat',
   onSelectAgUiChoice,
   onOpenFile,
@@ -514,6 +516,7 @@ function CodeBlockCard({
   lang: string;
   code: string;
   incomplete: boolean;
+  foldCode: boolean;
   surface?: MermaidSurface;
   onSelectAgUiChoice?: (value: string, mode?: 'send' | 'draft') => void;
   onOpenFile?: (filePath: string, options?: { isDecodedPath?: boolean }) => void;
@@ -578,10 +581,10 @@ function CodeBlockCard({
     if (!content && activities.length === 1) {
       const item = activities[0];
       const activity = item.kind === 'diff' ? { ...item, path: item.path && attachmentName(item.path) }
-        : item.kind === 'tool' ? { ...item, name: publicActivityText(item.name), input: undefined,
-            output: item.output && publicActivityText(item.output), error: item.error && publicActivityText(item.error) }
-        : { ...item, command: publicActivityText(item.command), cwd: undefined,
-            output: item.output && publicActivityText(item.output), error: item.error && publicActivityText(item.error) };
+        : item.kind === 'tool' ? { ...item, name: publicReceiptText(item.name) || t('chat.activity.tool'), input: undefined,
+            output: publicReceiptText(item.output), error: publicReceiptText(item.error) }
+        : { ...item, command: publicReceiptText(item.command)?.split(/\s/, 1)[0] || t('chat.activity.command'), cwd: undefined,
+            output: publicReceiptText(item.output), error: publicReceiptText(item.error) };
       return <AgentActivityList activities={[activity]} />;
     }
   }
@@ -690,10 +693,41 @@ function CodeBlockCard({
     }
   }
 
+  const renderCode = (wrap: boolean) => (
+    <pre
+      className={`m-0 overflow-x-auto px-3.5 py-3 font-mono-tabular text-[12.5px] leading-[1.64] text-[var(--dcc-text)] ${
+        wrap ? 'whitespace-pre-wrap break-words' : 'whitespace-pre'
+      }`}
+    >
+      <code>
+        {lines.map((ln, idx) => (
+          <span key={idx} className="block">
+            {showLineNumbers && (
+              <span className="mr-3 inline-block w-5 text-right text-[11px] text-[var(--dcc-subtle)] select-none">
+                {idx + 1}
+              </span>
+            )}
+            {lang ? renderHighlightedCodeLine(ln) : ln}
+          </span>
+        ))}
+      </code>
+    </pre>
+  );
+
+  if (foldCode && !isExplicitAgUiFence && !isJsonAgUiFence && lowLang !== 'trigger-card' &&
+      lowLang !== 'mermaid' && !lowLang.startsWith('auroraview-') && longOutput(code, lines.length)) {
+    return <FoldedOutput text={code} lines={lines.length} renderCode={renderCode}
+      label={lang || t('chat.fold.code', 'Code')} />;
+  }
+
   const handleCopy = async () => {
-    await navigator.clipboard.writeText(code).catch(() => undefined);
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 1500);
+    try {
+      await navigator.clipboard.writeText(code);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1500);
+    } catch {
+      setCopied(false);
+    }
   };
 
   return (
@@ -704,7 +738,9 @@ function CodeBlockCard({
           <button
             type="button"
             onClick={() => setWrapLines((v) => !v)}
-            title="切换代码自动换行"
+            title={wrapLines ? t('chat.fold.noWrap', 'Disable wrapping') : t('chat.fold.wrap', 'Wrap lines')}
+            aria-label={wrapLines ? t('chat.fold.noWrap', 'Disable wrapping') : t('chat.fold.wrap', 'Wrap lines')}
+            aria-pressed={wrapLines}
             className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] transition-colors ${
               wrapLines
                 ? 'bg-[var(--dcc-active)] text-[var(--dcc-text)]'
@@ -717,31 +753,16 @@ function CodeBlockCard({
           <button
             type="button"
             onClick={() => void handleCopy()}
-            className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+            aria-label={t('chat.fold.copyText', 'Copy')}
+            title={t('chat.fold.copyText', 'Copy')}
+            className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded px-1.5 py-0.5 text-[11px] text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
           >
             {copied ? <Check size={12} /> : <Copy size={12} />}
-            <span>{copied ? '已复制' : '复制'}</span>
+            <span>{copied ? t('chat.copied', '已复制') : t('chat.fold.copyText', 'Copy')}</span>
           </button>
         </div>
       </div>
-      <pre
-        className={`m-0 overflow-x-auto px-3.5 py-3 font-mono-tabular text-[12.5px] leading-[1.64] text-[var(--dcc-text)] ${
-          wrapLines ? 'whitespace-pre-wrap break-words' : 'whitespace-pre'
-        }`}
-      >
-        <code>
-          {lines.map((ln, idx) => (
-            <span key={idx} className="block">
-              {showLineNumbers && (
-                <span className="mr-3 inline-block w-5 text-right text-[11px] text-[var(--dcc-subtle)] select-none">
-                  {idx + 1}
-                </span>
-              )}
-              {lang ? renderHighlightedCodeLine(ln) : ln}
-            </span>
-          ))}
-        </code>
-      </pre>
+      {renderCode(wrapLines)}
     </div>
   );
 }
@@ -1058,7 +1079,8 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
               lang={lang}
               code={rawCode}
               incomplete={incomplete}
-              surface={cbRef.current.surface ?? 'chat'}
+              foldCode={variant === 'assistant' && props.surface !== 'report'}
+              surface={props.surface ?? 'chat'}
               onSelectAgUiChoice={(v, m) => cbRef.current.onSelectAgUiChoice?.(v, m)}
               onOpenFile={(fp) => cbRef.current.onOpenFile?.(fp)}
               onOpenWebLink={(u, l) => cbRef.current.onOpenWebLink?.(u, l)}
@@ -1590,7 +1612,7 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
         return <del className="text-[var(--dcc-muted)] line-through">{children}</del>;
       },
     }),
-    [openImageLabel, canOpenImage, linkHost, openFileActionMenu],
+    [openImageLabel, canOpenImage, linkHost, openFileActionMenu, variant, props.surface],
   );
 
   if (!content && !pictures?.length) return null;

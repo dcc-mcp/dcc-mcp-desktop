@@ -66,6 +66,33 @@ export function useConversationScroll(
         reading.current = pinned.current ? null : visibleAnchor(el);
       }
     };
+    let foldFrame: number | undefined;
+    const onDetailClick = (event: Event) => {
+      if (pending.current) return;
+      const target = event.target as Element | null;
+      const control = target?.closest?.(
+        '[data-turn-fold], [data-output-toggle], .dcc-activity-trace button[aria-expanded]',
+      );
+      if (!control) return;
+      // Pause following before React grows the card. Otherwise a resize at the
+      // bottom can scroll its header and the first screen of detail out of view.
+      pinned.current = false;
+      reading.current = visibleAnchor(el);
+      const thread = previousThread.current;
+      const top = control.getBoundingClientRect().top;
+      if (foldFrame !== undefined) cancelAnimationFrame(foldFrame);
+      foldFrame = requestAnimationFrame(() => {
+        foldFrame = undefined;
+        if (previousThread.current !== thread || pending.current) return;
+        if (el.contains(control)) {
+          const drift = control.getBoundingClientRect().top - top;
+          if (Math.abs(drift) >= 1) el.scrollTop += drift;
+        }
+        pinned.current = el.scrollHeight - el.clientHeight - el.scrollTop <= 1;
+        reading.current = pinned.current ? null : visibleAnchor(el);
+      });
+    };
+    el.addEventListener('click', onDetailClick, true);
     el.addEventListener('scroll', onScroll, { passive: true });
     const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => {
       // A sliding drawer reflows every wrapped line above the reader. Preserve the
@@ -79,6 +106,8 @@ export function useConversationScroll(
     if (contentRef.current) observer?.observe(contentRef.current);
     return () => {
       observer?.disconnect();
+      if (foldFrame !== undefined) cancelAnimationFrame(foldFrame);
+      el.removeEventListener('click', onDetailClick, true);
       el.removeEventListener('scroll', onScroll);
     };
   }, []);

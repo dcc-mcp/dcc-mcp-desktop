@@ -3,6 +3,7 @@ import { cuemeshClient } from '../api/cuemeshClient';
 import i18n from '../i18n';
 import type { SessionModelCatalog, WorkbenchThread } from '../types/workbench';
 import { publishedCatalog } from './modelCatalog.fixture';
+import { policyOnlyFetch } from './sessionPolicy.fixture';
 import { useWorkbenchStore } from './useWorkbenchStore';
 
 const initialState = useWorkbenchStore.getState();
@@ -41,7 +42,7 @@ function makeThread(overrides: Partial<WorkbenchThread> = {}): WorkbenchThread {
 beforeEach(() => {
   // Backend switches refresh live discovery and workspace data. This suite
   // only exercises mocked model and run contracts, never a local listener.
-  vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('Offline model compatibility test'); }));
+  vi.stubGlobal('fetch', vi.fn(policyOnlyFetch));
   vi.spyOn(cuemeshClient, 'postTraceLog').mockResolvedValue(undefined);
   vi.spyOn(cuemeshClient, 'isCurrentModelCatalog').mockReturnValue(true);
 });

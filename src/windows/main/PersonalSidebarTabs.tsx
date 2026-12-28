@@ -17,14 +17,14 @@ interface Navigation {
 }
 
 const focus = 'focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--dcc-link)]';
-const button = `shrink-0 whitespace-nowrap rounded-lg px-2 py-1 text-xs hover:bg-[var(--dcc-hover)] [@media(pointer:coarse)]:min-h-11 ${focus}`;
-const row = `flex min-h-8 w-full min-w-0 shrink-0 items-center gap-2 whitespace-nowrap rounded-lg px-2 text-left text-sm hover:bg-[var(--dcc-hover)] [@media(pointer:coarse)]:min-h-11 ${focus}`;
+const button = `dcc-sidebar-action dcc-sidebar-caption shrink-0 whitespace-nowrap rounded-lg px-2 py-1 hover:bg-[var(--dcc-hover)] ${focus}`;
+const row = `dcc-sidebar-row flex w-full min-w-0 shrink-0 items-center whitespace-nowrap rounded-lg text-left hover:bg-[var(--dcc-hover)] ${focus}`;
 
 class TabBoundary extends Component<{ children: ReactNode; fallback: string }, { failed: boolean }> {
   state = { failed: false };
   static getDerivedStateFromError() { return { failed: true }; }
   render() {
-    return this.state.failed ? <p role="alert" className="px-2 text-xs">{this.props.fallback}</p> : this.props.children;
+    return this.state.failed ? <p role="alert" className="dcc-sidebar-caption px-2">{this.props.fallback}</p> : this.props.children;
   }
 }
 
@@ -46,7 +46,7 @@ function TabContent({ tab, onThread, onApproval }: Navigation & { tab: SidebarTa
     return () => clearTimeout(timer);
   }, [expires]);
 
-  if (!rows.length) return <p className="px-2 py-1 text-xs">{labels.empty}</p>;
+  if (!rows.length) return <p className="dcc-sidebar-caption px-2 py-1">{labels.empty}</p>;
   return (
     <div className="dcc-scroll-thin max-h-48 min-w-0 overflow-x-hidden overflow-y-auto">
       {rows.map(item => (
@@ -57,8 +57,8 @@ function TabContent({ tab, onThread, onApproval }: Navigation & { tab: SidebarTa
           onClick={() => item.approvalId ? onApproval(item.threadId, item.approvalId) : onThread(item.threadId)}
           className={row}
         >
-          <span className="min-w-0 flex-1 truncate">{item.title}</span>
-          <span className="shrink-0 text-xs">{item.status === 'failed' ? labels.runFailed : labels[item.status]}</span>
+          <span className="dcc-sidebar-item min-w-0 flex-1 truncate">{item.title}</span>
+          <span className="dcc-sidebar-caption max-w-[45%] shrink-0 truncate">{item.status === 'failed' ? labels.runFailed : labels[item.status]}</span>
         </button>
       ))}
     </div>
@@ -93,6 +93,7 @@ function Tabs({ snapshot, ...navigation }: Navigation & { snapshot: SidebarSnaps
               id={`${prefix}-${tab.id}`}
               data-personal-tab={tab.id}
               data-testid={`sidebar-tab-${tab.id}`}
+              aria-label={unread ? `${title} · ${labels.unread} ${unread}` : title}
               aria-selected={open}
               aria-controls={open ? prefix : undefined}
               tabIndex={open || (!active && index === 0) ? 0 : -1}
@@ -119,7 +120,7 @@ function Tabs({ snapshot, ...navigation }: Navigation & { snapshot: SidebarSnaps
               <Icon size={16} className="shrink-0" />
               <span className="min-w-0 flex-1 truncate">{title}</span>
               {unread > 0 && (
-                <span aria-label={`${labels.unread} ${unread}`} className="shrink-0 font-mono-tabular text-xs text-[var(--dcc-link)]">
+                <span aria-label={`${labels.unread} ${unread}`} className="dcc-sidebar-caption shrink-0 font-mono-tabular text-[var(--dcc-link)]">
                   {unread}
                 </span>
               )}
@@ -151,7 +152,7 @@ function Review({ review }: { review: NonNullable<SidebarSnapshot['review']> }) 
   }, [token]);
   return (
     <div ref={ref} role="group" aria-label={labels.confirm} data-testid="sidebar-review"
-      className="my-1 min-w-0 space-y-1 rounded-lg border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] p-2 text-xs leading-5 [overflow-wrap:anywhere]">
+      className="dcc-sidebar-caption my-1 min-w-0 space-y-1 rounded-lg border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] p-2 [overflow-wrap:anywhere]">
       <p className="font-medium text-[var(--dcc-text)]">{labels.confirm} · {labels[operation]}</p>
       <p><bdi>{manifest?.title}</bdi> · <bdi>{id}</bdi></p>
       <p>{labels[scope]}{scope === 'project' && <bdi> · {project}</bdi>}</p>
@@ -192,11 +193,11 @@ function Management({ snapshot }: { snapshot: SidebarSnapshot }) {
     setError(manage_sidebar(request).code !== 'approval_required');
   };
   return (
-    <div className="min-w-0 space-y-2 px-1 py-1 text-xs">
+    <div className="dcc-sidebar-caption min-w-0 space-y-2 px-1 py-1">
       {snapshot.tabs.map(({ manifest, id, enabled, scope, reason }) => (
         <div key={scope + id} className="min-w-0 border-t border-[var(--dcc-divider)] pt-1">
-          <p className="min-w-0 truncate text-[var(--dcc-text)]" title={id}>{manifest?.title || id}</p>
-          <p className="min-w-0 truncate">{labels[scope]}</p>
+          <p className="min-w-0 truncate text-[var(--dcc-text)]" title={manifest ? `${manifest.title} · ${id}` : id}>{manifest?.title || id}</p>
+          <p className="min-w-0 truncate" title={labels[scope]}>{labels[scope]}</p>
           {!enabled && (
             <p className="leading-5">{reason === 'disabled' ? labels.disabled : reason === 'duplicate_id' ? labels.duplicate : labels.recovery}</p>
           )}
@@ -211,7 +212,7 @@ function Management({ snapshot }: { snapshot: SidebarSnapshot }) {
             >
               <input name="order" type="number" min={0} max={9999} step={1} required
                 defaultValue={manifest.placement.order} aria-label={`${manifest.title} · ${labels.order}`}
-                className={`min-w-0 flex-1 rounded bg-[var(--dcc-canvas)] px-1 py-1 font-mono-tabular [@media(pointer:coarse)]:min-h-11 ${focus}`} />
+                className={`dcc-sidebar-action min-w-0 flex-1 rounded bg-[var(--dcc-canvas)] px-1 py-1 font-mono-tabular ${focus}`} />
               <button type="submit" className={button}>{labels.reorder}</button>
             </form>
           )}
@@ -255,20 +256,20 @@ export function PersonalSidebarTabs(navigation: Navigation) {
   const damaged = tabs.some(tab => tab.reason && tab.reason !== 'disabled');
   return (
     <section ref={ref} aria-label={labels.heading} data-testid="personal-sidebar-tabs"
-      className="min-w-0 pr-1 text-[var(--dcc-secondary)]">
+      className="min-w-0 overflow-x-clip pr-1 text-[var(--dcc-secondary)]">
       <div className="flex min-w-0 items-center gap-2 pl-2">
-        <h3 className="min-w-0 flex-1 truncate text-xs">{labels.heading}</h3>
+        <h3 className="dcc-sidebar-caption min-w-0 flex-1 truncate" title={labels.heading}>{labels.heading}</h3>
         <button type="button" aria-expanded={manage} aria-label={labels.manage} title={labels.manage}
-          className={button} onClick={() => setManage(!manage)} data-testid="sidebar-manage-tabs">
+          className={`${button} dcc-sidebar-square`} onClick={() => setManage(!manage)} data-testid="sidebar-manage-tabs">
           <Settings2 size={16} />
         </button>
       </div>
       {review && <Review review={review} key={review.token} />}
       {!review && showError && (
-        <p role="status" className="px-2 text-xs">{status === 'expired' ? labels.expired : labels.failed}</p>
+        <p role="status" className="dcc-sidebar-caption px-2">{status === 'expired' ? labels.expired : labels.failed}</p>
       )}
-      {!!invalidEntries && <p role="status" className="px-2 text-xs">{labels.invalid}</p>}
-      {damaged && !manage && <p role="status" className="px-2 text-xs">{labels.recovery}</p>}
+      {!!invalidEntries && <p role="status" className="dcc-sidebar-caption px-2">{labels.invalid}</p>}
+      {damaged && !manage && <p role="status" className="dcc-sidebar-caption px-2">{labels.recovery}</p>}
       {manage && !review && <Management snapshot={snapshot} />}
       <Tabs snapshot={snapshot} {...navigation} />
     </section>

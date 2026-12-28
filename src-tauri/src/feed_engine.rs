@@ -259,7 +259,7 @@ pub struct FeedResponse {
     pub items: Vec<FeedCuratedItem>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct BotChannelBinding {
     pub id: String,
@@ -1284,6 +1284,7 @@ pub async fn get_or_refresh_feed(force: bool) -> Result<FeedResponse, String> {
     // Optional automatic push of newly collected items to subscribed IM channels
     if prefs.subscriptions.enabled
         && prefs.subscriptions.auto_push_on_refresh
+        && channel_bindings::allows_subscription_push()
         && !prefs.subscriptions.channel_ids.is_empty()
         && !newly_added.is_empty()
     {
@@ -1344,47 +1345,31 @@ pub fn toggle_feed_like_local(id: &str) -> Result<Value, String> {
 // (Reused across WeCom / WeChat / Feishu / DingTalk / Webhook)
 // ============================================================================
 
+mod channel_bindings;
+#[cfg(test)]
+mod channel_tests;
+mod channel_transport;
+
+use channel_bindings::{require_local_workbench, ChannelFiles};
+pub use channel_transport::deliver_message_to_binding;
+
 pub fn normalize_platform(raw: &str) -> String {
     match raw.trim().to_ascii_lowercase().as_str() {
         "feishu" | "lark" => "feishu".to_string(),
         "dingtalk" | "ding" => "dingtalk".to_string(),
         "wecom" | "qywx" | "wxwork" => "wecom".to_string(),
         "wechat" | "wx" | "weixin" => "wechat".to_string(),
-        _ => "webhook".to_string(),
+        "webhook" => "webhook".to_string(),
+        _ => "unknown".to_string(),
     }
 }
 
 pub fn load_bot_bindings_local() -> Vec<BotChannelBinding> {
-    let _guard = lock_feed_state();
-    read_bot_bindings_locked().unwrap_or_default()
-}
-
-fn read_bot_bindings_locked() -> Result<Vec<BotChannelBinding>, String> {
-    let path = bot_bindings_path();
-    let _ = inherit_legacy_file_if_missing(&path, "bot-bindings.json");
-    match fs::read(path) {
-        Ok(raw) => serde_json::from_slice(&raw).map_err(|_| "invalid bot bindings".to_string()),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
-        Err(_) => Err("failed reading bot bindings".to_string()),
-    }
-}
-
-fn write_bot_bindings_locked(list: &[BotChannelBinding]) -> Result<(), String> {
-    let path = bot_bindings_path();
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("failed creating bot bindings dir: {e}"))?;
-    }
-    let body = serde_json::to_string_pretty(list)
-        .map_err(|e| format!("failed serializing bot bindings: {e}"))?;
-    fs::write(&path, body).map_err(|e| format!("failed writing bot bindings: {e}"))
+    ChannelFiles::local().load().unwrap_or_default()
 }
 
 pub fn upsert_bot_binding_local(payload: &Value) -> Result<Vec<BotChannelBinding>, String> {
-    let _guard = lock_feed_state();
-    let mut list = read_bot_bindings_locked()?;
-    upsert_bot_binding(&mut list, payload);
-    write_bot_bindings_locked(&list)?;
-    Ok(list)
+    ChannelFiles::local().save(payload)
 }
 
 fn upsert_bot_binding(list: &mut Vec<BotChannelBinding>, payload: &Value) {
@@ -1429,11 +1414,17 @@ fn upsert_bot_binding(list: &mut Vec<BotChannelBinding>, payload: &Value) {
                 .map(|e| e.webhook_url.clone())
                 .unwrap_or_default()
         });
-    let cuemesh_channel_id = payload
-        .get("cuemeshChannelId")
-        .and_then(Value::as_str)
-        .map(ToString::to_string)
-        .or_else(|| existing.as_ref().and_then(|e| e.cuemesh_channel_id.clone()));
+    let cuemesh_channel_id = match payload.get("cuemeshChannelId") {
+        Some(value) => value
+            .as_str()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned),
+        None => existing.as_ref().and_then(|e| e.cuemesh_channel_id.clone()),
+    };
+    let channel_changed = existing
+        .as_ref()
+        .is_some_and(|row| row.cuemesh_channel_id != cuemesh_channel_id);
 
     let record = BotChannelBinding {
         id: id.clone(),
@@ -1505,6 +1496,7 @@ fn upsert_bot_binding(list: &mut Vec<BotChannelBinding>, payload: &Value) {
                         Some(trimmed.to_string())
                     }
                 }
+                None if channel_changed => None,
                 None => existing.as_ref().and_then(|e| e.session_id.clone()),
             }
         },
@@ -1525,31 +1517,25 @@ fn upsert_bot_binding(list: &mut Vec<BotChannelBinding>, payload: &Value) {
 }
 
 pub fn delete_bot_binding_local(binding_id: &str) -> Result<Vec<BotChannelBinding>, String> {
+    let files = ChannelFiles::local();
     let _guard = lock_feed_state();
-    let mut list = read_bot_bindings_locked()?;
-    list.retain(|b| b.id != binding_id);
-    write_bot_bindings_locked(&list)?;
-
-    // Also prune deleted channel id from feed subscriptions
-    let (mut prefs, _) = read_feed_preferences_locked();
-    let prev_len = prefs.subscriptions.channel_ids.len();
-    prefs
-        .subscriptions
-        .channel_ids
-        .retain(|id| id != binding_id);
-    if prefs.subscriptions.channel_ids.len() != prev_len {
-        write_feed_preferences_locked(&prefs)?;
-    }
-    Ok(list)
+    inherit_legacy_file_if_missing(&files.preferences, "feed-preferences.json");
+    files.delete_locked(binding_id)
 }
 
 fn validate_outbound_webhook_url(raw: &str) -> Result<Url, String> {
-    let parsed = Url::parse(raw.trim()).map_err(|e| format!("invalid webhook URL: {e}"))?;
+    let parsed = Url::parse(raw.trim()).map_err(|_| "Invalid webhook URL".to_string())?;
     if !matches!(parsed.scheme(), "http" | "https") {
         return Err("webhook URL must use http:// or https://".to_string());
     }
+    if !parsed.username().is_empty() || parsed.password().is_some() || parsed.fragment().is_some() {
+        return Err("Webhook URLs cannot contain user info or fragments".into());
+    }
     if let Some(host) = parsed.host_str() {
-        let lower = host.trim_matches(['[', ']']).to_ascii_lowercase();
+        let lower = host
+            .trim_end_matches('.')
+            .trim_matches(['[', ']'])
+            .to_ascii_lowercase();
         if matches!(
             lower.as_str(),
             "169.254.169.254" | "metadata.google.internal" | "metadata.goog" | "fd00:ec2::254"
@@ -1573,22 +1559,26 @@ pub fn build_platform_outbound_payload(
     markdown_body: &str,
 ) -> Result<(String, Value), String> {
     let platform = normalize_platform(&binding.platform);
-    let mut target_url = validate_outbound_webhook_url(&binding.webhook_url)?.to_string();
+    if platform == "unknown" {
+        return Err("Unsupported bot platform".into());
+    }
+    if matches!(platform.as_str(), "feishu" | "dingtalk") && binding.secret_sign == "sealed" {
+        return Err("Webhook signing key unavailable".into());
+    }
+    let mut target_url = validate_outbound_webhook_url(&binding.webhook_url)?;
 
     if platform == "dingtalk" {
-        if !binding.secret_sign.is_empty() && binding.secret_sign != "sealed" {
+        if !binding.secret_sign.is_empty() {
             let timestamp = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map(|d| d.as_millis())
                 .unwrap_or(0);
             let to_sign = format!("{timestamp}\n{}", binding.secret_sign);
             let sign = compute_hmac_sha256_b64(binding.secret_sign.as_bytes(), to_sign.as_bytes())?;
-            let mut parsed = Url::parse(&target_url).map_err(|e| e.to_string())?;
-            parsed
+            target_url
                 .query_pairs_mut()
                 .append_pair("timestamp", &timestamp.to_string())
                 .append_pair("sign", &sign);
-            target_url = parsed.to_string();
         }
         let body = json!({
             "msgtype": "markdown",
@@ -1597,7 +1587,7 @@ pub fn build_platform_outbound_payload(
                 "text": format!("### {title}\n\n{markdown_body}")
             }
         });
-        return Ok((target_url, body));
+        return Ok((target_url.into(), body));
     }
 
     if platform == "feishu" {
@@ -1618,7 +1608,7 @@ pub fn build_platform_outbound_payload(
                 ]
             }
         });
-        if !binding.secret_sign.is_empty() && binding.secret_sign != "sealed" {
+        if !binding.secret_sign.is_empty() {
             let ts = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map(|d| d.as_secs())
@@ -1630,7 +1620,7 @@ pub fn build_platform_outbound_payload(
                 obj.insert("sign".to_string(), json!(sign));
             }
         }
-        return Ok((target_url, body));
+        return Ok((target_url.into(), body));
     }
 
     if platform == "wecom" {
@@ -1640,7 +1630,7 @@ pub fn build_platform_outbound_payload(
                 "content": format!("### {title}\n{markdown_body}")
             }
         });
-        return Ok((target_url, body));
+        return Ok((target_url.into(), body));
     }
 
     if platform == "wechat" {
@@ -1653,7 +1643,7 @@ pub fn build_platform_outbound_payload(
                 "content": format!("### {title}\n\n{markdown_body}")
             }
         });
-        return Ok((target_url, body));
+        return Ok((target_url.into(), body));
     }
 
     let body = json!({
@@ -1663,149 +1653,7 @@ pub fn build_platform_outbound_payload(
         "text": format!("{title}\n\n{markdown_body}"),
         "markdown": markdown_body
     });
-    Ok((target_url, body))
-}
-
-/// Shared outbound channel delivery reused across Feed subscriptions and Bot channel notifications.
-pub async fn deliver_message_to_binding(
-    binding: &BotChannelBinding,
-    title: &str,
-    markdown_body: &str,
-    cuemesh_base_url: Option<&str>,
-) -> ChannelDispatchResult {
-    let platform = normalize_platform(&binding.platform);
-    let Ok(client) = http_client(8) else {
-        return ChannelDispatchResult {
-            binding_id: binding.id.clone(),
-            bot_name: binding.bot_name.clone(),
-            platform,
-            delivered: false,
-            http_status: None,
-            transport: "error".to_string(),
-            error: Some("failed to initialize HTTP client".to_string()),
-        };
-    };
-
-    // 1. Direct Webhook delivery (Feishu / DingTalk / WeCom / WeChat / Webhook)
-    if !binding.webhook_url.trim().is_empty() {
-        match build_platform_outbound_payload(binding, title, markdown_body) {
-            Ok((target_url, payload)) => match client.post(&target_url).json(&payload).send().await
-            {
-                Ok(resp) => {
-                    let status = resp.status().as_u16();
-                    let ok = resp.status().is_success();
-                    let err_text = if ok {
-                        None
-                    } else {
-                        Some(format!("HTTP {status}"))
-                    };
-                    return ChannelDispatchResult {
-                        binding_id: binding.id.clone(),
-                        bot_name: binding.bot_name.clone(),
-                        platform: platform.clone(),
-                        delivered: ok,
-                        http_status: Some(status),
-                        transport: format!("{platform}-webhook"),
-                        error: err_text,
-                    };
-                }
-                Err(err) => {
-                    return ChannelDispatchResult {
-                        binding_id: binding.id.clone(),
-                        bot_name: binding.bot_name.clone(),
-                        platform: platform.clone(),
-                        delivered: false,
-                        http_status: None,
-                        transport: format!("{platform}-webhook"),
-                        error: Some(err.without_url().to_string()),
-                    };
-                }
-            },
-            Err(err) => {
-                return ChannelDispatchResult {
-                    binding_id: binding.id.clone(),
-                    bot_name: binding.bot_name.clone(),
-                    platform,
-                    delivered: false,
-                    http_status: None,
-                    transport: "webhook-invalid".to_string(),
-                    error: Some(err),
-                };
-            }
-        }
-    }
-
-    // 2. Shared CueMesh channel route (`/api/v1/channels/{id}/messages`) — reuses WeCom WebSocket / Feishu connectors
-    let channel_id = binding
-        .cuemesh_channel_id
-        .as_deref()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or(&binding.id);
-    let base = cuemesh_base_url
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("http://127.0.0.1:7474")
-        .trim_end_matches('/');
-    let url = format!("{base}/api/v1/channels/{channel_id}/messages");
-    let session_id = binding
-        .session_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    // CueMesh 0.14.0 requires the session of an active inbound WeCom reply.
-    // Sending null would return HTTP 400; fail fast with an actionable error.
-    if platform == "wecom" && session_id.is_none() {
-        return ChannelDispatchResult {
-            binding_id: binding.id.clone(),
-            bot_name: binding.bot_name.clone(),
-            platform,
-            delivered: false,
-            http_status: None,
-            transport: "cuemesh-channel".to_string(),
-            error: Some(
-                "WeCom websocket delivery requires an active inbound session_id; \
-                 configure a webhook URL or supply the active session from an inbound conversation"
-                    .to_string(),
-            ),
-        };
-    }
-    match client
-        .post(&url)
-        .json(&json!({
-            "text": format!("{title}\n\n{markdown_body}"),
-            "session_id": session_id
-        }))
-        .send()
-        .await
-    {
-        Ok(resp) => {
-            let status = resp.status().as_u16();
-            let ok = resp.status().is_success();
-            let err_text = if ok {
-                None
-            } else {
-                Some(format!("CueMesh channel HTTP {status}"))
-            };
-            ChannelDispatchResult {
-                binding_id: binding.id.clone(),
-                bot_name: binding.bot_name.clone(),
-                platform,
-                delivered: ok,
-                http_status: Some(status),
-                transport: "cuemesh-channel".to_string(),
-                error: err_text,
-            }
-        }
-        Err(err) => ChannelDispatchResult {
-            binding_id: binding.id.clone(),
-            bot_name: binding.bot_name.clone(),
-            platform,
-            delivered: false,
-            http_status: None,
-            transport: "cuemesh-channel".to_string(),
-            error: Some(err.without_url().to_string()),
-        },
-    }
+    Ok((target_url.into(), body))
 }
 
 pub fn format_feed_digest_markdown(items: &[FeedCuratedItem], limit: usize) -> (String, String) {
@@ -1861,7 +1709,7 @@ fn feed_dispatch_target<'a>(
         }
         (Some(old), Some(new)) if old == new => Ok(old),
         (Some(_), Some(_)) => Err(("changed", "Channel binding changed".into())),
-        _ => Err(("missing", format!("未找到通道绑定: {id}"))),
+        _ => Err(("missing", "Channel binding not found".into())),
     }
 }
 
@@ -1890,7 +1738,12 @@ fn prepare_feed_digest(
         return Err("当前暂无可推送的动态条目，请先刷新动态流".to_string());
     }
 
-    let push_limit = limit.unwrap_or(prefs.subscriptions.max_items_per_push);
+    let push_limit = limit
+        .unwrap_or(prefs.subscriptions.max_items_per_push)
+        .min(20);
+    if push_limit == 0 {
+        return Err("No feed items selected".into());
+    }
     let (title, body) = format_feed_digest_markdown(&selected, push_limit);
     Ok((title, body, selected.len().min(push_limit)))
 }
@@ -1945,7 +1798,28 @@ pub async fn dispatch_items_to_channels(
     topic_filter: Option<String>,
     limit: Option<usize>,
 ) -> Result<FeedDispatchReport, String> {
-    let channel_ids = channel_ids.filter(|ids| !ids.is_empty());
+    dispatch_digest(
+        &ChannelFiles::local(),
+        items,
+        prefs,
+        channel_ids,
+        topic_filter,
+        limit,
+        None,
+    )
+    .await
+}
+
+async fn dispatch_digest(
+    files: &ChannelFiles,
+    items: &[FeedCuratedItem],
+    prefs: &FeedPreferences,
+    channel_ids: Option<Vec<String>>,
+    topic_filter: Option<String>,
+    limit: Option<usize>,
+    cuemesh_base_url: Option<&str>,
+) -> Result<FeedDispatchReport, String> {
+    // An explicit empty selection must never expand to the saved subscription.
     let subscribed = channel_ids.is_none();
     let target_ids = channel_ids.unwrap_or_else(|| prefs.subscriptions.channel_ids.clone());
 
@@ -1957,7 +1831,7 @@ pub async fn dispatch_items_to_channels(
 
     let (title, body, item_count) =
         prepare_feed_digest(items, prefs, topic_filter.as_deref(), limit)?;
-    let planned = load_bot_bindings_local();
+    let planned = files.load()?;
     let mut results = Vec::new();
     let mut attempts = Vec::new();
 
@@ -1968,22 +1842,19 @@ pub async fn dispatch_items_to_channels(
         }
         let target = {
             let _guard = lock_feed_state();
-            let current = read_bot_bindings_locked().unwrap_or_default();
-            if subscribed
-                && !still_subscribed(
-                    cid,
-                    &prefs.subscriptions,
-                    &read_feed_preferences_locked().0.subscriptions,
-                )
-            {
+            if subscribed && !files.still_subscribed_locked(cid, &prefs.subscriptions) {
                 Err(("changed", "Feed subscription changed".into()))
             } else {
-                feed_dispatch_target(cid, &planned, &current)
+                match files.read_locked() {
+                    Ok(current) => feed_dispatch_target(cid, &planned, &current),
+                    Err(error) => Err(("unavailable", error)),
+                }
             }
         };
         match target {
             Ok(binding) => {
-                let result = deliver_message_to_binding(binding, &title, &body, None).await;
+                let result =
+                    deliver_message_to_binding(binding, &title, &body, cuemesh_base_url).await;
                 attempts.push((binding, result.delivered, Utc::now().to_rfc3339()));
                 results.push(result);
             }
@@ -2001,8 +1872,8 @@ pub async fn dispatch_items_to_channels(
 
     let dispatched_at = Utc::now().to_rfc3339();
     let _ = record_feed_dispatch(
-        &bot_bindings_path(),
-        &feed_prefs_path(),
+        &files.bindings,
+        &files.preferences,
         &attempts,
         &prefs.subscriptions,
         &dispatched_at,
@@ -2021,26 +1892,39 @@ pub async fn dispatch_items_to_channels(
 // ============================================================================
 
 #[tauri::command]
-pub async fn get_feed(force: Option<bool>) -> Result<FeedResponse, String> {
-    get_or_refresh_feed(force.unwrap_or(false)).await
+pub async fn get_feed(
+    webview: tauri::Webview,
+    force: Option<bool>,
+) -> Result<FeedResponse, String> {
+    // A refresh can also deliver a subscribed digest.
+    require_local_workbench(&webview)?;
+    channel_bindings::workbench_refresh(force.unwrap_or(false)).await
 }
 
 #[tauri::command]
-pub async fn refresh_feed(patch: Option<Value>) -> Result<FeedResponse, String> {
+pub async fn refresh_feed(
+    webview: tauri::Webview,
+    patch: Option<Value>,
+) -> Result<FeedResponse, String> {
+    require_local_workbench(&webview)?;
     if let Some(p) = patch {
         let _ = apply_feed_preferences_patch(&p)?;
     }
-    get_or_refresh_feed(true).await
+    channel_bindings::workbench_refresh(true).await
 }
 
 #[tauri::command]
-pub async fn update_feed_preferences(patch: Value) -> Result<FeedResponse, String> {
+pub async fn update_feed_preferences(
+    webview: tauri::Webview,
+    patch: Value,
+) -> Result<FeedResponse, String> {
+    require_local_workbench(&webview)?;
     let should_refresh = patch
         .get("refresh")
         .and_then(Value::as_bool)
         .unwrap_or(false);
     apply_feed_preferences_patch(&patch)?;
-    get_or_refresh_feed(should_refresh).await
+    channel_bindings::workbench_refresh(should_refresh).await
 }
 
 #[tauri::command]
@@ -2084,26 +1968,37 @@ fn bot_binding_views(rows: Vec<BotChannelBinding>) -> Vec<Value> {
 }
 
 #[tauri::command]
-pub fn list_bot_bindings() -> Vec<Value> {
-    bot_binding_views(load_bot_bindings_local())
+pub fn list_bot_bindings(webview: tauri::Webview) -> Result<Vec<Value>, String> {
+    require_local_workbench(&webview)?;
+    Ok(bot_binding_views(load_bot_bindings_local()))
 }
 
 #[tauri::command]
-pub fn save_bot_binding(binding: Value) -> Result<Vec<Value>, String> {
+pub fn save_bot_binding(webview: tauri::Webview, binding: Value) -> Result<Vec<Value>, String> {
+    require_local_workbench(&webview)?;
     upsert_bot_binding_local(&binding).map(bot_binding_views)
 }
 
 #[tauri::command]
-pub fn delete_bot_binding(binding_id: String) -> Result<Vec<Value>, String> {
+pub fn delete_bot_binding(
+    webview: tauri::Webview,
+    binding_id: String,
+) -> Result<Vec<Value>, String> {
+    require_local_workbench(&webview)?;
     delete_bot_binding_local(binding_id.trim()).map(bot_binding_views)
 }
 
 #[tauri::command]
 pub async fn dispatch_feed_to_channels(
+    webview: tauri::Webview,
     channel_ids: Option<Vec<String>>,
     topic_filter: Option<String>,
     limit: Option<usize>,
 ) -> Result<FeedDispatchReport, String> {
+    require_local_workbench(&webview)?;
+    if channel_ids.as_ref().is_some_and(Vec::is_empty) || limit == Some(0) {
+        return Err("No feed items or channels selected".into());
+    }
     let (cache_opt, _) = load_feed_cache();
     let items = if let Some(cache) = cache_opt.filter(|c| !c.items.is_empty()) {
         cache.items
@@ -2117,7 +2012,7 @@ pub async fn dispatch_feed_to_channels(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::extract::{Query, State};
+    use axum::extract::State;
     use axum::routing::post;
     use axum::{Json, Router};
     use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -2464,21 +2359,32 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
-    async fn verify_binding_edits_during_delivery(items: &[FeedCuratedItem]) {
+    async fn verify_binding_edits_during_delivery(files: &ChannelFiles, items: &[FeedCuratedItem]) {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
         let requests = Arc::new(AtomicUsize::new(0));
         let count = requests.clone();
+        let pending = files.clone();
         let app = Router::new().route(
             "/pending",
             post(move || {
                 let count = count.clone();
+                let pending = pending.clone();
                 async move {
                     if count.fetch_add(1, Ordering::SeqCst) == 0 {
                         // Change both destinations before the first HTTP response.
-                        delete_bot_binding_local("next").unwrap();
-                        upsert_bot_binding_local(&json!({"id":"first","enabled":false})).unwrap();
-                        toggle_feed_like_local("saved").unwrap();
+                        {
+                            let _guard = lock_feed_state();
+                            pending.delete_locked("next").unwrap();
+                        }
+                        pending
+                            .save(&json!({"id":"first","enabled":false}))
+                            .unwrap();
+                        let mut prefs: Value =
+                            serde_json::from_slice(&fs::read(&pending.preferences).unwrap())
+                                .unwrap();
+                        prefs["likedIds"] = json!(["saved"]);
+                        fs::write(&pending.preferences, prefs.to_string()).unwrap();
                     }
                     Json(json!({"errcode":0}))
                 }
@@ -2486,158 +2392,149 @@ mod tests {
         );
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let address = listener.local_addr().unwrap();
+        let base = format!("http://{address}");
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         for id in ["first", "next"] {
-            upsert_bot_binding_local(&json!({
-                "id":id, "platform":"wecom", "webhookUrl":format!("http://{address}/pending")
+            files.save(&json!({
+                "id":id, "agentId":"voxy-lead", "platform":"wecom", "webhookUrl":format!("{base}/pending")
             }))
             .unwrap();
         }
-        let prefs = apply_feed_preferences_patch(&json!({"subscriptions":{
-            "enabled":true, "channelIds":["first","next"], "topicIds":[]
-        }}))
-        .unwrap();
-        let no_match =
-            dispatch_items_to_channels(items, &prefs, None, Some("unrelated".into()), None).await;
+        let prefs = channel_tests::subscribe(files, &["first", "next"]);
+        let no_match = dispatch_digest(
+            files,
+            items,
+            &prefs,
+            None,
+            Some("unrelated".into()),
+            None,
+            Some(&base),
+        )
+        .await;
         assert!(no_match.is_err());
         assert_eq!(requests.load(Ordering::SeqCst), 0);
 
-        let report = dispatch_items_to_channels(items, &prefs, None, None, None)
+        let report = dispatch_digest(files, items, &prefs, None, None, None, Some(&base))
             .await
             .unwrap();
         assert_eq!(requests.load(Ordering::SeqCst), 1);
         assert_eq!(report.results.len(), 2);
         assert!(report.results[0].delivered);
         assert!(!report.results[1].delivered);
-        let rows = load_bot_bindings_local();
+        let rows = files.load().unwrap();
         assert!(!rows.iter().any(|row| row.id == "next"));
         let first = rows.iter().find(|row| row.id == "first").unwrap();
         assert!(!first.enabled && first.last_triggered_at.is_none());
-        let current = load_feed_preferences().0;
+        let current: FeedPreferences =
+            serde_json::from_slice(&fs::read(&files.preferences).unwrap()).unwrap();
         assert_eq!(current.subscriptions.channel_ids, ["first"]);
         assert!(current.liked_ids.iter().any(|id| id == "saved"));
         server.abort();
     }
 
-    #[test]
-    fn shared_im_dispatcher_delivers_feed_digest_to_wecom_wechat_feishu_and_dingtalk() {
-        let _guard = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let root = std::env::temp_dir().join(format!("dcc_im_test_{}", Uuid::new_v4().simple()));
-        fs::create_dir_all(&root).unwrap();
-        unsafe {
-            std::env::set_var("DCC_BUDDY_DATA_DIR", &root);
-            std::env::set_var("DCC_BUDDY_LEGACY_DIR", root.join("empty_legacy"));
+    #[tokio::test]
+    async fn shared_im_dispatcher_delivers_feed_digest_to_wecom_wechat_feishu_and_dingtalk() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = channel_tests::profile(dir.path());
+        type CapturedWebhooks = Arc<Mutex<Vec<(String, HashMap<String, String>, Value)>>>;
+        let received: CapturedWebhooks = Arc::new(Mutex::new(Vec::new()));
+
+        async fn sink(
+            axum::extract::Path(kind): axum::extract::Path<String>,
+            uri: axum::http::Uri,
+            State(store): State<CapturedWebhooks>,
+            Json(body): Json<Value>,
+        ) -> Json<Value> {
+            let url = Url::parse(&format!("http://127.0.0.1{uri}")).unwrap();
+            let qs = url.query_pairs().into_owned().collect();
+            let receipt = if kind == "feishu" {
+                json!({"code": 0})
+            } else {
+                json!({"errcode": 0})
+            };
+            store.lock().unwrap().push((kind, qs, body));
+            Json(receipt)
         }
 
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        rt.block_on(async {
-            type CapturedWebhooks = Arc<Mutex<Vec<(String, HashMap<String, String>, Value)>>>;
-            let received: CapturedWebhooks = Arc::new(Mutex::new(Vec::new()));
+        let app = Router::new()
+            .route("/hook/{kind}", post(sink))
+            .with_state(Arc::clone(&received));
+        let listener = TcpListener::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
+            .await
+            .unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let base = format!("http://127.0.0.1:{port}");
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
 
-            async fn sink(
-                axum::extract::Path(kind): axum::extract::Path<String>,
-                Query(qs): Query<HashMap<String, String>>,
-                State(store): State<CapturedWebhooks>,
-                Json(body): Json<Value>,
-            ) -> Json<Value> {
-                store.lock().unwrap().push((kind, qs, body));
-                Json(json!({ "errcode": 0, "errmsg": "ok" }))
-            }
-
-            let app = Router::new()
-                .route("/hook/{kind}", post(sink))
-                .with_state(Arc::clone(&received));
-            let listener = TcpListener::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
-                .await
-                .unwrap();
-            let port = listener.local_addr().unwrap().port();
-            let server = tokio::spawn(async move {
-                let _ = axum::serve(listener, app).await;
-            });
-
-            for (id, platform, name, secret) in [
-                ("ch_wecom", "wecom", "企微研发群", ""),
-                ("ch_wechat", "wechat", "微信精选订阅", ""),
-                ("ch_feishu", "feishu", "飞书 DCC 群", "feishu_sec"),
-                ("ch_ding", "dingtalk", "钉钉管线播报", "SEC_ding_test"),
-            ] {
-                upsert_bot_binding_local(&json!({
+        for (id, platform, name, secret) in [
+            ("ch_wecom", "wecom", "WeCom fixture", ""),
+            ("ch_wechat", "wechat", "WeChat fixture", ""),
+            ("ch_feishu", "feishu", "Feishu fixture", "fixture-sign"),
+            ("ch_ding", "dingtalk", "DingTalk fixture", "fixture-sign"),
+        ] {
+            files
+                .save(&json!({
                     "id": id,
                     "agentId": "voxy-lead",
                     "platform": platform,
                     "botName": name,
-                    "webhookUrl": format!("http://127.0.0.1:{port}/hook/{platform}"),
+                    "webhookUrl": format!("{base}/hook/{platform}"),
                     "secretSign": secret,
                     "enabled": true,
                     "autoReply": true
                 }))
                 .unwrap();
-            }
-
-            let prefs = apply_feed_preferences_patch(&json!({
-                "subscriptions": {
-                    "enabled": true,
-                    "channelIds": ["ch_wecom", "ch_wechat", "ch_feishu", "ch_ding"],
-                    "topicIds": [],
-                    "autoPushOnRefresh": true,
-                    "maxItemsPerPush": 3,
-                    "scheduleExpr": "0 9 * * 1-5"
-                }
-            }))
-            .unwrap();
-
-            let items = vec![
-                sample_item("gh_1", "DCC-MCP v0.2", "MCP 生态", "2026-12-09T07:30:00Z"),
-                sample_item(
-                    "gh_2",
-                    "Blender USD Tools",
-                    "DCC & 3D AI",
-                    "2026-12-09T07:00:00Z",
-                ),
-            ];
-
-            let report = dispatch_items_to_channels(&items, &prefs, None, None, Some(2))
-                .await
-                .unwrap();
-            assert!(report.ok);
-            assert_eq!(report.item_count, 2);
-            assert_eq!(report.results.len(), 4);
-            assert!(report.results.iter().all(|r| r.delivered));
-
-            {
-                let logs = received.lock().unwrap();
-                assert_eq!(logs.len(), 4);
-                // Verify platform-specific envelopes & signatures
-                let wecom = logs.iter().find(|(k, _, _)| k == "wecom").unwrap();
-                assert_eq!(
-                    wecom.2.get("msgtype").and_then(Value::as_str),
-                    Some("markdown")
-                );
-                let wechat = logs.iter().find(|(k, _, _)| k == "wechat").unwrap();
-                assert!(wechat
-                    .2
-                    .get("text")
-                    .and_then(Value::as_str)
-                    .unwrap()
-                    .contains("DCC-MCP v0.2"));
-                let feishu = logs.iter().find(|(k, _, _)| k == "feishu").unwrap();
-                assert_eq!(
-                    feishu.2.get("msg_type").and_then(Value::as_str),
-                    Some("interactive")
-                );
-                assert!(feishu.2.get("sign").and_then(Value::as_str).is_some());
-                let ding = logs.iter().find(|(k, _, _)| k == "dingtalk").unwrap();
-                assert!(ding.1.contains_key("sign") && ding.1.contains_key("timestamp"));
-            }
-
-            server.abort();
-            verify_binding_edits_during_delivery(&items).await;
-        });
-
-        unsafe {
-            std::env::remove_var("DCC_BUDDY_DATA_DIR");
-            std::env::remove_var("DCC_BUDDY_LEGACY_DIR");
         }
-        let _ = fs::remove_dir_all(&root);
+
+        let prefs =
+            channel_tests::subscribe(&files, &["ch_wecom", "ch_wechat", "ch_feishu", "ch_ding"]);
+
+        let items = [
+            channel_tests::digest_item(),
+            FeedCuratedItem {
+                id: "second".into(),
+                title: "DCC Buddy fixture".into(),
+                ..channel_tests::digest_item()
+            },
+        ];
+
+        let report = dispatch_digest(&files, &items, &prefs, None, None, Some(2), Some(&base))
+            .await
+            .unwrap();
+        assert!(report.ok);
+        assert_eq!(report.item_count, 2);
+        assert_eq!(report.results.len(), 4);
+        assert!(report.results.iter().all(|r| r.delivered));
+
+        {
+            let logs = received.lock().unwrap();
+            assert_eq!(logs.len(), 4);
+            // Verify platform-specific envelopes & signatures
+            let wecom = logs.iter().find(|(k, _, _)| k == "wecom").unwrap();
+            assert_eq!(
+                wecom.2.get("msgtype").and_then(Value::as_str),
+                Some("markdown")
+            );
+            let wechat = logs.iter().find(|(k, _, _)| k == "wechat").unwrap();
+            assert!(wechat
+                .2
+                .get("text")
+                .and_then(Value::as_str)
+                .unwrap()
+                .contains("DCC Buddy fixture"));
+            let feishu = logs.iter().find(|(k, _, _)| k == "feishu").unwrap();
+            assert_eq!(
+                feishu.2.get("msg_type").and_then(Value::as_str),
+                Some("interactive")
+            );
+            assert!(feishu.2.get("sign").and_then(Value::as_str).is_some());
+            let ding = logs.iter().find(|(k, _, _)| k == "dingtalk").unwrap();
+            assert!(ding.1.contains_key("sign") && ding.1.contains_key("timestamp"));
+        }
+
+        server.abort();
+        verify_binding_edits_during_delivery(&files, &items).await;
     }
 }

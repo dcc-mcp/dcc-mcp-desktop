@@ -1,3 +1,4 @@
+import { calendarDay, localDay } from './occasion/calendar';
 import type { CueMeshPendingApproval } from '../../api/cuemeshClient';
 import type { DetectedDcc } from '../../types/dcc';
 import type { WorkbenchThread } from '../../types/workbench';
@@ -78,5 +79,5 @@ export function withSuggestion(draft: string, question: string) {
 }
 
 export function inSnowSeason(date: Date) {
-  return (date.getMonth() === 11 && date.getDate() >= 15) || (date.getMonth() === 0 && date.getDate() <= 2);
+  return calendarDay(localDay(date)) === 'winter';
 }

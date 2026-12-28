@@ -13,6 +13,7 @@ vi.mock('react-i18next', async () => {
 });
 
 vi.mock('../../api/workbenchCommands', () => ({
+  isTauriRuntime: () => false,
   LIVE_BRIDGE_HTTP: 'http://127.0.0.1:7474',
   openExternalUrl: vi.fn(),
   captureBrowserImageToChat: vi.fn(),

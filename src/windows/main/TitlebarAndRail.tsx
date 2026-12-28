@@ -83,10 +83,19 @@ export function CustomTitlebar({ showUpdates = false, chat }: { showUpdates?: bo
     };
   }, [nativeTauri]);
 
+  const restoreButton = chat?.restoreInTitlebar && (
+    <button type="button" data-sidebar-restore onClick={chat.toggleSidebar}
+      aria-label={t('conversationNav.open')} title={t('conversationNav.open')}
+      className="grid size-7 shrink-0 place-items-center rounded-md text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)]">
+      <PanelLeftOpen size={16} aria-hidden />
+    </button>
+  );
+
   if (!nativeTauri) {
     return chat ? (
       <div className="flex min-h-8 shrink-0 items-center justify-between gap-2 px-2 text-xs text-[var(--dcc-secondary)]">
-        <span className="min-w-0 truncate">{BUDDY_NAME}</span>
+        {restoreButton}
+        <span className="min-w-0 flex-1 truncate">{BUDDY_NAME}</span>
         <LayoutMore chat={chat} />
       </div>
     ) : null;
@@ -133,6 +142,7 @@ export function CustomTitlebar({ showUpdates = false, chat }: { showUpdates?: bo
             </button>
           </div>
         )}
+        {restoreButton}
         <AgentIdentity name={runtimeConfig?.agentName || BUDDY_NAME} />
         {!quiet && <button
           type="button"
@@ -169,6 +179,7 @@ export function CustomTitlebar({ showUpdates = false, chat }: { showUpdates?: bo
           <button
             type="button"
             onClick={chat?.toggleRightPane ?? toggleRightPane}
+            data-tour-anchor="split"
             className={`grid h-[24px] w-[26px] place-items-center rounded transition-colors ${
               !rightClosed
                 ? 'bg-[var(--dcc-active)] text-[var(--dcc-text)]'

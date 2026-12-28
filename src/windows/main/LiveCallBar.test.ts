@@ -47,7 +47,7 @@ beforeEach(async () => {
   await i18n.init({
     lng: 'zh-CN',
     resources: {
-      'zh-CN': { translation: zh }, 'en-US': { translation: en }, 'ja-JP': { translation: ja },
+      'zh-CN': { translation: structuredClone(zh) }, 'en-US': { translation: en }, 'ja-JP': { translation: ja },
     },
   });
 });
@@ -215,6 +215,22 @@ describe('call model and recovery controls', () => {
     expect(foreign).toContain(zh.liveCall.model.conversation);
     expect(foreign).toContain('Other call');
     expect(capture.mock.lastCall![0].choices).toEqual([]);
+  });
+
+  it.each(['inline', 'floating'] as const)('keeps %s media failures dismissible without offering a blocked retry', host => {
+    chatFixture();
+    useWorkbenchStore.setState({ railView: host === 'inline' ? 'home' : 'plugins' });
+    for (const issue of ['unavailable', 'microphoneDenied', 'microphoneMissing', 'microphoneBusy'] as const) {
+      i18n.addResource('zh-CN', 'translation', `liveCall.disconnect.${issue}`, `Localized ${issue}`);
+      useLiveCallStore.setState({ phase: 'error', mediaIssue: issue, activeSessionId: null, caption: 'Stale message' });
+      const html = render(host === 'inline' ? h(HybridComposer) : h(GlobalLiveCallHost));
+      expect(html).toContain(`Localized ${issue}`);
+      expect(html).not.toContain('Stale message');
+      expect(html).toContain(`aria-label="${zh.liveCall.dismiss}"`);
+      expect(html.includes('data-testid="live-call-retry"')).toBe(
+        issue === 'microphoneMissing' || issue === 'microphoneBusy',
+      );
+    }
   });
 
   it.each(['inline', 'floating'] as const)('offers retry and dismissal after loss in the %s host', host => {

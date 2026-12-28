@@ -1,11 +1,21 @@
 import { act, createElement } from 'react';
 import { create } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { I18nextProvider } from 'react-i18next';
 import { checkEcosystemUpdatesNow } from '../../api/ecosystemClient';
+import { isTauriRuntime } from '../../api/workbenchCommands';
 import i18n from '../../i18n';
 import { useDesktopUpdaterStore } from '../../services/desktopUpdater';
 import { useProactiveAgentStore } from '../../stores/useProactiveAgentStore';
 import { QuietUpdateCorner } from './QuietUpdateCorner';
+
+const wiring = vi.hoisted(() => ({ settings: vi.fn(), rail: vi.fn(), toast: vi.fn() }));
+vi.mock('../../stores/useGuidanceStore', () => ({
+  useGuidanceStore: { getState: () => ({ requestSettingsTab: wiring.settings }) },
+}));
+vi.mock('../../stores/useWorkbenchStore', () => ({
+  useWorkbenchStore: { getState: () => ({ setRailView: wiring.rail, showToast: wiring.toast }) },
+}));
 
 vi.mock('../../api/ecosystemClient', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../api/ecosystemClient')>();
@@ -18,13 +28,10 @@ vi.mock('../../components/ui/AnchoredPopover', () => ({
   AnchoredPopover: ({ open, children }: { open: boolean; children: React.ReactNode }) =>
     open ? createElement('div', { 'data-mock-popover': 'true' }, children) : null,
 }));
-vi.mock('../../platform/platformAdapter', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../../platform/platformAdapter')>();
-  return {
-    ...actual,
-    isTauriRuntime: () => false,
-  };
-});
+vi.mock('../../api/workbenchCommands', async importOriginal => ({
+  ...await importOriginal<typeof import('../../api/workbenchCommands')>(),
+  isTauriRuntime: vi.fn(() => false),
+}));
 
 const initialProactive = useProactiveAgentStore.getState();
 const initialDesktop = useDesktopUpdaterStore.getState();
@@ -32,8 +39,10 @@ const initialDesktop = useDesktopUpdaterStore.getState();
 let view: ReturnType<typeof create> | undefined;
 
 beforeEach(() => {
+  vi.clearAllMocks();
+  vi.mocked(isTauriRuntime).mockReturnValue(false);
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  vi.mocked(checkEcosystemUpdatesNow).mockResolvedValue({
+  vi.mocked(checkEcosystemUpdatesNow).mockReset().mockResolvedValue({
     policy: initialProactive.ecosystemPolicy,
     components: [],
     check_errors: {},
@@ -83,7 +92,7 @@ describe('QuietUpdateCorner structured diagnostics', () => {
     expect(JSON.stringify(view!.toJSON())).not.toContain('private-path');
   });
 
-  it('renders route, component error, and retry action for failed component refreshes', async () => {
+  it('keeps the diagnostic receipt in collapsed details and exposes retry', async () => {
     act(() => {
       view = create(createElement(QuietUpdateCorner, { expanded: true }));
     });
@@ -101,7 +110,11 @@ describe('QuietUpdateCorner structured diagnostics', () => {
     expect(diag).toBeTruthy();
     const serialized = JSON.stringify(view!.toJSON());
     expect(serialized).toContain('/api/v1/ecosystem/check-updates');
-    expect(serialized).toContain('HTTP 503 from runtime');
+    expect(serialized).not.toContain('HTTP 503 from runtime');
+    const receipt = diag.findByType('details');
+    expect(receipt.props.open).toBeFalsy();
+    expect(receipt.findAllByType('code').map(item => item.children.join('')).join(' ')).toContain('HTTP 503');
+    expect(trigger.props['aria-label']).not.toMatch(/api\/v1|HTTP|runtime/);
 
     const retryBtn = view!.root.findByProps({ 'data-testid': 'ecosystem-retry-check-btn' });
     await act(async () => {
@@ -146,7 +159,103 @@ describe('QuietUpdateCorner structured diagnostics', () => {
     const container = view!.root.findByProps({ 'data-testid': 'quiet-update-corner' });
     expect(container.props['data-update-state']).toBe('check-failed');
     expect(view!.root.findByProps({ 'data-testid': 'ecosystem-error-diagnostic' })).toBeTruthy();
-    expect(JSON.stringify(view!.toJSON())).toContain('network refused');
+    expect(JSON.stringify(view!.toJSON())).not.toContain('network refused');
+  });
+
+  it.each([
+    ['zh-CN', {
+      incomplete: '更新检查未完成', networkHint: '请检查网络连接，稍后重试。',
+      release: '无法获取发布信息', localTimeout: '本地检查超时', details: '技术详情',
+    }],
+    ['en-US', {
+      incomplete: 'Update check incomplete', networkHint: 'Check your connection and try again.',
+      release: 'Release unavailable', localTimeout: 'Local check timed out', details: 'Technical details',
+    }],
+    ['ja-JP', {
+      incomplete: '更新の確認が完了していません', networkHint: 'ネットワーク接続を確認してから、もう一度お試しください。',
+      release: 'リリース情報を取得できません', localTimeout: 'ローカル確認がタイムアウト', details: '技術情報',
+    }],
+  ] as const)('shows the four-component partial check once in %s without native prose', async (lng, labels) => {
+    vi.mocked(isTauriRuntime).mockReturnValue(true);
+    const language = i18n.cloneInstance({ lng, forkResourceStore: true });
+    // Before the locale handoff, use the same copy in this isolated translation instance.
+    for (const [key, value] of Object.entries(labels)) {
+      const fullKey = 'desktopUpdate.componentCheck.' + key;
+      if (!language.getResource(lng, 'translation', fullKey)) language.addResource(lng, 'translation', fullKey, value);
+    }
+    const row = useProactiveAgentStore.getState().ecosystemComponents[0];
+    const release = 'Release list for org/repo failed. Check the network and retry. C:\\private\\marker.txt';
+    const failures = [
+      { ...row, id: 'dcc-mcp', name: 'DCC-MCP CLI', check_error: release },
+      { ...row, id: 'dcc-cua', name: 'DCC-CUA', check_error: release },
+      { ...row, id: 'agent-buddy', name: 'Agent Buddy', check_error: 'Local version probe timed out for agent-buddy. Retry the check.' },
+      { ...row, id: 'cuemesh', name: 'CueMesh Kernel', check_error: release },
+    ];
+    useProactiveAgentStore.setState({ ecosystemComponents: [...failures, { ...failures[0], id: 'cli' }] });
+    act(() => {
+      view = create(createElement(I18nextProvider, { i18n: language }, createElement(QuietUpdateCorner, { expanded: true })));
+    });
+    const trigger = view!.root.findByProps({ 'data-testid': 'quiet-update-corner-action' });
+    expect(trigger.props['aria-label']).toBe(labels.incomplete);
+    act(() => trigger.props.onClick());
+    const dialog = view!.root.findByProps({ role: 'dialog' });
+    const rows = dialog.findAllByProps({ 'data-testid': 'ecosystem-check-row' });
+    expect(rows).toHaveLength(4);
+    const text = dialog.findAllByType('span').flatMap(item => item.children).filter(child => typeof child === 'string').join(' ');
+    for (const item of failures) expect(text.split(item.name)).toHaveLength(2);
+    expect(text.split(labels.release)).toHaveLength(4);
+    expect(text).toContain(labels.localTimeout);
+    expect(JSON.stringify(view!.toJSON())).toContain(labels.networkHint);
+    expect(dialog.findByType('summary').children[0]).toBe(labels.details);
+    const receipt = dialog.findByType('details');
+    expect(receipt.props.open).toBeFalsy();
+    expect(receipt.findAllByType('code')[0].children.join('')).toBe('tauri://check_ecosystem_updates');
+    expect(dialog.findByProps({ role: 'status' }).findAllByType('code')).toHaveLength(0);
+    expect(JSON.stringify(view!.toJSON())).not.toMatch(/Release list|Local version probe|org\/repo|marker\.txt|dcc-failed/);
+    const settings = dialog.findByProps({ title: language.t('proactive.updateCorner.settings') });
+    act(() => settings.props.onClick());
+    expect(wiring.settings).toHaveBeenCalledWith('updates');
+    expect(wiring.rail).toHaveBeenCalledWith('settings');
+    expect(checkEcosystemUpdatesNow).not.toHaveBeenCalled();
+  });
+
+  it('keeps retry independent of component update consent and never forwards a technical toast', async () => {
+    const row = useProactiveAgentStore.getState().ecosystemComponents[0];
+    const offer = { ...row, id: 'dcc-cua', name: 'DCC-CUA', installed_version: '1.0.0',
+      latest_version: '2.0.0', update_available: true, check_error: null, status: 'update_available' };
+    const consent = vi.fn().mockResolvedValue({
+      upgradedIds: [], failedIds: [offer.id], desktopTriggered: false, desktopRequiresRestartConfirm: false,
+      summary: 'tauri://internal /private/marker.txt?access_token=fixture-secret',
+    });
+    useProactiveAgentStore.setState({
+      preferences: { ...initialProactive.preferences, enableEcosystemUpdatePrompt: true },
+      ecosystemComponents: [row, offer], authorizeEcosystemHotUpdate: consent,
+    });
+    act(() => { view = create(createElement(QuietUpdateCorner)); });
+    act(() => view!.root.findByProps({ 'data-testid': 'quiet-update-corner-action' }).props.onClick());
+    expect(consent).not.toHaveBeenCalled();
+    expect(checkEcosystemUpdatesNow).not.toHaveBeenCalled();
+    const button = view!.root.findByProps({ 'data-testid': 'proactive-update-authorize-btn' });
+    await act(async () => { await button.props.onClick(); });
+    expect(consent).toHaveBeenCalledWith([expect.objectContaining({ id: offer.id, latestVersion: '2.0.0' })]);
+    expect(wiring.toast).toHaveBeenCalledOnce();
+    expect(JSON.stringify(wiring.toast.mock.calls)).not.toMatch(/tauri:|private|marker|fixture-secret/);
+    expect(checkEcosystemUpdatesNow).not.toHaveBeenCalled();
+  });
+
+  it('keeps a retry failure from the error map even when the row carries cached versions', async () => {
+    const row = useProactiveAgentStore.getState().ecosystemComponents[0];
+    vi.mocked(checkEcosystemUpdatesNow).mockResolvedValueOnce({
+      policy: { auto_upgrade_enabled: false, channel: 'stable', check_interval_minutes: 60, component_auto_upgrade: {} },
+      components: [{ ...row, status: 'up_to_date', latest_version: row.installed_version, check_error: null }],
+      check_errors: { cuemesh: 'HTTP 503 token=fixture-secret' },
+    });
+    act(() => { view = create(createElement(QuietUpdateCorner)); });
+    act(() => view!.root.findByProps({ 'data-testid': 'quiet-update-corner-action' }).props.onClick());
+    await act(async () => { view!.root.findByProps({ 'data-testid': 'ecosystem-retry-check-btn' }).props.onClick(); });
+    expect(view!.root.findByProps({ 'data-testid': 'quiet-update-corner' }).props['data-update-state']).toBe('check-failed');
+    expect(view!.root.findAllByProps({ 'data-testid': 'ecosystem-check-row' })).toHaveLength(1);
+    expect(JSON.stringify(view!.toJSON())).not.toContain('fixture-secret');
   });
 
   it('clears a retry failure once a later clean snapshot replaces the failing one', async () => {

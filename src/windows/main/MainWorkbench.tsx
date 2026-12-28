@@ -94,6 +94,10 @@ import PetApp from '../pet/PetApp';
 import { CenterChatPane } from './CenterChatPane';
 import { ChatNavigation } from './ChatNavigation';
 import { useChatLayout } from './useChatLayout';
+import { PanelResizeHandle } from './PanelResizeHandle';
+import { StackedPreview } from './StackedPreview';
+import { centerMinimum, drawerSize, HANDLE_SIZE, previewMinimum, previewSize, sidebarMaximum, SIDEBAR_MIN } from './panelSizing';
+import { usePanelContainer, usePanelWidths } from './usePanelWidths';
 import { readWorkbenchPanels, setWorkbenchPanels, useWorkbenchPanels } from './workbenchPanels';
 import { ExternalSessionLiveView } from './ExternalSessionLiveView';
 import { useExternalSessionsStore } from '../../stores/useExternalSessionsStore';
@@ -283,10 +287,8 @@ export default function MainWorkbench() {
 
   useTrayPublisher(isTauriRuntime(), quickPanelSnapshot, trayFeedHeadlines);
 
-  // Responsive percentage split (0.28..0.74) + wide preview focus state
-  const [rightSplitRatio, setRightSplitRatio] = useState<number>(0.50);
   const [rightExpandedWide, setRightExpandedWide] = useState(false);
-  const [draggingSplit, setDraggingSplit] = useState(false);
+  const panelWidths = usePanelWidths(workbench, rightExpandedWide);
   const [mobileTab, setMobileTab] = useState<MobilePrimaryTab>('chat');
   const [mobileThreads, setMobileThreads] = useState(false);
   const showMobilePreview = useCallback(() => {
@@ -311,8 +313,11 @@ export default function MainWorkbench() {
   const mobileConversation = isMobileHttpLayout && mobileTab === 'chat' && railView !== 'memory' && railView !== 'automations';
   const host = useMemo(resolveWorkbenchHost, []);
   const desktopChat = !host.isEmbeddedDcc && !isMobileHttpLayout && railView === 'home' && !activeExternalSession;
+  const panelRow = usePanelContainer(viewportWidth);
+  const panelWidth = panelRow.width;
   const chat = useChatLayout({
-    state: workbench, width: viewportWidth, active: desktopChat, widePreview: rightExpandedWide,
+    state: workbench, width: panelWidth, sidebarWidth: panelWidths.sidebar.width,
+    active: desktopChat, widePreview: rightExpandedWide,
     leaveWidePreview: () => setRightExpandedWide(false),
   });
   const supportsRightSplit = railView === 'home' || railView === 'feed' || railView === 'memory';
@@ -626,6 +631,7 @@ export default function MainWorkbench() {
           case 'open_collaboration_item':
           case 'query_library':
           case 'open_library_item':
+          case 'compose_home_art':
           case 'manage_sidebar':
             if (host.isEmbeddedDcc || detectPlatformCapabilities(window.innerWidth).isMobileWeb) {
               report({ ok: false, error: 'desktop_only' });
@@ -1205,22 +1211,6 @@ export default function MainWorkbench() {
     };
   }, [bootstrapEcosystem, setSkin, setRailView, setFilePickerOpen, openArtifactTab, host.isEmbeddedDcc, returnToChat]);
 
-  useEffect(() => {
-    if (!draggingSplit) return;
-    const onMove = (ev: MouseEvent) => {
-      const vw = Math.max(800, window.innerWidth);
-      const ratio = (vw - ev.clientX) / vw;
-      setRightSplitRatio(Math.max(0.28, Math.min(0.74, ratio)));
-    };
-    const onUp = () => setDraggingSplit(false);
-    window.addEventListener('mousemove', onMove);
-    window.addEventListener('mouseup', onUp);
-    return () => {
-      window.removeEventListener('mousemove', onMove);
-      window.removeEventListener('mouseup', onUp);
-    };
-  }, [draggingSplit]);
-
   const handleToggleRightExpandedWide = useCallback(() => {
     setRightExpandedWide(prev => !prev);
   }, []);
@@ -1248,14 +1238,35 @@ export default function MainWorkbench() {
   const railWidthPx = showIconRail ? 48 : 0;
   const primarySidebarEligible = !surfaceSidebarCollapsed;
 
-  const isCompactViewport = viewportWidth < 960 || host.isEmbeddedDcc;
-  const isSidebarOverlay = !desktopChat && primarySidebarEligible && viewportWidth < 1080;
+  const isCompactViewport = panelWidth < 960 || host.isEmbeddedDcc;
+  const isSidebarOverlay = !desktopChat && primarySidebarEligible && panelWidth < 1080;
+  const isRightContainerOverlay = !desktopChat && showRightSplit && isCompactViewport;
+  const dockedSidebar = primarySidebarEligible && !isSidebarOverlay && !(desktopChat && chat.stacked);
+  const resizeSidebar = dockedSidebar && !dccSetupTargetId;
+  const dockedPreview = showRightSplit && !isRightContainerOverlay && !(desktopChat && chat.stacked);
+  const centerInset = desktopChat ? chat.centerInset : workspaceMode === 'studio' && !host.isEmbeddedDcc ? 8 : 0;
+  const compactRailFallbackPx =
+    !host.isEmbeddedDcc && sidebarCollapsed && !showIconRail && !isFullWidthCanvasView && railView !== 'settings' && railView !== 'plugins'
+      ? workspaceMode === 'grok-bots' ? 56 : 52
+      : 0;
+  const sidebarPx = desktopChat ? chat.drawerWidth : dccSetupTargetId ? 264 :
+    drawerSize(panelWidth, railWidthPx + centerInset, dockedPreview,
+      effectiveLayout.sidebarWidthPx, panelWidths.sidebar.width, rightExpandedWide);
+  const leftPx = desktopChat ? chat.leftWidth : railWidthPx + compactRailFallbackPx + (dockedSidebar ? sidebarPx : 0);
+  const occupied = leftPx + (resizeSidebar ? HANDLE_SIZE : 0) + centerInset;
   const isProfileOverlay = showDockedAgentProfile &&
-    (isCompactViewport || (viewportWidth < 1140 && (showRightSplit || primarySidebarEligible)) ||
-      (desktopChat && showRightSplit && viewportWidth < chat.leftWidth + 344 + 440 + 327));
+    (isCompactViewport || (panelWidth < 1140 && (showRightSplit || primarySidebarEligible)) ||
+      panelWidth < occupied + 344 + centerMinimum(panelWidth) +
+        (dockedPreview ? previewMinimum(rightExpandedWide) + HANDLE_SIZE : 0));
+  const profilePx = showDockedAgentProfile && !isProfileOverlay ? 344 : 0;
+  const maxSidebarPx = sidebarMaximum(panelWidth, railWidthPx + centerInset + profilePx, dockedPreview, rightExpandedWide);
+  const activeRightTab = rightTabs.find(tab => tab.id === activeRightTabId) ?? rightTabs[0];
+  const preview = previewSize(panelWidth, occupied + profilePx, rightExpandedWide,
+    activeRightTab?.kind === 'dcc-viewport', panelWidths.preview.width);
+  const compactChatHeader = desktopChat && (chat.stacked ||
+    panelWidth - occupied - profilePx - (dockedPreview ? preview.value + HANDLE_SIZE : 0) < 480);
   const wizardOpen = useGuidanceStore((s) => s.wizardOpen);
   const whatsNewOpen = useGuidanceStore((s) => s.whatsNewOpen);
-  const microTourOpen = useGuidanceStore((s) => s.microTourOpen);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -1296,11 +1307,11 @@ export default function MainWorkbench() {
     useGuidanceStore.getState().enterSpace(spaceId);
   }, [host.isEmbeddedDcc, isMobileHttpLayout, railView, workspaceMode]);
 
-  const isRightContainerOverlay = !desktopChat && showRightSplit && isCompactViewport;
   const overlayOccluding = Boolean(
+    panelWidths.dragging || (isSidebarOverlay && !isRightContainerOverlay) ||
     isProfileOverlay || exitModalOpen || goalsPanelOpen || importModalOpen || specialistModalOpen ||
     botDrawerAgentId || lightboxImageUrl || filePickerOpen || wizardOpen || whatsNewOpen ||
-    (microTourOpen && !host.isEmbeddedDcc) || overlayOcclusionCount > 0,
+    overlayOcclusionCount > 0,
   );
 
   // Publish live deterministic state snapshot for Bombadil & CI invariant contracts (`window.__DCC_CONTRACT__`).
@@ -1338,40 +1349,6 @@ export default function MainWorkbench() {
     });
     return () => registerAppContractReader(null);
   }, [isMobileHttpLayout, surfaceRightCollapsed]);
-
-  const compactRailFallbackPx =
-    !host.isEmbeddedDcc && sidebarCollapsed && !showIconRail && !isFullWidthCanvasView && railView !== 'settings' && railView !== 'plugins'
-      ? workspaceMode === 'grok-bots'
-        ? 56
-        : 52
-      : 0;
-  const effectiveDockedSidebarPx = showRightSplit
-    ? Math.max(198, effectiveLayout.sidebarWidthPx - 28)
-    : effectiveLayout.sidebarWidthPx;
-  const dockedLeftWidth = desktopChat ? chat.leftWidth :
-    railWidthPx +
-    compactRailFallbackPx +
-    (primarySidebarEligible && !isSidebarOverlay
-      ? effectiveDockedSidebarPx
-      : 0);
-  const dockedProfileWidth = showDockedAgentProfile && !isProfileOverlay ? 344 : 0;
-  const minCenterBreathPx = viewportWidth >= 1200 ? 440 : 360;
-  const maxAllowedDockedRightPx = Math.max(
-    320,
-    viewportWidth - dockedLeftWidth - dockedProfileWidth - minCenterBreathPx - 7,
-  );
-  const activeRightTab = rightTabs.find((tb) => tb.id === activeRightTabId) ?? rightTabs[0] ?? null;
-  const targetRightRatio = rightExpandedWide
-    ? 0.68
-    : activeRightTab?.kind === 'dcc-viewport'
-      ? Math.max(rightSplitRatio, 0.54)
-      : rightSplitRatio;
-  const clampedDockedRightPx = Math.max(
-    320,
-    Math.min(Math.round(viewportWidth * targetRightRatio), maxAllowedDockedRightPx),
-  );
-  const compactChatHeader = desktopChat && (chat.stacked ||
-    viewportWidth - dockedLeftWidth - dockedProfileWidth - (showRightSplit ? clampedDockedRightPx + 7 : 0) < 480);
 
   useEffect(() => {
     if (!mobileConversation) setMobileThreads(false);
@@ -1586,11 +1563,12 @@ export default function MainWorkbench() {
 
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
         <DesktopTeachingCoachHost />
-        <div className="relative flex min-h-0 flex-1 overflow-hidden"
+        <div ref={panelRow.ref}
+          className="dcc-workbench-panels relative flex min-h-0 min-w-0 flex-1 overflow-hidden [&[data-resizing]>.dcc-chat-navigation]:!transition-none [&>[data-chat-preview]]:!min-w-0"
           data-chat-layout={desktopChat ? (chat.minimal ? 'minimal' : 'standard') : undefined}
           data-chat-stacked={desktopChat && chat.stacked || undefined}
-          data-resizing={draggingSplit || undefined}>
-        {desktopChat ? <ChatNavigation chat={chat} /> : !host.isEmbeddedDcc && (
+          data-resizing={panelWidths.dragging || panelRow.resizing || undefined}>
+        {desktopChat ? <ChatNavigation chat={chat} availableHeight={panelRow.height} /> : !host.isEmbeddedDcc && (
           <>
             {showIconRail && <ActivityRail showUpdates={isFullWidthCanvasView || railView === 'plugins' || railView === 'settings' || Boolean(dccSetupTargetId) || (sidebarCollapsed && workspaceMode !== 'grok-bots')} />}
             {isSidebarOverlay ? (
@@ -1613,7 +1591,7 @@ export default function MainWorkbench() {
               </>
             ) : (
               <>
-                <WorkspaceModeSidebar />
+                <WorkspaceModeSidebar width={resizeSidebar ? `${sidebarPx}px` : undefined} />
                 <InstanceSidebar />
               </>
             )}
@@ -1638,8 +1616,17 @@ export default function MainWorkbench() {
           </>
         )}
 
+        {resizeSidebar && (
+          <PanelResizeHandle axis="x" label={t('panelSize.sidebar')}
+            measure={handle => {
+              const track = (handle.previousElementSibling as HTMLElement | null)?.offsetWidth;
+              return track ? track - (desktopChat ? railWidthPx : 0) : undefined;
+            }}
+            min={SIDEBAR_MIN} max={maxSidebarPx} value={sidebarPx} {...panelWidths.sidebar.handle} />
+        )}
+
         <div
-          className={`flex min-h-0 min-w-0 flex-1 overflow-hidden ${
+          className={`dcc-workbench-center flex min-h-0 min-w-0 flex-1 overflow-hidden ${
             workspaceMode === 'studio' && !host.isEmbeddedDcc && (!desktopChat || (!chat.fresh && !chat.minimal))
               ? 'bg-[var(--dcc-canvas)] md:my-1.5 md:mr-1.5 md:rounded-[14px] md:border md:border-[var(--dcc-divider)]'
               : ''
@@ -1688,9 +1675,9 @@ export default function MainWorkbench() {
 
         {showRightSplit &&
           (desktopChat && chat.stacked ? (
-            <div className="dcc-stacked-preview min-h-0 shrink-0 overflow-hidden border-t border-[var(--dcc-divider)]">
+            <StackedPreview available={panelRow.height}>
               <RightMultiTabPane fillOverlay overlayOccluding={overlayOccluding} onCollapse={chat.toggleRightPane} />
-            </div>
+            </StackedPreview>
           ) : isRightContainerOverlay ? (
             <>
               <div
@@ -1701,7 +1688,7 @@ export default function MainWorkbench() {
               <div
                 className="absolute bottom-0 right-0 top-0 z-30 flex border-l border-[var(--dcc-divider)]"
                 style={{
-                  width: `min(680px, calc(100vw - ${railWidthPx + 4}px))`,
+                  width: `min(680px, calc(100% - ${railWidthPx + 4}px))`,
                   boxShadow: 'var(--dcc-shadow-pop)',
                 }}
               >
@@ -1713,30 +1700,15 @@ export default function MainWorkbench() {
             </>
           ) : (
             <>
-              {/* Crisp Visible Vertical Splitter + Interactive Drag Handle */}
-              <div
-                role="separator"
-                aria-orientation="vertical"
-                onMouseDown={(e) => {
-                  e.preventDefault();
-                  setDraggingSplit(true);
-                }}
-                title="拖拽调节右侧内置容器宽度"
-                className="group relative z-10 flex w-[7px] shrink-0 cursor-col-resize items-center justify-center bg-transparent select-none"
-              >
-                <div
-                  className={`h-full w-[1px] transition-colors ${
-                    draggingSplit
-                      ? 'bg-[var(--dcc-splitter-hover)]'
-                      : 'bg-[var(--dcc-splitter)] group-hover:bg-[var(--dcc-splitter-hover)]'
-                  }`}
-                />
-              </div>
+              <PanelResizeHandle key={rightExpandedWide ? 'wide' : 'standard'} axis="x" direction={-1}
+                label={t('panelSize.preview')}
+                measure={handle => (handle.nextElementSibling as HTMLElement | null)?.offsetWidth || undefined}
+                min={preview.min} max={preview.max} value={preview.value} {...panelWidths.preview.handle} />
 
               <RightMultiTabPane
                 onCollapse={desktopChat ? chat.toggleRightPane : undefined}
-                widthPx={clampedDockedRightPx}
-                maxWidthPx={maxAllowedDockedRightPx}
+                widthPx={preview.value}
+                maxWidthPx={preview.max}
                 expandedWide={rightExpandedWide}
                 onToggleExpandedWide={handleToggleRightExpandedWide}
                 overlayOccluding={overlayOccluding}
@@ -1761,7 +1733,7 @@ export default function MainWorkbench() {
           <WhatsNewShowcaseModal />
         </Suspense>
       )}
-      <AnchoredMicroTourPopover isEmbeddedDcc={host.isEmbeddedDcc} />
+      {desktopChat && !wizardOpen && !whatsNewOpen && <AnchoredMicroTourPopover />}
       <AgentBotBindingDrawer />
       <MuseGoalsDrawer />
       {filePickerOpen && (

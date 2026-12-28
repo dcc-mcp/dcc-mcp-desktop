@@ -1,14 +1,16 @@
-import { memo, useMemo, useState } from 'react';
+import { memo, useMemo, useState, type ComponentProps } from 'react';
 import { useTranslation } from 'react-i18next';
-import { AgentActivityList } from '@auroraview/agent-ui';
-import { AgentSourcesCard, AgentStreamingCard } from '@auroraview/agent-ui/streaming-cards';
-import { AlertCircle, Check, FilePenLine, MessageSquareText, Pause, Search, ShieldQuestion, Sparkles, TerminalSquare } from 'lucide-react';
-import {
-  activitySources, activityStatus, publicActivities, visibleActivitySteps,
-} from '../../lib/chatActivity';
+import { AgentCommandCard, AgentToolCard, formatElapsedDuration, useActivityClock } from '@auroraview/agent-ui';
+import { AgentActivityDots, AgentSourcesCard, AgentStreamingCard } from '@auroraview/agent-ui/streaming-cards';
+import { AlertCircle, BookOpen, Pause, ShieldQuestion, TerminalSquare, Users, Wrench } from 'lucide-react';
+import { activityStatus, visibleActivitySteps } from '../../lib/chatActivity';
+import { groupStatus, traceGroups, type TraceKind } from './activityTrace';
 import type { PersonaState } from '../../vendor/conversation/Persona';
 import type { ReasoningDisplayMode } from '../../types/ecosystem';
 import type { ExecutionStep } from '../../types/workbench';
+import { FoldedOutput, longOutput } from './FoldedOutput';
+import { useOutputFold, type OutputChoices } from './TurnOutputScope';
+import './activityTrace.css';
 
 interface Props {
   thoughtDurationSec?: string;
@@ -20,6 +22,7 @@ interface Props {
   interrupted?: boolean;
   pendingLabel?: string;
   displayMode?: ReasoningDisplayMode;
+  requiresApproval?: boolean;
   onOpenWebLink?: (url: string, label?: string) => void;
 }
 
@@ -28,57 +31,160 @@ export const ActivityTraceDisclosure = memo(function ActivityTraceDisclosure(pro
   return <TurnActivity key={JSON.stringify([props.sessionId, props.runKey])} {...props} />;
 });
 
+const icons = { command: TerminalSquare, read: BookOpen, tool: Wrench, delegate: Users, progress: Wrench };
+const units = { command: 'command', read: 'file read', tool: 'tool call', delegate: 'subagent assignment', progress: 'progress update' };
+
+// Keep ticks inside this leaf so neither past groups nor the surrounding turn rerender.
+const LiveActivity = memo(function LiveActivity({ label, origin }: { label?: string; origin: number }) {
+  const { t } = useTranslation();
+  const [offset] = useState(() => Math.max(0, Date.now() - origin));
+  const elapsed = useActivityClock(true, undefined, offset);
+  const seconds = Math.floor(elapsed / 1000);
+  return (
+    <div className="dcc-trace-live">
+      <AgentActivityDots variant="compact" />
+      {label && <span role="status">{label}</span>}
+      <span data-activity-clock={true} role="timer" aria-live="off">
+        {seconds < 60 ? t('chat.activity.elapsedSeconds', { seconds, defaultValue: `${seconds}s` })
+          : formatElapsedDuration(elapsed)}
+      </span>
+    </div>
+  );
+});
+
+type TraceCardProps = Omit<ComponentProps<typeof AgentStreamingCard>, 'expanded' | 'collapsible' | 'onExpandedChange'> & {
+  defaultOpen: boolean;
+  waiting: boolean;
+  choices: OutputChoices;
+  groupKey: string;
+};
+
+function TraceCard({ defaultOpen, waiting, choices, groupKey, ...card }: TraceCardProps) {
+  const [expanded, setExpanded] = useOutputFold(defaultOpen, waiting, choices, groupKey);
+  return <AgentStreamingCard {...card} collapsible={!waiting} expanded={expanded} onExpandedChange={setExpanded} />;
+}
+
 function TurnActivity({
   steps, streaming, activity = streaming ? 'thinking' : 'idle', interrupted,
-  thoughtDurationSec, runKey, displayMode = 'minimal', pendingLabel, onOpenWebLink,
+  thoughtDurationSec, displayMode = 'minimal', requiresApproval = false, pendingLabel, onOpenWebLink,
 }: Props) {
   const { t } = useTranslation();
-  const [manualExpanded, setManualExpanded] = useState<boolean>();
+  // Preserve a manual choice when the entire trace is temporarily hidden.
+  const [choices] = useState<OutputChoices>(() => new Map());
+  const [origin] = useState(Date.now);
   const visible = useMemo(() => visibleActivitySteps(steps), [steps]);
   const status = activityStatus(activity, streaming, visible, interrupted);
   const active = status === 'running' || status === 'thinking' || status === 'streaming';
-  const activities = useMemo(() => publicActivities(visible, active), [visible, active]);
-  const sources = useMemo(() => activitySources(visible), [visible]);
-  if (displayMode === 'hidden' || (!streaming && !visible.length)) return null;
+  const labels = useMemo(() => ({
+    tool: t('chat.activity.tool'), command: t('chat.activity.command'),
+    read: t('chat.activity.fileRead', 'Read file'), delegate: t('chat.activity.delegate', 'Assign subagent'),
+    progress: t('chat.activity.progress', 'Progress'),
+  }), [t]);
+  const hidden = displayMode === 'hidden';
+  const groups = useMemo(() => hidden ? [] : traceGroups(visible, active, labels), [hidden, visible, active, labels]);
+  if (hidden || (!streaming && !groups.length)) return null;
 
-  const current = activities.find(item => item.status === 'running');
-  const completed = activities.filter(item => item.status === 'completed').length;
-  const title = pendingLabel || (current?.kind === 'tool' ? current.name
-    : current?.kind === 'command' ? current.command : visible.length
-      ? t('chat.stepsHeader', { count: visible.length }) : t('chat.activity.title'));
-  const Icon = status === 'error' ? AlertCircle : status === 'done' ? Check
-    : status === 'paused' ? (activity === 'waiting' ? ShieldQuestion : Pause)
-    : activity === 'searching' ? Search : status === 'thinking' ? Sparkles
-    : status === 'streaming' ? MessageSquareText
-    : visible.some(step => step.status === 'running' && step.file) ? FilePenLine : TerminalSquare;
+  const phaseLabel = pendingLabel && activity === 'thinking'
+    ? t('chat.activity.awaitingReply', 'Waiting for a reply')
+    : t(`personaStatus.${activity}`);
+  const liveGroup = active && groups.length && groupStatus(groups[groups.length - 1].items) === 'running'
+    ? groups.length - 1 : -1;
+
   const duration = Number(thoughtDurationSec);
   const expand = t('chat.activity.expand');
   const collapse = t('chat.activity.collapse');
-  const paused = activity === 'waiting' ? t('personaStatus.waiting') : t('chat.activity.interrupted');
+  const paused = interrupted ? t('chat.activity.interruptedRun', 'Interrupted')
+    : activity === 'waiting' ? t('personaStatus.waiting') : t('chat.activity.interrupted');
+  const failed = t('personaStatus.failed');
+  const completed = t('personaStatus.success');
+  const running = t('sidebar.running');
+  const cancelled = t('chat.activity.cancelled');
+  const detailLabels = {
+    pending: paused, running, completed, failed, cancelled,
+    tool: labels.tool, command: labels.command, output: t('chat.activity.output'),
+    noOutput: t('chat.activity.noOutput'), exitCode: t('chat.activity.exitCode'),
+    showDetails: expand, hideDetails: collapse,
+  };
+  const outcomeNeeded = (status === 'error' || status === 'paused') && !groups.some(group =>
+    groupStatus(group.items) === status && (status !== 'paused' || (!interrupted && activity !== 'waiting') ||
+      group.items.some(item => item.status === 'pending')));
+  const Outcome = status === 'error' ? AlertCircle : activity === 'waiting' ? ShieldQuestion : Pause;
 
-  return <div data-testid="activity-trace-disclosure" data-streaming={active} className="min-w-0">
-    <AgentStreamingCard title={title}
-      icon={<Icon size={14} />} status={status} variant="borderless"
-      badge={active && visible.length ? `${completed}/${visible.length}` : undefined}
-      liveClock={active} clockKey={runKey} elapsedMs={!active && duration > 0 ? duration * 1000 : undefined}
-      collapsible={visible.length > 0} expanded={manualExpanded ?? (displayMode === 'expanded')}
-      onExpandedChange={setManualExpanded}
-      labels={{
-        thinking: t('personaStatus.thinking'), streaming: t('personaStatus.speaking'),
-        running: t(`personaStatus.${activity}`), paused, done: t('personaStatus.success'),
-        error: t('personaStatus.failed'), expand, collapse,
-      }}>
-      {activities.length > 0 && <AgentActivityList activities={activities} labels={{
-        activity: t('chat.activity.title'), tool: t('chat.activity.tool'), command: t('chat.activity.command'),
-        pending: paused, running: t('sidebar.running'), completed: t('personaStatus.success'),
-        failed: t('personaStatus.failed'), cancelled: t('chat.activity.cancelled'),
-        output: t('chat.activity.output'), noOutput: t('chat.activity.noOutput'), exitCode: t('chat.activity.exitCode'),
-        showDetails: expand, hideDetails: collapse,
-      }} />}
-      {sources.length > 0 && <AgentSourcesCard sources={sources} defaultExpanded
-        labels={{ heading: t('chat.activity.sources'), showDetails: expand, hideDetails: collapse,
-          openSource: t('chat.activity.openSource') }}
-        onOpenSource={onOpenWebLink && (source => onOpenWebLink(source.url!, source.title))} />}
-    </AgentStreamingCard>
-  </div>;
+  function summary(kind: TraceKind, count: number) {
+    return t(`chat.activity.groups.${kind}`, {
+      count, defaultValue: `${count} ${units[kind]}${count === 1 ? '' : 's'}`,
+    });
+  }
+
+  return (
+    <div data-testid="activity-trace-disclosure" data-streaming={active} data-status={status} className="dcc-activity-trace">
+      {groups.map((group, index) => {
+        const { key, kind, items, sources } = group;
+        const state = groupStatus(items);
+        const Icon = icons[kind];
+        const current = items.find(item => item.status === 'running');
+        const name = kind === 'tool' && current?.kind === 'tool' && current.name !== labels.tool ? current.name : '';
+        const latestProgress = kind === 'progress'
+          ? [...items].reverse().find(item => item.kind === 'tool')?.name
+          : undefined;
+        const title = latestProgress || summary(kind, items.length);
+        const waiting = items.some(item => item.status === 'pending');
+        const stopped = waiting ? paused : cancelled;
+        return (
+          <div key={key} data-activity-kind={kind}>
+            <TraceCard choices={choices} groupKey={key}
+              title={name ? `${title} · ${name}` : title}
+              icon={<Icon size={16} />} status={state} variant="borderless"
+              headerActions={liveGroup === index ? <LiveActivity origin={origin} /> : undefined}
+              elapsedMs={!streaming && index === groups.length - 1 && duration > 0 ? duration * 1000 : undefined}
+              defaultOpen={displayMode === 'expanded'} waiting={waiting && requiresApproval}
+              labels={{ running: liveGroup === index ? phaseLabel : running, paused: stopped,
+                done: completed, error: failed, expand, collapse }}
+            >
+              {items.map((item, position) => {
+                const id = JSON.stringify([item.id, position]);
+                if (item.kind === 'command' && item.output) {
+                  const lines = item.output.split('\n').length;
+                  return (
+                    <div key={id} data-status={item.status}>
+                      <div className="dcc-trace-entry" data-status={item.status}>
+                        <span>{item.command}</span>
+                        <span>{detailLabels[item.status]}</span>
+                        {item.exitCode !== undefined && <span>{detailLabels.exitCode} {item.exitCode}</span>}
+                      </div>
+                      {longOutput(item.output, lines)
+                        ? <FoldedOutput label={detailLabels.output} text={item.output} lines={lines} />
+                        : <pre className="dcc-command-output">{item.output}</pre>}
+                    </div>
+                  );
+                }
+                if (item.kind === 'command' && item.exitCode !== undefined) {
+                  return <AgentCommandCard key={id} activity={item} labels={detailLabels} />;
+                }
+                if (item.kind === 'tool' && item.output) {
+                  return <AgentToolCard key={id} activity={item}
+                    labels={{ ...detailLabels, output: t('chat.activity.duration', 'Duration') }} />;
+                }
+                return (
+                  <div key={id} className="dcc-trace-entry" data-status={item.status}>
+                    <span>{item.kind === 'tool' ? item.name : item.command}</span>
+                    <span>{detailLabels[item.status]}</span>
+                  </div>
+                );
+              })}
+              {sources.length > 0 && <AgentSourcesCard sources={sources} defaultExpanded
+                labels={{ heading: t('chat.activity.sources'), showDetails: expand, hideDetails: collapse,
+                  openSource: t('chat.activity.openSource') }}
+                onOpenSource={onOpenWebLink && (source => onOpenWebLink(source.url!, source.title))} />}
+            </TraceCard>
+          </div>
+        );
+      })}
+      {active && liveGroup < 0 && <LiveActivity origin={origin} label={phaseLabel} />}
+      {outcomeNeeded && <div className="dcc-trace-outcome" role="status">
+        <Outcome size={16} aria-hidden="true" />
+        {status === 'error' ? failed : paused}
+      </div>}
+    </div>
+  );
 }

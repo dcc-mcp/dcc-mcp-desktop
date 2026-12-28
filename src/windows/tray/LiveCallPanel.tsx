@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { Mic, MicOff, PhoneCall, PhoneOff, Volume2 } from 'lucide-react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { Mic, MicOff, PhoneCall, PhoneOff, Volume2, X } from 'lucide-react';
 import { onLiveCallEvent, speakInLiveCall, startLiveCall, stopLiveCall } from '../../api/liveCallCommands';
 import {
   applyVoiceEvent,
@@ -7,20 +8,12 @@ import {
   isActive,
   reduceCall,
 } from '@dcc-mcp/live-call';
-import {
-  dialVoiceCall,
-  type PeerConnectionLike,
-  type VoiceDial,
-  type VoiceDeps,
-} from '@dcc-mcp/live-call/peer';
+import { dialVoiceCall, type VoiceDial } from '@dcc-mcp/live-call/peer';
 import type { CallState } from '@dcc-mcp/live-call/types';
-
-const browserDeps: VoiceDeps = {
-  getUserMedia: (constraints) => navigator.mediaDevices.getUserMedia(constraints),
-  // The DOM peer connection is a superset of the dialer's structural surface.
-  createPeerConnection: (configuration) =>
-    new RTCPeerConnection(configuration) as unknown as PeerConnectionLike,
-};
+import {
+  blocksLiveCallRetry, liveCallMediaAvailable, LiveCallMediaError,
+  liveCallMediaMessage, liveCallVoiceDeps, requireLiveCallMedia, type LiveCallMediaIssue,
+} from '../../lib/liveCallMedia';
 
 function phaseLabel(state: CallState): string {
   switch (state.phase) {
@@ -48,17 +41,23 @@ function phaseLabel(state: CallState): string {
  * spoken requests are handed to the agent thread and its reply is read back.
  */
 export function LiveCallPanel({ agentId = null }: { agentId?: string | null }) {
+  const { t } = useTranslation();
+  const messageId = useId();
+  const [mediaIssue, setMediaIssue] = useState<LiveCallMediaIssue | null>(null);
   const [panel, setPanel] = useState(initialPanelState);
   const [muted, setMuted] = useState(false);
   const [level, setLevel] = useState(0);
   const [spoken, setSpoken] = useState('');
 
+  const pendingDial = useRef<AbortController | null>(null);
   const dialRef = useRef<VoiceDial | null>(null);
   const sessionRef = useRef<string | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const meterRef = useRef<{ stop: () => void } | null>(null);
 
   const teardown = useCallback(() => {
+    pendingDial.current?.abort();
+    pendingDial.current = null;
     meterRef.current?.stop();
     meterRef.current = null;
     dialRef.current?.close();
@@ -121,6 +120,15 @@ export function LiveCallPanel({ agentId = null }: { agentId?: string | null }) {
   }, []);
 
   const dial = useCallback(async () => {
+    if (pendingDial.current) return;
+    if (!liveCallMediaAvailable()) {
+      setMediaIssue('unavailable');
+      return;
+    }
+    const controller = new AbortController();
+    pendingDial.current = controller;
+    const { signal } = controller;
+    setMediaIssue(null);
     setPanel((current) => ({
       ...current,
       call: reduceCall(current.call, { type: 'dial' }),
@@ -128,7 +136,8 @@ export function LiveCallPanel({ agentId = null }: { agentId?: string | null }) {
       notice: null,
     }));
     try {
-      const dialed = await dialVoiceCall(browserDeps, {
+      const dialed = await dialVoiceCall(liveCallVoiceDeps(), {
+        signal,
         onRemoteTrack: (track) => {
           if (!audioRef.current) return;
           const stream = new MediaStream();
@@ -137,7 +146,9 @@ export function LiveCallPanel({ agentId = null }: { agentId?: string | null }) {
           void audioRef.current.play().catch(() => undefined);
         },
       });
+      if (signal.aborted) return;
       dialRef.current = dialed;
+      requireLiveCallMedia();
       if (dialed.stream instanceof MediaStream) startMeter(dialed.stream);
       setPanel((current) => ({
         ...current,
@@ -145,21 +156,31 @@ export function LiveCallPanel({ agentId = null }: { agentId?: string | null }) {
       }));
 
       const result = await startLiveCall(dialed.offerSdp, { agentId: agentId ?? undefined });
+      if (signal.aborted) {
+        if (sessionRef.current !== result.sessionId) void stopLiveCall(result.sessionId).catch(() => undefined);
+        return;
+      }
       sessionRef.current = result.sessionId;
       await dialed.applyAnswer(result.answerSdp);
+      if (signal.aborted) return;
       setPanel((current) => ({
         ...current,
         call: reduceCall(current.call, { type: 'connected' }),
       }));
     } catch (error) {
+      if (signal.aborted) return;
       teardown();
-      const message = error instanceof Error ? error.message : String(error);
+      const issue = error instanceof LiveCallMediaError ? error.issue : null;
+      setMediaIssue(issue);
+      const message = issue ? liveCallMediaMessage(issue, t) : error instanceof Error ? error.message : String(error);
       setPanel((current) => ({
         ...current,
         call: reduceCall(current.call, { type: 'error', message }),
       }));
+    } finally {
+      if (pendingDial.current === controller) pendingDial.current = null;
     }
-  }, [agentId, startMeter, teardown]);
+  }, [agentId, startMeter, t, teardown]);
 
   const hangup = useCallback(() => {
     teardown();
@@ -192,6 +213,11 @@ export function LiveCallPanel({ agentId = null }: { agentId?: string | null }) {
 
   const live = panel.call.phase === 'listening' || panel.call.phase === 'speaking';
   const busy = panel.call.phase === 'dialing' || panel.call.phase === 'connecting';
+  const active = isActive(panel.call.phase);
+  const unavailable = !active && !liveCallMediaAvailable();
+  const issue = unavailable ? 'unavailable' : mediaIssue;
+  const message = issue ? liveCallMediaMessage(issue, t) : panel.call.message;
+  const dismiss = !active && !unavailable && blocksLiveCallRetry(issue);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -211,7 +237,9 @@ export function LiveCallPanel({ agentId = null }: { agentId?: string | null }) {
                       : 'bg-[#5c5c62]'
               }`}
             />
-            <span className="text-[12px] font-medium text-[#ececef]">{phaseLabel(panel.call)}</span>
+            <span className="text-[12px] font-medium text-[#ececef]">
+              {unavailable ? t('liveCall.phaseIdle') : issue ? t('liveCall.phaseError') : phaseLabel(panel.call)}
+            </span>
           </div>
           <span className="font-mono text-[9px] text-[#5c5c62]">CODEX · WEBRTC</span>
         </div>
@@ -223,9 +251,9 @@ export function LiveCallPanel({ agentId = null }: { agentId?: string | null }) {
           />
         </div>
 
-        {panel.call.message ? (
-          <div className="mt-2 border border-[#3f2a2a] bg-[#241a1a] px-2 py-1.5 text-[10px] leading-relaxed text-[#f0a3a3]">
-            {panel.call.message}
+        {message ? (
+          <div id={messageId} role="alert" className="mt-2 border border-[#3f2a2a] bg-[#241a1a] px-2 py-1.5 text-[10px] leading-relaxed text-[#f0a3a3]">
+            {message}
           </div>
         ) : null}
 
@@ -238,15 +266,24 @@ export function LiveCallPanel({ agentId = null }: { agentId?: string | null }) {
         <div className="mt-3 flex items-center gap-1.5">
           <button
             type="button"
-            onClick={() => void (isActive(panel.call.phase) ? hangup() : dial())}
-            className={`flex items-center gap-1.5 rounded px-2.5 py-1.5 text-[11px] font-medium transition-colors ${
-              isActive(panel.call.phase)
+            disabled={unavailable}
+            aria-describedby={message ? messageId : undefined}
+            onClick={() => {
+              if (active) hangup();
+              else if (dismiss) {
+                setMediaIssue(null);
+                setPanel(current => ({ ...current, call: initialPanelState.call }));
+              } else void dial();
+            }}
+            className={`flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded px-2.5 py-1.5 text-[11px] font-medium transition-colors disabled:opacity-40 ${
+              active
                 ? 'bg-[#2a1f22] text-[#f0a3a3] hover:bg-[#3a2428]'
                 : 'bg-[#e4e4e7] text-[#141415] hover:bg-white'
             }`}
           >
-            {isActive(panel.call.phase) ? <PhoneOff size={12} /> : <PhoneCall size={12} />}
-            {isActive(panel.call.phase) ? '挂断' : '开始通话'}
+            {active ? <PhoneOff size={12} /> : dismiss ? <X size={12} /> : <PhoneCall size={12} />}
+            {active ? t('liveCall.hangUp') : dismiss ? t('liveCall.dismiss')
+              : issue && !unavailable ? t('liveCall.retry') : t('liveCall.start')}
           </button>
           <button
             type="button"
@@ -255,7 +292,7 @@ export function LiveCallPanel({ agentId = null }: { agentId?: string | null }) {
             className={`rounded p-1.5 transition-colors ${
               muted ? 'bg-[#2a1f22] text-[#f0a3a3]' : 'text-[#8e8e93] hover:bg-[#202024] hover:text-[#ececef]'
             } disabled:opacity-40`}
-            title={muted ? '取消静音' : '静音'}
+            title={t(muted ? 'liveCall.unmute' : 'liveCall.mute')}
           >
             {muted ? <MicOff size={13} /> : <Mic size={13} />}
           </button>

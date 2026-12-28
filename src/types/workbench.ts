@@ -121,6 +121,9 @@ export interface CueMeshAgentAdmission {
 }
 
 export interface CueMeshAgentProfile extends CueMeshAgentAdmission {
+  /** Explicit membership in the authenticated agent directory's runtime templates. */
+  isRuntimeTemplate?: boolean;
+  enabled?: boolean;
   id: string;
   role?: string;
   profile?: string;
@@ -142,6 +145,7 @@ export interface CueMeshAgentProfile extends CueMeshAgentAdmission {
 
 export interface CueMeshRuntimeEntry {
   agent_id: string;
+  model?: string | null;
   name?: string;
   provider?: string;
   type?: string;

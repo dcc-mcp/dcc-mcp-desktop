@@ -105,9 +105,10 @@ describe('AgentInstallPanelHost', () => {
 
   it('runs a permitted install and publishes the refreshed state', async () => {
     const onAgentsChanged = vi.fn();
-    const refreshedAgent = { ...agent, version: 'VX managed' };
+    const missing = { ...agent, version: 'not detected', installed: false, executable: null };
+    const refreshedAgent = { ...missing, version: 'VX managed', installed: true, managed_executable: 'C:\\QA\\managed\\codex.exe' };
     mocks.scanAgents
-      .mockResolvedValueOnce([agent])
+      .mockResolvedValueOnce([missing])
       .mockResolvedValueOnce([refreshedAgent]);
     let renderer!: ReturnType<typeof create>;
     await act(async () => {

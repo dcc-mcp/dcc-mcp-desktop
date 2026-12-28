@@ -14,9 +14,9 @@ export function loadWorkbenchPermissionMode(): ComposerPermissionMode {
   try {
     const raw = localStorage.getItem(WORKBENCH_PREFS);
     const mode = raw ? (JSON.parse(raw) as { permissionMode?: unknown }).permissionMode : null;
-    return mode === 'approval' ? 'approval' : 'auto';
+    return mode === 'auto' ? 'auto' : 'approval';
   } catch {
-    return 'auto';
+    return 'approval';
   }
 }
 

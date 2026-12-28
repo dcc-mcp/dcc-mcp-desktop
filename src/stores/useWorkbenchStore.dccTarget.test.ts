@@ -1,4 +1,5 @@
 import { publishedCatalog } from './modelCatalog.fixture';
+import { policyOnlyFetch } from './sessionPolicy.fixture';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cuemeshClient } from '../api/cuemeshClient';
 import { discoverLiveDccs } from '../api/workbenchCommands';
@@ -35,7 +36,7 @@ function setThread(id = 'work', running = false) {
 }
 
 beforeEach(async () => {
-  vi.stubGlobal('fetch', vi.fn(() => { throw new Error('Network is disabled'); }));
+  vi.stubGlobal('fetch', vi.fn(policyOnlyFetch));
   vi.spyOn(cuemeshClient, 'postTraceLog').mockResolvedValue(undefined);
   // Stop at the request boundary. No sidecar, event stream or real run is needed.
   vi.spyOn(cuemeshClient, 'startSessionRun').mockRejectedValue(new Error('Test boundary'));

@@ -911,7 +911,7 @@ export function CodexSettingsWorkspace({ onReturnToChat }: { onReturnToChat?: ()
                 </div>
                 <button
                   type="button"
-                  onClick={() => setBotDrawerAgentId('voxy-lead')}
+                  onClick={() => setBotDrawerAgentId(useWorkbenchStore.getState().leadAgentId)}
                   className="inline-flex h-[32px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full bg-[var(--dcc-ink-btn)] px-3.5 text-[12px] font-medium text-[var(--dcc-ink-btn-fg)] hover:opacity-90"
                 >
                   <span>配置 IM 机器人通道 →</span>

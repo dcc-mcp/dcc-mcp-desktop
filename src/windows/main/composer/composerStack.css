@@ -1,0 +1,48 @@
+/* Context stays anchored to the same editor when the chat lane narrows. */
+.dcc-composer-stack {
+  position: relative;
+  isolation: isolate;
+  min-width: 0;
+  --stack-gap: 5px;
+  padding: var(--stack-gap);
+  border: 1px solid var(--dcc-card-border);
+  border-radius: calc(var(--dcc-composer-radius, 20px) + var(--stack-gap));
+  background: color-mix(in srgb, var(--dcc-sidebar) 68%, var(--dcc-canvas));
+}
+.dcc-composer-stack[data-context] {
+  padding-top: 0;
+}
+.dcc-composer-stack > .dcc-composer-box {
+  min-width: 0;
+  background-color: var(--dcc-card);
+  border-color: var(--dcc-divider);
+}
+.dcc-composer-stack > .dcc-composer-box:focus-within {
+  border-color: var(--dcc-focus-border);
+}
+.dcc-composer-stack .dcc-composer-leading {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.dcc-model-trigger button > :not(.dcc-toolbar-model-label) { flex-shrink: 0; }
+.dcc-model-effort {
+  font-weight: 400;
+  color: var(--dcc-muted);
+  white-space: nowrap;
+  max-inline-size: 9em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dcc-composer-actions > .dcc-policy-trigger { margin-inline-end: 2px; }
+.dcc-policy-trigger [data-elevated] { color: var(--dcc-warning, var(--dcc-failed)); }
+@container buddy-composer (max-width: 460px) {
+  .dcc-composer-stack { --stack-gap: 3px; }
+  .dcc-composer-stack > .dcc-context-row { height: 36px; }
+  .dcc-composer-stack > .dcc-composer-box { padding-inline: 9px; }
+}
+@container buddy-composer (max-width: 365px) {
+  .dcc-composer-stack .dcc-model-trigger > button { padding-inline: 4px; gap: 4px; }
+}
+@media (forced-colors: active) {
+  .dcc-composer-stack, .dcc-composer-stack > .dcc-composer-box { border: 1px solid CanvasText; }
+}

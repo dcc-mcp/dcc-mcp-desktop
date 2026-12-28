@@ -1293,6 +1293,10 @@ fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .on_page_load(|webview, payload| {
             if webview.label() == "main" {
+                #[cfg(windows)]
+                if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
+                    cuemesh_host::management::navigation(webview, payload.url());
+                }
                 webview
                     .state::<StartupRevealState>()
                     .update_fallback(|fallback| {
@@ -1311,6 +1315,13 @@ fn run() {
             }
         })
         .on_window_event(move |window, event| {
+            if desktop_lifecycle::is_draining(window.app_handle()) {
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    // Keep the parent alive until the child WebView has closed and services have drained.
+                    api.prevent_close();
+                }
+                return;
+            }
             if window.label() == "main" {
                 match event {
                     WindowEvent::Resized(size) => {
@@ -1345,7 +1356,6 @@ fn run() {
                             return;
                         }
                         api.prevent_close();
-                        window.state::<Arc<voice::VoiceManager>>().stop_all();
                         handle_close_requested(window);
                     }
                     _ => {}
@@ -1397,6 +1407,10 @@ fn run() {
 
             let cuemesh_manager =
                 Arc::new(cuemesh_host::CueMeshHostManager::new(app.handle().clone()));
+            #[cfg(windows)]
+            if cua_token.is_some() {
+                cuemesh_manager.disable_management();
+            }
             app.manage(Arc::clone(&cuemesh_manager));
             lifecycle_state.set_startup_phase(app.handle(), StartupPhase::CueMeshStarting);
             let _initial_cuemesh = start_cuemesh_in_background(cuemesh_manager);
@@ -1483,6 +1497,8 @@ fn run() {
             cuemesh::cuemesh_request,
             cuemesh::cuemesh_discover,
             cuemesh_host::get_cuemesh_host_status,
+            #[cfg(windows)]
+            cuemesh_host::management::desktop_management,
             cuemesh_host::verify_live_call_target,
             cuemesh_host::get_local_cuemesh_origin,
             cuemesh_host::set_cuemesh_lan_access,
@@ -1553,6 +1569,7 @@ fn run() {
             workbench_bridge::open_path_in_os,
             workbench_bridge::inspect_library_file,
             workbench_bridge::cuemesh_workbench_fetch,
+            workbench_bridge::verify_dcc_setup_host,
             workbench_bridge::discover_host_models,
             workbench_bridge::pick_project_folder,
             workbench_bridge::inspect_git_project,
@@ -1600,16 +1617,14 @@ fn run() {
         });
 
     startup_milestone("tauri initialized");
-    let on_event = |app: &AppHandle<Wry>, event| {
-        if matches!(event, RunEvent::Exit) {
-            if let Some(runtime) =
-                app.try_state::<Arc<script_automation::ScriptAutomationRuntime>>()
-            {
-                runtime.shutdown();
-            }
-            app.state::<DeferredWebviews>().0.close();
-            desktop_lifecycle::shutdown_all_subsystems(app, sidecarkit::ShutdownReason::AdminStop);
+    let on_event = |app: &AppHandle<Wry>, event| match event {
+        RunEvent::ExitRequested { api, .. } if desktop_lifecycle::is_draining(app) => {
+            api.prevent_exit();
         }
+        RunEvent::Exit => {
+            desktop_lifecycle::shutdown_all_subsystems(app, sidecarkit::ShutdownReason::AdminStop)
+        }
+        _ => {}
     };
     #[cfg(windows)]
     if let Some(profile) = isolated_profile {

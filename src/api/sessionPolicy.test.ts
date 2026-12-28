@@ -1,0 +1,141 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { CueMeshClient } from './cuemeshClient';
+
+const origin = 'https://cue.invalid';
+const scope = { sessionId: 'ses_1', agentId: 'qa', connectionRevision: 0 };
+const policy = {
+  session_id: 'ses_1', account_id: 'fixture', provider: 'codex-app-server', revision: 3,
+  sync_state: 'configured', revoked: false, proven_callable: false,
+  desired: { permission_mode: 'plan' },
+  configured: { sandbox: 'read-only', permission_mode: 'read-only', approval_policy: 'on-request' },
+  effective: null,
+  capabilities: {
+    provider: 'codex-app-server', can_readback_native: true, can_apply_permission_mode: true,
+    can_apply_sandbox: true, can_apply_approval_policy: true,
+    supported_permission_modes: ['read-only', 'workspace-write', 'danger-full-access'],
+    supported_permission_aliases: ['plan', 'approval', 'workspace-write', 'auto'],
+    supported_sandboxes: ['read-only', 'workspace-write', 'danger-full-access'],
+    supported_approval_policies: ['on-request', 'never'],
+  },
+};
+
+function fixture(reply: (init: RequestInit) => Response | Promise<Response>, account = 'fixture', agent = 'qa',
+  principal = { roles: ['owner'], subject_id: 'qa-owner', auth_method: 'local' }) {
+  const client = new CueMeshClient(origin, origin, 'qa-marker');
+  const transport = vi.fn(async (url: string, init: RequestInit) => {
+    expect(new Headers(init.headers).get('authorization')).toBe('Bearer qa-marker');
+    expect(init.redirect).toBe('error');
+    switch (url) {
+      case origin + '/api/v1/accounts/me': return Response.json({ account_id: account, ...principal });
+      case origin + '/api/v1/sessions': return Response.json({ sessions: [{ id: 'ses_1', agent_id: agent, status: 'open' }] });
+      case origin + '/api/v1/sessions/ses_1/policy': return reply(init);
+      default: throw new Error('Unexpected endpoint');
+    }
+  });
+  vi.stubGlobal('fetch', transport);
+  return { client, transport };
+}
+
+afterEach(() => { vi.unstubAllGlobals(); });
+
+describe('session policy transport', () => {
+  it('keeps non-approvers read-only and refuses a changed principal even within the same account', async () => {
+    const principal = { subject_id: 'qa-reader', roles: ['viewer'], auth_method: 'local' };
+    const { client, transport } = fixture(() => Response.json(policy), 'fixture', 'qa', principal);
+    const read = await client.getSessionPolicy(scope);
+    expect(read).not.toHaveProperty('subject_id');
+    await expect(client.updateSessionPolicy(scope, 'plan', read, () => true)).rejects.toMatchObject({ code: 'forbidden' });
+    principal.roles = ['owner'];
+    const owner = await client.getSessionPolicy(scope);
+    principal.subject_id = 'other-owner';
+    await expect(client.updateSessionPolicy(scope, 'plan', owner, () => true)).rejects.toMatchObject({ code: 'stale' });
+    expect(transport.mock.calls.every(([, init]) => init.method === 'GET')).toBe(true);
+  });
+
+  it('distinguishes a missing legacy route from a missing or reassigned conversation', async () => {
+    const missing = () => new Response(null, { status: 404 });
+    await expect(fixture(missing).client.getSessionPolicy(scope)).rejects.toMatchObject({ code: 'legacy' });
+    await expect(fixture(missing, 'fixture', 'other').client.getSessionPolicy(scope)).rejects.toMatchObject({ code: 'stale' });
+  });
+
+  it.each([[401, 'forbidden'], [403, 'forbidden'], [409, 'conflict'], [503, 'unavailable']])(
+    'does not expose private error details or silently downgrade HTTP %s', async (status, code) => {
+      const { client, transport } = fixture(() => new Response('private upstream detail', { status: Number(status) }));
+      await expect(client.getSessionPolicy(scope)).rejects.toMatchObject({ code, message: 'Session policy: ' + code });
+      expect(transport).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('keeps model and effort readback without turning native-only evidence into a saved pin', async () => {
+    const effective = { permission_mode: 'default', model: 'fixture/claude', effort: 'high' };
+    const { client } = fixture(() => Response.json({
+      ...policy, provider: 'claude-cli', revision: 12, desired: null, configured: null,
+      effective, sync_state: 'effective', proven_callable: true, last_source: 'native_readback',
+      capabilities: { ...policy.capabilities, provider: 'claude-cli', supported_permission_modes: ['default', 'plan', 'acceptEdits'] },
+    }));
+    expect(await client.getSessionPolicy(scope)).toMatchObject({
+      configured: null, desired: null, effective, proven_callable: true, last_source: 'native_readback',
+    });
+  });
+
+  it('reads the exact account and open session and projects saved state without private fields', async () => {
+    const { client, transport } = fixture(() => Response.json({ ...policy, last_error: 'private upstream message' }));
+    const read = await client.getSessionPolicy(scope);
+    expect(read).toMatchObject(policy);
+    expect(read).not.toHaveProperty('last_error');
+    expect(transport.mock.calls.map(([url]) => url).sort()).toEqual([
+      origin + '/api/v1/accounts/me', origin + '/api/v1/sessions', origin + '/api/v1/sessions/ses_1/policy',
+    ]);
+    expect(transport.mock.calls.every(([, init]) => init.method === 'GET')).toBe(true);
+  });
+
+  it('never follows redirects or carries authorization to an untrusted endpoint or path', async () => {
+    const { client, transport } = fixture(() => Response.json(policy));
+    for (const sessionId of ['..', 'a/b', 'a%2fb', 'a?x', 'draft:1', 'a\\b', ' x']) {
+      await expect(client.getSessionPolicy({ ...scope, sessionId })).rejects.toMatchObject({ code: 'stale' });
+    }
+    for (const url of ['http://cue.invalid', 'https://cue.invalid/base', 'https://cue.invalid?extra', 'https://a@cue.invalid']) {
+      await expect(new CueMeshClient(url, url).getSessionPolicy(scope)).rejects.toMatchObject({ code: 'invalid' });
+    }
+    expect(transport).not.toHaveBeenCalled();
+  });
+
+  it('rejects cross-account, agent, session and provider evidence', async () => {
+    for (const [account, agent] of [['other', 'qa'], ['fixture', 'other']]) {
+      await expect(fixture(() => Response.json(policy), account, agent).client.getSessionPolicy(scope))
+        .rejects.toMatchObject({ code: 'stale' });
+    }
+    for (const patch of [{ session_id: 'other' }, { provider: 'claude-cli' }, { revision: -1 }, { revoked: null }]) {
+      await expect(fixture(() => Response.json({ ...policy, ...patch })).client.getSessionPolicy(scope))
+        .rejects.toThrow('Session policy');
+    }
+  });
+
+  it('requires the same credentials across the read and drops stale data before any more requests', async () => {
+    const { client, transport } = fixture(() => {
+      client.setEndpoint(origin, 'qa-replacement');
+      return Response.json(policy);
+    });
+    await expect(client.getSessionPolicy(scope)).rejects.toMatchObject({ code: 'stale' });
+    expect(transport).toHaveBeenCalledTimes(1);
+  });
+
+  it('rechecks revocation and native capability before any PUT and rejects elevated wire choices', async () => {
+    for (const patch of [{ revoked: true }, { revision: 4 }, { capabilities: { ...policy.capabilities, can_apply_sandbox: false } }]) {
+      let getCount = 0;
+      const { client, transport } = fixture(() => Response.json(getCount++ ? { ...policy, ...patch } : policy));
+      const current = await client.getSessionPolicy(scope);
+      await expect(client.updateSessionPolicy(scope, 'auto' as never, current, () => true)).rejects.toThrow();
+      await expect(client.updateSessionPolicy(scope, 'plan', current, () => true)).rejects.toThrow();
+      expect(transport.mock.calls.every(([, options]) => options.method === 'GET')).toBe(true);
+    }
+  });
+
+  it('rejects an acknowledgement that broadens the submitted choice', async () => {
+    const { client } = fixture(init => Response.json(init.method === 'GET' ? policy : {
+      ...policy, revision: 4, configured: { ...policy.configured, approval_policy: 'never' },
+    }));
+    const current = await client.getSessionPolicy(scope);
+    await expect(client.updateSessionPolicy(scope, 'plan', current, () => true)).rejects.toMatchObject({ code: 'unverified' });
+  });
+});

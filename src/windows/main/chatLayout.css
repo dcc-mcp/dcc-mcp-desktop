@@ -1,4 +1,40 @@
 .dcc-chat-pane { container: dcc-chat / inline-size; }
+/* A profile can still be docked for one paint as a wide shell becomes a dock.
+   Reserve a usable composer and float that profile until the layout changes. */
+[data-chat-layout] > .dcc-workbench-center { min-width: min(100%, 340px); }
+@media (max-width: 959px) {
+  /* CSS must protect the outgoing desktop frame before the mobile React shell mounts.
+     The profile also docks over the feed, where data-chat-layout is absent. */
+  .dcc-workbench-panels:not([data-chat-layout]) > .dcc-workbench-center {
+    min-width: min(100%, 284px);
+  }
+  [data-chat-layout] > .dcc-profile-drawer,
+  .dcc-workbench-panels > .dcc-profile-drawer {
+    position: absolute;
+    inset: 0 0 0 auto;
+    z-index: 40;
+  }
+}
+@container buddy-composer (min-width: 320px) and (max-width: 540px) {
+  [data-chat-layout] .dcc-composer-leading .dcc-model-trigger > button {
+    display: inline-flex;
+    min-height: 30px;
+    min-width: 30px;
+    padding-inline: 6px;
+    gap: 6px;
+    white-space: nowrap;
+  }
+  [data-chat-layout] .dcc-composer-leading .dcc-model-trigger > button > .dcc-toolbar-model-label {
+    display: block;
+    flex: 1 1 auto;
+    min-width: 0;
+    max-width: clamp(56px, 20cqi, 88px);
+  }
+  [data-chat-layout] .dcc-composer-leading .dcc-model-trigger > button > svg.lucide-chevron-down {
+    display: block;
+    flex-shrink: 0;
+  }
+}
 .dcc-chat-header {
   color: var(--dcc-text);
   gap: 4px;
@@ -35,12 +71,23 @@
   text-overflow: ellipsis;
 }
 .dcc-picker-panel button:focus-visible {
-  outline: 2px solid var(--dcc-focus);
+  outline: 2px solid var(--dcc-focus, var(--dcc-link));
   outline-offset: -2px;
 }
 .dcc-picker-panel button[aria-pressed=true] {
   background-color: var(--dcc-active);
   color: var(--dcc-text);
+}
+.dcc-composer-toolbar [data-call-trigger][aria-disabled=true] {
+  opacity: .65;
+  cursor: help;
+}
+.dcc-composer-toolbar .dcc-model-pending {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background-color: var(--dcc-warning);
 }
 @keyframes dcc-buddy-menu-in {
   from { opacity: 0; transform: translateY(3px); }
@@ -108,6 +155,26 @@
   width: 100%;
   min-height: 420px;
 }
+.dcc-chat-navigation[data-stacked]:has([data-panel-resize="y"]) [data-chat-drawer] {
+  padding-bottom: 7px;
+}
+.dcc-composer-resize {
+  z-index: 2;
+  pointer-events: none;
+}
+.dcc-composer-resize [data-panel-resize] { pointer-events: auto; }
+.dcc-composer-resize [data-panel-resize] > [data-resize-grip],
+.dcc-stacked-preview [data-panel-resize] > [data-resize-grip],
+.dcc-chat-navigation [data-panel-resize] > [data-resize-grip] {
+  height: 3px;
+  width: 36px;
+  border-radius: 3px;
+}
+.dcc-composer-resize [data-dragging] > span:last-child,
+.dcc-stacked-preview [data-dragging] > span:last-child {
+  top: 8px;
+}
+.dcc-chat-navigation [data-dragging] > span:last-child { bottom: 8px; }
 [data-chat-rail] {
   z-index: 1;
 }
@@ -115,8 +182,17 @@
   container: buddy-composer / inline-size;
 }
 [data-chat-layout] .dcc-chat-pane {
-  --chat-lane: 760px;
+  --chat-growth: 0;
+  --chat-lane: calc(760px + 168px * var(--chat-growth));
   --chat-pad: clamp(12px, 3cqi, 24px);
+  --chat-control: calc(30px + 12px * var(--chat-growth));
+  --chat-glyph: calc(15px + 5px * var(--chat-growth));
+  --chat-label: calc(12px + 4px * var(--chat-growth));
+}
+[data-chat-layout] .dcc-chat-pane[data-creative-home] {
+  --chat-lane: calc(760px + 440px * var(--chat-growth));
+  --home-space: calc(14px + 10px * var(--chat-growth));
+  --home-gallery-gap: calc(12px + 8px * var(--chat-growth));
 }
 [data-chat-layout] :is(.dcc-chat-scroll, .dcc-composer, .dcc-home-actions) {
   padding-inline: var(--chat-pad);
@@ -167,6 +243,8 @@
 .dcc-chat-pane[data-creative-home] .dcc-welcome-heading h1 {
   flex: 0 1 auto;
   text-wrap: balance;
+  font-size: calc(21px + 13px * var(--chat-growth));
+  line-height: 1.28;
 }
 .dcc-home-actions {
   flex: none;
@@ -199,6 +277,86 @@
   width: 100%;
   height: 100%;
   object-fit: cover;
+}
+/* Keep toolbars, the greeting and illustrations in proportion to the live pane.
+   Leave nested popovers, the sidebar and explicit conversation font settings alone. */
+@container dcc-chat (min-width: 920px) {
+  [data-chat-layout] .dcc-chat-header {
+    height: calc(48px + 14px * var(--chat-growth));
+    padding-inline: calc(12px + 10px * var(--chat-growth));
+  }
+  [data-chat-layout] .dcc-chat-header :is(button, button > .truncate) {
+    font-size: var(--chat-label);
+  }
+  [data-chat-layout] .dcc-chat-header button {
+    min-height: var(--chat-control);
+    min-width: var(--chat-control);
+  }
+  [data-chat-layout] .dcc-chat-header button > svg:only-child,
+  [data-chat-layout] .dcc-chat-header-tools button > svg:first-child {
+    width: var(--chat-glyph);
+    height: var(--chat-glyph);
+  }
+  [data-chat-layout] .dcc-chat-body .dcc-composer-box {
+    padding: calc(12px + 9px * var(--chat-growth)) calc(16px + 9px * var(--chat-growth))
+      calc(10px + 5px * var(--chat-growth));
+  }
+  [data-chat-layout] .dcc-composer-box textarea {
+    font-size: calc(14px + 5px * var(--chat-growth));
+  }
+  [data-chat-layout] [data-creative-home] .dcc-composer-box textarea {
+    min-height: calc(28px + 23px * var(--chat-growth));
+  }
+  [data-chat-layout] .dcc-composer-toolbar {
+    margin-block-start: calc(8px + 6px * var(--chat-growth));
+  }
+  [data-chat-layout] :is(.dcc-composer-leading, .dcc-composer-actions, .dcc-composer-extra) {
+    gap: calc(4px + 4px * var(--chat-growth));
+  }
+  [data-chat-layout] :is(.dcc-composer-leading > div, .dcc-composer-actions, .dcc-composer-extra) > button {
+    min-height: var(--chat-control);
+    min-width: var(--chat-control);
+    font-size: var(--chat-label);
+    white-space: nowrap;
+  }
+  [data-chat-layout] :is(.dcc-composer-leading > div, .dcc-composer-actions, .dcc-composer-extra)
+    > button > svg:not(.lucide-chevron-down) {
+    flex-shrink: 0;
+    width: var(--chat-glyph);
+    height: var(--chat-glyph);
+  }
+  [data-creative-home] .dcc-home-actions {
+    gap: var(--home-space);
+  }
+  [data-creative-home] .dcc-home-actions > section:first-child {
+    column-gap: calc(8px + 6px * var(--chat-growth));
+  }
+  [data-creative-home] [data-home-shortcut] {
+    min-height: calc(32px + 12px * var(--chat-growth));
+    padding-inline: var(--home-space);
+    font-size: var(--chat-label);
+  }
+  [data-creative-home] [data-home-shortcut] svg {
+    height: var(--chat-glyph);
+    width: var(--chat-glyph);
+  }
+  [data-creative-home] .dcc-workflow-gallery {
+    gap: var(--home-gallery-gap);
+  }
+  [data-creative-home] .dcc-workflow-gallery button {
+    max-width: calc((var(--chat-lane) - 2 * var(--home-gallery-gap)) / 3);
+  }
+  .dcc-workflow-gallery [data-home-workflow] > span:last-child {
+    padding: calc(9px + 7px * var(--chat-growth)) calc(12px + 7px * var(--chat-growth));
+  }
+  [data-home-workflow] > span:last-child > span:first-child {
+    font-size: calc(14px + 5px * var(--chat-growth));
+    line-height: 1.4;
+  }
+  [data-home-workflow] > span:last-child > span:nth-child(2) {
+    font-size: var(--chat-label);
+    line-height: 1.45;
+  }
 }
 @container dcc-chat (max-width: 560px) {
   .dcc-workflow-gallery {
@@ -271,4 +429,130 @@ dialog.dcc-home-settings {
   [data-chat-layout]:not([data-resizing]) > [data-chat-preview] {
     transition: none;
   }
+}
+
+.dcc-chat-turn {
+  --reply-action-size: clamp(29px, var(--chat-control, 30px), 38px);
+}
+.dcc-chat-turn [data-assistant-turn] {
+  display: flow-root;
+  min-width: 0;
+  padding-top: 4px;
+}
+.dcc-chat-turn [data-dcc-slot="reply"] {
+  line-height: 1.63;
+  overflow-wrap: anywhere;
+}
+.dcc-speaker,
+.dcc-reply-state {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--dcc-secondary);
+  font-size: var(--chat-label, 13px);
+  font-weight: 500;
+}
+.dcc-reply-state[data-turn-status="failed"] { color: var(--dcc-failed); }
+.dcc-reply-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  margin-inline-start: -5px;
+  color: var(--dcc-muted);
+}
+.dcc-reply-actions > button, .dcc-reply-actions > div > button {
+  display: inline-grid;
+  place-items: center;
+  height: var(--reply-action-size);
+  min-width: var(--reply-action-size);
+  flex: none;
+  white-space: nowrap;
+  border-radius: var(--dcc-radius-8, 8px);
+  color: inherit;
+}
+.dcc-reply-actions button:is(:hover, :focus-visible, [aria-expanded="true"], [aria-pressed="true"]) {
+  color: var(--dcc-text);
+  background: var(--dcc-hover);
+}
+.dcc-reply-actions svg {
+  width: var(--chat-glyph, 16px);
+  height: var(--chat-glyph, 16px);
+}
+.dcc-reply-meta {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  border-top: 1px solid var(--dcc-divider);
+  margin-top: 4px;
+  padding: 7px 10px 4px;
+  color: var(--dcc-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+@media (hover: hover) and (pointer: fine) {
+  .dcc-chat-turn:not(:hover, :focus-within) :is(.dcc-reply-actions:not([data-active]), [data-testid="user-message-actions"]) {
+    opacity: 0;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .dcc-reply-actions, .dcc-chat-turn [data-testid="user-message-actions"] { transition: opacity 120ms ease-out; }
+  }
+}
+@media (pointer: coarse) {
+  .dcc-reply-actions { --reply-action-size: 40px; }
+}
+
+.dcc-home-shortcuts {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: clamp(3px, .7cqi, 12px);
+  max-width: 100%;
+  min-width: 0;
+}
+.dcc-home-shortcuts > button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  white-space: nowrap;
+  flex: 0 1 auto;
+  justify-content: center;
+  height: max(32px, var(--chat-control));
+  padding-inline: clamp(7px, 1.1cqi, 14px);
+  font-size: var(--chat-label);
+  font-weight: 500;
+  border-radius: var(--dcc-radius-16, 16px);
+  color: var(--dcc-secondary);
+}
+.dcc-home-shortcuts svg { flex: none; }
+.dcc-home-shortcuts > button:is(:hover, :focus-visible, [aria-expanded="true"]) {
+  background: var(--dcc-hover);
+  color: var(--dcc-text);
+}
+.dcc-home-shortcuts button[aria-expanded="true"] svg:last-child { transform: rotate(180deg); }
+.dcc-workflow-gallery[hidden] { display: none; }
+.dcc-chat-pane[data-creative-home] .dcc-composer-stack {
+  margin-top: clamp(9px, 1cqi, 16px);
+}
+@container dcc-chat (max-width: 640px) {
+  .dcc-home-shortcuts > button[data-home-shortcut] { width: 34px; flex-shrink: 0; }
+  .dcc-home-shortcuts > button[data-home-shortcut] span { display: none; }
+}
+@container dcc-chat (max-width: 295px) {
+  .dcc-home-shortcuts > button { max-width: 32px; padding: 0; }
+  .dcc-home-shortcuts > button[aria-expanded] :is(span, svg:last-child) { display: none; }
+}
+@media (pointer: coarse) {
+  .dcc-home-shortcuts > button { min-height: 40px; }
+}
+
+.dcc-chat-pane .av-agent-sub-count {
+  flex: none;
+  padding-inline: 4px;
+  min-width: 16px;
+  min-height: 16px;
+  font-size: max(11px, calc(var(--chat-label, 13px) - 2px));
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
 }

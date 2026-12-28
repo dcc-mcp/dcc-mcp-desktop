@@ -1,0 +1,116 @@
+/* An intrinsic pane can be much narrower than the application window. */
+.dcc-output-fold {
+  container: dcc-output / inline-size;
+  min-width: 0;
+  max-width: 100%;
+  margin-block: 4px;
+  color: var(--dcc-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.dcc-output-bar,
+.dcc-output-bar button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.dcc-output-bar {
+  flex-wrap: nowrap;
+  gap: 4px;
+}
+
+.dcc-output-bar button {
+  flex: none;
+  justify-content: center;
+  min-height: 32px;
+  min-width: 32px;
+  padding: 4px 8px;
+  border-radius: var(--dcc-radius-2, 8px);
+  background: transparent;
+  font: inherit;
+  color: inherit;
+}
+
+.dcc-output-bar [data-output-toggle] {
+  flex: 1 1 auto;
+  min-width: 0;
+  justify-content: flex-start;
+  padding-inline-start: 0;
+}
+
+.dcc-output-bar button:is(:hover, :focus-visible) {
+  color: var(--dcc-text);
+  background: var(--dcc-hover);
+}
+
+.dcc-output-bar button:focus-visible {
+  outline: var(--dcc-focus-width, 2px) solid var(--dcc-focus, var(--dcc-link));
+  outline-offset: -2px;
+}
+
+.dcc-output-language {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 500;
+}
+
+.dcc-output-count {
+  font-variant-numeric: tabular-nums;
+  color: var(--dcc-muted);
+}
+
+.dcc-output-bar :is(svg, .dcc-output-count) {
+  flex: none;
+}
+
+.dcc-output-body {
+  min-width: 0;
+  max-width: 100%;
+  margin-inline-start: 8px;
+  border-inline-start: 1px solid var(--dcc-divider);
+}
+
+.dcc-output-body > pre,
+.dcc-activity-trace .dcc-command-output {
+  min-width: 0;
+  max-width: 100%;
+  max-height: min(48dvh, 28rem);
+  overflow: auto;
+  margin: 0;
+  padding: 8px 12px;
+  background: transparent;
+  color: var(--dcc-secondary);
+  font-family: var(--dcc-font-mono);
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.dcc-output-body > pre.whitespace-pre {
+  white-space: pre;
+  overflow-wrap: normal;
+}
+
+.dcc-activity-trace .dcc-command-output {
+  padding-block: 0 4px;
+}
+
+@container dcc-output (max-width: 340px) {
+  .dcc-output-bar button { gap: 4px; padding-inline: 4px; }
+}
+
+@media (pointer: coarse) {
+  .dcc-output-bar button {
+    min-width: var(--dcc-target, 44px);
+    min-height: var(--dcc-target, 44px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dcc-output-bar button { transition: none; }
+}

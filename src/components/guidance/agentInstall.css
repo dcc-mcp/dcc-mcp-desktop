@@ -1,0 +1,348 @@
+/* Compact, read-only inventory on top of the shared install panel. */
+.dcc-agent-inventory {
+  container: agent-inventory / inline-size;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  min-width: 0;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--dcc-secondary);
+}
+
+.dcc-agent-inventory .dcc-agent-overview h2 {
+  color: var(--dcc-text);
+  font-size: 16px;
+  line-height: 24px;
+  font-weight: 600;
+}
+
+.dcc-agent-inventory .dcc-agent-overview h2 span {
+  margin-inline-start: 4px;
+  color: var(--dcc-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.dcc-agent-inventory .dcc-agent-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  gap: 4px 8px;
+  margin-top: 8px;
+}
+
+.dcc-agent-inventory .dcc-agent-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  padding: 4px 8px;
+  border-radius: 8px;
+  background-color: var(--dcc-card);
+  color: var(--dcc-text);
+  font-size: 14px;
+  font-weight: 500;
+  text-align: start;
+  cursor: pointer;
+}
+
+.dcc-agent-inventory .dcc-agent-mark,
+.dcc-agent-install .av-agent-install-tool-icon {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  overflow: visible;
+  border-radius: 0;
+  background: transparent;
+}
+
+.dcc-agent-inventory :is(.dcc-agent-mark, .av-agent-install-tool-icon) svg {
+  display: block;
+  flex: none;
+  width: 20px;
+  height: 20px;
+}
+
+.dcc-agent-inventory .dcc-agent-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.dcc-agent-inventory .dcc-agent-managed {
+  flex-shrink: 0;
+  color: var(--dcc-secondary);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.dcc-agent-inventory .dcc-agent-toggle > svg {
+  flex-shrink: 0;
+  color: var(--dcc-secondary);
+}
+
+.dcc-agent-inventory .dcc-agent-toggle:is(:active, [aria-expanded='true']) {
+  background-color: var(--dcc-active);
+}
+
+.dcc-agent-inventory .dcc-agent-toggle[aria-expanded='true'] > svg {
+  transform: rotate(180deg);
+}
+
+.dcc-agent-inventory .dcc-agent-details {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  padding: 8px;
+  overflow-wrap: anywhere;
+}
+
+.dcc-agent-inventory .dcc-agent-details code {
+  padding: 8px;
+  background: var(--dcc-inset);
+  border-radius: 4px;
+  white-space: pre-wrap;
+  user-select: text;
+}
+
+@container agent-inventory (min-width: 424px) {
+  .dcc-agent-inventory .dcc-agent-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@container agent-inventory (min-width: 640px) {
+  .dcc-agent-inventory .dcc-agent-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+.dcc-agent-inventory .dcc-agent-install {
+  --dcc-line: var(--dcc-divider);
+  --dcc-panel: var(--dcc-card);
+  --dcc-action: var(--dcc-send-bg);
+  --dcc-on-action: var(--dcc-send-fg);
+  --dcc-focus: var(--dcc-link);
+  --dcc-success: var(--dcc-connected);
+  --dcc-danger: var(--dcc-failed);
+  --dcc-warning: var(--dcc-deferred);
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  padding: 16px;
+  border-color: var(--dcc-card-border);
+  border-radius: 12px;
+  background: var(--dcc-card);
+  font: inherit;
+}
+
+.dcc-agent-install :is(.av-agent-install-list, .av-agent-install-tool, .av-agent-install-command) {
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+
+.dcc-agent-install .av-agent-install-list {
+  gap: 0;
+}
+
+.dcc-agent-install .av-agent-install-list > div {
+  min-width: 0;
+  border-top: 1px solid var(--dcc-divider);
+}
+
+.dcc-agent-install .av-agent-install-tool {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px 12px;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  padding: 12px 0;
+}
+
+.dcc-agent-install :is(.av-agent-install-tool-head, .av-agent-install-panel-head) {
+  min-width: 0;
+  align-items: center;
+  flex-direction: row;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 0;
+}
+
+.dcc-agent-install :is(.av-agent-install-tool-title, .av-agent-install-panel-head > div) {
+  min-width: 0;
+  flex: 1 1 156px;
+  align-items: center;
+}
+
+.dcc-agent-install :is(.av-agent-install-tool-title > div, .av-agent-install-tool-head h3,
+  .av-agent-install-panel-head h2, .av-agent-install-command-frame code, .av-agent-install-message) {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.dcc-agent-install .av-agent-install-panel-head h2 {
+  font-size: 16px;
+  line-height: 24px;
+  font-weight: 600;
+}
+
+.dcc-agent-install .av-agent-install-tool-title h3 {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 600;
+}
+
+.dcc-agent-install :is(.av-agent-install-tool-title p, .av-agent-install-panel-head p) {
+  margin: 2px 0 0;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--dcc-secondary);
+}
+
+.dcc-agent-install .av-agent-install-status {
+  min-height: 24px;
+  padding-inline: 8px;
+  border-color: transparent;
+  background: transparent;
+  color: var(--dcc-text);
+  font-size: 12px;
+}
+
+.dcc-agent-install .av-agent-install-status[data-status="unavailable"] {
+  color: var(--dcc-secondary);
+  border-color: transparent;
+}
+
+.dcc-agent-install .av-agent-install-actions {
+  grid-column: 2;
+  grid-row: 1;
+  padding: 0;
+  gap: 8px;
+}
+
+.dcc-agent-install :is(.av-agent-install-command, .av-agent-install-message) {
+  grid-column: 1 / -1;
+}
+
+.dcc-agent-install .av-agent-install-command-frame code {
+  white-space: pre-wrap;
+  background: var(--dcc-inset);
+}
+
+.dcc-agent-inventory .av-agent-install-action,
+.dcc-agent-inventory .dcc-agent-details button,
+.dcc-agent-inventory-notice button {
+  flex-shrink: 0;
+  white-space: nowrap;
+  min-height: 36px;
+  max-width: 100%;
+  border: 1px solid var(--dcc-card-border);
+  border-radius: 8px;
+  background: var(--dcc-canvas);
+  padding: 4px 12px;
+  color: var(--dcc-text);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.dcc-agent-inventory .av-agent-install-action[data-primary="true"] {
+  background: var(--dcc-send-bg);
+  color: var(--dcc-send-fg);
+}
+
+.dcc-agent-inventory :is(button, summary):hover {
+  border-color: var(--dcc-border-strong);
+  background-color: var(--dcc-hover);
+  color: var(--dcc-text);
+}
+
+.dcc-agent-inventory :is(button, summary, input):focus-visible {
+  outline: 2px solid var(--dcc-link);
+  outline-offset: 2px;
+}
+
+.dcc-agent-inventory-notice,
+.dcc-agent-inventory-disclosure {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.dcc-agent-inventory-notice span {
+  flex: 1 1 200px;
+}
+
+.dcc-agent-inventory-disclosure,
+.dcc-agent-inventory-more > summary {
+  cursor: pointer;
+  min-height: 32px;
+  padding: 4px;
+}
+
+.dcc-agent-inventory .dcc-agent-details .dcc-agent-inventory-disclosure {
+  flex-wrap: nowrap;
+  padding: 0;
+}
+
+.dcc-agent-inventory-disclosure input {
+  accent-color: var(--dcc-link);
+}
+
+.dcc-agent-inventory-more > summary {
+  color: var(--dcc-link);
+  font-weight: 500;
+}
+
+/* Keep supported tools discoverable without counting them among local installations. */
+.dcc-agent-inventory-more:not([open]) .dcc-agent-supported-names {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin-block-start: 4px;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--dcc-secondary);
+  overflow-wrap: anywhere;
+}
+
+.dcc-agent-inventory-more[open] .dcc-agent-supported-names {
+  display: none;
+}
+
+@container agent-inventory (max-width: 520px) {
+  .dcc-agent-inventory .dcc-agent-install {
+    padding: 12px;
+  }
+
+  .dcc-agent-install .av-agent-install-tool {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .dcc-agent-install .av-agent-install-actions {
+    grid-column: auto;
+    grid-row: auto;
+    justify-content: flex-start;
+  }
+
+  .dcc-agent-inventory .av-agent-install-actions .av-agent-install-action {
+    flex: 0 0 auto;
+  }
+}
+
+@media (pointer: coarse) {
+  .dcc-agent-inventory :is(button, summary, label) {
+    min-height: 44px;
+  }
+}

@@ -46,6 +46,19 @@ html.dcc-theme-switching *::after {
   --dcc-viewport-panel: #181920;
   --dcc-brand-cyan: #16b9e6;
   --dcc-brand-teal: #149c9c;
+  /* Keep the illustration pigments independent of status and permission colors. */
+  --dcc-illustration-shadow: #263644;
+  --dcc-illustration-ice: #71adc7;
+  --dcc-illustration-snow: #d4edf4;
+  --dcc-illustration-vermilion: #dc4c39;
+  --dcc-illustration-silk: #ffe1b2;
+  --dcc-illustration-gold: #e6ad4d;
+  --dcc-illustration-lacquer: #733932;
+  --dcc-illustration-jade: #45aca6;
+  --dcc-illustration-foam: #cae9e3;
+  --dcc-illustration-ochre: #da915b;
+  --dcc-illustration-paper: #f4dec5;
+  --dcc-illustration-copper: #ecb269;
   /* Agent UI consumes these on the document root, including portal children. */
   --av-agent-canvas: var(--dcc-canvas);
   --av-agent-pane: var(--dcc-pane, var(--dcc-sidebar));
@@ -325,29 +338,6 @@ select:focus-visible {
   }
 }
 
-@keyframes dcc-mascot-goodbye {
-  0% {
-    opacity: 0;
-    transform: translateY(6px) scale(0.95);
-    filter: blur(2px);
-  }
-  28% {
-    opacity: 1;
-    transform: translateY(0px) scale(1);
-    filter: blur(0px);
-  }
-  72% {
-    opacity: 1;
-    transform: translateY(-4px) scale(1.015);
-    filter: blur(0px);
-  }
-  100% {
-    opacity: 0;
-    transform: translateY(-10px) scale(0.94);
-    filter: blur(3px);
-  }
-}
-
 @keyframes dcc-progress-glide {
   0% {
     transform: translateX(-100%);
@@ -374,10 +364,6 @@ select:focus-visible {
 
 .dcc-mascot-float {
   animation: dcc-mascot-float 2.2s ease-in-out infinite;
-}
-
-.dcc-mascot-goodbye {
-  animation: dcc-mascot-goodbye 620ms cubic-bezier(0.4, 0, 0.2, 1) forwards;
 }
 
 .dcc-progress-glide {
@@ -418,7 +404,6 @@ select:focus-visible {
   .dcc-skeleton-bar,
   .dcc-mascot-enter,
   .dcc-mascot-float,
-  .dcc-mascot-goodbye,
   .dcc-progress-glide {
     animation: none;
   }
@@ -1260,15 +1245,6 @@ button:focus-visible {
   .dcc-stream-caret,
   .dc-persona.dcc-persona-css-motion[data-motion-preference="system"] .dc-persona-stage {
     animation: none;
-  }
-}
-
-/* When the toolbar narrows (e.g. the Live DCC Viewport pane opens), collapse
-   lower-priority secondary controls so the model pill never overlaps its peers. */
-@container (max-width: 400px) {
-  .dcc-composer-toolbar [data-testid="unified-execution-mode-toggle"],
-  .dcc-composer-toolbar [data-testid="composer-skin-btn"] {
-    display: none;
   }
 }
 

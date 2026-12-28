@@ -1,4 +1,5 @@
 import { publishedCatalog as catalog } from './modelCatalog.fixture';
+import { policyFixtureResponse } from './sessionPolicy.fixture';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { createHash } from 'node:crypto';
@@ -32,6 +33,8 @@ let faults: string[] = [];
 let actions: string[] = [];
 let history: CueMeshRawMessage[] = [];
 const network = async (address: string, init?: RequestInit) => {
+  const policy = policyFixtureResponse(address, init);
+  if (policy) return policy;
   const path = new URL(address).pathname;
   const match = path.match(/^\/api\/v1\/sessions\/([^/]+)\/runs$/);
   if (match && init?.method === 'POST') {

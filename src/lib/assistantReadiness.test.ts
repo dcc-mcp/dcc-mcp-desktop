@@ -19,6 +19,46 @@ const environment = {
     ['codex', 'workbuddy'].map(id => ({ id, availability: 'available' })) } }),
 };
 describe('assistant discovery', () => {
+  it.each(['agy', 'antigravity', 'AGY.EXE', 'Antigravity.cmd'])(
+    'recognizes %s as installation evidence only, independently from chat admission', id => {
+      const detected: DetectedAgent = {
+        id, display_name: 'Google Antigravity', version: 'not detected', installed: false,
+        connected: false, config_path: null, supported_ingress: [], detected_from: ['local executable'],
+      };
+      const base = { online: true, agents: [agent('antigravity')], runtimes: [local('antigravity')] };
+      const localOnly = assistantReadiness({ ...base, detected: [detected] });
+      expect(localOnly.status('antigravity')).toBe('needs_verification');
+      expect(localOnly.choices).toHaveLength(0);
+      const reported = assistantReadiness({ ...base, detected: [], inventory: readInventory({ installed_commands: [{ id }] }) });
+      expect(reported.status('antigravity')).toBe('needs_verification');
+      expect(reported.choices).toHaveLength(0);
+      const withoutRuntime = assistantReadiness({ ...base, runtimes: [], detected: [detected], online: false });
+      expect(withoutRuntime.status('antigravity')).toBe('offline');
+      expect(withoutRuntime.choices).toHaveLength(0);
+    },
+  );
+
+  it('requires a matching Antigravity probe and a configured current command, never Gemini or a display label', () => {
+    const base = { agents: [agent('antigravity')], runtimes: [local('antigravity')], detected: [], online: true };
+    const probe = (id: string, availability = 'available') => ({ id, availability });
+    const view = (...runtimes: ReturnType<typeof probe>[]) => assistantReadiness({
+      ...base, inventory: readInventory({ local_discovery: { runtimes } }),
+    });
+    for (const id of ['agy', 'antigravity']) {
+      expect(view(probe(id)).choices.map(choice => choice.agent.id)).toEqual(['antigravity']);
+      expect(view(probe(id, 'needs_login')).choices).toHaveLength(0);
+    }
+    for (const id of ['gemini', 'gemini-cli', 'Google Antigravity', 'agy.exe', '/usr/bin/agy', 'agy-preview']) {
+      expect(view(probe(id)).choices).toHaveLength(0);
+    }
+    for (const rows of [[probe('agy'), probe('antigravity', 'needs_login')], [probe('antigravity'), probe('agy', 'missing')]]) {
+      expect(view(...rows).choices).toHaveLength(0);
+    }
+    expect(assistantReadiness({ ...base, runtimes: [],
+      inventory: readInventory({ local_discovery: { runtimes: [probe('agy')] } }),
+    }).choices).toHaveLength(0);
+  });
+
   it('maps the DeepSeek probe command to its platform', () => {
     const view = assistantReadiness({ ...environment,
       agents: [agent('deepseek')], runtimes: [local('deepseek')],

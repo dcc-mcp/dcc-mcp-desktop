@@ -66,6 +66,8 @@ pub struct AgentInstallPlan {
     pub scope: &'static str,
     pub managed_entrypoint_available: bool,
     pub managed_executable: Option<String>,
+    pub native_prerequisite_detected: bool,
+    pub search_limited: bool,
     pub execution_allowed: bool,
     pub blocked_reason: Option<&'static str>,
 }
@@ -557,6 +559,9 @@ fn json_path(value: &Value) -> Option<PathBuf> {
 }
 
 pub fn plans() -> Vec<AgentInstallPlan> {
+    let locations = crate::provisioner::agents::install_detection::InstallLocations::read(|key| {
+        std::env::var_os(key)
+    });
     let existing_vx = existing_managed_vx();
     let allowed = existing_vx.is_some()
         || (app_root().is_some() && host_archive().is_some())
@@ -588,6 +593,9 @@ pub fn plans() -> Vec<AgentInstallPlan> {
                 },
                 managed_entrypoint_available: r.vx_tool.is_some(),
                 managed_executable,
+                // Node is a prerequisite, not an agent. File presence cannot verify its version.
+                native_prerequisite_detected: r.id == "node" && locations.node_pair(),
+                search_limited: locations.limited(),
                 execution_allowed: allowed && r.vx_tool.is_some(),
                 blocked_reason: if r.vx_tool.is_some() && !allowed {
                     Some("trusted_vx_0_9_38_required")

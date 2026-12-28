@@ -7,6 +7,11 @@
 //! and Magpie Interactive Review Artifacts (`/api/v1/artifacts`, `/a/{id}`)
 //! work out of the box with zero external daemon setup.
 
+#[cfg(windows)]
+mod desktop_engines;
+mod foreground_review;
+#[cfg(any(windows, test))]
+pub(crate) mod management;
 mod ownership;
 mod web_assets;
 
@@ -206,6 +211,8 @@ struct PersistedNetworkConfig {
 }
 
 struct OwnedCueMeshServer {
+    #[cfg(windows)]
+    management: Option<management::Owner>,
     bind: SocketAddr,
     port: u16,
     lan_enabled: bool,
@@ -217,6 +224,8 @@ struct OwnedCueMeshServer {
 
 impl OwnedCueMeshServer {
     async fn stop(self) {
+        #[cfg(windows)]
+        drop(self.management);
         let _ = self.stop_tx.send(true);
         let mut handle = self.join_handle;
         let total_budget = CUEMESH_REQUEST_DRAIN_BUDGET + CUEMESH_POST_DRAIN_CLEANUP_BUDGET;
@@ -229,6 +238,8 @@ impl OwnedCueMeshServer {
     }
 
     fn drain_or_abort(self, drain_budget: Duration, cleanup_budget: Duration) {
+        #[cfg(windows)]
+        drop(self.management);
         let _ = self.stop_tx.send(true);
         let deadline = std::time::Instant::now() + drain_budget + cleanup_budget;
         while !self.join_handle.is_finished() && std::time::Instant::now() < deadline {
@@ -242,6 +253,8 @@ impl OwnedCueMeshServer {
 
 pub struct CueMeshHostManager<R: Runtime = Wry> {
     app: AppHandle<R>,
+    #[cfg(windows)]
+    management_disabled: AtomicBool,
     shutting_down: AtomicBool,
     start_lock: tokio::sync::Mutex<()>,
     owned: Mutex<Option<OwnedCueMeshServer>>,
@@ -268,6 +281,8 @@ impl<R: Runtime> CueMeshHostManager<R> {
         };
         Self {
             app,
+            #[cfg(windows)]
+            management_disabled: AtomicBool::new(false),
             shutting_down: AtomicBool::new(false),
             start_lock: tokio::sync::Mutex::new(()),
             owned: Mutex::new(None),
@@ -530,9 +545,36 @@ impl<R: Runtime> CueMeshHostManager<R> {
         let gateway_port = sidecar::configured_gateway_port().unwrap_or(sidecar::GATEWAY_PORT);
         let gateway_url = format!("http://127.0.0.1:{gateway_port}");
 
-        seed_default_desktop_manifests(&manifests_dir, &gateway_url)?;
+        let _seed = seed_default_desktop_manifests(&manifests_dir, &gateway_url)?;
+        #[cfg(windows)]
+        let main = if !lan_enabled && !self.management_disabled.load(Ordering::Acquire) {
+            management::main_window(&self.app, home)
+        } else {
+            None
+        };
+        #[cfg(windows)]
+        let lead_source =
+            main.and_then(|_| management::capture(&self.app, home, &_seed, &gateway_url));
+        // Hold the exact shipped files across composition. A matching display name or
+        // agent ID in another manifest cannot opt a custom agent into native execution.
+        #[cfg(windows)]
+        let sources =
+            desktop_engines::Sources::capture(&self.app, home, !lan_enabled, _seed, &gateway_url);
         let (manifest_set, active_manifest_dir) =
             load_or_fallback_manifests(home, &manifests_dir, &gateway_url)?;
+        #[cfg(windows)]
+        let engine_scope = sources
+            .and_then(|sources| sources.bind(&manifest_set, active_manifest_dir == manifests_dir));
+        #[cfg(windows)]
+        let (manifest_set, verified_lead) = {
+            let mut set = manifest_set;
+            let verified = management::verified_lead(
+                lead_source,
+                &mut set,
+                active_manifest_dir == manifests_dir,
+            );
+            (set, verified)
+        };
 
         let db_path = data_dir.join("cuemesh.db");
         let store: Arc<dyn Store> = Arc::new(
@@ -603,14 +645,50 @@ impl<R: Runtime> CueMeshHostManager<R> {
         // Discovery must also run with desktop or user manifests. Keep their
         // directory authoritative instead of adding duplicate default agents.
         let configured_directory = Arc::clone(&app_state.directory);
+        // Offer inert report bytes only from the embedded listener's own workspace.
+        // A custom external root must not change the file grant implicitly.
+        #[cfg(windows)]
+        if !lan_enabled
+            && actual_addr.ip().is_loopback()
+            && std::env::var_os("CUEMESH_WORKSPACE")
+                .is_some_and(|value| Path::new(&value) == workspace_dir)
+        {
+            app_state = app_state.with_desktop_html_previews(workspace_dir.clone());
+        }
         app_state = app_state.with_local_runtime_defaults(workspace_dir);
         if !automatic_manifests {
             app_state.directory = configured_directory;
         }
 
+        #[cfg(windows)]
+        let engine_pins = if let Some(scope) = engine_scope
+            .filter(|_| !automatic_manifests && !lan_enabled && actual_addr.ip().is_loopback())
+        {
+            match tokio::task::spawn_blocking(move || scope.discover()).await {
+                Ok(Some(registration)) => {
+                    app_state = app_state
+                        .with_desktop_engine_defaults(registration.agents, registration.engines);
+                    registration.pins
+                }
+                _ => Vec::new(),
+            }
+        } else {
+            Vec::new()
+        };
+
         if let Some(dir) = web_dir {
             app_state = app_state.with_web_directory(dir);
         }
+
+        // Seal the final directory before publishing the endpoint or sharing
+        // this state with the listener, relay, and scheduler.
+        let app_state = foreground_review::protect(app_state)?;
+        #[cfg(windows)]
+        let (app_state, management) = management::attach(
+            app_state,
+            main.filter(|_| !self.management_disabled.load(Ordering::Acquire)),
+            verified_lead,
+        );
 
         let loopback_bind = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), actual_port);
         lease
@@ -632,6 +710,8 @@ impl<R: Runtime> CueMeshHostManager<R> {
         let (stop_tx, mut stop_rx) = watch::channel(false);
         let join_handle = tokio::spawn(async move {
             let _lease = lease;
+            #[cfg(windows)]
+            let _engine_pins = engine_pins;
             let _ = serve_until(listener, app_state, async move {
                 let _ = stop_rx.wait_for(|stopping| *stopping).await;
             })
@@ -651,6 +731,8 @@ impl<R: Runtime> CueMeshHostManager<R> {
 
         crate::startup_milestone("CueMesh embedded service verified");
         let owned = OwnedCueMeshServer {
+            #[cfg(windows)]
+            management,
             bind: actual_addr,
             port: actual_port,
             lan_enabled,
@@ -749,18 +831,29 @@ fn apply_managed_command(
     template.replacen(&needle, &replacement, 1)
 }
 
-fn build_voxy_lead_manifest(gateway_url: &str) -> String {
-    build_voxy_lead_manifest_with_lookup(
-        gateway_url,
-        command_exists_on_path,
-        crate::agent_install::managed_executable_for,
-    )
+#[derive(Default)]
+struct DesktopSeed {
+    #[cfg(windows)]
+    lead: String,
+    #[cfg(windows)]
+    managed: Vec<(String, PathBuf)>,
+}
+
+impl DesktopSeed {
+    // Reuse only the program hints already requested during bundled provisioning.
+    // Engine registration itself must never invoke VX, a CLI or a shell.
+    fn managed_program(&mut self, id: &str) -> Option<String> {
+        let path = crate::agent_install::managed_executable_for(id)?;
+        #[cfg(windows)]
+        self.managed.push((id.to_owned(), PathBuf::from(&path)));
+        Some(path)
+    }
 }
 
 fn build_voxy_lead_manifest_with_lookup(
     gateway_url: &str,
     find_native: impl Fn(&str) -> bool,
-    find_managed: impl Fn(&str) -> Option<String>,
+    mut find_managed: impl FnMut(&str) -> Option<String>,
 ) -> String {
     let clean_gw = gateway_url.trim_end_matches('/');
     let native_claude = find_native("claude");
@@ -956,15 +1049,22 @@ fn migrate_app_owned_claude_manifest(target: &Path) -> Result<(), String> {
     })
 }
 
-fn seed_default_desktop_manifests(manifests_dir: &Path, gateway_url: &str) -> Result<(), String> {
+fn seed_default_desktop_manifests(
+    manifests_dir: &Path,
+    gateway_url: &str,
+) -> Result<DesktopSeed, String> {
+    let mut seed = DesktopSeed::default();
     if manifests_dir.is_symlink() {
-        return Ok(());
+        return Ok(seed);
     }
-    let voxy_yaml = build_voxy_lead_manifest(gateway_url);
+    let voxy_yaml =
+        build_voxy_lead_manifest_with_lookup(gateway_url, command_exists_on_path, |id| {
+            seed.managed_program(id)
+        });
     let managed_codex = if command_exists_on_path("codex") {
         None
     } else {
-        crate::agent_install::managed_executable_for("codex")
+        seed.managed_program("codex")
     };
     let codex_yaml = apply_managed_command(
         TEMPLATE_CODEX,
@@ -1045,7 +1145,11 @@ fn seed_default_desktop_manifests(manifests_dir: &Path, gateway_url: &str) -> Re
             migrate_app_owned_claude_manifest(&target)?;
         }
     }
-    Ok(())
+    #[cfg(windows)]
+    {
+        seed.lead = voxy_yaml;
+    }
+    Ok(seed)
 }
 
 fn load_or_fallback_manifests(
@@ -1214,11 +1318,32 @@ async fn wait_until_cuemesh_ready(port: u16, token: Option<&str>) -> bool {
     false
 }
 
+// Availability depends on the invoking window. Never cache it in the shared
+// service status or publish it through ordinary discovery.
+#[derive(Serialize)]
+pub struct WorkbenchHostStatus {
+    #[serde(flatten)]
+    status: CueMeshHostStatus,
+    management_available: bool,
+}
+
 #[tauri::command]
 pub async fn get_cuemesh_host_status(
+    webview: tauri::Webview,
     host: tauri::State<'_, Arc<CueMeshHostManager<Wry>>>,
-) -> Result<CueMeshHostStatus, String> {
-    Ok(host.snapshot())
+) -> Result<WorkbenchHostStatus, String> {
+    let status = host.snapshot();
+    #[cfg(windows)]
+    let management_available = management::available(&host, &webview, &status);
+    #[cfg(not(windows))]
+    let management_available = {
+        let _ = webview;
+        false
+    };
+    Ok(WorkbenchHostStatus {
+        status,
+        management_available,
+    })
 }
 
 #[tauri::command]

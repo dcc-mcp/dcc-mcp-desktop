@@ -11,7 +11,9 @@ import {
 import { DCC_ECOSYSTEM_CATALOG, DccBrandLogo } from '../DccBrandLogo';
 import DccMcpBrand from '../DccMcpBrand';
 import { AgentInstallPanelHost } from './AgentInstallPanelHost';
-import { AssistantSetup } from './AssistantSetup';
+import { agentInstallCopy } from './agentInstallCopy';
+import { AssistantSetup, AssistantVerification } from './AssistantSetup';
+import { useAssistantReadiness } from '../../lib/useAssistantReadiness';
 import { WORKSPACE_MODE_LIST, type WorkspaceModeId } from '../../config/workspaceModes';
 import { getAvailableLocales } from '../../i18n';
 import { useOverlayOcclusion } from '../../lib/useOverlayOcclusion';
@@ -510,9 +512,9 @@ export function OnboardingWizardModal() {
             </div>
           )}
 
-          {/* STEP 3: Multi-Platform Auto-Discovery + Official Download Guidance + DCC Stack */}
+          {/* STEP 3: Local detection, verified chat choices and DCC stack */}
           {wizardStep === 3 && (
-            <div className="space-y-4">
+            <div className="min-w-0 space-y-4">
               <div>
                 <h1
                   id="onboarding-wizard-title"
@@ -520,13 +522,12 @@ export function OnboardingWizardModal() {
                 >
                   {t('guidance.wizard.step3Title')}
                 </h1>
-                <p className="mt-1.5 text-[13px] text-[var(--dcc-muted)]">
-                  {t('guidance.wizard.step3Sub')}
+                <p className="mt-1.5 text-sm leading-5 text-[var(--dcc-secondary)]">
+                  {agentInstallCopy(locale).step}
                 </p>
               </div>
 
-              <AgentInstallPanelHost />
-              <AssistantSetup />
+              <OnboardingAgentInstall />
 
               <div className="space-y-2 pt-1">
                 <div className="flex items-center justify-between gap-2 text-[12px] font-medium text-[var(--dcc-secondary)]">
@@ -721,6 +722,24 @@ export function OnboardingWizardModal() {
         </footer>
       </section>
     </div>
+  );
+}
+
+function OnboardingAgentInstall() {
+  const { i18n } = useTranslation();
+  const readiness = useAssistantReadiness(true);
+  return (
+    <AgentInstallPanelHost
+      renderVerification={id => <AssistantVerification id={id} readiness={readiness} />}
+      renderConnections={canSuggestInstall => (
+        <section className="min-w-0 space-y-2" aria-labelledby="onboarding-assistant-availability">
+          <h2 id="onboarding-assistant-availability" className="text-base font-semibold text-[var(--dcc-text)]">
+            {agentInstallCopy(i18n.language).ready}
+          </h2>
+          <AssistantSetup canSuggestInstall={canSuggestInstall} readiness={readiness} />
+        </section>
+      )}
+    />
   );
 }
 

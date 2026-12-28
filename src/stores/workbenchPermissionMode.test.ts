@@ -12,21 +12,18 @@ afterEach(() => {
 });
 
 describe('workbenchPermissionMode', () => {
-  it('loads persisted mode and defaults to auto on missing or invalid storage', () => {
+  it('preserves explicit preferences and defaults to Ask without rewriting storage', () => {
     vi.stubGlobal('localStorage', {
       getItem: vi.fn(() => JSON.stringify({ permissionMode: 'approval' })),
     });
     expect(loadWorkbenchPermissionMode()).toBe('approval');
 
-    vi.stubGlobal('localStorage', {
-      getItem: vi.fn((key: string) => (key === WORKBENCH_PREFS ? JSON.stringify({ permissionMode: 'other' }) : null)),
-    });
-    expect(loadWorkbenchPermissionMode()).toBe('auto');
-
-    vi.stubGlobal('localStorage', {
-      getItem: vi.fn(() => '{bad json'),
-    });
-    expect(loadWorkbenchPermissionMode()).toBe('auto');
+    const setItem = vi.fn();
+    for (const raw of [null, '{bad json', '{"permissionMode":"other"}', '{"permissionMode":"auto"}']) {
+      vi.stubGlobal('localStorage', { setItem, getItem: (key: string) => key === WORKBENCH_PREFS ? raw : null });
+      expect(loadWorkbenchPermissionMode()).toBe(raw?.includes('"auto"') ? 'auto' : 'approval');
+    }
+    expect(setItem).not.toHaveBeenCalled();
   });
 
   it('notifies subscribers, dispatches window event, and supports unsubscribe', () => {

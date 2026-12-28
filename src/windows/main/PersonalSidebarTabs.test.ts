@@ -144,6 +144,26 @@ describe('personal tabs on the actual workspace sidebar', () => {
     expect(count(tabId)).toBe(1);
   });
 
+  it('keeps long personal labels accessible between fixed icon and indicator slots', async () => {
+    const title = 'Production review · 需要核对的长标题 · 制作レビュー';
+    await mount();
+    request({ ...install, manifest: { ...manifest, title } });
+    click('sidebar-allow');
+    for (const workspaceMode of ['muse', 'studio'] as const) {
+      act(() => useWorkbenchStore.setState({ workspaceMode }));
+      const tab = find(tabId);
+      expect(tab.props.title).toBe(title);
+      expect(tab.props['aria-label']).toBe(title);
+      expect(tab.props.className).toContain('dcc-sidebar-row');
+      const label = tab.findAllByType('span').find(node => node.children.includes(title));
+      expect(label?.props.className).toContain('min-w-0');
+      expect(label?.props.className).toContain('truncate');
+      const icons = tab.findAllByType('svg');
+      expect(icons.map(node => node.props.width)).toEqual([16, 14]);
+      expect(icons.every(node => node.props.className.includes('shrink-0'))).toBe(true);
+    }
+  });
+
   it('shows only a local review until accepted, preserves native navigation in every mode and records committed IDs', async () => {
     expect(manage_sidebar({ operation: 'list' }).code).toBe('unavailable');
     await mount();

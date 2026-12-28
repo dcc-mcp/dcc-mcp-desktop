@@ -1,8 +1,13 @@
 import { cuemeshClient } from '../../api/cuemeshClient';
+import { matchesLiveConnection } from '../../api/liveCallClient';
+import { liveSessionPermission } from '../../api/liveCallPolicy';
+import { samePolicyPrincipal, SessionPolicyError, type SessionPolicy } from '../../api/sessionPolicy';
 import { isIncompatibleModelBackendPair, resolveExecutionBackend } from '../../lib/modelCompatibility';
 import { resolveDispatchCatalog } from '../../lib/runOptions';
 import { liveAcpModel, type LiveAcpModel } from '../../stores/liveAcpModel';
-import { useLiveCallStore } from '../../stores/useLiveCallStore';
+import type { LiveCallPermission } from '../../stores/liveCallOptions';
+import { resolveSessionPolicyForDispatch, useSessionPolicyStore } from '../../stores/sessionPolicy';
+import { useLiveCallStore, type StartCallOptions } from '../../stores/useLiveCallStore';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
 
 type Chat = ReturnType<typeof useWorkbenchStore.getState>;
@@ -25,22 +30,79 @@ function conversation(chat: Chat) {
   const implicitAcp = catalog.source === 'acp_options' && (protocol
     ? !['codex-app-server', 'claude-cli'].includes(protocol)
     : backend !== 'codex' && backend !== 'claude-code');
-  return { agentId, sessionId, profile, backend, current, implicitAcp };
+  return { agentId, sessionId, profile, backend, current, implicitAcp, protocol };
+}
+
+/** Resolve again on every redial. A mutable chat preference is not a live call grant. */
+async function resolveLiveChatPolicy(sessionId: string | null, agentId?: string | null): Promise<LiveCallPermission> {
+  const chat = useWorkbenchStore.getState();
+  const scope = conversation(chat);
+  const revision = cuemeshClient.getConnectionRevision();
+  const connection = () => cuemeshClient.getConnectionRevision() === revision &&
+    matchesLiveConnection(cuemeshClient.getBaseUrl(), cuemeshClient.getAuthHeaders());
+  const selected = () => {
+    const next = useWorkbenchStore.getState();
+    const active = conversation(next);
+    return connection() && !next.runtimeChangePending && chat.activeThreadId === next.activeThreadId &&
+      active.agentId === agentId && (active.sessionId ?? null) === sessionId && active.protocol === scope.protocol;
+  };
+  if (!agentId || !selected()) throw new SessionPolicyError('stale');
+  const provider = scope.protocol === 'codex-app-server' || scope.protocol === 'claude-cli' ? scope.protocol : undefined;
+  const read = (id: string | null, isCurrent: () => boolean) =>
+    resolveSessionPolicyForDispatch({ client: cuemeshClient, sessionId: id, agentId, provider,
+      permissionMode: chat.permissionMode, isCurrent });
+  let { policy } = await read(sessionId, selected);
+  const mode = liveSessionPermission(policy);
+  let boundSession = sessionId;
+  const matchesPolicy = (observed: SessionPolicy | null) => {
+    if (!observed || !policy) return observed === policy;
+    return samePolicyPrincipal(policy, observed) && observed.provider === policy.provider &&
+      observed.session_id === boundSession && observed.revision >= policy.revision &&
+      liveSessionPermission(observed) === mode;
+  };
+  const current = () => {
+    if (!connection()) return false;
+    const entry = useSessionPolicyStore.getState().state;
+    // Browsing another chat does not transfer a running call's authority.
+    if (!entry.scope || entry.scope.sessionId !== boundSession) return true;
+    if (entry.scope.agentId !== agentId || entry.scope.connectionRevision !== revision) return false;
+    if (entry.status === 'loading') return true;
+    if (entry.status !== 'ready' && entry.status !== 'unsupported') return false;
+    try {
+      return matchesPolicy(entry.policy);
+    } catch {
+      return false;
+    }
+  };
+  return {
+    mode, current, selected,
+    async verify(admittedSession) {
+      if (boundSession && boundSession !== admittedSession) throw new SessionPolicyError('stale');
+      const result = await read(admittedSession, current);
+      const valid = boundSession ? matchesPolicy(result.policy) : liveSessionPermission(result.policy) === mode;
+      if (!valid) throw new SessionPolicyError('unverified');
+      boundSession = admittedSession;
+      policy = result.policy;
+    },
+    watch: stop => useSessionPolicyStore.subscribe(() => { if (!current()) stop(); }),
+  };
 }
 
 /** Both dial buttons resolve the confirmed catalog after draft materialization. */
-export function liveChatOptions(sessionId: string | null) {
+export function liveChatOptions(sessionId: string | null): Pick<StartCallOptions,
+  'sessionId' | 'model' | 'modelLabel' | 'effort' | 'resolvePolicy'> {
   const chat = useWorkbenchStore.getState();
   const scope = conversation(chat);
   const catalog = scope.current && scope.sessionId === sessionId
     ? resolveDispatchCatalog(chat.modelCatalog, scope.profile?.model) : null;
   // Managed ACP already has a picker. Sending it as a per-turn override can reject the entire dial.
-  if (scope.implicitAcp) return { sessionId, permissionMode: chat.permissionMode, model: null, effort: null };
+  const base = { sessionId, resolvePolicy: resolveLiveChatPolicy };
+  if (scope.implicitAcp) return { ...base, model: null, effort: null };
   if (!catalog || isIncompatibleModelBackendPair(catalog.currentModel, scope.backend)) {
-    return { sessionId, permissionMode: chat.permissionMode };
+    return base;
   }
   return {
-    sessionId, permissionMode: chat.permissionMode, model: catalog.currentModel,
+    ...base, model: catalog.currentModel,
     modelLabel: catalog.models.find(item => item.value === catalog.currentModel)?.label ?? catalog.currentModel,
     effort: catalog.currentEffort,
   };
@@ -191,7 +253,7 @@ export function bindLiveChatModels() {
     const call = useLiveCallStore.getState();
     if (chat.activeThreadId !== previous.activeThreadId) attached = undefined;
     if (!call.activeSessionId || (chat.modelCatalog === previous.modelCatalog &&
-        chat.permissionMode === previous.permissionMode && chat.activeThreadId === previous.activeThreadId &&
+        chat.activeThreadId === previous.activeThreadId &&
         chat.pendingModelWrite === previous.pendingModelWrite && chat.runtimeChangePending === previous.runtimeChangePending)) return;
     const scope = conversation(chat);
     if (!scope.current || !matches(call, scope)) return;
@@ -206,15 +268,13 @@ export function bindLiveChatModels() {
     const modelChanged = call.liveModelRevision == null && catalog.currentModel !== before.currentModel &&
       catalog.currentModel !== call.activeModel;
     const effortChanged = catalog.currentEffort !== before.currentEffort;
-    const permissionChanged = chat.permissionMode !== previous.permissionMode;
-    if (modelChanged || effortChanged || permissionChanged) {
+    if (modelChanged || effortChanged) {
       const choice = catalog.models.find(item => item.value === catalog.currentModel);
       void call.syncRunOptions({
         sessionId: scope.sessionId,
         ...(modelChanged && choice && !isIncompatibleModelBackendPair(choice.value, scope.backend) &&
           { model: choice.value, modelLabel: choice.label }),
         ...(effortChanged && { effort: catalog.currentEffort }),
-        ...(permissionChanged && { permissionMode: chat.permissionMode }),
       });
     }
     project();
