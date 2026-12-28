@@ -127,11 +127,16 @@ async function main() {
     recording = true;
     await cdp.send('Page.startScreencast', { format: 'png', everyNthFrame: 1 });
     await sleep(800);
-    await clickSelector(
-      cdp,
-      '[data-testid="sidebar-nav-plugins"], [aria-label="运行时与 Agent 接入"], [aria-label="Runtimes & Provisioning"], [aria-label="ランタイム & 連携設定"], [aria-label="插件与市场"], [aria-label="Plugins"], [aria-label="プラグイン"]',
-      recordEvent,
-    );
+    const pluginsSelector =
+      '[data-testid="sidebar-nav-plugins"], [aria-label="运行时与 Agent 接入"], [aria-label="Runtimes & Provisioning"], [aria-label="ランタイム & 連携設定"], [aria-label="插件与市场"], [aria-label="Plugins"], [aria-label="プラグイン"]';
+    try {
+      await clickSelector(cdp, pluginsSelector, recordEvent);
+    } catch (error) {
+      // Compact layouts hide the rail behind its explicit toggle. Reveal it
+      // before retrying the same localized, test-owned navigation control.
+      await clickSelector(cdp, '[data-testid="rail-toggle-sidebar"]', recordEvent);
+      await clickSelector(cdp, pluginsSelector, recordEvent);
+    }
     // Entering the plugins canvas unmounts the chat sidebar, so return to the
     // main conversation through the button rendered inside the plugins view.
     await clickSelector(cdp, '[data-testid="plugins-back-to-chat"]', recordEvent);
