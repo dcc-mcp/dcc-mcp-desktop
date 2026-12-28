@@ -439,7 +439,6 @@ export function readSavedTheme(): ThemePreference | null {
   const value = prefs.themePreference ?? prefs.theme;
   return isThemePreference(value) ? value : null;
 }
-
 function savePrefs(prefs: PersistedPrefs): boolean {
   try {
     const current = loadPrefs();
@@ -1430,11 +1429,11 @@ export interface WorkbenchState {
   feedPreferences: FeedPreferences;
   feedFetchedAt: string | null;
   feedLoading: boolean;
-  feedError: string | null;
-  feedUnavailable: boolean;
   feedFromCache: boolean;
   feedInheritedFromLegacy: boolean;
   feedFreshCount: number;
+  feedError: string | null;
+  feedUnavailable: boolean;
   feedDispatching: boolean;
   feedLastDispatchReport: FeedDispatchReport | null;
 
@@ -2164,6 +2163,7 @@ function applyApprovalEventsToMap(
   };
 
   for (const ev of events) {
+    if (ev.data.session_id && ev.data.session_id !== sessionId) continue;
     toolContext.remember(ev);
     if (ev.event_type === 'prompt.approval.requested') {
       const approvalId = ev.data.approval_id?.trim();
@@ -2178,6 +2178,7 @@ function applyApprovalEventsToMap(
       const description = resolveApprovalDescription({
         title: ev.data.title,
         detail: ev.data.detail,
+        sessionId,
         callId: ev.data.call_id ?? ev.data.tool_call_id,
         events: toolContext.snapshot(),
         runId,
@@ -2782,6 +2783,9 @@ function magpieLauncherTab(): RightTab {
   };
 }
 
+let nextMediaRequestToken = 0;
+const latestMediaRequestByPath = new Map<string, number>();
+
 export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   railView: 'home',
   navHistory: initialNav.entries,
@@ -2974,11 +2978,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   feedPreferences: initialFeedPrefs,
   feedFetchedAt: initialCachedFeed.fetchedAt,
   feedLoading: false,
-  feedError: null,
-  feedUnavailable: false,
   feedFromCache: initialCachedFeed.items.length > 0,
   feedInheritedFromLegacy: false,
   feedFreshCount: 0,
+  feedError: null,
+  feedUnavailable: false,
   feedDispatching: false,
   feedLastDispatchReport: null,
 
@@ -7053,7 +7057,28 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   openFileInRightPane: async (filePath, title, options) => {
     let requestedMediaPath = '';
     let requestedMediaKind: 'image' | 'video' | null = null;
+    let mediaRequestToken = 0;
     const isDecodedPath = Boolean(options?.isDecodedPath);
+    const revision = cuemeshClient.getConnectionRevision();
+    const mediaOrigin = (state: WorkbenchState) => {
+      const thread = state.threads.find(item => item.id === state.activeThreadId);
+      const root = thread
+        ? thread.worktreePath?.trim() || thread.projectDir?.trim()
+        : state.draftWorktreePath?.trim() || state.draftProjectDir?.trim();
+      return { id: state.activeThreadId, session: thread?.cuemeshSessionId, agent: state.activeAgentId, root };
+    };
+    const origin = mediaOrigin(get());
+    const currentMedia = () => {
+      const current = mediaOrigin(get());
+      return (
+        (!mediaRequestToken || latestMediaRequestByPath.get(requestedMediaPath) === mediaRequestToken) &&
+        revision === cuemeshClient.getConnectionRevision() &&
+        current.id === origin.id &&
+        current.session === origin.session &&
+        current.agent === origin.agent &&
+        current.root === origin.root
+      );
+    };
     try {
       const rawInput = filePath.trim();
       if (!isDecodedPath) {
@@ -7077,59 +7102,31 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       const documentPreview = isWorkspaceDocument(trimmed);
 
       // Resolve relative and ellipsis-truncated paths against the originating workspace root or exact workspace files.
-      if (!documentPreview && (normalizedReq.isEllipsisTruncated || !/^(?:[a-zA-Z]:\/|\/)/.test(trimmed))) {
+      const relativeMedia = !normalizedReq.isEllipsisTruncated && isRelativeMediaPath(rawInput, { isDecodedPath });
+      if (!documentPreview && (relativeMedia || normalizedReq.isEllipsisTruncated || !/^(?:[a-zA-Z]:\/|\/)/.test(trimmed))) {
         const state = get();
-        const activeThread = state.threads.find((t) => t.id === state.activeThreadId);
-        const workspaceRoot =
-          activeThread?.worktreePath ||
-          activeThread?.projectDir ||
-          state.draftWorktreePath ||
-          state.draftProjectDir ||
-          undefined;
+        const workspaceRoot = origin.root;
         const normalizedRel = trimmed.replace(/\\/g, '/');
 
-        if (
-          !normalizedReq.isEllipsisTruncated &&
-          isRelativeMediaPath(rawInput, { isDecodedPath })
-        ) {
-          const resolvedMedia = resolveRelativeMediaPath(rawInput, workspaceRoot, {
-            isDecodedPath,
-          });
+        if (relativeMedia) {
+          const resolvedMedia = resolveRelativeMediaPath(rawInput, workspaceRoot, { isDecodedPath });
           if (!resolvedMedia) {
             state.showToast('无效的媒体路径或超出工作区范围');
             return;
           }
-          const resolvedLower = resolvedMedia.replace(/\\/g, '/').toLowerCase();
-          const suffixLower = normalizedRel.replace(/^\.\//, '').toLowerCase();
           if (workspaceRoot) {
-            const exactMediaMatch = state.workspaceFiles.find(
-              (f) => f.path.replace(/\\/g, '/').toLowerCase() === resolvedLower,
-            );
-            trimmed = exactMediaMatch ? exactMediaMatch.path : resolvedMedia;
+            trimmed = resolvedMedia;
           } else {
-            const exactMatches = state.workspaceFiles.filter(
-              (f) => f.relativePath.replace(/\\/g, '/').toLowerCase() === suffixLower,
+            const matches = state.workspaceFiles.filter(
+              (f) => f.relativePath.replace(/\\/g, '/') === resolvedMedia,
             );
-            if (exactMatches.length === 1) {
-              trimmed = exactMatches[0].path;
-            } else if (exactMatches.length > 1) {
-              state.showToast('存在多个同名媒体文件，请先选择来源项目或工作树');
+            if (matches.length !== 1) {
+              state.showToast(matches.length
+                ? '存在多个同名媒体文件，请先选择来源项目或工作树'
+                : '无法确定媒体所在的工作区，请先选择项目');
               return;
-            } else {
-              const suffixMatches = state.workspaceFiles.filter((f) => {
-                const rel = f.relativePath.replace(/\\/g, '/').toLowerCase();
-                const full = f.path.replace(/\\/g, '/').toLowerCase();
-                return rel.endsWith(`/${suffixLower}`) || full.endsWith(`/${suffixLower}`);
-              });
-              if (suffixMatches.length === 1) {
-                trimmed = suffixMatches[0].path;
-              } else if (suffixMatches.length > 1) {
-                state.showToast('存在多个同名媒体文件，请先选择来源项目或工作树');
-                return;
-              } else {
-                trimmed = resolvedMedia;
-              }
             }
+            trimmed = matches[0].path;
           }
         } else {
           const suffixLower = normalizedRel.replace(/^\.\//, '').toLowerCase();
@@ -7174,6 +7171,10 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       requestedMediaKind =
         detectMediaKind(rawInput, { isDecodedPath }) ??
         detectMediaKind(trimmed, { isDecodedPath });
+      if (requestedMediaKind && requestedMediaPath) {
+        mediaRequestToken = ++nextMediaRequestToken;
+        latestMediaRequestByPath.set(requestedMediaPath, mediaRequestToken);
+      }
 
       const isAbsoluteResolvedPath = /^(?:[a-zA-Z]:\/|\/)/.test(trimmed);
       // Built-in CueMesh serves media via `/api/v1/files/stream` (Range-capable, auth-guarded)
@@ -7202,6 +7203,10 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         ? await previewDocumentForPane(trimmed, normalizedReq.isEllipsisTruncated, get)
         : await cuemeshClient.readWorkspaceFile(trimmed);
       if (!loaded) return;
+      if (requestedMediaKind && !currentMedia()) return;
+      if (requestedMediaKind && loaded.exists === false) {
+        throw Object.assign(new Error('Workspace media not found'), { status: 404 });
+      }
       void cuemeshClient.postTraceLog({
         category: 'file',
         action: 'file.opened_in_container',
@@ -7321,6 +7326,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         };
       });
     } catch (err) {
+      if (requestedMediaKind && !currentMedia()) return;
       const message = err instanceof Error ? err.message : String(err);
       const statusMatch = /\bHTTP\s+(\d{3})\b/i.exec(message);
       const errorStatus =
@@ -7349,9 +7355,9 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       if (requestedMediaKind && requestedMediaPath) {
         const displayTitle =
           title || requestedMediaPath.split(/[/\\]/).pop() || requestedMediaPath;
-        const tabId = `tab-media-err-${encodeURIComponent(requestedMediaPath)}`;
         set((s) => {
-          const exists = s.rightTabs.some((t) => t.id === tabId);
+          const existing = s.rightTabs.find(t => t.kind === 'media' && t.filePath === requestedMediaPath);
+          const tabId = existing?.id ?? `tab-media-err-${encodeURIComponent(requestedMediaPath)}`;
           const tab: RightTab = {
             id: tabId,
             fav: requestedMediaKind === 'video' ? '▶' : '▣',
@@ -7364,7 +7370,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
             mediaErrorStatus: errorStatus,
           };
           return {
-            rightTabs: exists
+            rightTabs: existing
               ? s.rightTabs.map((t) => (t.id === tabId ? tab : t))
               : [...s.rightTabs, tab],
             activeRightTabId: tabId,
@@ -7375,6 +7381,13 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         return;
       }
       get().showToast(message);
+    } finally {
+      if (
+        mediaRequestToken &&
+        latestMediaRequestByPath.get(requestedMediaPath) === mediaRequestToken
+      ) {
+        latestMediaRequestByPath.delete(requestedMediaPath);
+      }
     }
   },
 
@@ -7471,15 +7484,16 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         targetPath,
         inferredKind === 'video' ? 'Video Preview' : 'Image Preview',
       );
+    // A successful retry must replace the error in the same tab.
     const existing = get().rightTabs.find(
-      (t) => t.kind === 'media' && t.url === resolvedUrl,
+      (t) => t.kind === 'media' && (t.url === resolvedUrl || (filePath && t.filePath === filePath)),
     );
     if (existing) {
       const nextFilePath = filePath || existing.filePath;
       set((s) => ({
         rightTabs: s.rightTabs.map((t) =>
           t.id === existing.id
-            ? { ...t, filePath: nextFilePath, mediaError: undefined, mediaErrorStatus: undefined }
+            ? { ...t, url: resolvedUrl, filePath: nextFilePath, mediaKind: inferredKind, mediaError: undefined, mediaErrorStatus: undefined }
             : t,
         ),
         activeRightTabId: existing.id,
@@ -8803,11 +8817,38 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     set({ feedLoading: true });
     try {
       const prevItems = get().feedItems;
+      const prevFetchedAt = get().feedFetchedAt;
       const nativeResp = await invokeNativeGetFeed(force);
       const resp = nativeResp ?? (await cuemeshClient.getFeed(force));
       const normalizedPrefs = normalizeFeedPreferences(get().feedPreferences, resp.preferences);
       const merged = mergeFeedItemsWithCache(prevItems, resp.items ?? [], normalizedPrefs);
-      const fetchedAt = resp.fetchedAt || get().feedFetchedAt || new Date().toISOString();
+      if (!resp.ok) {
+        set({
+          feedItems: merged.items,
+          feedPreferences: normalizedPrefs,
+          feedFetchedAt: prevFetchedAt || resp.fetchedAt || null,
+          feedFromCache: merged.items.length > 0,
+          feedFreshCount: 0,
+          feedError: resp.error || 'Feed unavailable',
+          feedUnavailable: Boolean(resp.unavailable),
+          feedLoading: false,
+        });
+        if (force) {
+          get().showToast(
+            resp.unavailable
+              ? i18n.t(
+                  'feed.unavailableToast',
+                  'Curated live feed requires the native desktop app or a supported HTTP feed endpoint.',
+                )
+              : i18n.t(
+                  'feed.refreshFailedToast',
+                  'Feed refresh failed. Existing cache has been preserved.',
+                ),
+          );
+        }
+        return;
+      }
+      const fetchedAt = resp.fetchedAt || prevFetchedAt || new Date().toISOString();
       cuemeshClient.writeLocalFeedCache({
         fetchedAt,
         preferences: normalizedPrefs,
@@ -8820,6 +8861,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         feedFromCache: Boolean(resp.fromCache),
         feedInheritedFromLegacy: Boolean(resp.inheritedFromLegacy),
         feedFreshCount: resp.freshCount ?? merged.freshCount,
+        feedError: null,
+        feedUnavailable: false,
         feedLoading: false,
       });
       if (force) {
@@ -8831,7 +8874,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         );
       }
     } catch (err) {
-      set({ feedLoading: false });
+      set({
+        feedLoading: false,
+        feedError: err instanceof Error ? err.message : String(err),
+        feedUnavailable: false,
+      });
       if (force) {
         get().showToast(err instanceof Error ? err.message : '动态刷新失败，已保留本地缓存');
       }
@@ -8846,6 +8893,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         ...(topics ? { topics } : {}),
       };
       const prevItems = get().feedItems;
+      const prevFetchedAt = get().feedFetchedAt;
       const nativeResp = await invokeNativeRefreshFeed(patch);
       const resp = nativeResp ?? (await cuemeshClient.refreshFeed(patch));
       const normalizedPrefs = normalizeFeedPreferences(
@@ -8853,6 +8901,30 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         resp.preferences,
       );
       const merged = mergeFeedItemsWithCache(prevItems, resp.items ?? [], normalizedPrefs);
+      if (!resp.ok) {
+        set({
+          feedItems: merged.items,
+          feedPreferences: normalizedPrefs,
+          feedFetchedAt: prevFetchedAt || resp.fetchedAt || null,
+          feedFromCache: merged.items.length > 0,
+          feedFreshCount: 0,
+          feedError: resp.error || 'Feed refresh failed',
+          feedUnavailable: Boolean(resp.unavailable),
+          feedLoading: false,
+        });
+        get().showToast(
+          resp.unavailable
+            ? i18n.t(
+                'feed.unavailableToast',
+                'Curated live feed requires the native desktop app or a supported HTTP feed endpoint.',
+              )
+            : i18n.t(
+                'feed.refreshFailedToast',
+                'Feed refresh failed. Existing cache has been preserved.',
+              ),
+        );
+        return;
+      }
       const fetchedAt = resp.fetchedAt || new Date().toISOString();
       cuemeshClient.writeLocalFeedCache({
         fetchedAt,
@@ -8865,13 +8937,19 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         feedFetchedAt: fetchedAt,
         feedFromCache: Boolean(resp.fromCache),
         feedFreshCount: resp.freshCount ?? merged.freshCount,
+        feedError: null,
+        feedUnavailable: false,
         feedLoading: false,
       });
       get().showToast(
         `已按最新提示词实时刷新（新增 ${resp.freshCount ?? merged.freshCount} 条 · 共 ${merged.items.length} 条）`,
       );
     } catch (err) {
-      set({ feedLoading: false });
+      set({
+        feedLoading: false,
+        feedError: err instanceof Error ? err.message : String(err),
+        feedUnavailable: false,
+      });
       get().showToast(err instanceof Error ? err.message : String(err));
     }
   },
@@ -8884,11 +8962,14 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       const resp =
         nativeResp ?? (await cuemeshClient.updateFeedPreferences({ layout, refresh: false }));
       const nextPrefs = normalizeFeedPreferences(optimistic, resp.preferences);
-      cuemeshClient.writeLocalFeedCache({
-        fetchedAt: get().feedFetchedAt || resp.fetchedAt,
-        preferences: nextPrefs,
-        items: get().feedItems,
-      });
+      const cachedFetchedAt = get().feedFetchedAt || resp.fetchedAt;
+      if (resp.ok && cachedFetchedAt) {
+        cuemeshClient.writeLocalFeedCache({
+          fetchedAt: cachedFetchedAt,
+          preferences: nextPrefs,
+          items: get().feedItems,
+        });
+      }
       set({ feedPreferences: nextPrefs });
     } catch {
       // Keep optimistic layout
@@ -8897,6 +8978,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
   saveFeedTopicTags: async (topicTags, options) => {
     const shouldRefresh = Boolean(options?.refresh);
+    const prevFetchedAt = get().feedFetchedAt;
     const optimisticPrefs = normalizeFeedPreferences(get().feedPreferences, {
       topicTags,
       topics: topicTags.filter((t) => t.enabled).map((t) => t.id),
@@ -8917,17 +8999,46 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       const resp = nativeResp ?? (await cuemeshClient.updateFeedPreferences(patch));
       const nextPrefs = normalizeFeedPreferences(optimisticPrefs, resp.preferences);
       const merged = mergeFeedItemsWithCache(get().feedItems, resp.items ?? [], nextPrefs);
-      const fetchedAt = resp.fetchedAt || get().feedFetchedAt || new Date().toISOString();
-      cuemeshClient.writeLocalFeedCache({
-        fetchedAt,
-        preferences: nextPrefs,
-        items: merged.items,
-      });
+      if (!resp.ok) {
+        set({
+          feedPreferences: nextPrefs,
+          feedItems: merged.items,
+          feedFetchedAt: prevFetchedAt || resp.fetchedAt || null,
+          feedFromCache: merged.items.length > 0,
+          feedError: shouldRefresh ? resp.error || 'Feed refresh failed' : get().feedError,
+          feedUnavailable: shouldRefresh ? Boolean(resp.unavailable) : get().feedUnavailable,
+          feedLoading: false,
+        });
+        get().showToast(
+          shouldRefresh
+            ? resp.unavailable
+              ? i18n.t(
+                  'feed.unavailableToast',
+                  'Curated live feed requires the native desktop app or a supported HTTP feed endpoint.',
+                )
+              : i18n.t(
+                  'feed.refreshFailedToast',
+                  'Feed refresh failed. Existing cache has been preserved.',
+                )
+            : '已保存自定义动态标签',
+        );
+        return;
+      }
+      const fetchedAt = resp.fetchedAt || prevFetchedAt || (shouldRefresh ? new Date().toISOString() : '');
+      if (fetchedAt) {
+        cuemeshClient.writeLocalFeedCache({
+          fetchedAt,
+          preferences: nextPrefs,
+          items: merged.items,
+        });
+      }
       set({
         feedPreferences: nextPrefs,
         feedItems: merged.items,
-        feedFetchedAt: fetchedAt,
+        feedFetchedAt: fetchedAt || null,
         feedFreshCount: resp.freshCount ?? merged.freshCount,
+        feedError: shouldRefresh ? null : get().feedError,
+        feedUnavailable: shouldRefresh ? false : get().feedUnavailable,
         feedLoading: false,
       });
       get().showToast(
@@ -8936,7 +9047,10 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
           : '已保存自定义动态标签',
       );
     } catch (err) {
-      set({ feedLoading: false });
+      set({
+        feedLoading: false,
+        feedError: shouldRefresh ? (err instanceof Error ? err.message : String(err)) : get().feedError,
+      });
       get().showToast(err instanceof Error ? err.message : String(err));
     }
   },
@@ -9582,3 +9696,4 @@ if (typeof window !== 'undefined') {
     });
   }
 }
+

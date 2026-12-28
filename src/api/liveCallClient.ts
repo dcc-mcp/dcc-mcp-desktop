@@ -641,7 +641,8 @@ export async function updateCueMeshLiveSession(
   }
   const result: CueMeshLiveOptionsReceipt | null = await response.json();
   callOrigin(connection);
-  if (result?.callId !== callId || !targetIdentifier(result.sessionId)) {
+  if ((result?.callId !== undefined && result.callId !== callId) ||
+      (!targetIdentifier(result.sessionId) && result.liveVideo == null)) {
     throw new CueMeshLiveError('session_unconfirmed', 'The voice conversation was not confirmed.', response.status);
   }
   return liveOptions(result);
