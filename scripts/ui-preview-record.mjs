@@ -40,18 +40,29 @@ function parseArgs(argv) {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-// Click a stable, test-owned selector. Visible label text is localized (the
-// plugin nav is 插件 / Plugins / プラグイン), so text matching is fragile here.
-// A required action that cannot be found must fail the recording instead of
-// silently producing a preview with no interaction.
-async function clickSelector(cdp, selector, recordEvent) {
-  const target = await cdp.evalJs(`(() => {
+const PLUGIN_NAV_SELECTOR =
+  '[data-testid="sidebar-nav-plugins"], [aria-label="运行时与 Agent 接入"], [aria-label="Runtimes & Provisioning"], [aria-label="ランタイム & 連携設定"], [aria-label="插件与市场"], [aria-label="Plugins"], [aria-label="プラグイン"]';
+const MORE_TRIGGER_SELECTOR =
+  '[data-testid="sidebar-more-trigger"], [data-testid="compact-rail-more"]';
+const SIDEBAR_OPEN_SELECTOR =
+  '[data-testid="rail-toggle-sidebar"], button[title*="(Ctrl+B)"]';
+
+async function findVisibleCenter(cdp, selector) {
+  return cdp.evalJs(`(() => {
     const el = document.querySelector(${JSON.stringify(selector)});
     if (!el) return null;
     const rect = el.getBoundingClientRect();
     if (!rect.width || !rect.height) return null;
     return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
   })()`);
+}
+
+// Click a stable, test-owned selector. Visible label text is localized (the
+// plugin nav is 插件 / Plugins / プラグイン), so text matching is fragile here.
+// A required action that cannot be found must fail the recording instead of
+// silently producing a preview with no interaction.
+async function clickSelector(cdp, selector, recordEvent) {
+  const target = await findVisibleCenter(cdp, selector);
   if (!target) throw new Error(`Required UI element not found or not visible: ${selector}`);
   recordEvent('pointerdown', target.x, target.y, 0);
   await cdp.evalJs(`(() => {
@@ -62,6 +73,28 @@ async function clickSelector(cdp, selector, recordEvent) {
   })()`);
   recordEvent('pointerup', target.x, target.y, 0);
   await sleep(550);
+}
+
+async function openPluginsView(cdp, recordEvent) {
+  if (!(await findVisibleCenter(cdp, PLUGIN_NAV_SELECTOR))) {
+    // Adaptive desktop chat starts with the sidebar collapsed; open it first
+    // if neither the plugin entry nor the overflow trigger is mounted yet.
+    if (
+      !(await findVisibleCenter(cdp, MORE_TRIGGER_SELECTOR)) &&
+      (await findVisibleCenter(cdp, SIDEBAR_OPEN_SELECTOR))
+    ) {
+      await clickSelector(cdp, SIDEBAR_OPEN_SELECTOR, recordEvent);
+    }
+    // In the default sidebar mode, the plugins entry can be folded under the
+    // overflow menu trigger. Expand it first before clicking the menu item.
+    if (
+      !(await findVisibleCenter(cdp, PLUGIN_NAV_SELECTOR)) &&
+      (await findVisibleCenter(cdp, MORE_TRIGGER_SELECTOR))
+    ) {
+      await clickSelector(cdp, MORE_TRIGGER_SELECTOR, recordEvent);
+    }
+  }
+  await clickSelector(cdp, PLUGIN_NAV_SELECTOR, recordEvent);
 }
 
 async function waitForWorkbench(cdp) {
@@ -127,16 +160,7 @@ async function main() {
     recording = true;
     await cdp.send('Page.startScreencast', { format: 'png', everyNthFrame: 1 });
     await sleep(800);
-    const pluginsSelector =
-      '[data-testid="sidebar-nav-plugins"], [aria-label="运行时与 Agent 接入"], [aria-label="Runtimes & Provisioning"], [aria-label="ランタイム & 連携設定"], [aria-label="插件与市场"], [aria-label="Plugins"], [aria-label="プラグイン"]';
-    try {
-      await clickSelector(cdp, pluginsSelector, recordEvent);
-    } catch (error) {
-      // Compact layouts hide the rail behind its explicit toggle. Reveal it
-      // before retrying the same localized, test-owned navigation control.
-      await clickSelector(cdp, '[data-testid="rail-toggle-sidebar"]', recordEvent);
-      await clickSelector(cdp, pluginsSelector, recordEvent);
-    }
+    await openPluginsView(cdp, recordEvent);
     // Entering the plugins canvas unmounts the chat sidebar, so return to the
     // main conversation through the button rendered inside the plugins view.
     await clickSelector(cdp, '[data-testid="plugins-back-to-chat"]', recordEvent);
