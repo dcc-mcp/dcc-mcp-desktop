@@ -20,7 +20,11 @@ test('a slow run stays cancellable and reports waiting without claiming failure'
     builder.onResolve({ filter: /^react(?:\/jsx-runtime)?$/ }, (args) => ({
       path: pathToFileURL(require.resolve(args.path)).href, external: true,
     }));
-    builder.onResolve({ filter: /^(?:@assistant-ui\/react|@auroraview\/agent-ui|\.\/VoiceInput)$/ }, (args) => ({ path: args.path, namespace: 'fixture' }));
+    builder.onResolve({ filter: /^(?:@assistant-ui\/react|@auroraview\/agent-ui|\.\/VoiceInput)$/ }, (args) => {
+      // Mock the thread host only. Disclosure components use the actual workspace cards.
+      if (!args.importer.endsWith('Thread.tsx') && args.path !== './VoiceInput') return null;
+      return { path: args.path, namespace: 'fixture' };
+    });
     builder.onLoad({ filter: /.*/, namespace: 'fixture' }, ({ path }) => ({ contents: path === '@auroraview/agent-ui'
       ? "import React from 'react'; export const AgentAttachmentList = () => null; export const AgentActivityList = () => null; export const AgentThread = (props) => React.createElement('test-agent-thread', props);"
       : path === '@assistant-ui/react' ? 'export const useAui = () => ({}); export const useAuiEvent = () => {}; export const useAuiState = select => select({message:{id:"k-assistant",status:{type:"running"}}});' : 'export default function VoiceInput() { return null; }', loader: 'js' }));
@@ -28,7 +32,7 @@ test('a slow run stays cancellable and reports waiting without claiming failure'
   let renderer;
   try {
     const output = await build({ entryPoints: ['src/windows/main/cuemesh/Thread.tsx'], bundle: true, platform: 'node',
-      format: 'esm', write: false, plugins: [plugin], logLevel: 'silent' });
+      format: 'esm', write: false, loader: { '.css': 'empty' }, plugins: [plugin], logLevel: 'silent' });
     const Component = (await import(`data:text/javascript;base64,${Buffer.from(output.outputFiles[0].text).toString('base64')}`)).default;
     const cancel = async () => {};
     const props = { messages: [], pending: { key: 'run-1', input: 'test', text: '' }, enabled: true, canCancel: true,

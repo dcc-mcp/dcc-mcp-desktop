@@ -46,7 +46,13 @@ import type { StructuredApprovalDecision } from './cuemesh/structuredApproval.ts
 import { createSpecialistDraft, delegateDraft, hasRuntimeProvider, isRemoteRuntimeProvider, isWorkBuddyLocalRuntime, preferredChatAgent, readAgentProposal, readHandoff, readSkillDraft, skillGenerationDraft, supportsCueMeshConversation, supportsRunOptionsCatalog, supportsRuntimeProviderFeature, supportsSessionOptionCategory, supportsSessionOptions, type AgentProposal, type ChatDraft, type CueMeshRequest, type SkillDraft } from './cuemesh/chatRequests';
 import { dccAssignmentConfirmationKey, dccSourceMatchesInventory, errorMessage, field, forkSession, mapDccInventory, mergeSubagentChildren, primary, read, readDccAssignmentSource, resolveRuntimeProvider, subagentAssignmentErrorMessage, subagentAssignmentKey, supportsDccReadAssignment, unsupportedSessionFork, unsupportedSubagentAssignment, type AcpOption, type Agent, type AgentResourceList, type AgentRuntime, type AgentSkill, type Connection, type DccAssignmentSource, type DccInstance, type Message, type MessageHistory, type Run, type RunApproval, type RunOptions, type RunOptionsCatalog, type Session, type SessionEventPage, type SubagentAssignmentOptions, type SubagentAssignmentResult, type SubagentRecipient, type SubagentState } from './cuemesh/client';
 import { loadInstances, loadMainAgent, localDefaultAddress, localInstanceId, storeInstances, storeMainAgent, type RemoteInstance } from './cuemesh/instanceProfiles';
-import { resolvePermissionModeNegotiation, supportsNativePermissionMode, type PermissionAcpOption } from './cuemesh/permissionModes';
+import { boundedAcpPermission, boundedWorkBuddyMode, connectionPolicyReader, isLocalWorkBuddy, policyProviderForRuntime } from './cuemesh/client';
+import {
+  nativePolicyIssue, resolveBoundSessionPolicy, SessionPolicyError, type SessionPolicy, type SessionPolicyReader,
+} from '../../api/sessionPolicy';
+import {
+  flattenPermissionOptionValues, resolvePermissionModeNegotiation, selectNativePermissionMode, type PermissionAcpOption,
+} from './cuemesh/permissionModes';
 import { permissionModeSyncBlocksDispatch, syncPermissionMode } from './cuemesh/permissionModeSync';
 import { loadWorkbenchPermissionMode, subscribeWorkbenchPermissionMode, WORKBENCH_PERMISSION_MODE_EVENT, type ComposerPermissionMode } from '../../stores/workbenchPermissionMode';
 import {
@@ -93,6 +99,25 @@ interface SendFlight {
   instanceId?: string;
   agentId: string;
   sessionId: string;
+}
+
+interface PolicyObservation {
+  reader: SessionPolicyReader;
+  sessionId: string;
+  agentId: string;
+  policy: SessionPolicy | null;
+  status: SessionPolicy['sync_state'] | SessionPolicyError['code'];
+}
+
+function observedMode(policy?: SessionPolicy | null) {
+  if (!policy || policy.revoked || nativePolicyIssue(policy)) return;
+  const values = policy.sync_state === 'effective' ? policy.effective : policy.configured;
+  if (policy.provider === 'codex-app-server' && values?.approval_policy !== 'on-request') return;
+  switch (values?.sandbox ?? values?.permission_mode) {
+    case 'read-only': case 'plan': return 'plan';
+    case 'default': return 'approval';
+    case 'workspace-write': case 'acceptEdits': return 'workspace-write';
+  }
 }
 
 interface QueuedDraft {
@@ -480,7 +505,22 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
   const currentAcpMutation = [...acpMutations.current.values()].find((mutation) =>
     matchesAcpOptionMutation(mutation, connection, agentId, sessionId));
   const acpOptionsBusy = !!currentAcpMutation;
-  const nativePermissionModeSupported = supportsNativePermissionMode(agent, agentRuntime);
+  const nativePermissionModeSupported = !enterprise && !remoteProvider && !isSubagentSession &&
+    !workbuddyLocal && isLocalWorkBuddy(agent, agentRuntime);
+  const policyReader = useMemo(() => connection && connectionPolicyReader(connection, () =>
+    currentConnection.current === connection && currentScopeKey.current === connectionScopeKey),
+  [connection, connectionScopeKey]);
+  const [observation, observePolicy] = useState<PolicyObservation>();
+  const observed = observation?.reader === policyReader && observation?.sessionId === sessionId &&
+    observation?.agentId === agentId ? observation : undefined;
+  const mode = observed && (observed.status === 'configured' || observed.status === 'effective')
+    ? observedMode(observed.policy) : undefined;
+  const policyProvider = policyProviderForRuntime(agent, agentRuntime);
+  const permissionSelection = useMemo(() => ({
+    permissionMode, policyProvider, nativePermissionModeSupported, enterprise, remoteProvider, workbuddyLocal,
+  }), [permissionMode, policyProvider, nativePermissionModeSupported, enterprise, remoteProvider, workbuddyLocal]);
+  const selectedPermission = useRef(permissionSelection);
+  selectedPermission.current = permissionSelection;
 
   useEffect(() => {
     const syncMode = (mode: ComposerPermissionMode) => setPermissionMode(mode);
@@ -500,8 +540,10 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
   }, []);
   const filterSessionOptions = useCallback((configOptions: AcpOption[]) => configOptions.filter((option) =>
     nativePermissionModeSupported && option.id === 'mode' && option.category === 'mode'
-    || option.category !== 'mode'
-      && supportsSessionOptionCategory(agentRuntime, option.category, agent, 'session')),
+    || option.id !== 'mode' && option.category !== 'mode'
+      && supportsSessionOptionCategory(agentRuntime, option.category, agent, 'session')).map(option =>
+    option.category !== 'mode' ? option : { ...option, options: option.options.flatMap(item =>
+      'options' in item ? item.options : [item]).filter(item => boundedAcpPermission(item.value)) }),
   [agent, agentRuntime, nativePermissionModeSupported]);
   const selected = sessions.find((item) => item.id === sessionId);
   const available = agents.filter((item) => supportsCueMeshConversation(item,
@@ -731,6 +773,25 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
   const visibleSendInFlight = sendFlights.some((flight) => matchesSendConversation(
     flight, connection, activeInstance?.id, agentId, sessionId));
   const sessionRunning = !!pending || sessionRuns.length > 0;
+  useEffect(() => {
+    if (!visible || tab !== 'chat' || !policyReader || !sessionId || !agentId || sessionRunning || connectingId) return;
+    let active = true;
+    const scope = { sessionId, agentId, connectionRevision: policyReader.getConnectionRevision() };
+    const owner = { reader: policyReader, sessionId, agentId };
+    void policyReader.getSessionPolicy(scope).then(policy => {
+      const status = policy.revoked ? 'revoked' :
+        policy.sync_state === 'configured' || policy.sync_state === 'effective'
+          ? nativePolicyIssue(policy) ?? policy.sync_state : policy.sync_state;
+      if (active) observePolicy({ ...owner, policy, status });
+    }, cause => {
+      if (active) observePolicy(previous => ({
+        ...owner, status: cause instanceof SessionPolicyError ? cause.code : 'unavailable',
+        policy: previous?.reader === policyReader && previous.sessionId === sessionId && previous.agentId === agentId
+          ? previous.policy : null,
+      }));
+    });
+    return () => { active = false; };
+  }, [visible, tab, policyReader, sessionId, agentId, sessionRunning, connectingId]);
   const sessionHasModelOption = !!sessionId && acpOptions.some((option) => option.category === 'model');
   const sessionHasEffortOption = !!sessionId && acpOptions.some((option) => option.category === 'thought_level');
   const sessionModelUnconfirmed = !!sessionId && acpOptionsStale && sessionOptionsAvailable
@@ -1617,7 +1678,7 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
       flight, connection, activeInstance?.id, agentId, sessionId));
     const optionWriteInProgress = [...acpMutations.current.values()].some((mutation) =>
       matchesAcpOptionMutation(mutation, connection, agentId, sessionId));
-    if (!connection || !agentId || flightInProgress || optionWriteInProgress || locked || acpOptionsLoading || !enterpriseReady || !canContinueSession
+    if (!connection || !policyReader || !agentId || flightInProgress || optionWriteInProgress || locked || acpOptionsLoading || !enterpriseReady || !canContinueSession
       || !supportsCueMeshConversation(agent, agentRuntime)) {
       setError('当前无法发送，请检查连接和任务状态后重试。');
       throw new MessageNotSentError();
@@ -1660,6 +1721,8 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
     addSendFlight(flight);
     const epoch = conversationEpoch.current;
     const inConversation = () => conversationEpoch.current === epoch && currentConnection.current === request;
+    const policyCurrent = () => inConversation() && currentScopeKey.current === requestScope &&
+      selectedPermission.current === permissionSelection && referenceFileRef.current === reference;
     const assertCurrent = () => {
       if (!inConversation() || referenceFileRef.current !== reference) throw staleConversation;
     };
@@ -1735,6 +1798,9 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
       }
       if (!id) {
         const session = await read<Session>(request, { kind: 'create_session', agent_id: requestAgentId });
+        if (session.agent_id !== requestAgentId || !session.id || session.id.startsWith('draft:')) {
+          throw new SessionPolicyError('stale');
+        }
         id = session.id;
         updateSendFlight(key, { sessionId: id });
         if (currentConnection.current === request) {
@@ -1745,27 +1811,20 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
         assertCurrent();
         setSessionId(id);
       }
-      if (negotiatePermissions) {
-        const result = await syncPermissionMode({
-          connection: request, sessionId: id, desired: desiredPermissionMode,
-          ...(id === sessionId && acpOptionsLoaded && !acpOptionsStale && acpOptions.length > 0
-            ? { options: acpOptions as PermissionAcpOption[] } : {}),
-          readOptions: (conn, operation) => read(conn, operation),
+      const verifyRecipient = async (previous?: SessionPolicy | null) => {
+        const proof = await resolveBoundSessionPolicy({
+          client: policyReader, sessionId: id, agentId: requestAgentId, permissionMode: desiredPermissionMode,
+          provider: policyProvider, observed: previous, isCurrent: policyCurrent,
         });
-        assertCurrent();
-        setAcpOptions((current) => current.map((item) =>
-          item.id === 'mode' && item.category === 'mode'
-            ? { ...item, currentValue: result.negotiation.effectiveMode } : item));
-        setPermissionNotice(result.negotiation.notice);
-        if (permissionModeSyncBlocksDispatch(result, desiredPermissionMode)) {
-          setError(result.negotiation.notice ?? '无法确认已退出 Auto 权限模式');
-          throw new MessageNotSentError();
-        }
-      }
+        if (!policyCurrent() || proof.source === 'local') throw new SessionPolicyError('stale');
+        return proof;
+      };
+      let previousPolicy = observed?.policy;
       if (reference && !enterprise) {
         if (!context) throw new Error('DCC context is unavailable');
+        previousPolicy = (await verifyRecipient(previousPolicy)).policy;
         const data = await readReference(reference);
-        assertCurrent();
+        if (!policyCurrent()) throw new SessionPolicyError('stale');
         const image = await read<{ id: string }>(request, {
           kind: 'upload_image', session_id: id, name: attachmentName(reference.name), mime_type: reference.type,
           data,
@@ -1780,6 +1839,36 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
       }
       const origin = await read<MessageHistory>(request, { kind: 'messages', session_id: id });
       assertCurrent();
+      const proof = await verifyRecipient(previousPolicy);
+      if (!policyCurrent()) throw new SessionPolicyError('stale');
+      delete runOptions.permission_mode;
+      if (proof.permission_mode && !enterprise && !remoteProvider && !workbuddyLocal && !isSubagentSession) {
+        runOptions.permission_mode = proof.permission_mode;
+      }
+      if (negotiatePermissions && proof.source !== 'session') {
+        const options = id === sessionId && acpOptionsLoaded && !acpOptionsStale && acpOptions.length > 0
+          ? acpOptions : (await read<{ configOptions: AcpOption[] }>(request, { kind: 'session_acp_options', session_id: id })).configOptions;
+        if (!policyCurrent()) throw new SessionPolicyError('stale');
+        const bounded = boundedWorkBuddyMode(options, desiredPermissionMode);
+        if (!bounded) throw new SessionPolicyError('unverified');
+        const expected = selectNativePermissionMode(bounded, desiredPermissionMode);
+        const result = await syncPermissionMode({
+          connection: request, sessionId: id, desired: desiredPermissionMode, options: [bounded],
+          readOptions: (conn, operation) => {
+            if (!policyCurrent() || conn !== request) throw new SessionPolicyError('stale');
+            return read(conn, operation);
+          },
+        });
+        if (!policyCurrent()) throw new SessionPolicyError('stale');
+        setAcpOptions((current) => current.map((item) =>
+          item.id === 'mode' && item.category === 'mode'
+            ? { ...item, currentValue: result.negotiation.effectiveMode } : item));
+        setPermissionNotice(result.negotiation.notice);
+        if (permissionModeSyncBlocksDispatch(result, desiredPermissionMode) || result.failed || !expected ||
+            result.negotiation.effectiveMode !== expected || !flattenPermissionOptionValues(bounded).includes(expected)) {
+          throw new SessionPolicyError('unverified');
+        }
+      }
       serverRunMayContinue = true;
       createRunStarted = true;
       const queued = await read<Run>(request, {
@@ -1862,6 +1951,10 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
       throw new Error(run.error || (run.status === 'failed' ? '运行失败' : '运行已取消'));
     } catch (cause) {
       const stillCurrent = inConversation();
+      if (stillCurrent && cause instanceof SessionPolicyError && id) {
+        observePolicy({ reader: policyReader, sessionId: id, agentId: requestAgentId,
+          policy: observed?.policy ?? null, status: cause.code });
+      }
       if (stillCurrent && !terminalRunObserved) setActivity('failed');
       if (!createRunStarted && (cause === staleConversation || !stillCurrent)) {
         preserveDraft();
@@ -1873,7 +1966,9 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
       }
       const runMayContinue = serverRunMayContinue || (!!acceptedRunId && !terminalRunObserved);
       if (runMayContinue) rememberUncertainSend();
-      if (inConversation()) setError(`${errorMessage(cause)}${runMayContinue ? '。任务可能仍在 CueMesh 服务端运行，请先检查会话状态。' : ''}`);
+      if (inConversation()) setError(cause instanceof SessionPolicyError
+        ? t('executionPolicy.status.' + cause.code)
+        : `${errorMessage(cause)}${runMayContinue ? '。任务可能仍在 CueMesh 服务端运行，请先检查会话状态。' : ''}`);
       if (!createRunStarted) throw new MessageNotSentError();
     } finally {
       if (inConversation()) {
@@ -2133,6 +2228,7 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
 
   async function setAcpOption(option: AcpOption, value: string) {
     const isNativeMode = nativePermissionModeSupported && option.id === 'mode' && option.category === 'mode';
+    if (isNativeMode && (!boundedAcpPermission(value) || !flattenPermissionOptionValues(option).includes(value))) return;
     if (!connection || !sessionId || !(isNativeMode
       || option.category !== 'mode'
         && supportsSessionOptionCategory(agentRuntime, option.category, agent, 'session'))
@@ -2155,6 +2251,17 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
     let confirmed = false;
     const isCurrent = () => conversationEpoch.current === epoch && currentConnection.current === requestConnection;
     try {
+      if (isNativeMode) {
+        if (!policyReader) throw new SessionPolicyError('stale');
+        const currentMode = () => isCurrent() && selectedPermission.current === permissionSelection;
+        const proof = await resolveBoundSessionPolicy({
+          client: policyReader, sessionId: requestSessionId, agentId, permissionMode, provider: policyProvider,
+          observed: observed?.policy, isCurrent: currentMode,
+        });
+        if (!currentMode() || (proof.source !== 'unsupported' && proof.source !== 'legacy')) {
+          throw new SessionPolicyError('unverified');
+        }
+      }
       const result = await read<{ configOptions: AcpOption[] }>(requestConnection, {
         kind: 'set_session_acp_option', session_id: requestSessionId, config_id: option.id, value,
       });
@@ -2399,6 +2506,11 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
   ]);
 
   const runControls = <div className="cm-run-controls">
+    {observed && <span className="cm-run-option min-w-0 truncate" role="status" data-session-policy={observed.status}
+      data-session-mode={mode} title={t('executionPolicy.status.' + observed.status)}>
+      {mode && <>{t('executionPolicy.' + mode)} · </>}
+      {t('executionPolicy.status.' + observed.status)}
+    </span>}
     {permissionNotice && <span className="cm-run-option" role="status" data-permission-fallback="true" title={permissionNotice}>{permissionNotice}</span>}
     {acpOptionsLoading && <span className="cm-run-option" role="status">正在读取模型选项…</span>}
     {acpOptionsLoading && acpOptionsSlow && <span className="cm-run-option" role="status">
