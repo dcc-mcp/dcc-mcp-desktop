@@ -34,6 +34,7 @@ import {
   FloatingLinkContextMenu,
   type LinkContextMenuState,
 } from '../../components/RichMarkdown';
+import { isFeedFetchStale } from '../../api/feedGuard';
 import { WorkbenchAvatar } from '../../components/WorkbenchAvatar';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
 import type { FeedCuratedItem, FeedTopicTag } from '../../types/workbench';
@@ -577,9 +578,13 @@ const RedNoteGridCard = memo(function RedNoteGridCard({
   );
 });
 
-const FEED_VIEW_CACHE_KEY = 'dcc-feed-main';
-
 export function FeedView() {
+  const revision = useWorkbenchStore((state) => state.feedRevision);
+  // A source change also invalidates the old account's unsaved editor drafts.
+  return <FeedPanel key={revision} cacheKey={`dcc-feed-main:${revision}`} />;
+}
+
+function FeedPanel({ cacheKey }: { cacheKey: string }) {
   const { t } = useTranslation();
   const {
     theme,
@@ -622,7 +627,7 @@ export function FeedView() {
   const [newTagLabel, setNewTagLabel] = useState('');
   const [newTagKeywords, setNewTagKeywords] = useState('');
   const [activeTopic, setActiveTopic] = useState<string>(() => {
-    const saved = AgentFeedViewCache.get(FEED_VIEW_CACHE_KEY)?.meta?.activeTopic;
+    const saved = AgentFeedViewCache.get(cacheKey)?.meta?.activeTopic;
     return typeof saved === 'string' && saved.trim() ? saved : '全部';
   });
   const [ctxMenu, setCtxMenu] = useState<LinkContextMenuState | null>(null);
@@ -633,13 +638,13 @@ export function FeedView() {
   const isXLayout = feedPreferences.layout !== 'xiaohongshu';
 
   useEffect(() => {
-    const existing = AgentFeedViewCache.get(FEED_VIEW_CACHE_KEY);
-    AgentFeedViewCache.set(FEED_VIEW_CACHE_KEY, {
+    const existing = AgentFeedViewCache.get(cacheKey);
+    AgentFeedViewCache.set(cacheKey, {
       scrollTop: existing?.scrollTop ?? 0,
       visibleCount: existing?.visibleCount ?? 24,
       meta: { ...(existing?.meta ?? {}), activeTopic },
     });
-  }, [activeTopic]);
+  }, [activeTopic, cacheKey]);
 
   const handleContextLink = useCallback(
     (e: React.MouseEvent, url: string, label: string) => {
@@ -710,7 +715,9 @@ export function FeedView() {
     if (initialLoadTriggeredRef.current) return;
     initialLoadTriggeredRef.current = true;
     const current = useWorkbenchStore.getState();
-    if (!current.feedItems.length && !current.feedLoading) void current.loadFeed(false);
+    if (!current.feedItems.length && !current.feedLoading && !current.feedError && isFeedFetchStale(current.feedFetchedAt)) {
+      void current.loadFeed(false);
+    }
   }, []);
 
   const favoriteCount = useMemo(
@@ -1172,7 +1179,7 @@ export function FeedView() {
             className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--dcc-divider)] bg-[var(--dcc-pane)] px-4 py-2.5 text-[12px] text-[var(--dcc-secondary)]"
           >
             <span className="min-w-0 flex-1">
-              {feedUnavailable
+              {feedError === 'feed_sources_disabled' ? t('feed.sourcesDisabled') : feedUnavailable
                 ? t(
                     'feed.unavailableBanner',
                     'Curated live feed requires the native desktop app or a supported HTTP feed endpoint. Showing cached items.',
@@ -1216,8 +1223,10 @@ export function FeedView() {
                     'feed.emptyFavorites',
                     'No saved items yet. Click the bookmark icon on any card to save it and sync to Agent memory.',
                   )
-                : feedUnavailable
-                  ? t(
+                : feedError === 'feed_sources_disabled'
+                  ? t('feed.sourcesDisabled')
+                  : feedUnavailable
+                    ? t(
                       'feed.unavailableEmpty',
                       'Curated live feed is unavailable over Mobile HTTP. Open this panel in the native desktop app or connect a supported authenticated feed endpoint.',
                     )
@@ -1253,7 +1262,7 @@ export function FeedView() {
               items={filteredItems}
               getKey={(item) => item.id}
               layout={isXLayout ? 'stream' : 'masonry'}
-              cacheKey={`${FEED_VIEW_CACHE_KEY}:${isXLayout ? 'stream' : 'masonry'}:${activeTopic}`}
+              cacheKey={`${cacheKey}:${isXLayout ? 'stream' : 'masonry'}:${activeTopic}`}
               scrollContainerRef={mainScrollRef}
               initialBatchSize={24}
               batchSize={24}

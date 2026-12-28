@@ -1558,6 +1558,7 @@
     "noWindowDesc": "Launch {{dcc}} to stream its live viewport via Windows DWM with zoom/pan, remote input pass-through, and side-by-side snap."
   },
   "feed": {
+    "sourcesDisabled": "No feed sources are enabled. Enable at least one topic tag in Manage Tags, then refresh.",
     "favoritesTab": "Saved",
     "emptyFavorites": "No saved items yet. Click the bookmark icon on any card to save it and sync to Agent memory.",
     "emptyTopic": "No matching items for this topic. Refresh to fetch live updates or adjust your topic tags.",
