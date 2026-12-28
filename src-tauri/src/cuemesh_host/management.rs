@@ -191,7 +191,7 @@ impl Bridge {
             });
         };
         let result = tokio::time::timeout(Duration::from_secs(15), async {
-            let response = self.service.request(request).await.map_err(|_| DENIED)?;
+            let response = self.service.request(*request).await.map_err(|_| DENIED)?;
             let status = response.status();
             if status.is_redirection()
                 || response.headers().contains_key("set-cookie")

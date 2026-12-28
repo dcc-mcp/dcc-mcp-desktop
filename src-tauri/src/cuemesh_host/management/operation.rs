@@ -27,7 +27,7 @@ pub(super) struct Invocation {
 
 pub(super) enum Operation {
     Inspect,
-    Send(Request<Body>),
+    Send(Box<Request<Body>>),
 }
 
 fn object<'a>(value: &'a Value, keys: &[&str]) -> Result<&'a Map<String, Value>> {
@@ -94,7 +94,7 @@ fn get(path: &str, params: &[(&str, String)]) -> Result<Operation> {
         }
     }
     let request = Request::get(uri).body(Body::empty()).map_err(|_| INVALID)?;
-    Ok(Operation::Send(request))
+    Ok(Operation::Send(Box::new(request)))
 }
 
 fn post(path: &'static str, body: &Value, limit: usize, key: Option<&str>) -> Result<Operation> {
@@ -106,9 +106,9 @@ fn post(path: &'static str, body: &Value, limit: usize, key: Option<&str>) -> Re
     if let Some(key) = key {
         builder = builder.header("idempotency-key", key);
     }
-    Ok(Operation::Send(
+    Ok(Operation::Send(Box::new(
         builder.body(Body::from(bytes)).map_err(|_| INVALID)?,
-    ))
+    )))
 }
 
 fn kind(value: &Value, filter: bool) -> Result<()> {
@@ -287,13 +287,12 @@ impl Invocation {
                     reply.body = serde_json::json!({"error":"resource not found: library item"});
                 }
             }
-            Some("listItems") => {
+            Some("listItems")
                 if !reply.body["items"]
                     .as_array()
-                    .is_some_and(|rows| rows.iter().all(matches_scope))
-                {
-                    return Err(DENIED);
-                }
+                    .is_some_and(|rows| rows.iter().all(matches_scope)) =>
+            {
+                return Err(DENIED);
             }
             _ => {}
         }
