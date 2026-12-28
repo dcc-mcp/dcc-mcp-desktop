@@ -20,6 +20,7 @@ import { setDesktopCueMeshOrigin } from '../platform/platformAdapter';
 import { cuemeshClient } from './cuemeshClient';
 import {
   deleteCueMeshLiveSession,
+  controlCueMeshLiveVideo,
   getCueMeshLiveConfig,
   getCueMeshLiveSession,
   isLiveConnectionCurrent,
@@ -877,6 +878,94 @@ describe('Live voice config and inline approval API clients', () => {
       model: 'gpt-5.4',
       effort: 'high',
       permissionMode: 'workspace-write',
+    });
+  });
+
+  it('forwards an explicit liveVideo binding without inferring capability', async () => {
+    mockFetch.mockResolvedValueOnce(jsonResponse({
+      callId: 'call_video',
+      sessionId: 'ses_video',
+      provider: 'local-webrtc',
+      voice: 'juniper',
+      sdp: 'v=0\r\nanswer',
+      eventsUrl: '/api/v1/live/sessions/call_video/events',
+      liveVideo: {
+        version: 1,
+        mode: 'webrtc_video',
+        codec: 'H264',
+        shareId: 'share_window_1',
+        generation: 1,
+        callId: 'call_video',
+        provider: 'local-webrtc',
+        transport: 'webrtc',
+        state: 'active',
+        direction: 'recvonly',
+      },
+    }));
+
+    await startCueMeshLiveSession({
+      sdp: 'v=0\r\noffer',
+      provider: 'local-webrtc',
+      voiceModel: 'controlled-v1',
+      liveVideo: {
+        version: 1,
+        mode: 'webrtc_video',
+        codec: 'H264',
+        shareId: 'share_window_1',
+        generation: 1,
+      },
+    });
+
+    const [, init] = mockFetch.mock.calls[0]!;
+    expect(JSON.parse(String((init as RequestInit).body))).toMatchObject({
+      provider: 'local-webrtc',
+      voiceModel: 'controlled-v1',
+      liveVideo: {
+        version: 1,
+        mode: 'webrtc_video',
+        codec: 'H264',
+        shareId: 'share_window_1',
+        generation: 1,
+      },
+    });
+  });
+
+  it('sends stop and revoke controls through the live session PATCH route', async () => {
+    desktopWindow('?cuemesh=https://voice.example.invalid');
+    const controlResult = {
+      callId: 'call_video',
+      sessionId: 'ses_video',
+      accepted: true,
+      acknowledged: true,
+      duplicate: false,
+      generationInvalidated: true,
+      ackMode: 'peer_ack',
+      state: 'stopped',
+      shareId: 'share_window_1',
+      generation: 1,
+    };
+    mockFetch.mockResolvedValueOnce(jsonResponse({ liveVideo: controlResult }));
+
+    const result = await controlCueMeshLiveVideo('call_video', {
+      version: 1,
+      action: 'revoke',
+      shareId: 'share_window_1',
+      generation: 1,
+      reason: 'consent_revoked',
+    }, 'https://voice.example.invalid');
+
+    expect(result).toEqual(controlResult);
+    const [url, init] = mockFetch.mock.calls[0]!;
+    expect(url).toBe('https://voice.example.invalid/api/v1/live/sessions/call_video');
+    expect((init as RequestInit).method).toBe('PATCH');
+    expect(JSON.parse(String((init as RequestInit).body))).toEqual({
+      liveVideo: {
+        version: 1,
+        action: 'revoke',
+        shareId: 'share_window_1',
+        generation: 1,
+        reason: 'consent_revoked',
+      },
     });
   });
 
