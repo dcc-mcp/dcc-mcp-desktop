@@ -348,6 +348,7 @@ export function ActivityRail({ showUpdates = false, collapsed, onToggle }: {
         {/* #5 Plugins & Gateway Center */}
         <button
           type="button"
+          data-testid="sidebar-nav-plugins"
           onClick={() => selectView('plugins')}
           title={nav.plugins}
           aria-label={nav.plugins}
