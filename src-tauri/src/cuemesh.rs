@@ -140,7 +140,6 @@ pub enum Request {
         agent_id: String,
     },
     ForkSession(SessionForkRequest),
-    SessionPolicy(SessionPolicyRequest),
     SessionAcpOptions {
         session_id: String,
     },
@@ -497,117 +496,6 @@ fn subagent_assignment_body(
     body
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SessionPolicyRequest {
-    session_id: String,
-    agent_id: String,
-}
-
-impl SessionPolicyRequest {
-    fn validate(&self, base: &Url, authenticated: bool) -> Result<(), String> {
-        if !loopback_url(base) && (base.scheme() != "https" || !authenticated) {
-            return Err("policy_forbidden".into());
-        }
-        if self.session_id.starts_with("draft:")
-            || [&self.session_id, &self.agent_id].iter().any(|id| {
-                !valid_resource_id(id) || id.len() > 256 || id.contains(['/', '\\', '?', '#', '%'])
-            })
-        {
-            return Err("policy_stale".into());
-        }
-        Ok(())
-    }
-
-    // Use one immutable service origin and credential for all three reads. Only a
-    // missing policy route on a verified open session can identify a legacy server.
-    async fn read(&self, base: &Url, token: Option<&str>) -> Result<Reply, String> {
-        self.validate(base, token.is_some())?;
-        let client = http_client()?;
-        let get = |parts: &[&str]| {
-            let mut url = base.clone();
-            url.path_segments_mut()
-                .expect("validated HTTP service URL")
-                .pop_if_empty()
-                .extend(["api", "v1"])
-                .extend(parts);
-            let request = client
-                .get(url)
-                .timeout(Duration::from_secs(8))
-                .header("Accept", "application/json")
-                .header("Cache-Control", "no-store");
-            match token {
-                Some(value) => request.bearer_auth(value),
-                None => request,
-            }
-        };
-        let (account, index, policy) = tokio::try_join!(
-            get(&["accounts", "me"]).send(),
-            get(&["sessions"]).send(),
-            get(&["sessions", &self.session_id, "policy"]).send()
-        )
-        .map_err(|_| "policy_unavailable")?;
-        let status = policy.status().as_u16();
-        for code in [account.status().as_u16(), index.status().as_u16(), status] {
-            match code {
-                401 | 403 => return Err("policy_forbidden".into()),
-                409 => return Err("policy_conflict".into()),
-                _ => {}
-            }
-        }
-        if !account.status().is_success() || !index.status().is_success() {
-            return Err("policy_unavailable".into());
-        }
-        let (account, index) = tokio::try_join!(account.json::<Value>(), index.json::<Value>())
-            .map_err(|_| "policy_unavailable")?;
-        let sessions = index["sessions"].as_array().ok_or("policy_stale")?;
-        let mut matching = sessions.iter().filter(|s| s["id"] == self.session_id);
-        let owner = matching.next().ok_or("policy_stale")?;
-        if matching.next().is_some()
-            || owner["agent_id"] != self.agent_id
-            || owner["status"] != "open"
-        {
-            return Err("policy_stale".into());
-        }
-        let mut record = match status {
-            200 => policy
-                .json::<Value>()
-                .await
-                .map_err(|_| "policy_unavailable")?,
-            404 | 405 | 501 => Value::Null,
-            _ => return Err("policy_unavailable".into()),
-        };
-        if let Some(fields) = record.as_object_mut() {
-            fields.retain(|key, _| {
-                matches!(
-                    key.as_str(),
-                    "account_id"
-                        | "session_id"
-                        | "revision"
-                        | "provider"
-                        | "sync_state"
-                        | "capabilities"
-                        | "desired"
-                        | "configured"
-                        | "effective"
-                        | "proven_callable"
-                        | "revoked"
-                        | "last_source"
-                )
-            });
-        }
-        Ok(Reply {
-            data: json!({
-                "account": {"account_id": account["account_id"], "subject_id": account["subject_id"]},
-                "session": {"id": owner["id"], "agent_id": owner["agent_id"], "status": owner["status"],
-                    "account_id": owner["account_id"]},
-                "policy_status": status, "policy": record
-            }),
-            revision: None,
-        })
-    }
-}
-
 fn validate_run_options(options: Option<&Value>) -> Result<Value, String> {
     let Some(options) = options else {
         return Ok(json!({}));
@@ -615,12 +503,6 @@ fn validate_run_options(options: Option<&Value>) -> Result<Value, String> {
     let object = options
         .as_object()
         .ok_or_else(|| "CueMesh run options must be an object".to_string())?;
-    if object
-        .get("permission_mode")
-        .is_some_and(|value| !matches!(value.as_str(), Some("approval" | "workspace-write")))
-    {
-        return Err("Unsupported desktop permission mode".into());
-    }
     let Some(skill_ids) = object.get("skill_ids") else {
         return Ok(options.clone());
     };
@@ -3264,38 +3146,6 @@ mod run_option_tests {
         }
     }
 
-    #[test]
-    fn policy_reads_require_exact_non_draft_ids_and_a_secure_remote_connection() {
-        let Request::SessionPolicy(mut scope) = serde_json::from_value(json!({
-            "kind": "session_policy", "session_id": "s1", "agent_id": "qa"
-        }))
-        .unwrap() else {
-            panic!("wrong request")
-        };
-        let local = reqwest::Url::parse("http://127.0.0.1:1").unwrap();
-        let remote = reqwest::Url::parse("https://cue.invalid/mesh").unwrap();
-        assert!(scope.validate(&local, false).is_ok());
-        assert!(scope.validate(&remote, false).is_err());
-        assert!(scope.validate(&remote, true).is_ok());
-        assert!(scope
-            .validate(&reqwest::Url::parse("http://cue.invalid").unwrap(), true)
-            .is_err());
-        for invalid in ["", "draft:x", "../other", "a%2fb", "s?x", "s#x"] {
-            scope.session_id = invalid.into();
-            assert!(scope.validate(&local, false).is_err());
-        }
-        assert!(serde_json::from_value::<Request>(json!({
-            "kind": "session_policy", "session_id": "s1", "agent_id": "qa", "account_id": "other"
-        }))
-        .is_err());
-        for value in ["auto", "danger-full-access", "bypassPermissions", "unknown"] {
-            assert!(validate_run_options(Some(&json!({"permission_mode":value}))).is_err());
-        }
-        for value in ["approval", "workspace-write"] {
-            assert!(validate_run_options(Some(&json!({"permission_mode":value}))).is_ok());
-        }
-    }
-
     fn read_request(reader: &mut BufReader<TcpStream>) -> (String, String, Vec<u8>) {
         let mut request_line = String::new();
         reader.read_line(&mut request_line).unwrap();
@@ -3949,7 +3799,6 @@ pub async fn cuemesh_request(
                 Some(body),
             )
         }
-        Request::SessionPolicy(scope) => return scope.read(&url, token).await,
         Request::SessionAcpOptions { session_id } => (
             Method::GET,
             vec!["sessions", session_id, "acp-options"],
@@ -3959,21 +3808,11 @@ pub async fn cuemesh_request(
             session_id,
             config_id,
             value,
-        } => {
-            if config_id == "mode"
-                && !matches!(
-                    value.as_str(),
-                    "default" | "read-only" | "plan" | "workspace-write" | "acceptEdits"
-                )
-            {
-                return Err("Unsupported native permission mode".into());
-            }
-            (
-                Method::PUT,
-                vec!["sessions", session_id, "acp-options"],
-                Some(json!({"configId": config_id, "value": value})),
-            )
-        }
+        } => (
+            Method::PUT,
+            vec!["sessions", session_id, "acp-options"],
+            Some(json!({"configId": config_id, "value": value})),
+        ),
         Request::UploadImage {
             session_id,
             name,
