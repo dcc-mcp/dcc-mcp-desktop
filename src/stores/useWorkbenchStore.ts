@@ -6627,9 +6627,13 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
           get().showToast(i18n.t('chat.queuedCount', { count: nextCount }));
           return true;
         };
-        if (!targetRunId || !currentThread || !currentThread.running ||
-            !policy.isCurrent() || currentState.activeThreadId !== initiatingThreadId ||
+        if (!currentThread || !policy.isCurrent() ||
+            currentState.activeThreadId !== initiatingThreadId ||
             !isCurrent(currentState)) {
+          restoreOriginatingDraft();
+          return;
+        }
+        if (!targetRunId || !currentThread.running) {
           if (!enqueueFallback()) restoreOriginatingDraft();
           return;
         }

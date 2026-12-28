@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cuemeshClient } from '../api/cuemeshClient';
+import { cuemeshClient, RunInputUnsupportedError } from '../api/cuemeshClient';
 import i18n from '../i18n';
 import type { ChatTurn, WorkbenchThread } from '../types/workbench';
 import { publishedCatalog } from './modelCatalog.fixture';
+import { policyOnlyFetch } from './sessionPolicy.fixture';
 import { useWorkbenchStore } from './useWorkbenchStore';
 
 const initialState = useWorkbenchStore.getState();
@@ -45,9 +46,7 @@ function makeStandardThread(overrides: Partial<WorkbenchThread> = {}): Workbench
 }
 
 beforeEach(() => {
-  vi.stubGlobal('fetch', vi.fn(async () => {
-    throw new TypeError('Offline standard steer test');
-  }));
+  vi.stubGlobal('fetch', vi.fn(policyOnlyFetch));
   vi.spyOn(cuemeshClient, 'postTraceLog').mockResolvedValue(undefined);
   vi.spyOn(cuemeshClient, 'isCurrentModelCatalog').mockReturnValue(true);
 });
@@ -63,6 +62,7 @@ describe('standard session follow-up steering', () => {
     const cancelLane = vi.spyOn(useWorkbenchStore.getState(), 'cancelLaneRun').mockResolvedValue();
     const startRun = vi.spyOn(cuemeshClient, 'startSessionRun');
     const toast = vi.spyOn(useWorkbenchStore.getState(), 'showToast').mockImplementation(() => {});
+    vi.spyOn(cuemeshClient, 'submitRunInput').mockRejectedValue(new RunInputUnsupportedError());
 
     useWorkbenchStore.setState({
       activeThreadId: 'std-1',
@@ -96,6 +96,7 @@ describe('standard session follow-up steering', () => {
     const cancelLane = vi.spyOn(useWorkbenchStore.getState(), 'cancelLaneRun').mockResolvedValue();
     const startRun = vi.spyOn(cuemeshClient, 'startSessionRun');
     const toast = vi.spyOn(useWorkbenchStore.getState(), 'showToast').mockImplementation(() => {});
+    vi.spyOn(cuemeshClient, 'submitRunInput').mockRejectedValue(new RunInputUnsupportedError());
 
     useWorkbenchStore.setState({
       activeThreadId: 'std-1',

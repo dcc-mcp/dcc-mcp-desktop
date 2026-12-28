@@ -75,7 +75,7 @@ describe('standard follow-up delivery #341', () => {
       threadId: thread().id, text: 'queued follow up',
       sourceRunId: run.id, sourceAttempt: 2, deliveryState: 'queued',
     }]);
-    expect(store.getState().composerText).toBe('');
+    expect(store.getState().composerText).toBe('Follow up');
   });
 
   it('keeps an ambiguous input receipt attached to the original run for review and never retries', async () => {

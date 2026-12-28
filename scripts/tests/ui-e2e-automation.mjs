@@ -920,10 +920,10 @@ async function runUiSuite(argv) {
         assert.ok(mockSrv.state.clientState, 'Desktop must push surface state to CueMesh');
         assert.ok(
           Array.isArray(mockSrv.state.clientState.supportedActions) &&
-            mockSrv.state.clientState.supportedActions.includes('open_url'),
+            mockSrv.state.clientState.supportedActions.includes('navigate_view'),
           'Surface state must advertise supported UI actions',
         );
-        // Dispatch navigate_view + open_report over live SSE action stream
+        // Dispatch navigate_view over live SSE action stream so home view exposes right-pane actions
         const streams = mockSrv.state.actionStreams || [];
         assert.ok(streams.length > 0, 'Desktop must hold an active /api/v1/client/actions/stream SSE');
         const emitAction = (seq, action, params) => {
@@ -939,6 +939,21 @@ async function runUiSuite(argv) {
           }
         };
         emitAction(1, 'navigate_view', { view: 'home' });
+        const homeStart = Date.now();
+        while (
+          !(
+            Array.isArray(mockSrv.state.clientState?.supportedActions) &&
+            mockSrv.state.clientState.supportedActions.includes('open_url')
+          ) &&
+          Date.now() - homeStart < 3000
+        ) {
+          await new Promise((r) => setTimeout(r, 100));
+        }
+        assert.ok(
+          Array.isArray(mockSrv.state.clientState?.supportedActions) &&
+            mockSrv.state.clientState.supportedActions.includes('open_url'),
+          'Surface state on home view must advertise right-pane UI actions',
+        );
         emitAction(2, 'open_report', {
           title: 'Agent Hotspot Briefing',
           markdown: '# Live Surface Bridge OK\n\nAgent opened this report directly in the right pane.',
