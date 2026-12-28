@@ -1015,7 +1015,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
     if (prepared.combinedText !== undefined) {
       setComposerText(prepared.combinedText);
     }
-    await steerActiveTurn(undefined, isPersonal ? 'steer' : 'preempt', {
+    await steerActiveTurn(undefined, 'steer', {
       targetThreadId: initiatingThreadId ?? undefined,
       fallbackComposerText: originalUserBody,
       onAborted: () => {
@@ -1365,7 +1365,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
                           removeQueuedPrompt(queuedItem.id);
                           void steerActiveTurn(
                             queuedItem.text,
-                            isPersonal ? 'steer' : 'preempt',
+                            'steer',
                             {
                               targetThreadId,
                               onAborted: () => {

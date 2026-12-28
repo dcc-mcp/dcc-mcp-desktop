@@ -4,6 +4,7 @@ import type { ExecutionStep } from '../types/workbench';
 import type { PersonaState } from '../vendor/conversation/Persona';
 import { isBusyActivity } from './assistantExecution';
 import { parseCommandReceipt } from './commandReceipts';
+import { isPublicProgressStep, publicProgressLabel } from './publicProgress';
 
 export function visibleActivitySteps(steps: readonly ExecutionStep[]) {
   return steps.filter(step => !step.id.startsWith('step_cuemesh_') &&
@@ -46,6 +47,10 @@ export function publicActivities(steps: readonly ExecutionStep[], active: boolea
     const status = step.cancelled ? 'cancelled' : step.status === 'done' ? 'completed'
       : step.status === 'failed' ? 'failed' : active ? 'running' : 'pending';
     const title = publicActivityText(step.text) || '…';
+    const progressTitle = publicProgressLabel(step);
+    if (isPublicProgressStep(step)) {
+      return { id: step.id, kind: 'tool', status, name: progressTitle || '…', output: step.durationMs };
+    }
     return step.command
       ? { id: step.id, kind: 'command', status, command: title,
           exitCode: step.command.exitCode, output: step.command.output && publicActivityText(step.command.output) }

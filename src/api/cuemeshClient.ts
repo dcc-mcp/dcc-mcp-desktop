@@ -283,6 +283,21 @@ export interface CueMeshRunRecord {
   } | null;
 }
 
+export interface CueMeshRunInputReceipt {
+  run_id: string;
+  input_id: string;
+  outcome?: 'queued' | 'steered' | 'refused' | string;
+  reason?: string;
+  control?: Record<string, unknown>;
+}
+
+export class RunInputUnsupportedError extends Error {
+  constructor(message = 'CueMesh does not support safe run inputs') {
+    super(message);
+    this.name = 'RunInputUnsupportedError';
+  }
+}
+
 export interface CueMeshPromptEvent extends SessionEventPosition {
   event_type: string;
   /** EventRecord.created_at from CueMesh (ISO-8601 string), absent in older payloads. */
@@ -1607,6 +1622,33 @@ export class CueMeshClient {
     );
     if (revision !== this.getConnectionRevision()) throw new EngineSelectionError('stale');
     return checkRunExecution(this, data, runId);
+  }
+
+  /** Submit one durable follow-up to the exact running task. Never retries this POST. */
+  async submitRunInput(
+    runId: string,
+    content: string,
+    idempotencyKey: string,
+  ): Promise<CueMeshRunInputReceipt> {
+    const path = `/api/v1/runs/${encodeURIComponent(runId)}/inputs`;
+    try {
+      const { data } = await this.requestJson<unknown>(path, {
+        method: 'POST',
+        jsonBody: { content, idempotency_key: idempotencyKey },
+      });
+      const value = data as Partial<CueMeshRunInputReceipt> | null;
+      if (!value || value.run_id !== runId || typeof value.input_id !== 'string' ||
+          !value.input_id.trim() ||
+          (value.outcome !== undefined && !['queued', 'steered', 'refused'].includes(value.outcome))) {
+        throw new Error('CueMesh returned an unconfirmed run-input receipt');
+      }
+      return value as CueMeshRunInputReceipt;
+    } catch (error) {
+      if (error instanceof Error && /CueMesh HTTP (404|405|501)\b/.test(error.message)) {
+        throw new RunInputUnsupportedError();
+      }
+      throw error;
+    }
   }
 
   /**

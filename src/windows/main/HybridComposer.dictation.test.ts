@@ -388,7 +388,7 @@ describe('ordinary composer dictation', () => {
 
     expect(steer).toHaveBeenCalledWith(
       'first queued',
-      'preempt',
+      'steer',
       expect.objectContaining({ targetThreadId: 'a', onAborted: expect.any(Function) }),
     );
     expect(state().queuedPrompts.map((q) => q.id)).toEqual(['q1', 'q2']);

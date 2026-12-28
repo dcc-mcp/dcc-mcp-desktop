@@ -532,6 +532,10 @@ export interface QueuedPrompt {
   thumbnailUrl?: string;
   fileRefs?: AttachedFileRef[];
   imageRefs?: AttachedImageRef[];
+  /** The active run this follow-up was waiting behind, if known. */
+  sourceRunId?: string;
+  sourceAttempt?: number;
+  deliveryState?: 'queued' | 'unconfirmed';
 }
 
 export type RightTabKind =

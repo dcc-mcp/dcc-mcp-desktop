@@ -1,6 +1,8 @@
 import { acceptedAgentRequest } from '../lib/turnReceipt';
 import { isWorkspaceDocument, previewDocumentForPane } from './workspaceDocument';
 import { RunInputError } from '../api/runAdmission';
+import { RunInputUnsupportedError } from '../api/cuemeshClient';
+import { mergePublicProgressSteps } from '../lib/publicProgress';
 import { RunReviewRequired } from '../api/runReview';
 import { startupAgents, type AssistantInventory } from '../lib/assistantReadiness';
 import {
@@ -357,7 +359,7 @@ function persistRunTrace(runId: string | undefined, trace: CachedRunTrace): void
     }
     current[runId] = {
       thoughtDurationSec: trace.thoughtDurationSec,
-      steps: trace.steps.slice(0, 32).map(cachedStep),
+      steps: trace.steps.slice(-32).map(cachedStep),
       agentRequestId: trace.agentRequestId,
       sessionId: trace.sessionId,
       modelUsed: trace.modelUsed,
@@ -1841,12 +1843,23 @@ function applyLiveCueMeshEventsToTurn(
   let lastProgressAtMs = tr.lastProgressAtMs;
   let approvalRequestedAtMs = tr.approvalRequestedAtMs;
   let approvalExpiresAtMs = tr.approvalExpiresAtMs;
+  const progressSessionId = tr.inputOwner?.sessionId ||
+    events.find(event => typeof event.session_id === 'string')?.session_id;
+  const progressRunId = tr.runId;
+  const progressAttempt = tr.replySource?.attempt ??
+    events.find(event => Number.isSafeInteger(event.data.attempt))?.data.attempt;
+  const progressContext = progressSessionId && progressRunId && Number.isSafeInteger(progressAttempt)
+    ? { sessionId: progressSessionId, runId: progressRunId, attempt: progressAttempt as number }
+    : undefined;
 
   let attempt = tr.replySource?.attempt;
   for (const ev of events) {
     const retried = attempt != null && ev.data.attempt != null && ev.data.attempt > attempt;
     attempt = ev.data.attempt ?? attempt;
     if (ev.event_type === 'prompt.reply.promote_to_thought') pictures = undefined;
+    if (ev.event_type === 'prompt.progress' && progressContext) {
+      steps = mergePublicProgressSteps(steps, [ev], progressContext);
+    }
     const progressAtMs = cueMeshEventTimeMs(ev);
     if (ev.event_type === 'prompt.started' || retried) {
       agentRequestId = undefined;
@@ -1863,7 +1876,8 @@ function applyLiveCueMeshEventsToTurn(
       ev.event_type === 'prompt.tool.started' ||
       ev.event_type === 'prompt.tool.updated' ||
       ev.event_type === 'prompt.tool.completed' ||
-      ev.event_type === 'prompt.approval.requested'
+      ev.event_type === 'prompt.approval.requested' ||
+      ev.event_type === 'prompt.progress'
     ) {
       lastProgressAtMs = progressAtMs;
     }
@@ -2355,6 +2369,24 @@ function inputOwner(thread?: WorkbenchThread): ChatInputOwner | undefined {
   if (!thread) return;
   return {
     sessionId: thread.cuemeshSessionId, agentId: thread.agentId, connection: cuemeshClient.getConnectionRevision(),
+  };
+}
+
+function queueFollowUp(
+  state: WorkbenchState,
+  thread: WorkbenchThread,
+  text: string,
+  sourceRunId?: string,
+): QueuedPrompt {
+  return {
+    id: crypto.randomUUID(),
+    threadId: thread.id,
+    inputOwner: inputOwner(thread),
+    text,
+    createdAt: formatClock(),
+    sourceRunId,
+    sourceAttempt: thread.turns.find(turn => turn.runId === sourceRunId)?.replySource?.attempt,
+    deliveryState: 'queued',
   };
 }
 
@@ -6294,7 +6326,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       // Drain next queued prompt scoped strictly to THIS thread so prompts never leak across threads!
       const active = get().threads.find(t => t.id === get().activeThreadId);
       const nextQueued = get().queuedPrompts.find(item => queuedForThread(item, active));
-      if (!foreground && !engineTurn && !displayedFullAccess(sessionId) &&
+      if (finalRun.status === 'completed' &&
+          !foreground && !engineTurn && !displayedFullAccess(sessionId) &&
           nextQueued && active?.id === thread.id && active.cuemeshSessionId === sessionId &&
           connection === cuemeshClient.getConnectionRevision() && dispatchCatalog(get(), active)) {
         set((s) => ({
@@ -6540,6 +6573,56 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       });
     }
     if (!isPersonalSession) {
+      if (effectiveMode === 'steer') {
+        const currentState = get();
+        const currentThread = currentState.threads.find(t => t.id === initiatingThreadId);
+        const enqueueFallback = () => {
+          if (!currentThread) return false;
+          const queued = queueFollowUp(currentState, currentThread, text, targetRunId);
+          set(s => ({
+            queuedPrompts: [...s.queuedPrompts, queued],
+            composerText: '',
+            composerVoiceMeta: null,
+            draftGeneration: s.draftGeneration + 1,
+            draftsByThreadId: Object.fromEntries(Object.entries(s.draftsByThreadId)
+              .filter(([id]) => id !== currentThread.id)),
+          }));
+          return true;
+        };
+        if (!targetRunId || !currentThread || !currentThread.running ||
+            !policy.isCurrent() || currentState.activeThreadId !== initiatingThreadId ||
+            !isCurrent(currentState)) {
+          if (!enqueueFallback()) restoreOriginatingDraft();
+          return;
+        }
+        try {
+          await policy.resolve();
+          if (!policy.isCurrent() || get().activeThreadId !== initiatingThreadId ||
+              get().threads.find(t => t.id === initiatingThreadId)?.activeRunId !== targetRunId) {
+            throw new SessionPolicyError('stale');
+          }
+          const receipt = await cuemeshClient.submitRunInput(
+            targetRunId, text, crypto.randomUUID(),
+          );
+          if (receipt.outcome === 'refused') throw new Error('CueMesh refused the follow-up');
+          set(s => ({
+            threads: s.threads.map(t => t.id !== initiatingThreadId ? t : {
+              ...t,
+              turns: t.turns.map(turn => turn.runId === targetRunId
+                ? { ...turn, steeredNotes: [...turn.steeredNotes, text] } : turn),
+            }),
+          }));
+          return;
+        } catch (error) {
+          if (error instanceof RunInputUnsupportedError && policy.isCurrent() && enqueueFallback()) return;
+          set(s => ({
+            threads: s.threads.map(t => t.id !== initiatingThreadId ? t :
+              { ...t, runReview: inputOwner(t) }),
+          }));
+          restoreOriginatingDraft();
+          return;
+        }
+      }
       if (targetRunId) {
         // A refused replacement must not stop the original run. Send rechecks after cancellation.
         try {

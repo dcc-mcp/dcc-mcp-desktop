@@ -128,6 +128,10 @@
   color: var(--dcc-warning);
 }
 
+.dcc-activity-trace [data-activity-kind="progress"] .dcc-trace-entry > span:first-child {
+  color: var(--dcc-secondary);
+}
+
 .dcc-activity-trace .av-agent-activity-detail pre {
   white-space: pre-wrap;
   overflow-wrap: anywhere;

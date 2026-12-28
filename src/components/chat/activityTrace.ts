@@ -1,8 +1,9 @@
 import type { AgentActivity, AgentSourceItem, AgentStreamingStatus } from '@auroraview/agent-ui';
 import { activitySources, publicActivities, publicActivityText } from '../../lib/chatActivity';
+import { isPublicProgressStep } from '../../lib/publicProgress';
 import type { ExecutionStep } from '../../types/workbench';
 
-export type TraceKind = 'command' | 'read' | 'tool' | 'delegate';
+export type TraceKind = 'command' | 'read' | 'tool' | 'delegate' | 'progress';
 type TraceItem = Exclude<AgentActivity, { kind: 'diff' }>;
 
 export interface TraceGroup {
@@ -46,7 +47,7 @@ export function publicReceiptText(value?: string) {
 
 function detail(item: AgentActivity, kind: TraceKind, fallback: string): TraceItem {
   const name = item.kind === 'tool' ? item.name : item.kind === 'command' ? item.command : '';
-  const label = operationName(name) || fallback;
+  const label = kind === 'progress' ? name : operationName(name) || fallback;
   const { id, status } = item;
   if (kind === 'command') {
     const code = item.kind === 'command' ? item.exitCode : undefined;
@@ -65,7 +66,7 @@ export function traceGroups(visible: readonly ExecutionStep[], active: boolean, 
   const seen = new Set<string>();
   publicActivities(visible, active).forEach((item, index) => {
     const step = visible[index];
-    const kind = operation(item, step.toolName);
+    const kind = isPublicProgressStep(step) ? 'progress' : operation(item, step.toolName);
     let group = groups.at(-1);
     if (!group || group.kind !== kind) {
       group = { key: JSON.stringify([kind, item.id, index]), kind, items: [], sources: [] };
