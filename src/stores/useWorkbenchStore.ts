@@ -6561,7 +6561,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     }
     const policy = captureDispatchPolicy(state, activeThread, connection);
     const isPersonalSession = Boolean(activeThread.cuemeshSessionId?.startsWith('personal_'));
-    const effectiveMode: 'preempt' | 'steer' = mode ?? (isPersonalSession ? 'steer' : 'preempt');
+    const effectiveMode: 'preempt' | 'steer' = mode ?? 'steer';
     // For personal-assistant sessions, never fall back to an arbitrary background lane
     // (`activeLanes[0]`); target only the thread's active dispatcher run or explicit main lane.
     const dispatcherLane = isPersonalSession
@@ -6608,14 +6608,23 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         const enqueueFallback = () => {
           if (!currentThread) return false;
           const queued = queueFollowUp(currentState, currentThread, text, targetRunId);
-          set(s => ({
-            queuedPrompts: [...s.queuedPrompts, queued],
-            composerText: '',
-            composerVoiceMeta: null,
-            draftGeneration: s.draftGeneration + 1,
-            draftsByThreadId: Object.fromEntries(Object.entries(s.draftsByThreadId)
-              .filter(([id]) => id !== currentThread.id)),
-          }));
+          let nextCount = 0;
+          set(s => {
+            const nextQueued = [...s.queuedPrompts, queued];
+            nextCount = nextQueued.length;
+            if (note) {
+              return { queuedPrompts: nextQueued };
+            }
+            return {
+              queuedPrompts: nextQueued,
+              composerText: s.activeThreadId === currentThread.id ? '' : s.composerText,
+              composerVoiceMeta: s.activeThreadId === currentThread.id ? null : s.composerVoiceMeta,
+              draftGeneration: s.draftGeneration + 1,
+              draftsByThreadId: Object.fromEntries(Object.entries(s.draftsByThreadId)
+                .filter(([id]) => id !== currentThread.id)),
+            };
+          });
+          get().showToast(i18n.t('chat.queuedCount', { count: nextCount }));
           return true;
         };
         if (!targetRunId || !currentThread || !currentThread.running ||

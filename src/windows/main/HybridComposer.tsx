@@ -1006,8 +1006,6 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
       return;
     }
     const initiatingThreadId = storeState.activeThreadId;
-    const initiatingThread = storeState.threads.find((th) => th.id === initiatingThreadId);
-    const isPersonal = Boolean(initiatingThread?.cuemeshSessionId?.startsWith('personal_'));
     const draftKey = resolveExternalRefDraftKey(initiatingThreadId);
     const originalUserBody = storeState.composerText;
     const prepared = preparePromptWithExternalRefs(draftKey);
@@ -2908,7 +2906,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
                   title={
                     activeThread?.cuemeshSessionId?.startsWith('personal_')
                       ? '立即发送给主助理调度（保持后台任务继续运行）'
-                      : '实时打断当前任务并按最新输入调整方向'
+                      : '当前回合结束后自动发送（不会打断运行中的任务）'
                   }
                 >
                   <Zap size={11.5} className="text-[var(--dcc-warning)]" />
