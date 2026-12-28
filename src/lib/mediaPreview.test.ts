@@ -86,6 +86,10 @@ describe('mediaPreview helpers', () => {
     expect(forbidden.detail).toMatch(/missing|outside/i);
     expect(classifyVideoMediaError(2).kind).toBe('network');
     expect(classifyVideoMediaError(null, 503).kind).toBe('network');
+    expect(classifyVideoMediaError(null, 415).kind).toBe('unsupported');
+    expect(classifyVideoMediaError(null, 415, 'image').detail).toMatch(/image format/i);
+    expect(classifyVideoMediaError(null, 503, 'image').detail).toMatch(/image stream/i);
+    expect(classifyVideoMediaError(null, null, 'image').title).toBe('Unable to preview image');
     expect(classifyVideoMediaError(3).kind).toBe('unsupported');
     expect(classifyVideoMediaError(4).kind).toBe('unsupported');
     expect(classifyVideoMediaError(null).kind).toBe('unsupported');

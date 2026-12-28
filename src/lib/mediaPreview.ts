@@ -131,6 +131,7 @@ export function resolveRelativeMediaPath(
 export function classifyVideoMediaError(
   mediaErrorCode?: number | null,
   httpStatus?: number | null,
+  mediaKind: MediaPreviewKind = 'video',
 ): ClassifiedMediaError {
   if (httpStatus === 404 || httpStatus === 410) {
     return {
@@ -153,13 +154,26 @@ export function classifyVideoMediaError(
       detail: 'The server refused to read this media file. It may be missing, outside permitted workspace roots, unsupported, or unreadable.',
     };
   }
+  if (httpStatus === 415) {
+    return {
+      kind: 'unsupported',
+      title: 'Unsupported media format',
+      detail:
+        mediaKind === 'image'
+          ? 'This image format cannot be previewed inside the side pane. Open it externally in your system viewer.'
+          : 'This video codec or container cannot be decoded inside the side pane. Open it in your system media player.',
+    };
+  }
   // HTMLMediaElement error codes:
   // 1 = MEDIA_ERR_ABORTED, 2 = MEDIA_ERR_NETWORK, 3 = MEDIA_ERR_DECODE, 4 = MEDIA_ERR_SRC_NOT_SUPPORTED
-  if (mediaErrorCode === 2 || httpStatus >= 500) {
+  if (mediaErrorCode === 2 || (typeof httpStatus === 'number' && httpStatus >= 500)) {
     return {
       kind: 'network',
       title: 'Network or read error',
-      detail: 'Loading the video stream was interrupted. Retry or open the file in your system player.',
+      detail:
+        mediaKind === 'image'
+          ? 'Loading the image stream was interrupted. Retry or open the file in your system viewer.'
+          : 'Loading the video stream was interrupted. Retry or open the file in your system player.',
     };
   }
   if (mediaErrorCode === 3 || mediaErrorCode === 4) {
@@ -167,6 +181,13 @@ export function classifyVideoMediaError(
       kind: 'unsupported',
       title: 'Unsupported media format',
       detail: 'This video codec or container cannot be decoded inside the side pane. Open it in your system media player.',
+    };
+  }
+  if (mediaKind === 'image') {
+    return {
+      kind: 'unsupported',
+      title: 'Unable to preview image',
+      detail: 'The side pane could not load or decode this image. Verify the file is valid and inside the workspace, or open it externally.',
     };
   }
   return {

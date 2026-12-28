@@ -554,4 +554,79 @@ describe('MediaPreviewStage error handling and external open', () => {
       .map((n) => n.children[0]);
     expect(alert).toEqual(['Network or read error']);
   });
+
+  it('probes image error status to distinguish 403, 404, 415 and promotes external open', async () => {
+    const filePath = 'C:\\Users\\demo\\输出 目录\\render 01.jpg';
+    const streamUrl = `http://127.0.0.1:7474/api/v1/files/stream?path=${encodeURIComponent(filePath)}`;
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce({ status: 403 } as Response)
+      .mockResolvedValueOnce({ status: 404 } as Response)
+      .mockResolvedValueOnce({ status: 415 } as Response);
+
+    act(() => {
+      ui = create(
+        h(MediaPreviewStage, {
+          url: streamUrl,
+          filePath,
+          title: 'render 01.jpg',
+          mediaKind: 'image',
+        }),
+      );
+    });
+
+    act(() => {
+      ui!.root.findByType('img').props.onError();
+    });
+    await flushMicrotasks();
+
+    expect(fetchSpy).toHaveBeenCalledWith(streamUrl, expect.objectContaining({ method: 'HEAD' }));
+    const alert403 = ui!.root.findByProps({ role: 'alert' });
+    expect(alert403.findAll((n) => n.children.includes('Unable to access media file')).length).toBeGreaterThan(0);
+    // Primary action is promoted to external open instead of hammering the denied URL.
+    const buttons403 = alert403.findAllByType('button');
+    expect(buttons403[0].findAll((n) => n.children.includes('外部打开')).length).toBeGreaterThan(0);
+    act(() => buttons403[0].props.onClick());
+    expect(openPathInOsMock).toHaveBeenCalledWith(filePath);
+
+    // Retry and receive 404 (missing file).
+    act(() => findButtonByText(ui!, '重试加载')!.props.onClick());
+    act(() => ui!.root.findByType('img').props.onError());
+    await flushMicrotasks();
+    expect(
+      ui!.root.findByProps({ role: 'alert' }).findAll((n) => n.children.includes('File not found')).length,
+    ).toBeGreaterThan(0);
+
+    // Retry and receive 415 (unsupported image format).
+    act(() => findButtonByText(ui!, '重试加载')!.props.onClick());
+    act(() => ui!.root.findByType('img').props.onError());
+    await flushMicrotasks();
+    expect(
+      ui!.root.findByProps({ role: 'alert' }).findAll((n) => n.children.includes('Unsupported media format')).length,
+    ).toBeGreaterThan(0);
+  });
+
+  it('keeps retry as the primary action on transient image network errors', async () => {
+    const streamUrl = 'http://127.0.0.1:7474/api/v1/files/stream?path=%2Fws%2Fshot.jpg';
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({ status: 503 } as Response);
+
+    act(() => {
+      ui = create(
+        h(MediaPreviewStage, {
+          url: streamUrl,
+          filePath: '/ws/shot.jpg',
+          title: 'shot.jpg',
+          mediaKind: 'image',
+        }),
+      );
+    });
+
+    act(() => ui!.root.findByType('img').props.onError());
+    await flushMicrotasks();
+
+    const alert = ui!.root.findByProps({ role: 'alert' });
+    expect(alert.findAll((n) => n.children.includes('Network or read error')).length).toBeGreaterThan(0);
+    const buttons = alert.findAllByType('button');
+    expect(buttons[0].findAll((n) => n.children.includes('重试加载')).length).toBeGreaterThan(0);
+  });
 });
