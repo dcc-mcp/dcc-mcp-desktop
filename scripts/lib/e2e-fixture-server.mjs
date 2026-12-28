@@ -352,6 +352,25 @@ export async function startDeterministicE2eFixture(distDir = path.resolve(proces
         return sendJson(req, res, { approvals: state.approvalsBySession.get(sid) ?? [] });
       }
 
+      if (p === '/api/v1/accounts/me') {
+        return sendJson(req, res, {
+          account_id: 'default',
+          subject_id: 'local:e2e-fixture',
+          auth_method: 'local',
+          roles: ['owner'],
+        });
+      }
+
+      const sessionPolicyMatch = p.match(/^\/api\/v1\/sessions\/([^/]+)\/policy$/);
+      if (sessionPolicyMatch) {
+        return sendJson(req, res, { error: 'not_found' }, 404);
+      }
+
+      const engineOptionsMatch = p.match(/^\/api\/v1\/agents\/([^/]+)\/engine-options$/);
+      if (engineOptionsMatch) {
+        return sendJson(req, res, { error: 'not_found' }, 404);
+      }
+
       const sessionMsgsMatch = p.match(/^\/api\/v1\/sessions\/([^/]+)\/messages$/);
       if (sessionMsgsMatch) {
         const sid = decodeURIComponent(sessionMsgsMatch[1]);
