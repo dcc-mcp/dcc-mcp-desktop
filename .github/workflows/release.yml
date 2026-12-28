@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
     inputs:
       channel:
-        description: 'Release channel to build (stable, nightly, or dry-run)'
+        description: 'Release channel (Beta follows the candidate rollout floor, Preview requires the private team repository)'
         required: false
         default: 'nightly'
         type: choice
@@ -19,8 +19,18 @@ on:
           - nightly
           - stable
           - dry-run
+          - beta
+          - preview
       tag:
-        description: 'Version tag for stable/dry-run (defaults to v<package.json>); nightly always uses nightly'
+        description: 'Version tag for stable/beta/dry-run (defaults to v<package.json>); nightly always uses nightly'
+        required: false
+        type: string
+      preview_commit:
+        description: 'Private Preview only, full approved PR head SHA'
+        required: false
+        type: string
+      preview_pr:
+        description: 'Private Preview only, merged PR number for the approved revision'
         required: false
         type: string
 
@@ -28,7 +38,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref }}-${{ github.event.inputs.channel || github.event_name }}
+  # An overlapping main push, tag event or manual retry must see the prior
+  # candidate before resolving its own build plan.
+  group: >-
+    ${{ vars.DCC_BUDDY_CANDIDATE_FROM != '' && (github.event_name == 'push' ||
+        inputs.channel == 'stable' || inputs.channel == 'beta') && 'desktop-candidate-build'
+        || format('release-{0}-{1}', github.ref, github.event.inputs.channel || github.event_name) }}
   cancel-in-progress: false
 
 jobs:
@@ -51,6 +66,7 @@ jobs:
 
   plan:
     name: Resolve release plan
+    if: github.repository != vars.DCC_BUDDY_PREVIEW_REPOSITORY || (github.event_name == 'workflow_dispatch' && inputs.channel == 'preview')
     # GitHub only lists private drafts for callers with push access.
     permissions:
       contents: write
@@ -76,6 +92,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           CUSTOM_TAG: ${{ inputs.tag }}
           REQUESTED_CHANNEL: ${{ inputs.channel }}
+          CANDIDATE_FROM: ${{ vars.DCC_BUDDY_CANDIDATE_FROM }}
+          PREVIEW_COMMIT: ${{ inputs.preview_commit }}
+          PREVIEW_PR: ${{ inputs.preview_pr }}
+          PREVIEW_REPOSITORY: ${{ vars.DCC_BUDDY_PREVIEW_REPOSITORY }}
         run: node scripts/ci/release-draft.mjs plan
 
   prepare-notes:
@@ -91,11 +111,16 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.plan.outputs.checkout_ref }}
+          persist-credentials: false
       - id: prepare
         env:
           CHANNEL: ${{ needs.plan.outputs.channel }}
           TAG: ${{ needs.plan.outputs.tag }}
         run: |
+          if [[ "$CHANNEL" == "preview" ]]; then
+            test "${{ github.event.repository.private }}" = true
+            test "$TAG" = "preview-$(git rev-parse HEAD)"
+          fi
           node scripts/ci/prepared-release-notes.mjs prepare "$CHANNEL" "$TAG" prepared-notes.json
           echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           echo "sha256=$(sha256sum prepared-notes.json | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
@@ -136,6 +161,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.prepare-notes.outputs.commit }}
+          persist-credentials: false
       - uses: vx-org/vx@b642d13c7df30fba2f90bb4b3a71b880553e9dab
         with:
           version: "0.9.40"
@@ -174,15 +200,25 @@ jobs:
           security import "$certificate_path" -k "$keychain_path" -P "$APPLE_CERTIFICATE_PASSWORD" \
             -T /usr/bin/codesign -T /usr/bin/security
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$keychain_path"
-          security list-keychains -d user -s "$keychain_path" $(security list-keychains -d user | tr -d '"')
+          keychains=("$keychain_path")
+          while read -r existing; do
+            existing="${existing//\"/}"
+            if [[ -n "$existing" && "$existing" != "$keychain_path" ]]; then
+              keychains+=("$existing")
+            fi
+          done < <(security list-keychains -d user)
+          security list-keychains -d user -s "${keychains[@]}"
           rm -f "$certificate_path"
       - name: Check version contract
         shell: bash
+        env:
+          CHANNEL: ${{ needs.plan.outputs.channel }}
+          TAG: ${{ needs.plan.outputs.tag }}
         run: |
-          if [[ "${{ needs.plan.outputs.channel }}" == "nightly" ]]; then
+          if [[ "$CHANNEL" == "nightly" || "$CHANNEL" == "preview" ]]; then
             vx node scripts/ci/check-version.mjs
           else
-            vx node scripts/ci/check-version.mjs "${{ needs.plan.outputs.tag }}"
+            vx node scripts/ci/check-version.mjs "$TAG"
           fi
       - name: Build signed Tauri bundles
         shell: bash
@@ -222,35 +258,81 @@ jobs:
       - name: Stage normalized platform release artifacts & SHA-256 sums
         run: vx node scripts/ci/stage-platform-artifacts.mjs ${{ matrix.platform }} staged-release
       - name: Upload platform artifacts
+        if: needs.plan.outputs.channel != 'preview' || (github.event.repository.private && github.repository == vars.DCC_BUDDY_PREVIEW_REPOSITORY)
         uses: actions/upload-artifact@v4
         with:
-          name: desktop-${{ matrix.platform }}
-          overwrite: true
+          name: ${{ needs.plan.outputs.channel == 'preview' && 'preview' || 'desktop' }}-${{ matrix.platform }}
+          overwrite: ${{ needs.plan.outputs.channel != 'beta' && needs.plan.outputs.channel != 'preview' }}
           retention-days: 7
           path: staged-release/${{ matrix.platform }}/*
+          if-no-files-found: error
+
+  verify-preview:
+    name: Verify private team Preview archives
+    needs: [plan, prepare-notes, build]
+    if: success() && needs.plan.outputs.channel == 'preview' && github.event.repository.private && github.repository == vars.DCC_BUDDY_PREVIEW_REPOSITORY
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare-notes.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: release-tools
+          persist-credentials: false
+          sparse-checkout: scripts/ci
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ needs.prepare-notes.outputs.artifact }}
+          path: release-inputs
+          merge-multiple: true
+      - name: Check approval, actual expiry and anonymous denial for each archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREVIEW_COMMIT: ${{ inputs.preview_commit }}
+          PREVIEW_PR: ${{ inputs.preview_pr }}
+          PREVIEW_REPOSITORY: ${{ vars.DCC_BUDDY_PREVIEW_REPOSITORY }}
+          EXPECTED_SHA256: ${{ needs.prepare-notes.outputs.sha256 }}
+        run: |
+          printf '%s  %s\n' "$EXPECTED_SHA256" release-inputs/prepared-notes.json | sha256sum --check --strict
+          node release-tools/scripts/ci/release-preview.mjs > private-preview.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: private-preview-receipt-${{ github.run_attempt }}
+          path: private-preview.json
+          retention-days: 7
           if-no-files-found: error
 
   publish:
     name: Publish multi-platform release & updater manifest
     permissions:
+      actions: read
       contents: write
       pull-requests: read
     concurrency:
-      group: desktop-publish-${{ needs.plan.outputs.channel }}
+      group: desktop-publish-${{ needs.plan.outputs.channel == 'beta' && 'stable' || needs.plan.outputs.channel }}
       cancel-in-progress: false
     env:
       CHANNEL: ${{ needs.plan.outputs.channel }}
       TAG: ${{ needs.plan.outputs.tag }}
       MANIFEST: ${{ needs.plan.outputs.manifest_name }}
     outputs:
-      manifest_sha256: ${{ steps.readback.outputs.manifest_sha256 }}
+      manifest_sha256: ${{ steps.detect.outputs.published == 'true' && steps.restore-frozen.outputs.manifest_sha256 || steps.readback.outputs.manifest_sha256 }}
     needs: [plan, prepare-notes, build]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.prepare-notes.result == 'success' && needs.build.result == 'success' && needs.plan.outputs.should_build == 'true' }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.prepare-notes.result == 'success' && needs.build.result == 'success' && needs.plan.outputs.should_build == 'true' && needs.plan.outputs.channel != 'preview' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.prepare-notes.outputs.commit }}
+          persist-credentials: false
       # Manual retries may point to an older tag that lacks the draft tooling.
       - uses: actions/checkout@v4
         with:
@@ -287,8 +369,13 @@ jobs:
           cat release-artifacts/SHA256SUMS.txt
       - name: Create signed Tauri v2 updater manifest (${{ needs.plan.outputs.manifest_name }})
         run: |
-          node scripts/ci/create-updater-manifest.mjs release-artifacts "$TAG" "$GITHUB_REPOSITORY" --prepared release-inputs/prepared-notes.json --output "$MANIFEST"
-          node scripts/ci/prepared-release-notes.mjs verify "$CHANNEL" "$TAG" release-inputs/prepared-notes.json "release-artifacts/$MANIFEST" "$GITHUB_REPOSITORY"
+          extra=()
+          if [[ "$CHANNEL" == beta ]]; then
+            schema="$(node release-tools/scripts/ci/release-candidate-job.mjs schema)"
+            extra=(--channel beta --freeze-stable --disk-schema-version "$schema")
+          fi
+          node release-tools/scripts/ci/create-updater-manifest.mjs release-artifacts "$TAG" "$GITHUB_REPOSITORY" --prepared release-inputs/prepared-notes.json --output "$MANIFEST" "${extra[@]}"
+          node release-tools/scripts/ci/prepared-release-notes.mjs verify "$CHANNEL" "$TAG" release-inputs/prepared-notes.json "release-artifacts/$MANIFEST" "$GITHUB_REPOSITORY"
           test -s "release-artifacts/$MANIFEST"
           test "$(find release-artifacts -type f \( -iname '*.msi' -o -iname '*.dmg' -o -iname '*.AppImage' -o -iname '*.deb' \) | wc -l)" -ge 1
       - name: Upload updater manifest workflow artifact
@@ -307,9 +394,27 @@ jobs:
           test "$(find release-artifacts -type f | wc -l)" -eq "$(find publish-flat -type f | wc -l)"
           (cd publish-flat && sha256sum --check --strict SHA256SUMS.txt)
           node release-tools/scripts/ci/verify-release-assets.mjs "$MANIFEST"
+      - name: Detect an already-published Beta candidate before staging
+        id: detect
+        if: needs.plan.outputs.should_publish == 'true' && needs.plan.outputs.channel == 'beta'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node release-tools/scripts/ci/release-draft.mjs detect-beta
+      - name: Restore the original frozen Beta record for reconciliation
+        id: restore-frozen
+        if: needs.plan.outputs.should_publish == 'true' && needs.plan.outputs.channel == 'beta' && steps.detect.outputs.published == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRAFT_ID: ${{ steps.detect.outputs.id }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" > run-artifacts.json
+          artifact_name="$(node release-tools/scripts/ci/release-draft.mjs select-frozen-artifact run-artifacts.json)"
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "$artifact_name" --dir .
+          node release-tools/scripts/ci/release-draft.mjs verify-restored-frozen
       - name: Stage assets on the private draft
         id: stage
-        if: needs.plan.outputs.should_publish == 'true'
+        if: needs.plan.outputs.should_publish == 'true' && steps.detect.outputs.published != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           DRAFT_ID: ${{ needs.plan.outputs.draft_id }}
@@ -317,7 +422,7 @@ jobs:
         run: node release-tools/scripts/ci/release-draft.mjs stage
       - name: Read back the exact draft manifest and verify bytes, notes and assets
         id: readback
-        if: needs.plan.outputs.should_publish == 'true'
+        if: needs.plan.outputs.should_publish == 'true' && steps.detect.outputs.published != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           DRAFT_ID: ${{ steps.stage.outputs.id }}
@@ -328,14 +433,38 @@ jobs:
           asset_id=$(jq -er --arg name "$MANIFEST" '.assets[] | select(.name == $name) | .id' release-metadata.json)
           gh api -H 'Accept: application/octet-stream' "repos/$GITHUB_REPOSITORY/releases/assets/$asset_id" > downloaded-manifest.json
           cmp -- "release-artifacts/$MANIFEST" downloaded-manifest.json
-          node scripts/ci/prepared-release-notes.mjs verify "$CHANNEL" "$TAG" release-inputs/prepared-notes.json downloaded-manifest.json "$GITHUB_REPOSITORY"
-          node scripts/ci/verify-updater-manifest.mjs downloaded-manifest.json asset-names.json
+          node release-tools/scripts/ci/prepared-release-notes.mjs verify "$CHANNEL" "$TAG" release-inputs/prepared-notes.json downloaded-manifest.json "$GITHUB_REPOSITORY"
+          node release-tools/scripts/ci/verify-updater-manifest.mjs downloaded-manifest.json asset-names.json
           echo "manifest_sha256=$(sha256sum downloaded-manifest.json | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
-      - name: Publish the verified draft once
-        if: ${{ success() && !cancelled() && needs.plan.outputs.should_publish == 'true' && steps.readback.outcome == 'success' }}
+      - name: Freeze both feeds and every verified Beta asset before opt-in
+        if: needs.plan.outputs.channel == 'beta' && steps.readback.outcome == 'success' && steps.detect.outputs.published != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           DRAFT_ID: ${{ steps.stage.outputs.id }}
+          RELEASE_PR: ${{ needs.plan.outputs.release_pr }}
+          NOTES_SHA256: ${{ needs.prepare-notes.outputs.sha256 }}
+          CANDIDATE_FROM: ${{ vars.DCC_BUDDY_CANDIDATE_FROM }}
+          MANUAL_ACCEPTANCE: ${{ vars.DCC_BUDDY_REQUIRE_MANUAL_ACCEPTANCE }}
+        run: |
+          asset_id=$(jq -er '.assets[] | select(.name == "latest.json") | .id' release-metadata.json)
+          gh api -H 'Accept: application/octet-stream' "repos/$GITHUB_REPOSITORY/releases/assets/$asset_id" > downloaded-stable.json
+          cmp -- release-artifacts/latest.json downloaded-stable.json
+          node release-tools/scripts/ci/verify-updater-manifest.mjs downloaded-stable.json asset-names.json
+          node release-tools/scripts/ci/release-candidate-job.mjs freeze
+      - name: Retain immutable candidate identity separately from release assets
+        if: needs.plan.outputs.channel == 'beta' && steps.readback.outcome == 'success' && steps.detect.outputs.published != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: frozen-candidate-${{ github.run_attempt }}
+          path: frozen-candidate.json
+          retention-days: 90
+          if-no-files-found: error
+      - name: Publish the verified draft once
+        if: ${{ success() && !cancelled() && needs.plan.outputs.should_publish == 'true' && ((steps.detect.outputs.published == 'true' && steps.restore-frozen.outcome == 'success') || steps.readback.outcome == 'success') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRAFT_ID: ${{ steps.detect.outputs.published == 'true' && steps.detect.outputs.id || steps.stage.outputs.id }}
+          CANDIDATE_FROM: ${{ vars.DCC_BUDDY_CANDIDATE_FROM }}
         run: node release-tools/scripts/ci/release-draft.mjs publish
 
   reconcile-promotion:
@@ -375,6 +504,7 @@ jobs:
           jq -r '.assets[] | "\(.id) \(.name) \(.digest // "")"' reconcile-release.json > reconcile-assets.txt
           while read -r asset_id name digest; do
             [ -n "$name" ] || continue
+            [[ "$asset_id" =~ ^[1-9][0-9]*$ && "$name" =~ ^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$ ]]
             gh api -H 'Accept: application/octet-stream' "repos/$GITHUB_REPOSITORY/releases/assets/$asset_id" > "reconcile-flat/$name"
             [ -z "$digest" ] || printf '%s  %s\n' "${digest#sha256:}" "$name"
           done < reconcile-assets.txt > reconcile-digests.txt
@@ -392,7 +522,7 @@ jobs:
   mark-released:
     name: Mark the merged version PR as tagged
     needs: [plan, publish]
-    if: ${{ always() && needs.publish.result == 'success' && needs.plan.outputs.should_publish == 'true' && needs.plan.outputs.release_pr != '' }}
+    if: ${{ always() && needs.publish.result == 'success' && needs.plan.outputs.should_publish == 'true' && needs.plan.outputs.channel != 'beta' && needs.plan.outputs.release_pr != '' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read

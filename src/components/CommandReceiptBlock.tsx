@@ -1,10 +1,12 @@
-import { useState, type CSSProperties } from 'react';
+import { useState, type CSSProperties, type ReactNode } from 'react';
 import {
   COMMAND_SUMMARY_MAX_CHARS,
   buildCommandDiagnosticPrompt,
   classifyCommandReceipt,
   foldCommandReceipts,
   formatCommandDuration,
+  receiptKey,
+  commandSummary,
   type CommandOutcome,
   type CommandReceipt,
   type ReceiptCapability,
@@ -13,6 +15,7 @@ import {
 
 export interface CommandReceiptBlockProps {
   receipt: CommandReceipt;
+  renderOutput?: (artifact: ToolOutputRef, receipt: CommandReceipt) => ReactNode;
   defaultExpanded?: boolean;
   onExpandLog?: (artifact: ToolOutputRef, receipt: CommandReceipt) => void;
   onDiagnose?: (receipt: CommandReceipt, prompt: string) => void;
@@ -21,6 +24,8 @@ export interface CommandReceiptBlockProps {
 
 export interface CommandReceiptListProps {
   receipts: readonly CommandReceipt[];
+  retryAttempt?: number;
+  renderOutput?: CommandReceiptBlockProps['renderOutput'];
   capability?: ReceiptCapability | null;
   onExpandLog?: (artifact: ToolOutputRef, receipt: CommandReceipt) => void;
   onDiagnose?: (receipt: CommandReceipt, prompt: string) => void;
@@ -69,6 +74,7 @@ function outcomeBadgeStyle(outcome: CommandOutcome): CSSProperties {
 
 export function CommandReceiptBlock({
   receipt,
+  renderOutput,
   defaultExpanded = false,
   onExpandLog,
   onDiagnose,
@@ -76,9 +82,13 @@ export function CommandReceiptBlock({
 }: CommandReceiptBlockProps) {
   const [expanded, setExpanded] = useState(defaultExpanded);
   const classification = classifyCommandReceipt(receipt);
-  const artifact = receipt.log_artifact;
-  const hasSummary = Boolean(receipt.output_summary && receipt.output_summary.length > 0);
+  const artifact = (onExpandLog || renderOutput) && !receipt.log_artifact_unavailable &&
+    receipt.log_artifact?.run_id === receipt.run_id ? receipt.log_artifact : undefined;
+  const summary = commandSummary(receipt.output_summary, receipt.log_artifact);
+  const hasSummary = !!summary?.text;
   const hasDetails = hasSummary || Boolean(artifact) || receipt.log_artifact_unavailable === true;
+  const canDiagnose = !!onDiagnose && classification.canDiagnose;
+  const canRetry = !!onRetry && classification.canRetry && !classification.localFallback;
 
   const handleToggleExpand = () => {
     const next = !expanded;
@@ -104,7 +114,7 @@ export function CommandReceiptBlock({
       data-command-id={receipt.command_id}
       data-attempt={receipt.attempt}
       data-outcome={classification.outcome}
-      className="rounded-[10px] border p-3"
+      className="min-w-0 rounded-lg border p-3 [overflow-wrap:anywhere]"
       style={{
         backgroundColor: 'var(--dcc-card)',
         borderColor: 'var(--dcc-card-border)',
@@ -112,18 +122,19 @@ export function CommandReceiptBlock({
       }}
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex min-w-0 flex-1 items-center gap-2">
+        <div className="flex min-w-0 flex-auto items-center gap-2">
           <span
-            className="shrink-0 whitespace-nowrap rounded border px-1.5 py-0.5 font-mono text-[10px] font-medium"
+            className="min-w-0 truncate rounded border px-1.5 py-0.5 font-mono text-xs font-medium"
+            title={classification.label}
             style={outcomeBadgeStyle(classification.outcome)}
           >
             {classification.label}
           </span>
           <span
             className="min-w-0 truncate font-mono text-[12px] font-medium"
-            title={receipt.command_id}
+            title={receipt.title || receipt.command_id}
           >
-            {receipt.command_id}
+            {receipt.title || receipt.command_id}
           </span>
           {classification.localFallback && (
             <span
@@ -140,12 +151,12 @@ export function CommandReceiptBlock({
           )}
         </div>
 
-        <div className="flex shrink-0 items-center gap-1.5">
+        <div className="flex min-w-0 flex-col gap-2">
           {hasDetails && (
             <button
               type="button"
               onClick={handleToggleExpand}
-              className="shrink-0 whitespace-nowrap rounded border px-2 py-1 text-[11px] font-medium"
+              className="min-h-11 shrink-0 whitespace-nowrap rounded border px-2 py-1 text-xs font-medium"
               style={{
                 backgroundColor: 'var(--dcc-elevated)',
                 borderColor: 'var(--dcc-divider)',
@@ -156,33 +167,27 @@ export function CommandReceiptBlock({
               {expanded ? 'Hide log' : artifact ? 'Expand log' : 'Show output'}
             </button>
           )}
-          {onDiagnose && classification.canDiagnose && (
-            <button
-              type="button"
-              onClick={handleDiagnose}
-              className="shrink-0 whitespace-nowrap rounded border px-2 py-1 text-[11px] font-medium"
-              style={{
-                backgroundColor: 'var(--dcc-elevated)',
-                borderColor: 'var(--dcc-border-strong)',
-                color: 'var(--dcc-text)',
-              }}
-            >
-              Ask Agent to Diagnose
-            </button>
-          )}
-          {onRetry && classification.canRetry && (
-            <button
-              type="button"
-              onClick={handleRetry}
-              className="shrink-0 whitespace-nowrap rounded border px-2 py-1 text-[11px] font-medium"
-              style={{
-                backgroundColor: 'var(--dcc-elevated)',
-                borderColor: 'var(--dcc-divider)',
-                color: 'var(--dcc-text)',
-              }}
-            >
-              Retry
-            </button>
+          {(canDiagnose || canRetry) && (
+            <details>
+              <summary aria-label="Command actions"
+                className="flex min-h-11 shrink-0 cursor-pointer items-center justify-center whitespace-nowrap rounded border border-[var(--dcc-divider)] px-3 text-xs">
+                Agent •••
+              </summary>
+              <div className="mt-1 flex min-w-0 flex-col gap-1">
+                {canDiagnose && (
+                  <button type="button" onClick={handleDiagnose}
+                    className="min-h-11 shrink-0 whitespace-nowrap rounded border border-[var(--dcc-border-strong)] bg-[var(--dcc-elevated)] px-2 text-xs">
+                    Ask Agent to Diagnose
+                  </button>
+                )}
+                {canRetry && (
+                  <button type="button" onClick={handleRetry}
+                    className="min-h-11 shrink-0 whitespace-nowrap rounded border border-[var(--dcc-divider)] bg-[var(--dcc-elevated)] px-2 text-xs">
+                    Retry
+                  </button>
+                )}
+              </div>
+            </details>
           )}
         </div>
       </div>
@@ -192,14 +197,16 @@ export function CommandReceiptBlock({
         style={{ color: 'var(--dcc-muted)' }}
       >
         <span className="min-w-0 truncate">run:{receipt.run_id}</span>
+        {receipt.title && <span className="min-w-0 truncate">id:{receipt.command_id}</span>}
         <span className="shrink-0 whitespace-nowrap">attempt:{receipt.attempt}</span>
         <span className="min-w-0 truncate">node:{classification.nodeLabel}</span>
         <span className="min-w-0 truncate">runtime:{receipt.runtime}</span>
+        <span className="shrink-0 whitespace-nowrap">exit:{receipt.exit_code ?? '—'}</span>
         <span className="shrink-0 whitespace-nowrap">
           elapsed:{formatCommandDuration(receipt.elapsed_ms)}
         </span>
         {receipt.signal && (
-          <span className="shrink-0 whitespace-nowrap">signal:{receipt.signal}</span>
+          <span className="min-w-0 truncate">signal:{receipt.signal}</span>
         )}
         {receipt.termination_reason && (
           <span className="shrink-0 whitespace-nowrap">
@@ -211,14 +218,14 @@ export function CommandReceiptBlock({
       {hasSummary && (
         <pre
           data-testid="command-receipt-summary"
-          className="mt-2.5 max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-[7px] border p-2 font-mono text-[11px]"
+          className={`mt-2 whitespace-pre-wrap break-words rounded-lg border p-2 font-mono text-xs ${expanded ? 'max-h-60 overflow-auto' : 'line-clamp-2'}`}
           style={{
             backgroundColor: 'var(--dcc-code-block)',
             borderColor: 'var(--dcc-divider)',
             color: 'var(--dcc-secondary)',
           }}
         >
-          {receipt.output_summary}
+          {summary.text}
         </pre>
       )}
 
@@ -253,7 +260,8 @@ export function CommandReceiptBlock({
               No external log artifact attached; showing bounded summary only.
             </span>
           )}
-          {receipt.output_bounded && (
+          {artifact && renderOutput?.(artifact, receipt)}
+          {(receipt.output_bounded || summary?.truncated) && (
             <div className="mt-1 text-[10.5px]" style={{ color: 'var(--dcc-muted)' }}>
               Summary is bounded to {COMMAND_SUMMARY_MAX_CHARS} characters.
             </div>
@@ -266,6 +274,8 @@ export function CommandReceiptBlock({
 
 export function CommandReceiptList({
   receipts,
+  retryAttempt,
+  renderOutput,
   capability,
   onExpandLog,
   onDiagnose,
@@ -304,6 +314,9 @@ export function CommandReceiptList({
         </span>
       </div>
 
+      {capability?.status === 'partial' && capability.reason && (
+        <p className="mt-2 text-xs text-[var(--dcc-secondary)]">{capability.reason}</p>
+      )}
       {capability?.status === 'unsupported' && (
         <div
           data-testid="command-receipts-unsupported"
@@ -316,14 +329,15 @@ export function CommandReceiptList({
       )}
 
       {folded.length > 0 ? (
-        <div className="mt-3 space-y-2">
+        <div className="dcc-scroll-thin mt-3 max-h-[min(60vh,36rem)] min-w-0 space-y-2 overflow-y-auto overflow-x-hidden">
           {folded.map((receipt) => (
             <CommandReceiptBlock
-              key={`${receipt.attempt}\0${receipt.command_id}`}
+              key={receiptKey(receipt)}
               receipt={receipt}
+              renderOutput={renderOutput}
               onExpandLog={onExpandLog}
               onDiagnose={onDiagnose}
-              onRetry={onRetry}
+              onRetry={retryAttempt === undefined || receipt.attempt === retryAttempt ? onRetry : undefined}
             />
           ))}
         </div>

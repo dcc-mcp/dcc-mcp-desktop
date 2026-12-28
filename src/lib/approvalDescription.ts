@@ -1,3 +1,5 @@
+import { isGatewayApprovalTitle, linkedGatewayOperation } from './gatewayApproval.ts';
+
 export interface ApprovalOptionSummary {
   id?: string;
   label?: string;
@@ -9,6 +11,7 @@ export interface ApprovalToolUpdate {
   seq?: number;
   data?: {
     run_id?: string | null;
+    session_id?: string | null;
     tool_id?: string | null;
     tool_call_id?: string | null;
     call_id?: string | null;
@@ -31,6 +34,7 @@ export interface ApprovalDescriptionInput {
   callId?: string | null;
   events?: ApprovalToolUpdate[];
   runId?: string | null;
+  sessionId?: string | null;
   identified?: boolean | null;
   t?: ApprovalDescriptionTranslate;
 }
@@ -632,6 +636,8 @@ export interface ApprovalSnapshotDescriptionFields {
   detail: string;
   run_id: string;
   call_id?: string;
+  session_id?: string;
+  unidentified_gateway?: boolean;
 }
 
 export function mergeApprovalSnapshotDescriptions<T extends ApprovalSnapshotDescriptionFields>(
@@ -640,7 +646,10 @@ export function mergeApprovalSnapshotDescriptions<T extends ApprovalSnapshotDesc
   t: ApprovalDescriptionTranslate = (_key, fallback) => fallback,
 ): T[] {
   return snapshots.map((approval) => {
-    const local = current.find((item) => item.approval_id === approval.approval_id);
+    if (approval.unidentified_gateway || isGatewayApprovalTitle(cleanText(approval.title))) return approval;
+    const local = current.find(item => item.approval_id === approval.approval_id &&
+      item.run_id === approval.run_id && item.session_id === approval.session_id &&
+      (!approval.call_id || item.call_id === approval.call_id));
     if (!local) return approval;
     const snapshotTitle = cleanText(approval.title);
     const localIsUnidentified = isGenericApprovalTitle(cleanText(local.title))
@@ -666,6 +675,13 @@ export function resolveApprovalDescription(
     !value || isGenericApprovalTitle(value)
     || (Boolean(localizedUnidentifiedTitle) && value === localizedUnidentifiedTitle);
   const rawTitle = cleanText(input.title);
+  if (isGatewayApprovalTitle(rawTitle)) {
+    const matched = linkedGatewayOperation({ ...input, title: rawTitle });
+    const description = renderDescription(
+      matched?.title ?? '', matched?.detail ?? '', '', '', '', !!matched, isUnidentifiedTitle, t,
+    );
+    return { ...description, persistentGrantRecommended: false };
+  }
   const rawDetail = cleanText(input.detail);
   const explicitlyUnidentified = input.identified === false;
   const rawIdentified = !explicitlyUnidentified && Boolean(

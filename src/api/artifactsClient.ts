@@ -186,6 +186,32 @@ export async function getMobileNetworkStatus(): Promise<MobileNetworkStatus> {
   return fetchCueMeshJson<MobileNetworkStatus>('/api/v1/web-auth/network');
 }
 
+function isValidPairingUrl(value: unknown): value is string {
+  return typeof value === 'string' && /^https?:\/\//i.test(value) && URL.canParse(value);
+}
+
+function isMalformedIpv6LanHost(host: string): boolean {
+  if (host.startsWith('[')) {
+    return !host.endsWith(']');
+  }
+  return host.includes(':');
+}
+
+function matchMalformedIpv6LanHost(value: unknown, lanHosts: string[]): string | null {
+  if (typeof value !== 'string' || !/^https?:\/\//i.test(value)) return null;
+  const authorityAndRest = value.replace(/^https?:\/\//i, '');
+  const authorityEnd = authorityAndRest.search(/[/?#]/);
+  const authority = authorityEnd === -1 ? authorityAndRest : authorityAndRest.slice(0, authorityEnd);
+  for (const host of lanHosts) {
+    if (!isMalformedIpv6LanHost(host)) continue;
+    if (authority === host) return host;
+    if (authority.startsWith(`${host}:`) && /^\d+$/.test(authority.slice(host.length + 1))) {
+      return host;
+    }
+  }
+  return null;
+}
+
 export async function createMobilePairingTicket(label?: string): Promise<MobilePairTicketPayload> {
   const payload = await fetchCueMeshJson<MobilePairTicketPayload>('/api/v1/web-auth/pair', {
     method: 'POST',
@@ -197,13 +223,59 @@ export async function createMobilePairingTicket(label?: string): Promise<MobileP
       !payload.lan_hosts.every(host => typeof host === 'string')) {
     throw new Error('Invalid pairing response');
   }
-  for (const url of [...payload.redeem_urls, payload.primary_redeem_url, payload.relay_redeem_url]) {
+
+  const droppedLanHosts = new Set<string>();
+  const validRedeemUrls: string[] = [];
+  const validLanHosts: string[] = [];
+  const alignLanHosts = payload.lan_hosts.length === payload.redeem_urls.length;
+
+  for (let i = 0; i < payload.redeem_urls.length; i += 1) {
+    const url = payload.redeem_urls[i];
     if (url == null || url === '') continue;
-    if (typeof url !== 'string' || !/^https?:\/\//i.test(url) || !URL.canParse(url)) {
+    if (isValidPairingUrl(url)) {
+      validRedeemUrls.push(url);
+      if (alignLanHosts) validLanHosts.push(payload.lan_hosts[i]);
+    } else {
+      const malformedHost = matchMalformedIpv6LanHost(url, payload.lan_hosts);
+      if (malformedHost !== null) {
+        droppedLanHosts.add(malformedHost);
+      } else {
+        throw new Error('Invalid pairing link');
+      }
+    }
+  }
+
+  const relayUrl = payload.relay_redeem_url;
+  if (relayUrl != null && relayUrl !== '' && !isValidPairingUrl(relayUrl)) {
+    throw new Error('Invalid pairing link');
+  }
+
+  let primaryUrl = payload.primary_redeem_url;
+  if (primaryUrl != null && primaryUrl !== '' && !isValidPairingUrl(primaryUrl)) {
+    const malformedHost = matchMalformedIpv6LanHost(primaryUrl, payload.lan_hosts);
+    if (malformedHost !== null) {
+      droppedLanHosts.add(malformedHost);
+      primaryUrl = isValidPairingUrl(relayUrl) ? relayUrl : validRedeemUrls[0] ?? null;
+    } else {
       throw new Error('Invalid pairing link');
     }
   }
-  return payload;
+
+  if (validRedeemUrls.length === 0 && !isValidPairingUrl(primaryUrl) && !isValidPairingUrl(relayUrl)) {
+    throw new Error('Invalid pairing link');
+  }
+
+  if (droppedLanHosts.size === 0) {
+    return payload;
+  }
+
+  return {
+    ...payload,
+    lan_hosts: (alignLanHosts ? validLanHosts : payload.lan_hosts)
+      .filter(host => !droppedLanHosts.has(host)),
+    redeem_urls: validRedeemUrls,
+    primary_redeem_url: primaryUrl,
+  };
 }
 
 // ============================================================================

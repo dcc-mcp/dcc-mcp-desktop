@@ -1281,6 +1281,8 @@ export interface FeedResponse {
   inheritedFromLegacy?: boolean;
   freshCount?: number;
   totalCachedCount?: number;
+  unavailable?: boolean;
+  error?: string;
   preferences: FeedPreferences;
   items: FeedCuratedItem[];
 }

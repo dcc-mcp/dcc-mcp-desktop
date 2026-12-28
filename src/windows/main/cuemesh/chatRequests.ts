@@ -1,10 +1,11 @@
 import type { DetectedDcc } from '../../../types/dcc';
+import type { ReviewRequest } from '../../../lib/workspaceReceipts';
 import type { Agent, AgentProfile, AgentRuntime, RuntimeEntrypoint, RuntimeOptionsSource } from './client';
 import { resolveRuntimeProvider } from './runtimeContract.ts';
 
 export interface ChatDraft { prompt: string }
 
-export type CueMeshRequest = { kind: 'instance'; id: string } | { kind: 'skill' } | { kind: 'extensions' } | ({ kind: 'installation' } & ChatDraft);
+export type CueMeshRequest = { kind: 'instance'; id: string } | { kind: 'skill' } | { kind: 'extensions' } | ({ kind: 'installation' } & ChatDraft) | ReviewRequest;
 
 export type DccSetupAction = 'software' | 'bridge' | 'instance';
 

@@ -73,7 +73,7 @@ function parseSemverParts(input) {
   const prerelease = dash === -1 ? [] : withoutBuild.slice(dash + 1).split('.');
   return {
     version,
-    core: core.split('.').map(Number),
+    core: core.split('.').map(BigInt),
     prerelease,
   };
 }
@@ -100,7 +100,7 @@ export function compareSemver(a, b) {
     if (l === r) continue;
     const lNum = /^\d+$/.test(l);
     const rNum = /^\d+$/.test(r);
-    if (lNum && rNum) return Number(l) < Number(r) ? -1 : 1;
+    if (lNum && rNum) return BigInt(l) < BigInt(r) ? -1 : 1;
     if (lNum !== rNum) return lNum ? -1 : 1;
     return l < r ? -1 : 1;
   }
@@ -481,7 +481,7 @@ export function validateFrozenCandidate(candidate, options = {}) {
               parts.length !== 7 ||
               parts.slice(1, 5).join('/') !== REPO_DOWNLOAD_PREFIX ||
               parts[5] !== candidate.tag ||
-              decodeURIComponent(parts[6]) !== asset.name
+              parts[6] !== asset.name
             ) {
               errors.push(`Beta asset ${asset.name} url must match github.com/${REPO_DOWNLOAD_PREFIX}/${candidate.tag}/${asset.name}`);
             }
@@ -626,7 +626,8 @@ export function validateE2EReceipts(candidate, receipts) {
     }
     if (Array.isArray(receipt.asset_ids)) {
       const actualIds = new Set(receipt.asset_ids.map(normalizeId));
-      if (actualIds.size !== expectedAssetIds.size || [...expectedAssetIds].some((id) => !actualIds.has(id))) {
+      if (actualIds.size !== receipt.asset_ids.length || actualIds.size !== expectedAssetIds.size ||
+          [...expectedAssetIds].some((id) => !actualIds.has(id))) {
         errors.push(`E2E receipt ${gate} asset_ids do not match frozen candidate`);
       }
     } else {
@@ -653,7 +654,7 @@ export function validateE2EReceipts(candidate, receipts) {
 
 const ISO_TIMESTAMP_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?(Z|[+-]\d{2}:\d{2})$/;
 
-function parseStrictIsoTimestamp(value) {
+export function parseStrictIsoTimestamp(value) {
   if (typeof value !== 'string') return NaN;
   const match = ISO_TIMESTAMP_RE.exec(value);
   if (!match) return NaN;
@@ -1185,7 +1186,8 @@ export function evaluateStablePromotion({
   }
 
   const manifestBytes = manifestBytesOverride ?? buildStableManifestBytes(candidate, notes);
-  const manifestSha256 = createHash('sha256').update(manifestBytes).digest('hex');
+  const manifestSha256 = candidate.assets.find(asset => asset.name === 'latest.json')?.sha256
+    ?? createHash('sha256').update(manifestBytes).digest('hex');
 
   let anonymousReadback;
   try {

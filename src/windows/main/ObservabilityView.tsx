@@ -1,3 +1,4 @@
+import { lazy, Suspense, useState } from 'react';
 import { formatBuddyEventSummary } from '../../api/buddyClient';
 import { CommandReceiptList } from '../../components/CommandReceiptBlock';
 import type {
@@ -14,9 +15,15 @@ import {
   type TimestampedBuddyEvent,
 } from '../../types/buddy';
 import type { GatewayCallEvent } from '../../types/gateway';
+import type { ReviewRequest } from '../../lib/workspaceReceipts';
+import type { WorkspaceLink } from './remote/workspaceClient';
+
+const RemoteWorkspace = lazy(() => import('./remote/RemoteWorkspace'));
 
 interface ObservabilityViewProps {
   events: GatewayCallEvent[];
+  workspace?: WorkspaceLink;
+  onReview?: (request: ReviewRequest) => void;
   buddyEvents?: TimestampedBuddyEvent[];
   buddySessions?: SessionSnapshot[];
   commandReceipts?: readonly CommandReceipt[];
@@ -38,6 +45,8 @@ const STATUS_BADGE_CLASSES: Record<BuddyStatus, string> = {
 
 export default function ObservabilityView({
   events,
+  workspace,
+  onReview,
   buddyEvents,
   buddySessions,
   commandReceipts,
@@ -51,9 +60,22 @@ export default function ObservabilityView({
   const transport = useBuddyStore((state) => state.transport);
   const liveEvents = buddyEvents ?? storeEvents;
   const liveSessions = buddySessions ?? storeSessions;
+  const [open, setOpen] = useState(false);
 
   return (
     <section className="space-y-4">
+      <section className="min-w-0 rounded-lg border border-[var(--dcc-divider)] bg-[var(--dcc-card)] p-3 text-xs text-[var(--dcc-text)]">
+        <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}
+          className="flex min-h-11 w-full min-w-0 shrink-0 items-center gap-2 whitespace-nowrap rounded text-left focus-visible:outline-2 focus-visible:outline-offset-2">
+          <span className="min-w-0 flex-1 truncate text-sm font-medium">远程工作区</span>
+          <span className="shrink-0 text-[var(--dcc-link)]">{open ? '收起' : '查看任务和命令'}</span>
+        </button>
+        {open && (workspace ? (
+          <Suspense fallback={<p role="status">正在加载工作区…</p>}>
+            <RemoteWorkspace key={workspace.scope} link={workspace} onReview={onReview} />
+          </Suspense>
+        ) : <p role="status">尚未连接。请先在会话中选择并连接 CueMesh 实例。</p>)}
+      </section>
       <div className="rounded-[10px] border border-[#242429] bg-[#121214] p-4">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#1e1e23] pb-2.5">
           <div>

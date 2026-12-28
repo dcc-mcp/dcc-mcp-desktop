@@ -61,6 +61,7 @@ import {
 import SkillMarketplaceView from './SkillMarketplaceView';
 import OpenApiExplorerView from './OpenApiExplorerView';
 import ObservabilityView from './ObservabilityView';
+import type { WorkspaceLink } from './remote/workspaceClient';
 import IntegrationIcon from '../../components/IntegrationIcon';
 import { DCC_CATALOG, resolveDccCatalogEntry } from '../../config/dccCatalog';
 import DccMcpBrand from '../../components/DccMcpBrand';
@@ -969,6 +970,7 @@ export default function App() {
       : { active, visitedDcc: state.visitedDcc || active === 'dcc' });
   }, []);
   const [cueMeshRequest, setCueMeshRequest] = useState<CueMeshRequest>();
+  const [workspace, setWorkspace] = useState<WorkspaceLink>();
   const [quickPanelLocation, setQuickPanelLocation] = useState<{
     id: number;
     location: CueMeshOpenLocation;
@@ -1371,6 +1373,7 @@ export default function App() {
                       gatewayVerified={gatewayRuntime.health.verified}
                       visible={activeNav === 'agents'}
                       cueMeshRequest={cueMeshRequest}
+                      onWorkspaceChange={setWorkspace}
                       quickPanelLocation={quickPanelLocation}
                       onQuickPanelLocationHandled={handleQuickPanelLocationHandled}
                       onDesktopNavigate={setActiveNav}
@@ -1791,7 +1794,12 @@ export default function App() {
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                       <div className="p-4 rounded-[10px] bg-[#121214] border border-[#242429] space-y-2">
                         <div className="text-[12px] font-medium text-[#d4d4d8]">DCC Buddy 实时状态时间线</div>
-                        <ObservabilityView events={gatewayEvents} buddyEvents={buddyEvents} buddySessions={buddySessions} />
+                        <ObservabilityView events={gatewayEvents} buddyEvents={buddyEvents} buddySessions={buddySessions}
+                          workspace={workspace} onReview={(request) => {
+                            if (request.scope !== workspace?.scope) return;
+                            setCueMeshRequest(request);
+                            setActiveNav('agents');
+                          }} />
                       </div>
                       <div className="p-4 rounded-[10px] bg-[#121214] border border-[#242429] space-y-2 font-mono text-[11.5px]">
                         <div className="text-[12px] font-sans font-medium text-[#d4d4d8]">DCCMCP Server 实时守护日志</div>

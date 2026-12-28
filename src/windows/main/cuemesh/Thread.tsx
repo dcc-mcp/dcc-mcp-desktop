@@ -1,5 +1,5 @@
 import { createContext, Fragment, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { useAui, useAuiState } from '@assistant-ui/react';
+import { useAui, useAuiEvent, useAuiState } from '@assistant-ui/react';
 import { AgentAttachmentList, AgentThread, type AgentComposerSkills, type AgentComposerTargets, type AgentPendingTurn } from '@auroraview/agent-ui';
 import type { ReplySource } from '../../../lib/chatTranscript';
 import type { PersonaState } from '../../../vendor/conversation/Persona';
@@ -44,12 +44,21 @@ const labels = {
   send: '发送消息', stop: '停止', waiting: '等待首段回复', copy: '复制回复',
 };
 
-function ComposerDraft({ draft, onApplied }: { draft: ChatDraft; onApplied: (draft: ChatDraft) => void }) {
+function ComposerDraft({ draft, onApplied, onCleared }: {
+  draft?: ChatDraft;
+  onApplied: (draft: ChatDraft) => void;
+  onCleared: () => void;
+}) {
   const { composer } = useAui();
   const applied = useRef<ChatDraft | undefined>(undefined);
+  useAuiEvent('composer.textChange', ({ origin, text, messageId }) => {
+    // Sending detaches the text before onSend. A failed send can return it.
+    if (messageId === undefined && origin !== 'send' && origin !== 'return' && !text.trim()) onCleared();
+  });
   useEffect(() => {
     if (applied.current === draft) return;
     applied.current = draft;
+    if (!draft) return;
     const text = composer.getState().text;
     composer.setText(text.trim() ? `${text}\n\n${draft.prompt}` : draft.prompt);
     onApplied(draft);
@@ -57,7 +66,7 @@ function ComposerDraft({ draft, onApplied }: { draft: ChatDraft; onApplied: (dra
   return null;
 }
 
-export default function CueMeshThread({ messages, pending, enabled, inputEnabled, canCancel, onSend, onCancel, controls, targets, skills, draft, onDraftApplied,
+export default function CueMeshThread({ messages, pending, enabled, inputEnabled, canCancel, onSend, onCancel, controls, targets, skills, draft, onDraftApplied, onDraftCleared,
   pendingPhase, emptyLabel, emptyAvatar, renderAuthor, agentActionMessageId, subagentMessageIds, generatedSkillIds, renderReference, renderAssistantExtension, activity }: {
   messages: Message[];
   pending?: PendingTurn;
@@ -72,6 +81,7 @@ export default function CueMeshThread({ messages, pending, enabled, inputEnabled
   skills?: AgentComposerSkills;
   draft?: ChatDraft;
   onDraftApplied: (draft: ChatDraft) => void;
+  onDraftCleared: () => void;
   emptyLabel: string;
   emptyAvatar: ReactNode;
   renderAuthor?: (running: boolean) => ReactNode;
@@ -125,7 +135,10 @@ export default function CueMeshThread({ messages, pending, enabled, inputEnabled
   return <PendingPhase.Provider value={pendingPhase}><ThreadPictures.Provider value={pictures}><AgentThread Reply={DesktopReply}
     assistantIdentity={renderAuthor && <Author render={renderAuthor} />} messages={display} pending={pending && { ...pending, text: visibleReply(pending.text) }}
     enabled={enabled} inputEnabled={inputEnabled} onSend={onSend} onCancel={canCancel ? onCancel : undefined}
-    controls={<>{draft && <ComposerDraft draft={draft} onApplied={onDraftApplied} />}{!controls && <ComposerHint />}{controls}</>}
+    controls={<>
+      <ComposerDraft draft={draft} onApplied={onDraftApplied} onCleared={onDraftCleared} />
+      {!controls && <ComposerHint />}{controls}
+    </>}
     composerActions={<VoiceInput disabled={!enabled || !!pending} />}
     targets={targets} skills={skills} labels={{ ...labels, placeholder,
       waiting: hasReply ? '正在回复' : waitingLong ? '暂未收到回复，Agent 可能仍在执行；可随时停止。' : labels.waiting }}

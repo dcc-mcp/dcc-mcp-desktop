@@ -1,0 +1,78 @@
+name: Promote verified DCC Buddy candidate
+
+on:
+  repository_dispatch:
+    types: [dcc-buddy-installed-candidate]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-publish-stable
+  cancel-in-progress: false
+
+jobs:
+  promote:
+    if: github.repository == 'dcc-mcp/dcc-mcp-desktop' && github.ref == 'refs/heads/main' && vars.DCC_BUDDY_CANDIDATE_FROM != '' && github.actor == vars.DCC_BUDDY_RELEASE_QUALIFIER
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      actions: read
+      contents: write
+      pull-requests: read
+    env:
+      CANDIDATE_FROM: ${{ vars.DCC_BUDDY_CANDIDATE_FROM }}
+      RELEASE_QUALIFIER: ${{ vars.DCC_BUDDY_RELEASE_QUALIFIER }}
+    outputs:
+      release_pr: ${{ steps.promote.outputs.release_pr }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - name: Load immutable record from the successful release run
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/ci/release-candidate-job.mjs resolve
+      - name: Load candidate data without executing the candidate checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.resolve.outputs.commit }}
+          path: candidate-source
+          persist-credentials: false
+      - name: Recheck the release version against both crates and lockfile
+        working-directory: candidate-source
+        env:
+          TAG: ${{ steps.resolve.outputs.tag }}
+        run: node ../scripts/ci/check-version.mjs "$TAG"
+      - name: Verify installed receipts and anonymous bytes, then move only the latest pointer
+        id: promote
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/ci/release-candidate-job.mjs promote
+      - name: Preserve the prior pointer, exact asset identities and qualification evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: stable-receipt-${{ github.run_attempt }}
+          path: |
+            frozen/frozen-candidate.json
+            promotion-receipt.json
+          retention-days: 90
+          if-no-files-found: error
+
+  mark-released:
+    needs: promote
+    if: needs.promote.result == 'success' && needs.promote.outputs.release_pr != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Mark the verified version PR tagged after anonymous Stable readback
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_PR: ${{ needs.promote.outputs.release_pr }}
+        run: |
+          gh pr edit "$RELEASE_PR" --repo "$GITHUB_REPOSITORY" --add-label 'autorelease: tagged' --remove-label 'autorelease: pending'

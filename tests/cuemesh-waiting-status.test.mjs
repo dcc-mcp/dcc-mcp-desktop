@@ -27,7 +27,7 @@ test('a slow run stays cancellable and reports waiting without claiming failure'
     });
     builder.onLoad({ filter: /.*/, namespace: 'fixture' }, ({ path }) => ({ contents: path === '@auroraview/agent-ui'
       ? "import React from 'react'; export const AgentAttachmentList = () => null; export const AgentActivityList = () => null; export const AgentThread = (props) => React.createElement('test-agent-thread', props);"
-      : path === '@assistant-ui/react' ? 'export const useAui = () => ({}); export const useAuiState = select => select({message:{id:"k-assistant",status:{type:"running"}}});' : 'export default function VoiceInput() { return null; }', loader: 'js' }));
+      : path === '@assistant-ui/react' ? 'export const useAui = () => ({}); export const useAuiEvent = () => {}; export const useAuiState = select => select({message:{id:"k-assistant",status:{type:"running"}}});' : 'export default function VoiceInput() { return null; }', loader: 'js' }));
   } };
   let renderer;
   try {
@@ -36,7 +36,7 @@ test('a slow run stays cancellable and reports waiting without claiming failure'
     const Component = (await import(`data:text/javascript;base64,${Buffer.from(output.outputFiles[0].text).toString('base64')}`)).default;
     const cancel = async () => {};
     const props = { messages: [], pending: { key: 'run-1', input: 'test', text: '' }, enabled: true, canCancel: true,
-      onSend: async () => {}, onCancel: cancel, controls: null, onDraftApplied() {}, emptyLabel: 'Agent', emptyAvatar: null,
+      onSend: async () => {}, onCancel: cancel, controls: null, onDraftApplied() {}, onDraftCleared() {}, emptyLabel: 'Agent', emptyAvatar: null,
       generatedSkillIds: new Map() };
     await act(async () => { renderer = create(React.createElement(Component, props)); });
     const view = () => renderer.root.findByType('test-agent-thread');

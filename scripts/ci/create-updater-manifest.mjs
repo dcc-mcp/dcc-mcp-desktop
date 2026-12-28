@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { readFile, readdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { releaseVersion, resolveReleaseNotes } from './release-notes.mjs';
@@ -16,6 +17,7 @@ let minDirectFrom;
 let bridgeVersion;
 let bridgeUrl;
 let diskSchemaVersion;
+let freezeStable = false;
 
 for (let i = 0; i < args.length; i += 1) {
   if (args[i] === '--output' && args[i + 1]) {
@@ -43,6 +45,8 @@ for (let i = 0; i < args.length; i += 1) {
   } else if (args[i] === '--disk-schema-version' && args[i + 1]) {
     const parsed = Number(args[++i]);
     if (Number.isInteger(parsed) && parsed > 0) diskSchemaVersion = parsed;
+  } else if (args[i] === '--freeze-stable') {
+    freezeStable = true;
   } else if (args[i] === '--allow-partial') {
     allowOptionalTargets = true;
   } else {
@@ -149,7 +153,11 @@ const manifest = {
   ...(channel === 'beta' ? { channel: 'beta', tag, commit: betaCommit } : {}),
   version,
   ...fields,
-  pub_date: new Date().toISOString(),
+  // A resumed draft upload must generate identical bytes without replacing
+  // any asset. The reviewed release commit supplies the candidate clock.
+  pub_date: freezeStable && betaCommit
+    ? new Date(execFileSync('git', ['show', '-s', '--format=%cI', betaCommit], { encoding: 'utf8' }).trim()).toISOString()
+    : new Date().toISOString(),
   ...(diskSchemaVersion ? { disk_schema_version: diskSchemaVersion } : {}),
   ...(minDirectFrom ? { min_direct_from: minDirectFrom } : {}),
   ...(bridgeVersion && bridgeUrl
@@ -195,5 +203,15 @@ if (Object.keys(manifest.platforms).length === 0) {
 }
 
 const outPath = path.join(root, outputName);
-await writeFile(outPath, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
+const serialize = value => JSON.stringify(value, null, 2) + '\n';
+if (freezeStable) {
+  if (channel !== 'beta' || outputName !== 'latest-beta.json' || !preparedPath || !diskSchemaVersion ||
+      allowOptionalTargets || Object.keys(manifest.platforms).length !== platformSpecs.length) {
+    throw new Error('Freezing requires a complete prepared Beta manifest and disk schema');
+  }
+  const stable = { ...manifest };
+  for (const key of ['channel', 'tag', 'commit']) delete stable[key];
+  await writeFile(path.join(root, 'latest.json'), serialize(stable), { flag: 'wx' });
+}
+await writeFile(outPath, serialize(manifest), { flag: freezeStable ? 'wx' : 'w' });
 console.log(`wrote ${outPath} (${Object.keys(manifest.platforms).length} platform keys)`);

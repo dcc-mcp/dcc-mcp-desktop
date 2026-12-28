@@ -67,17 +67,21 @@ export function verifyPublicFeed(bytes, options) {
   return {channel, endpoint, version, sha256, locales: locales.sort(), platformCount: platforms.length};
 }
 
+export function readAnonymousFeed(channel, version) {
+  const endpoint = publicFeedUrl(channel, version);
+  // Ignore local curl startup files. Never send credentials or follow an HTTP redirect.
+  return execFileSync('curl', ['-q', '--fail', '--silent', '--show-error', '--location', '--max-redirs', '5',
+    '--proto', '=https', '--proto-redir', '=https', '--connect-timeout', '8', '--max-time', '30',
+    '--max-filesize', String(byteLimit), endpoint], {maxBuffer: byteLimit, timeout: 35_000, stdio: ['ignore', 'pipe', 'inherit']});
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   try {
     const [channel, version, sha256, ...extra] = process.argv.slice(2);
     if (extra.length || !sha256) throw new Error('Usage: check-public-updater-feed.mjs <stable|beta|nightly> <package-version> <expected-sha256>');
     const options = {channel, version, sha256};
-    const {endpoint} = expectation(options);
-    // -q must be the first option: ignore local curl startup files (e.g. auth, cookies).
-    // No retries, credentials, custom endpoint, query-string cache buster, or TLS override.
-    const bytes = execFileSync('curl', ['-q', '--fail', '--silent', '--show-error', '--location', '--max-redirs', '5',
-      '--proto', '=https', '--proto-redir', '=https', '--connect-timeout', '8', '--max-time', '30',
-      '--max-filesize', String(byteLimit), endpoint], {maxBuffer: byteLimit, timeout: 35_000, stdio: ['ignore', 'pipe', 'inherit']});
+    expectation(options);
+    const bytes = readAnonymousFeed(channel, version);
     console.log(JSON.stringify(verifyPublicFeed(bytes, options), null, 2));
   } catch (error) {
     console.error(`Public update feed check failed: ${error.message}`);

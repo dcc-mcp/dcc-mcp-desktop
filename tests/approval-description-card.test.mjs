@@ -65,8 +65,22 @@ const options = [
   { id: 'reject', label: 'Reject permanent access', kind: 'reject_once' },
 ];
 
-test('shows the correlated tool, target, and redacted arguments while hiding persistent grants', async () => {
+test('shows the correlated tool, target, and redacted arguments with the advertised options', async () => {
   const { InlineApprovalCard } = await loadInlineApprovalCard();
+  const { resolveApprovalDescription } = await import('../src/lib/approvalDescription.ts');
+  const verified = resolveApprovalDescription({
+    title: 'Approve MCP action (dcc-mcp-gateway)', detail: 'Allow tool call?',
+    callId: 'read', runId: 'run-1', sessionId: 'ses-1',
+    events: [{
+      event_type: 'prompt.tool.started',
+      data: {
+        run_id: 'run-1', session_id: 'ses-1', tool_call_id: 'read',
+        tool_name: 'mcp__dcc-mcp-gateway__call',
+        arguments: { tool_slug: 'maya.scene-01.maya_scene__list_objects',
+          arguments: { object_type: 'transform', dag: true, script: 'private-fragment' } },
+      },
+    }],
+  }, options);
   let renderer;
   await act(async () => {
     renderer = create(React.createElement(InlineApprovalCard, {
@@ -74,21 +88,45 @@ test('shows the correlated tool, target, and redacted arguments while hiding per
         approval_id: 'appr-1',
         session_id: 'ses-1',
         run_id: 'run-1',
-        title: 'mcp__dcc-mcp-gateway__call',
-        detail: 'mcp__dcc-mcp-gateway__call · maya.scene-01.maya_scene__list_objects · args: object_type=transform, dag=true',
+        title: verified.title,
+        detail: verified.detail,
         options,
       },
       onDecide: () => {},
     }));
   });
   const text = textContent(renderer.toJSON());
-  assert.match(text, /mcp__dcc-mcp-gateway__call/);
+  assert.doesNotMatch(text, /mcp__dcc-mcp-gateway__call|private-fragment/);
   assert.match(text, /maya\.scene-01\.maya_scene__list_objects/);
   assert.match(text, /object_type=transform/);
   assert.equal(renderer.root.findAllByProps({ 'data-testid': 'approval-unidentified-hint' }).length, 0);
   assert.equal(renderer.root.findAllByProps({ 'data-testid': 'approval-option-allow_always' }).length, 1);
   assert.equal(renderer.root.findAllByProps({ 'data-testid': 'approval-option-allow' }).length, 1);
   assert.equal(renderer.root.findAllByProps({ 'data-testid': 'approval-option-reject' }).length, 1);
+});
+
+test('does not elevate uncorrelated gateway prose even when it looks like a tool event', async () => {
+  const { InlineApprovalCard } = await loadInlineApprovalCard();
+  const seen = [];
+  let renderer;
+  await act(async () => {
+    renderer = create(React.createElement(InlineApprovalCard, {
+      approval: {
+        approval_id: 'gate', session_id: 'ses-1', run_id: 'run-1',
+        title: 'mcp__dcc-mcp-gateway__call',
+        detail: 'mcp__dcc-mcp-gateway__call · maya.scene-01.maya_scene__list_objects · args: object_type=transform, dag=true',
+        options,
+      },
+      onDecide: (...args) => seen.push(args),
+    }));
+  });
+  const text = textContent(renderer.toJSON());
+  assert.match(text, /Unidentified runtime action/);
+  assert.doesNotMatch(text, /list_objects|object_type/);
+  assert.equal(renderer.root.findAllByProps({ 'data-testid': 'approval-option-allow_always' }).length, 0);
+  await act(async () => renderer.root.findByProps({ 'data-testid': 'approval-option-reject' }).props.onClick());
+  assert.deepEqual(seen, [['run-1', 'gate', 'reject']]);
+  await act(async () => renderer.unmount());
 });
 
 test('hides persistent grants for localized unidentified titles', async () => {

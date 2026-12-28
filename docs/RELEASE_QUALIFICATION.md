@@ -5,6 +5,10 @@ for a feed rollback. It complements the automated gates in
 [`release.yml`](../.github/workflows/release.yml) and the migration contract in
 [`UPGRADE_AND_MIGRATION.md`](UPGRADE_AND_MIGRATION.md).
 
+For the opt-in migration, see [DCC Buddy release candidates](release-candidates.md)
+for private Preview restrictions, frozen Beta assets and the required installed
+qualification handoff before Stable promotion.
+
 ## Evidence levels
 
 Each check proves a different claim. Do not use a lower level as a substitute

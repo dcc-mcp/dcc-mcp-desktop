@@ -5,6 +5,8 @@ import { appendFileSync, createReadStream, readFileSync, readdirSync, statSync }
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { changelogSection, githubReleaseBody, releaseVersion } from './release-notes.mjs';
+import { compareSemver } from './release-promotion.mjs';
+import { previewPlan } from './release-preview.mjs';
 
 const sha = /^[a-f0-9]{40}$/;
 const positiveId = /^[1-9]\d*$/;
@@ -26,25 +28,61 @@ export function releasePlan(env, version, api) {
   const { GITHUB_EVENT_NAME: event, GITHUB_REF: ref, GITHUB_SHA: commit } = env;
   const tagPush = event === 'push' && ref.startsWith('refs/tags/v');
   const manual = event === 'workflow_dispatch';
-  const channel = manual ? env.REQUESTED_CHANNEL || 'nightly' : event === 'schedule' ? 'nightly' : 'stable';
+  let channel = manual ? env.REQUESTED_CHANNEL || 'nightly' : event === 'schedule' ? 'nightly' : 'stable';
+  if (channel === 'preview') return previewPlan(env, api);
+  if (env.PREVIEW_COMMIT || env.PREVIEW_PR) throw new Error('Preview inputs require the private preview channel');
   const nightly = channel === 'nightly';
   let tag = nightly ? 'nightly' : `v${version}`;
   let checkout = commit;
   let draftId = '';
   let build = tagPush || manual || event === 'schedule';
 
-  if (!['stable', 'nightly', 'dry-run'].includes(channel)) throw new Error('Invalid release channel');
+  if (!['stable', 'beta', 'nightly', 'dry-run'].includes(channel)) throw new Error('Invalid release channel');
   if (manual && env.CUSTOM_TAG) tag = env.CUSTOM_TAG;
   if (tagPush) tag = ref.slice('refs/tags/'.length);
   if (nightly) {
     if (tag !== 'nightly') throw new Error('Nightly must use the rolling nightly tag');
   } else {
     const parsed = releaseVersion(tag);
-    if (channel === 'stable' && !/^\d+\.\d+\.\d+$/.test(parsed)) throw new Error('Expected a stable version');
+    if (channel !== 'dry-run' && !/^\d+\.\d+\.\d+$/.test(parsed)) throw new Error('Expected a stable version');
+    if (channel !== 'dry-run' && env.CANDIDATE_FROM) {
+      const floor = releaseVersion(env.CANDIDATE_FROM);
+      if (!/^\d+\.\d+\.\d+$/.test(floor)) throw new Error('Expected a final candidate rollout version');
+      if (compareSemver(parsed, floor) >= 0) channel = 'beta';
+      else if (channel === 'beta') throw new Error('Beta tag is below the candidate rollout version');
+    }
+    if (channel === 'beta' && (!env.CANDIDATE_FROM || tag !== 'v' + parsed ||
+        env.GITHUB_REPOSITORY !== 'dcc-mcp/dcc-mcp-desktop' ||
+        (ref !== 'refs/heads/main' && ref !== 'refs/tags/' + tag))) {
+      throw new Error('Beta requires an enabled canonical version on main or its release tag');
+    }
   }
 
-  const pending = channel === 'stable' && api.pending(tag);
+  const beta = channel === 'beta';
+  const pending = (channel === 'stable' || beta) && api.pending(tag);
   let reconcile = false;
+  // Once a Beta draft exists, only the original upload job may resume it.
+  // A new run must never replace the tested bytes or mark a prerelease tagged.
+  if (beta && (pending || build)) {
+    const pointed = api.tagCommit(tag);
+    checkout = pending?.mergeCommit.oid ?? pointed;
+    if (!sha.test(checkout) || (pointed && pointed !== checkout) || (tagPush && checkout !== commit)) {
+      throw new Error('Beta requires an exact release PR or tag commit');
+    }
+    const existing = api.find(tag);
+    if (existing) {
+      if (existing.draft !== false || existing.target_commitish !== checkout || pointed !== checkout ||
+          ![true, false].includes(existing.prerelease)) {
+        throw new Error('Refusing to rebuild an existing candidate or replace a release');
+      }
+      // A qualification callback owns both promotion and its lost-response recovery.
+    }
+    return {
+      should_build: !existing, should_publish: !existing, should_reconcile: false,
+      channel, tag, checkout_ref: checkout, draft_id: '', release_pr: String(pending?.number ?? ''),
+      manifest_name: 'latest-beta.json',
+    };
+  }
   if (pending) {
     if (tagPush && checkout !== pending.mergeCommit.oid) throw new Error('Tag differs from release PR');
     checkout = pending.mergeCommit.oid;
@@ -151,9 +189,9 @@ export function selectRelease(releases, tag) {
   return matches[0];
 }
 
-export function checkDraft(release, { id, tag, commit, nightly }) {
+export function checkDraft(release, { id, tag, commit, nightly, beta = false }) {
   if (!positiveId.test(id) || String(release?.id) !== id || release.tag_name !== tag ||
-      release.draft !== true || release.prerelease !== nightly || release.target_commitish !== commit) {
+      release.draft !== true || release.prerelease !== (nightly || beta) || release.target_commitish !== commit) {
     throw new Error('Expected the original private draft at the build commit');
   }
 }
@@ -273,7 +311,7 @@ export function verifyBetaPromotionPreconditions({
   };
 }
 
-export async function stageRelease(api, { tag, commit, draftId, nightly, releasePr }, hashes) {
+export async function stageRelease(api, { tag, commit, draftId, nightly, beta = false, releasePr }, hashes) {
   const current = api.find(tag);
   if (nightly) {
     if (tag !== 'nightly' || (current && !current.prerelease)) throw new Error('Invalid nightly release');
@@ -290,28 +328,112 @@ export async function stageRelease(api, { tag, commit, draftId, nightly, release
     if (pointed !== commit && (pointed || !releasePr)) throw new Error('Git tag does not match build commit');
     // A retry of just the publish job may already have created the tag's draft.
     if (current && !draftId) draftId = String(current.id);
-    if (current || draftId) checkDraft(current, { id: draftId, tag, commit, nightly });
+    if (current || draftId) checkDraft(current, { id: draftId, tag, commit, nightly, beta });
   }
-  const draft = draftId ? current : api.create(tag, commit, nightly);
+  const draft = draftId ? current : api.create(tag, commit, nightly, beta);
   const id = String(draft.id);
-  checkDraft(draft, { id, tag, commit, nightly });
+  checkDraft(draft, { id, tag, commit, nightly, beta });
   for (const [name, hash] of hashes) {
     const prior = draft.assets.find(asset => asset.name === name);
     if (prior?.state === 'uploaded' && prior.digest === `sha256:${hash}`) continue;
+    if (prior && beta) throw new Error('Refusing to overwrite a frozen candidate asset: ' + name);
     if (prior) api.removeAsset(prior.id);
     await api.upload(id, name);
   }
   return id;
 }
 
-export function promoteRelease(api, identity, hashes, notes) {
-  const { id, tag, commit, nightly } = identity;
+export function assertFrozenRelease(record, release, draft, prerelease) {
+  const { candidate, release_id } = record;
+  if (!positiveId.test(release_id) || String(release?.id) !== release_id ||
+      release.tag_name !== candidate.tag || release.target_commitish !== candidate.source_commit ||
+      release.draft !== draft || release.prerelease !== prerelease ||
+      release.assets?.length !== candidate.assets.length) throw new Error('Candidate release identity or asset set changed');
+  const byName = new Map(release.assets.map(a => [a.name, a]));
+  for (const asset of candidate.assets) {
+    const remote = byName.get(asset.name);
+    if (!remote || remote.state !== 'uploaded' || remote.size !== asset.size ||
+        String(remote.id) !== asset.asset_id || remote.digest !== 'sha256:' + asset.sha256 ||
+        (!draft && remote.browser_download_url !== asset.url)) {
+      throw new Error('Frozen asset ID, digest, size or URL changed for ' + asset.name);
+    }
+  }
+}
+
+export function detectPublishedBeta(api, { tag, commit }) {
   const release = api.find(tag);
+  if (!release || release.draft !== false || release.prerelease !== true) {
+    return { published: false, id: '' };
+  }
+  if (!positiveId.test(String(release.id ?? '')) || release.target_commitish !== commit || api.tagCommit(tag) !== commit) {
+    throw new Error('Existing public Beta release does not match build commit');
+  }
+  return { published: true, id: String(release.id) };
+}
+
+export function selectFrozenArtifact(artifacts, currentAttempt) {
+  const attempt = Number(currentAttempt);
+  if (!Number.isSafeInteger(attempt) || attempt < 2) {
+    throw new Error('Reconciling a published Beta requires a retry run attempt');
+  }
+  const matches = (Array.isArray(artifacts) ? artifacts : [])
+    .filter(a => a && a.expired === false && /^frozen-candidate-([1-9]\d*)$/.test(a.name))
+    .map(a => ({ name: a.name, attempt: Number(a.name.slice('frozen-candidate-'.length)) }))
+    .filter(a => a.attempt < attempt)
+    .sort((a, b) => b.attempt - a.attempt);
+  if (!matches.length) {
+    throw new Error('Missing original frozen-candidate artifact for Beta reconciliation');
+  }
+  return matches[0].name;
+}
+
+export function verifyRestoredFrozenManifest(frozen, { id, tag, commit, manifestName, manifestBytes }) {
+  if (!frozen || frozen.candidate?.channel !== 'beta' || String(frozen.release_id) !== String(id) ||
+      frozen.candidate.tag !== tag || frozen.candidate.source_commit !== commit) {
+    throw new Error('Restored frozen candidate does not match the published Beta release');
+  }
+  const asset = frozen.candidate.assets?.find(a => a.name === manifestName);
+  if (!asset) throw new Error('Restored frozen candidate is missing ' + manifestName);
+  const actual = createHash('sha256').update(manifestBytes).digest('hex');
+  if (actual !== asset.sha256) throw new Error('Local manifest differs from the restored frozen candidate');
+  return actual;
+}
+
+export function promoteRelease(api, identity, hashes, notes) {
+  const { id, tag, commit, nightly, beta = false, frozen, candidateFrom = '' } = identity;
+  const prerelease = nightly || beta;
+  if (!nightly && !beta && candidateFrom) {
+    const floor = releaseVersion(candidateFrom);
+    if (!/^\d+\.\d+\.\d+$/.test(floor)) throw new Error('Expected a final candidate rollout version');
+    if (compareSemver(releaseVersion(tag), floor) >= 0) {
+      throw new Error('Refusing to publish a covered version directly to Stable after candidate opt-in');
+    }
+  }
+  const release = api.find(tag);
+  if (beta && release?.draft === false && release?.prerelease === true) {
+    if (!frozen || frozen.candidate?.channel !== 'beta') throw new Error('Missing frozen Beta draft');
+    assertFrozenRelease(frozen, release, false, true);
+    if (api.tagCommit(tag) !== commit) throw new Error('Git tag moved during upload');
+    if (!verifiedAssets(release, hashes)) throw new Error('Published Beta assets do not match the verified manifest');
+    if (api.latest() !== frozen.previous_pointer.tag) throw new Error('Stable changed during Beta publication');
+    return { reconciled: true };
+  }
   checkDraft(release, identity);
+  if (beta) {
+    if (!frozen || frozen.candidate?.channel !== 'beta') throw new Error('Missing frozen Beta draft');
+    assertFrozenRelease(frozen, release, true, true);
+  }
   const pointed = api.tagCommit(tag);
   if (pointed && pointed !== commit) throw new Error('Git tag moved during upload');
+  if (beta && !pointed) {
+    const pending = api.pending(tag);
+    if (!frozen.release_pr || String(pending?.number) !== frozen.release_pr || pending.mergeCommit.oid !== commit) {
+      throw new Error('Missing Beta tag or matching pending release PR');
+    }
+  }
   if (!nightly) {
     const latest = api.latest();
+    if (beta && latest !== frozen.previous_pointer.tag) throw new Error('Stable changed before Beta publication');
     if (releaseVersion(tag).localeCompare(releaseVersion(latest), 'en', { numeric: true }) <= 0) {
       throw new Error('Refusing to supersede a newer or equal stable version');
     }
@@ -326,15 +448,29 @@ export function promoteRelease(api, identity, hashes, notes) {
   const technical = release.body?.trim() ? release.body : api.notes(tag, commit);
   const body = githubReleaseBody(notes, technical);
   if (body.length > 125000) throw new Error('Release notes too long');
-  const published = api.publish(id, {
-    tag_name: tag, target_commitish: commit, draft: false, prerelease: nightly,
-    make_latest: nightly ? 'false' : 'true', body,
-  });
+  let published;
+  try {
+    published = api.publish(id, {
+      tag_name: tag, target_commitish: commit, draft: false, prerelease,
+      make_latest: prerelease ? 'false' : 'true', body,
+    });
+  } catch (error) {
+    // A lost Beta response must not strand the frozen run or retry the write.
+    // Legacy Stable reconciliation is handled by the existing plan job.
+    if (!beta) throw error;
+    published = api.find(tag);
+    if (published?.draft !== false || api.tagCommit(tag) !== commit) throw error;
+  }
   if (String(published.id) !== id || published.tag_name !== tag || published.draft !== false ||
-      published.prerelease !== nightly) throw new Error('Unexpected response promoting the verified release');
+      published.prerelease !== prerelease) throw new Error('Unexpected response promoting the verified release');
+  if (beta) {
+    assertFrozenRelease(frozen, published, false, true);
+    if (published.body !== body) throw new Error('Beta release notes differ from the prepared release');
+    if (api.latest() !== frozen.previous_pointer.tag) throw new Error('Stable changed during Beta publication');
+  }
 }
 
-function github(repo) {
+export function github(repo) {
   const gh = (args, input) => execFileSync('gh', args, {
     encoding: 'utf8', input, maxBuffer: 32 * 1024 * 1024, stdio: ['pipe', 'pipe', 'inherit'],
   });
@@ -343,6 +479,8 @@ function github(repo) {
     ['api', '--method', method, path, '--input', '-'], JSON.stringify(data),
   ));
   return {
+    get: path => JSON.parse(gh(['api', 'repos/' + repo + path])),
+    list: path => JSON.parse(gh(['api', '--paginate', '--slurp', 'repos/' + repo + path])).flat(),
     pending: tag => pendingRelease(JSON.parse(gh([
       'pr', 'list', '--repo', repo, '--state', 'merged', '--base', 'main', '--label', 'autorelease: pending',
       '--json', 'number,title,headRefName,mergedAt,mergeCommit,isCrossRepository',
@@ -357,8 +495,8 @@ function github(repo) {
       const refs = new Map(lines.trim().split('\n').map(row => row.split('\t').reverse()));
       return refs.get(ref + '^{}') || refs.get(ref);
     },
-    create: (tag, commit, nightly) => send('POST', releases, {
-      tag_name: tag, target_commitish: commit, draft: true, prerelease: nightly,
+    create: (tag, commit, nightly, beta) => send('POST', releases, {
+      tag_name: tag, target_commitish: commit, draft: true, prerelease: nightly || beta,
       body: nightly ? '' : changelogSection(readFileSync('CHANGELOG.md', 'utf8'), releaseVersion(tag), Infinity),
       name: nightly ? 'DCC Buddy Nightly Preview' : `DCC Buddy ${tag}`,
     }),
@@ -395,16 +533,49 @@ async function main() {
     return;
   }
   const publishing = ['stage', 'publish'].includes(command);
+  const detecting = ['detect-beta', 'select-frozen-artifact', 'verify-restored-frozen'].includes(command);
   const reconciling = ['reconcile', 'reconcile-assets'].includes(command);
-  if (!publishing && !reconciling) throw new Error('Expected plan, stage, publish, reconcile or reconcile-assets');
-  if (env.GITHUB_ACTIONS !== 'true' || !env.GH_TOKEN || (publishing && !['stable', 'nightly'].includes(env.CHANNEL))) {
+  if (!publishing && !detecting && !reconciling) {
+    throw new Error('Expected plan, detect-beta, select-frozen-artifact, verify-restored-frozen, stage, publish, reconcile or reconcile-assets');
+  }
+  if (env.GITHUB_ACTIONS !== 'true' || !env.GH_TOKEN || ((publishing || detecting) && !['stable', 'beta', 'nightly'].includes(env.CHANNEL))) {
     throw new Error('Publishing requires a release job');
   }
   if (command === 'reconcile-assets') {
     verifyReconciledAssets(process.argv[3], process.argv[4], new Map(Object.entries(json('release-hashes.json'))));
     return;
   }
+  if (command === 'select-frozen-artifact') {
+    const payload = json(process.argv[3]);
+    const name = selectFrozenArtifact(payload.artifacts, env.GITHUB_RUN_ATTEMPT);
+    output('name', name);
+    console.log(name);
+    return;
+  }
+  if (command === 'verify-restored-frozen') {
+    if (env.CHANNEL !== 'beta') throw new Error('Restored frozen verification requires the beta channel');
+    const commit = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+    releaseVersion(env.TAG);
+    const sha256 = verifyRestoredFrozenManifest(json('frozen-candidate.json'), {
+      id: env.DRAFT_ID,
+      tag: env.TAG,
+      commit,
+      manifestName: env.MANIFEST,
+      manifestBytes: readFileSync(join('release-artifacts', env.MANIFEST)),
+    });
+    output('manifest_sha256', sha256);
+    return;
+  }
   const api = github(env.GITHUB_REPOSITORY);
+  if (command === 'detect-beta') {
+    if (env.CHANNEL !== 'beta') throw new Error('Beta detection requires the beta channel');
+    const commit = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+    releaseVersion(env.TAG);
+    const detected = detectPublishedBeta(api, { tag: env.TAG, commit });
+    output('published', String(detected.published));
+    output('id', detected.id);
+    return;
+  }
   if (command === 'reconcile') {
     if (env.CHANNEL !== 'stable') throw new Error('Reconciliation requires the stable channel');
     const expectedFiles = Object.keys(json('release-hashes.json')).sort();
@@ -419,12 +590,13 @@ async function main() {
   }
   const hashes = new Map(Object.entries(json('release-hashes.json')));
   const commit = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
-  if (env.CHANNEL === 'stable') releaseVersion(env.TAG);
-  const identity = { tag: env.TAG, commit, nightly: env.CHANNEL === 'nightly' };
+  if (env.CHANNEL !== 'nightly') releaseVersion(env.TAG);
+  const identity = { tag: env.TAG, commit, nightly: env.CHANNEL === 'nightly', beta: env.CHANNEL === 'beta' };
   if (command === 'stage') {
     output('id', await stageRelease(api, { ...identity, draftId: env.DRAFT_ID, releasePr: env.RELEASE_PR }, hashes));
   } else if (command === 'publish') {
-    promoteRelease(api, { ...identity, id: env.DRAFT_ID }, hashes, json('release-inputs/prepared-notes.json'));
+    const frozen = identity.beta ? json('frozen-candidate.json') : undefined;
+    promoteRelease(api, { ...identity, id: env.DRAFT_ID, frozen, candidateFrom: env.CANDIDATE_FROM || '' }, hashes, json('release-inputs/prepared-notes.json'));
   }
 }
 

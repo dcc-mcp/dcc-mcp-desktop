@@ -68,6 +68,9 @@ describe('mediaPreview helpers', () => {
   });
 
   it('rejects path traversal that escapes the workspace root', () => {
+    for (const encoded of ['%2Froot.mp4', '%5C%5Cserver%5Cfile.mp4', 'file%3Asecret.mp4', 'a%00b.mp4', '%2e%2e%2fmovie.mp4']) {
+      expect(resolveRelativeMediaPath(encoded, 'P:/ws')).toBeNull();
+    }
     expect(resolveRelativeMediaPath('../../secret.mp4', '/home/user/proj')).toBeNull();
     expect(resolveRelativeMediaPath('sub/../../escape.mp4', '/home/user/proj')).toBeNull();
     expect(resolveRelativeMediaPath('\\renders\\demo.mp4', '/home/user/proj')).toBeNull();
@@ -82,6 +85,7 @@ describe('mediaPreview helpers', () => {
     expect(forbidden.kind).toBe('access');
     expect(forbidden.detail).toMatch(/missing|outside/i);
     expect(classifyVideoMediaError(2).kind).toBe('network');
+    expect(classifyVideoMediaError(null, 503).kind).toBe('network');
     expect(classifyVideoMediaError(3).kind).toBe('unsupported');
     expect(classifyVideoMediaError(4).kind).toBe('unsupported');
     expect(classifyVideoMediaError(null).kind).toBe('unsupported');

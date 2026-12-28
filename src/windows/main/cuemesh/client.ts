@@ -611,7 +611,16 @@ export type SubagentAssignmentOptions = Pick<RunOptions, 'model' | 'effort'>;
 export interface AcpOptionValue { value: string; name: string }
 export interface AcpOption { id: string; name: string; category: 'model' | 'thought_level' | 'mode'; currentValue?: string | null; options: Array<AcpOptionValue | { group?: string; name?: string; options: AcpOptionValue[] }> }
 
+export type WorkspaceRead =
+  | { kind: 'workspace'; op: 'nodes' }
+  | { kind: 'workspace'; op: 'node_file'; node_id: string; instance_id: string; runtime_version: string;
+      run_id: string; attempt: number; cwd: string; base_commit: string; path: string }
+  | { kind: 'workspace'; op: 'task' | 'commands'; run_id: string }
+  | { kind: 'workspace'; op: 'output'; artifact_id: string; session_id: string; read_token: string;
+      start_line: number; char_offset: number };
+
 export type Request =
+  | WorkspaceRead
   | { kind: 'team_workflows' | 'team_runs' }
   | { kind: 'bots' }
   | { kind: 'save_bot'; id: string; revision: number; config: BotConfig }

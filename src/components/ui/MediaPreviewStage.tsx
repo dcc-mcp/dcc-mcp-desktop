@@ -10,16 +10,19 @@ import { memo, useEffect, useRef, useState, type RefObject } from 'react';
 import { AlertCircle, Copy, ExternalLink, RotateCw, ZoomIn, ZoomOut } from 'lucide-react';
 import { openExternalUrl, openPathInOs } from '../../api/workbenchCommands';
 import { classifyVideoMediaError, type ClassifiedMediaError } from '../../lib/mediaPreview';
-import { detectPlatformCapabilities } from '../../platform/platformAdapter';
+import { detectPlatformCapabilities, isLoopbackHostname } from '../../platform/platformAdapter';
 import { mediaFrameAt, type VideoFrameReport } from './videoFrame';
 
-function isRemoteHttpUrl(raw?: string): boolean {
-  if (!raw || !/^https?:\/\//i.test(raw)) return false;
+function externalMediaTarget(url: string | undefined, path: string | undefined, desktop: boolean) {
+  if (!url) return desktop && path ? { target: path, local: true } : null;
+  if (!/^https?:\/\//i.test(url)) return null;
   try {
-    const { hostname } = new URL(raw);
-    return hostname !== '127.0.0.1' && hostname !== 'localhost' && hostname !== '[::1]';
+    const source = new URL(url);
+    if (source.username || source.password) return null;
+    if (desktop && path && isLoopbackHostname(source.hostname)) return { target: path, local: true };
+    return { target: url, local: false };
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -82,9 +85,7 @@ export const MediaPreviewStage = memo(function MediaPreviewStage({
   }, [url, hasInitialError, initialErrorStatus]);
 
   const caps = detectPlatformCapabilities();
-  const hasHttpUrl = Boolean(url && /^https?:\/\//i.test(url));
-  const canOpenLocalPath = caps.isTauri && Boolean(filePath) && !isRemoteHttpUrl(url);
-  const externalTarget = canOpenLocalPath ? filePath! : hasHttpUrl ? url! : '';
+  const externalTarget = externalMediaTarget(url, filePath, caps.isTauri && !caps.isRemoteOrigin);
 
   const handleOpenExternally = (target: string, useNativePath: boolean) => {
     setOpenError(null);
@@ -103,7 +104,13 @@ export const MediaPreviewStage = memo(function MediaPreviewStage({
     void fetch(sourceUrl, { method: 'HEAD', signal: ac.signal })
       .then((res) => {
         if (ac.signal.aborted) return;
-        if (res.status === 401 || res.status === 403 || res.status === 404 || res.status === 410) {
+        if (
+          res.status === 401 ||
+          res.status === 403 ||
+          res.status === 404 ||
+          res.status === 410 ||
+          res.status >= 500
+        ) {
           setVideoError(classifyVideoMediaError(code, res.status));
         }
       })
@@ -214,7 +221,7 @@ export const MediaPreviewStage = memo(function MediaPreviewStage({
             {externalTarget && (
               <button
                 type="button"
-                onClick={() => handleOpenExternally(externalTarget, canOpenLocalPath)}
+                onClick={() => handleOpenExternally(externalTarget.target, externalTarget.local)}
                 className="inline-flex h-[28px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[7px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-2.5 text-[11.5px] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]"
               >
                 <ExternalLink size={11.5} />

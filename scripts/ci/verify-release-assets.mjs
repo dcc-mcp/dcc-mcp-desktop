@@ -3,6 +3,7 @@ import { createHash, createPublicKey, verify } from 'node:crypto';
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 import { verifyPublicFeed } from './check-public-updater-feed.mjs';
 
 export const updaterPlatforms = {
@@ -41,6 +42,16 @@ export function verifyAssets(directory, manifestName, pubkey) {
   const read = name => readFileSync(join(directory, name));
   const files = readdirSync(directory);
   const manifest = JSON.parse(read(manifestName));
+  // A candidate ships both immutable feeds. The Stable alias must be ready
+  // before Beta goes public, including every migration hint and translation.
+  const paired = manifestName === 'latest-beta.json';
+  if (paired) {
+    const { channel, tag, commit, ...shared } = manifest;
+    if (channel !== 'beta' || tag !== 'v' + shared.version || !/^[a-f0-9]{40}$/.test(commit) ||
+        !isDeepStrictEqual(shared, JSON.parse(read('latest.json')))) {
+      throw new Error('Beta and Stable manifests must share the exact release metadata and signed platforms');
+    }
+  }
   if (Object.keys(manifest.platforms).length !== Object.keys(platforms).length) {
     throw new Error('Expected all five signed updater targets');
   }
@@ -72,7 +83,7 @@ export function verifyAssets(directory, manifestName, pubkey) {
   const checksums = [...bundles].map(name => `${hashes.get(name)}  ${name}`).sort();
   const entries = name => read(name).toString('utf8').trimEnd().split(/\r?\n/);
   const sums = files.filter(name => /^SHA256SUMS-.*\.txt$/.test(name));
-  if (sums.length !== 4 || files.length !== bundles.size + sums.length + 2 ||
+  if (sums.length !== 4 || files.length !== bundles.size + sums.length + (paired ? 3 : 2) ||
       entries('SHA256SUMS.txt').sort().join('\n') !== checksums.join('\n') ||
       sums.flatMap(entries).sort().join('\n') !== checksums.join('\n')) {
     throw new Error('Incomplete or inconsistent release checksums');

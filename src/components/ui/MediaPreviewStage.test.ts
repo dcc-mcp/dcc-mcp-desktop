@@ -13,7 +13,8 @@ vi.mock('../../api/workbenchCommands', () => ({
   openPathInOs: openPathInOsMock,
 }));
 
-vi.mock('../../platform/platformAdapter', () => ({
+vi.mock('../../platform/platformAdapter', async (original) => ({
+  ...await original<typeof import('../../platform/platformAdapter')>(),
   detectPlatformCapabilities: detectPlatformCapabilitiesMock,
 }));
 
@@ -49,6 +50,52 @@ afterEach(() => {
 });
 
 describe('MediaPreviewStage error handling and external open', () => {
+  it.each(['http://[', 'http://[invalid-host/demo.mp4', 'https://user@localhost/demo.mp4',
+    'https://:pass@localhost/demo.mp4', 'blob:demo'])(
+    'does not substitute a local file handler for an unusable source %s', url => {
+      act(() => {
+        ui = create(h(MediaPreviewStage, {
+          url, filePath: 'P:/ws/demo.mp4', title: 'demo.mp4', mediaKind: 'video', initialError: true,
+        }));
+      });
+      expect(findButtonByText(ui!, '外部打开')).toBeUndefined();
+      expect(openPathInOsMock).not.toHaveBeenCalled();
+      expect(openExternalUrlMock).not.toHaveBeenCalled();
+    });
+
+  it.each(['http://localhost:7474/demo.mp4', 'http://[::1]:7474/demo.mp4'])(
+    'keeps a local path on a verified loopback service %s', async url => {
+      openPathInOsMock.mockRejectedValueOnce('viewer unavailable');
+      act(() => {
+        ui = create(h(MediaPreviewStage, {
+          url, filePath: 'P:/ws/demo.mp4', title: 'demo.mp4', mediaKind: 'video', initialError: true,
+        }));
+      });
+      act(() => findButtonByText(ui!, '外部打开')!.props.onClick());
+      await flushMicrotasks();
+      expect(openPathInOsMock).toHaveBeenCalledWith('P:/ws/demo.mp4');
+      expect(JSON.stringify(ui!.toJSON())).toContain('viewer unavailable');
+    });
+
+  it('keeps a remote media URL independent of a same-named native file', () => {
+    const url = 'https://example.org/demo.mp4';
+    act(() => {
+      ui = create(h(MediaPreviewStage, {
+        url, filePath: 'P:/ws/demo.mp4', title: 'demo.mp4', mediaKind: 'video', initialError: true,
+      }));
+    });
+    act(() => findButtonByText(ui!, '外部打开')!.props.onClick());
+    expect(openExternalUrlMock).toHaveBeenCalledWith(url);
+    expect(openPathInOsMock).not.toHaveBeenCalled();
+    detectPlatformCapabilitiesMock.mockReturnValue({ isTauri: true, isRemoteOrigin: true });
+    act(() => {
+      ui!.update(h(MediaPreviewStage, {
+        filePath: 'P:/ws/demo.mp4', title: 'demo.mp4', mediaKind: 'video', initialError: true,
+      }));
+    });
+    expect(findButtonByText(ui!, '外部打开')).toBeUndefined();
+  });
+
   it('probes HTTP status on video error to distinguish 404 (missing) and 403 (access)', async () => {
     const fetchSpy = vi
       .spyOn(globalThis, 'fetch')
@@ -311,8 +358,8 @@ describe('MediaPreviewStage error handling and external open', () => {
     await flushMicrotasks();
     expect(fetchSpy).not.toHaveBeenCalled();
 
-    // Update without onVideoFrameChange to cover optional callback guards, null error code, and non-40x HEAD status.
-    fetchSpy.mockResolvedValueOnce({ status: 500 } as Response);
+    // Update without onVideoFrameChange to cover optional callback guards, null error code, and non-error HEAD status.
+    fetchSpy.mockResolvedValueOnce({ status: 200 } as Response);
     act(() => {
       ui!.update(
         h(MediaPreviewStage, {
@@ -424,7 +471,7 @@ describe('MediaPreviewStage error handling and external open', () => {
     ).toBeGreaterThan(0);
   });
 
-  it('routes remote vs loopback vs invalid URLs properly in Tauri mode and formats non-Error failures', async () => {
+  it('distinguishes remote and loopback URLs in Tauri mode and formats non-Error failures', async () => {
     detectPlatformCapabilitiesMock.mockReturnValue({ isTauri: true, isRemoteOrigin: false });
 
     // Remote HTTPS URL with filePath should use openExternalUrl, not openPathInOs.
@@ -454,11 +501,10 @@ describe('MediaPreviewStage error handling and external open', () => {
       ).length,
     ).toBeGreaterThan(0);
 
-    // Loopback (localhost and [::1]) and malformed HTTP URLs should fall back to local openPathInOs.
+    // Only a verified loopback origin can delegate a local path to the OS.
     for (const url of [
       'http://localhost:7474/api/v1/files/stream?path=demo.mp4',
       'http://[::1]:7474/api/v1/files/stream?path=demo.mp4',
-      'http://[invalid-host/demo.mp4',
     ]) {
       openPathInOsMock.mockClear();
       act(() => {
@@ -479,5 +525,33 @@ describe('MediaPreviewStage error handling and external open', () => {
       });
       expect(openPathInOsMock).toHaveBeenCalledWith('/workspace/renders/demo.mp4');
     }
+  });
+
+  it('reports a server read failure when the video status probe returns 503', async () => {
+    const sourceUrl = 'http://localhost:7474/api/v1/files/stream?path=%2Fproject%2Fclip.mp4';
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, { status: 503 }));
+    act(() => {
+      ui = create(
+        h(MediaPreviewStage, {
+          title: 'clip.mp4',
+          filePath: '/project/clip.mp4',
+          url: sourceUrl,
+          mediaKind: 'video',
+        }),
+      );
+    });
+    await act(async () => {
+      ui!.root.findByType('video').props.onError({ currentTarget: { error: { code: 4 } } });
+    });
+    expect(fetchSpy).toHaveBeenCalledWith(sourceUrl, expect.objectContaining({ method: 'HEAD' }));
+    const alert = ui!.root
+      .findByProps({ role: 'alert' })
+      .findAll(
+        (n) =>
+          n.children.includes('Unsupported media format') ||
+          n.children.includes('Network or read error'),
+      )
+      .map((n) => n.children[0]);
+    expect(alert).toEqual(['Network or read error']);
   });
 });

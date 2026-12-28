@@ -18,7 +18,7 @@ export interface MediaPathOptions {
   isDecodedPath?: boolean;
 }
 
-const VIDEO_EXT_RE = /\.(mp4|webm|mov)$/i;
+const VIDEO_EXT_RE = /\.(mp4|webm|mov|m4v)$/i;
 const IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif|svg)$/i;
 const URL_SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
 const DRIVE_PATH_RE = /^[a-zA-Z]:[/\\]/;
@@ -100,7 +100,8 @@ export function resolveRelativeMediaPath(
     ).replace(/\\/g, '/');
   }
 
-  // Count whether path traversal escapes root
+  // Reject decoded absolute paths, drive prefixes, alternate streams and control characters.
+  if (decoded.startsWith('/') || decoded.includes(':') || /[\u0000-\u001f]/.test(decoded)) return null;
   const relSegments = decoded.split('/');
   let depth = 0;
   for (const seg of relSegments) {
@@ -154,7 +155,7 @@ export function classifyVideoMediaError(
   }
   // HTMLMediaElement error codes:
   // 1 = MEDIA_ERR_ABORTED, 2 = MEDIA_ERR_NETWORK, 3 = MEDIA_ERR_DECODE, 4 = MEDIA_ERR_SRC_NOT_SUPPORTED
-  if (mediaErrorCode === 2) {
+  if (mediaErrorCode === 2 || httpStatus >= 500) {
     return {
       kind: 'network',
       title: 'Network or read error',

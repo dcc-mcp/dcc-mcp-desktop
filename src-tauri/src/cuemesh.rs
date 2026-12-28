@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::sync::OnceLock;
 use std::time::Duration;
+mod workspace;
 use std::{
     collections::{BTreeMap, BTreeSet},
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
@@ -19,6 +20,7 @@ const WORKBUDDY_HTTP_RUNTIME_ERROR_PREFIX: &str = "workbuddy_runtime:";
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Request {
     Agents,
+    Workspace(workspace::Read),
     CreateAgent {
         template_id: String,
         profile: AgentProfile,
@@ -3880,6 +3882,12 @@ pub async fn cuemesh_request(
         ),
         Request::Runtimes => (Method::GET, vec!["runtimes"], None),
         Request::Runs => (Method::GET, vec!["runs"], None),
+        Request::Workspace(read @ workspace::Read::NodeFile(file)) => (
+            Method::POST,
+            read.path(&url)?,
+            Some(file.payload(token.is_some())?),
+        ),
+        Request::Workspace(read) => (Method::GET, read.path(&url)?, None),
         Request::Sessions => (Method::GET, vec!["sessions"], None),
         Request::TeamWorkflows => (Method::GET, vec!["team-workflows"], None),
         Request::Bots => (Method::GET, vec!["bots"], None),
@@ -4131,6 +4139,7 @@ pub async fn cuemesh_request(
             url.query_pairs_mut()
                 .append_pair("after", &after.to_string());
         }
+        Request::Workspace(read) => read.append_query(&mut url),
         Request::WorkbuddyLocalHistory { limit, offset } => {
             url.query_pairs_mut()
                 .append_pair("limit", &limit.to_string())
@@ -4200,6 +4209,10 @@ pub async fn cuemesh_request(
     })?;
     let status = response.status();
     if !status.is_success() {
+        if matches!(&request, Request::Workspace(_)) {
+            // Upstream errors can echo a capability-bearing query.
+            return Err(format!("CueMesh workspace returned HTTP {status}"));
+        }
         if local_credentials {
             if matches!(&request, Request::RegisterPlugin { .. }) {
                 return Err(format!("MCP plugin registration returned HTTP {status}"));
@@ -4291,6 +4304,9 @@ pub async fn cuemesh_request(
         .await
         .map_err(|_| "Invalid CueMesh JSON response".to_string())?;
     data = sanitize_plugin_response(&request, data)?;
+    if let Request::Workspace(read) = &request {
+        data = read.project(data)?;
+    }
     if let Request::ForkSession(fork) = &request {
         data = sanitize_session_fork_response(&fork.session_id, &fork.agent_id, data)?;
     }

@@ -36,6 +36,43 @@ const request: PromptEvent = {
 };
 
 describe('applyApprovalEvents', () => {
+  it('isolates gateway calls across sessions and keeps a one-time decision tied to its receipt', () => {
+    const context = createApprovalToolContext();
+    const started = {
+      seq: 2, event_type: 'prompt.tool.started',
+      data: {
+        run_id: 'run-a', session_id: 'session-a', tool_call_id: 'read',
+        tool_name: 'mcp__dcc-mcp-gateway__call',
+        arguments: { tool_slug: 'maya.scene-01.maya_scene__list_objects', arguments: { object_type: 'mesh' } },
+      },
+    } as PromptEvent;
+    const unrelated = {
+      ...started, seq: 3,
+      data: { ...started.data, session_id: 'session-b',
+        arguments: { tool_slug: 'maya.scene-02.maya_scene__rename_node' } },
+    } as PromptEvent;
+    const gate = {
+      ...request, seq: 4, data: { ...request.data, call_id: 'read',
+        title: 'Approve MCP action (dcc-mcp-gateway)', detail: 'Allow call?', ui: undefined },
+    };
+    const read = (event: PromptEvent) =>
+      applyApprovalEvents(undefined, [event], 'run-a', now, context, undefined, 'session-a');
+    read(started);
+    read(unrelated);
+    const matched = read(gate);
+    expect(matched).toMatchObject({
+      title: 'maya.scene-01.maya_scene__list_objects', run_id: 'run-a', approval_id: 'approval-a',
+      call_id: 'read', options: request.data.options,
+    });
+    expect(matched?.detail).toContain('object_type=mesh');
+    const foreignClose = { ...gate, event_type: 'prompt.approval.resolved', data: { ...gate.data, session_id: 'session-b' } };
+    expect(applyApprovalEvents(matched, [foreignClose], 'run-a', now, context, undefined, 'session-a')).toBe(matched);
+    const resolved = { ...gate, event_type: 'prompt.approval.resolved' };
+    expect(applyApprovalEvents(matched, [resolved], 'run-a', now, context, undefined, 'session-a')).toBeUndefined();
+    expect(read({ ...gate, data: { ...gate.data, call_id: undefined, ui: structuredUi } })?.title)
+      .toBe('Unidentified runtime action');
+  });
+
   it('filters approvals by run id, expiration, and valid options', () => {
     const active = applyApprovalEvents(undefined, [request], 'run-a', now);
     expect(active?.approval_id).toBe('approval-a');
@@ -124,7 +161,8 @@ describe('applyApprovalEvents', () => {
       ...request,
       data: { ...request.data, title: 'Approve runtime action', detail: undefined },
     } as PromptEvent], 'run-a', now, undefined, undefined, 'other-session');
-    expect(mismatchSession?.title).toBe('Unidentified runtime action');
+    // A request for another session must not present any actionable decision.
+    expect(mismatchSession).toBeUndefined();
 
     const validProjected: PromptEvent = {
       ...request,
