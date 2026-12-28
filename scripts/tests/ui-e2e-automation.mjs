@@ -921,9 +921,15 @@ async function runUiSuite(argv) {
         assert.ok(
           Array.isArray(mockSrv.state.clientState.supportedActions) &&
             mockSrv.state.clientState.supportedActions.includes('navigate_view'),
-          'Surface state must advertise supported UI actions',
+          'Surface state must advertise currently available UI actions',
         );
-        // Dispatch navigate_view over live SSE action stream so home view exposes right-pane actions
+        if (mockSrv.state.clientState.activeView === 'settings') {
+          assert.ok(
+            !mockSrv.state.clientState.supportedActions.includes('open_url'),
+            'Settings view must not advertise right-pane-only open_url action',
+          );
+        }
+        // Dispatch navigate_view + open_report over live SSE action stream
         const streams = mockSrv.state.actionStreams || [];
         assert.ok(streams.length > 0, 'Desktop must hold an active /api/v1/client/actions/stream SSE');
         const emitAction = (seq, action, params) => {
@@ -962,6 +968,24 @@ async function runUiSuite(argv) {
           `document.body.innerText.includes('Agent Hotspot Briefing') && document.body.innerText.includes('Live Surface Bridge OK')`,
           5000,
           'Agent-dispatched report rendered in Desktop right split pane',
+        );
+        const homeStateStart = Date.now();
+        while (
+          (!mockSrv.state.clientState ||
+            mockSrv.state.clientState.activeView !== 'home' ||
+            !mockSrv.state.clientState.supportedActions?.includes('open_url')) &&
+          Date.now() - homeStateStart < 3000
+        ) {
+          await new Promise((r) => setTimeout(r, 100));
+        }
+        assert.equal(
+          mockSrv.state.clientState?.activeView,
+          'home',
+          'Surface state must update activeView to home after navigate_view',
+        );
+        assert.ok(
+          mockSrv.state.clientState?.supportedActions?.includes('open_url'),
+          'Home view surface state must advertise open_url',
         );
         if (opts.outDir) await cdp.screenshot(path.join(opts.outDir, '06-surface-bridge-action.png'));
       } else {

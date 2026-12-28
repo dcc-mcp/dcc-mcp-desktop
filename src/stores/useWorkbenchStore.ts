@@ -443,6 +443,7 @@ export function readSavedTheme(): ThemePreference | null {
   const value = prefs.themePreference ?? prefs.theme;
   return isThemePreference(value) ? value : null;
 }
+
 function savePrefs(prefs: PersistedPrefs): boolean {
   try {
     const current = loadPrefs();

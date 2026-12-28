@@ -27,6 +27,7 @@ export interface LiveCallConnection {
 }
 
 
+
 export type CueMeshLiveVideoMode = 'webrtc_video' | 'image_frames' | 'none';
 export type CueMeshLiveVideoControlAction =
   | 'pause'
@@ -502,10 +503,21 @@ export async function startCueMeshLiveSession(params: {
       throw new CueMeshLiveError('dcc_target_unconfirmed', 'The DCC call target was not confirmed.', response.status);
     }
   }
-  const { sessionId: admitted, provider, voiceModel, sdp, eventsUrl, voice } = receipt;
+  const { sessionId: admitted, provider, voiceModel, sdp, eventsUrl, voice, liveVideo } = receipt;
   const options = liveOptions(receipt);
   if (pending && recovery && pendingStarts.get(recovery) === pending) recovery.discard();
-  return { ...options, sessionId: admitted, provider, voiceModel, sdp, eventsUrl, voice, origin, connection };
+  return {
+    ...options,
+    sessionId: admitted,
+    provider,
+    voiceModel,
+    sdp,
+    eventsUrl,
+    voice,
+    origin,
+    connection,
+    ...(liveVideo !== undefined && { liveVideo: (liveVideo ?? null) as CueMeshLiveVideoAccepted | null }),
+  };
 }
 
 function targetIdentifier(value: unknown): value is string {
@@ -641,8 +653,14 @@ export async function updateCueMeshLiveSession(
   }
   const result: CueMeshLiveOptionsReceipt | null = await response.json();
   callOrigin(connection);
-  if ((result?.callId !== undefined && result.callId !== callId) ||
-      (!targetIdentifier(result.sessionId) && result.liveVideo == null)) {
+  if (params.liveVideo !== undefined && result?.callId === undefined && result?.sessionId === undefined) {
+    const lv = result?.liveVideo;
+    if (lv && 'accepted' in lv && lv.callId === callId) {
+      return result;
+    }
+    throw new CueMeshLiveError('session_unconfirmed', 'The voice conversation was not confirmed.', response.status);
+  }
+  if (result?.callId !== callId || !targetIdentifier(result.sessionId)) {
     throw new CueMeshLiveError('session_unconfirmed', 'The voice conversation was not confirmed.', response.status);
   }
   return liveOptions(result);
@@ -665,6 +683,7 @@ export function isLiveConnectionCurrent(connection?: LiveCallConnection | string
   } catch {
     return false;
   }
+
 }
 
 function callOrigin(expected?: LiveCallConnection | string): string {
