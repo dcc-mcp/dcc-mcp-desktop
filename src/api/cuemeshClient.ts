@@ -3482,16 +3482,6 @@ export class CueMeshClient {
         false,
       );
     }
-    const merged = mergeFeedItemsWithCache(cached.items, [], localPrefs);
-    return {
-      ok: true,
-      fetchedAt: cached.fetchedAt || new Date().toISOString(),
-      fromCache: merged.items.length > 0,
-      freshCount: 0,
-      totalCachedCount: merged.items.length,
-      preferences: localPrefs,
-      items: merged.items,
-    };
   }
 
   async refreshFeed(patch?: Partial<FeedPreferences>): Promise<FeedResponse> {
@@ -3546,16 +3536,6 @@ export class CueMeshClient {
         false,
       );
     }
-    const merged = mergeFeedItemsWithCache(cached.items, [], prefs);
-    return {
-      ok: true,
-      fetchedAt: cached.fetchedAt || new Date().toISOString(),
-      fromCache: merged.items.length > 0,
-      freshCount: 0,
-      totalCachedCount: merged.items.length,
-      preferences: prefs,
-      items: merged.items,
-    };
   }
 
   async updateFeedPreferences(
@@ -3594,7 +3574,9 @@ export class CueMeshClient {
           preferences: nextPrefs,
           items: merged.items,
         };
-        this.writeLocalFeedCache(result);
+        if (result.fetchedAt) {
+          this.writeLocalFeedCache(result);
+        }
         return result;
       }
       return this.buildFailedFeedResponse(
@@ -3612,18 +3594,6 @@ export class CueMeshClient {
         false,
       );
     }
-    const merged = mergeFeedItemsWithCache(cached.items, [], prefs);
-    const result: FeedResponse = {
-      ok: true,
-      fetchedAt: cached.fetchedAt || new Date().toISOString(),
-      fromCache: merged.items.length > 0,
-      freshCount: 0,
-      totalCachedCount: merged.items.length,
-      preferences: prefs,
-      items: merged.items,
-    };
-    this.writeLocalFeedCache(result);
-    return result;
   }
 
   async toggleFeedLike(

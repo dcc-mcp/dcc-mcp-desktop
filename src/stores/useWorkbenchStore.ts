@@ -2271,8 +2271,6 @@ if (i18n.language !== initialLocale) {
 }
 
 const initialChrome = chatChrome(initialEffectiveLayout, initialLayoutOverrides);
-const initialCachedFeed = cuemeshClient.readLocalFeedCache();
-const initialFeedPrefs = cuemeshClient.readLocalFeedPrefs();
 function feedSnapshot() {
   const cached = cuemeshClient.readLocalFeedCache();
   return {
@@ -9661,6 +9659,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   },
 }));
 
+cuemeshClient.onFeedSourceChange(() => useWorkbenchStore.setState(feedSnapshot()));
 // Invalidate a pending dialog as well as in-memory consent, including away-and-back navigation.
 useWorkbenchStore.subscribe((next, previous) => {
   const policy = useSessionPolicyStore.getState();
@@ -9675,8 +9674,6 @@ useWorkbenchStore.subscribe((next, previous) => {
       (next.threads !== previous.threads && !next.threads.some(t => t.id === next.activeThreadId &&
         t.cuemeshSessionId === scope.sessionId && t.agentId === scope.agentId))) invalidateForegroundPolicy();
 });
-cuemeshClient.onFeedSourceChange(() => useWorkbenchStore.setState(feedSnapshot()));
-
 // Long-lived store-level ingestion for live voice approval events so approval cards
 // are never missed while CenterChatPane is unmounted (e.g. while Settings is open).
 if (typeof window !== 'undefined') {
@@ -9744,5 +9741,7 @@ if (typeof window !== 'undefined') {
     });
   }
 }
+
+
 
 
