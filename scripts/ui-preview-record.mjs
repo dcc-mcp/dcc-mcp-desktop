@@ -127,7 +127,11 @@ async function main() {
     recording = true;
     await cdp.send('Page.startScreencast', { format: 'png', everyNthFrame: 1 });
     await sleep(800);
-    await clickSelector(cdp, '[data-testid="sidebar-nav-plugins"]', recordEvent);
+    await clickSelector(
+      cdp,
+      '[data-testid="sidebar-nav-plugins"], [aria-label="插件与市场"], [aria-label="Plugins"], [aria-label="プラグイン"]',
+      recordEvent,
+    );
     // Entering the plugins canvas unmounts the chat sidebar, so return to the
     // main conversation through the button rendered inside the plugins view.
     await clickSelector(cdp, '[data-testid="plugins-back-to-chat"]', recordEvent);
