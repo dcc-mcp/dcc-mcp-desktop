@@ -182,10 +182,26 @@ function isValidPairingUrl(value: unknown): value is string {
   return typeof value === 'string' && /^https?:\/\//i.test(value) && URL.canParse(value);
 }
 
-function isTruncatedIpv6LanUrl(value: unknown, lanHosts: string[]): boolean {
-  if (typeof value !== 'string') return false;
-  const match = value.match(/^https?:\/\/(\[[^:/?#\]]*)(?::\d+)?(?:[/?#]|$)/i);
-  return Boolean(match && lanHosts.includes(match[1]));
+function isMalformedIpv6LanHost(host: string): boolean {
+  if (host.startsWith('[')) {
+    return !host.endsWith(']');
+  }
+  return host.includes(':');
+}
+
+function matchMalformedIpv6LanHost(value: unknown, lanHosts: string[]): string | null {
+  if (typeof value !== 'string' || !/^https?:\/\//i.test(value)) return null;
+  const authorityAndRest = value.replace(/^https?:\/\//i, '');
+  const authorityEnd = authorityAndRest.search(/[/?#]/);
+  const authority = authorityEnd === -1 ? authorityAndRest : authorityAndRest.slice(0, authorityEnd);
+  for (const host of lanHosts) {
+    if (!isMalformedIpv6LanHost(host)) continue;
+    if (authority === host) return host;
+    if (authority.startsWith(`${host}:`) && /^\d+$/.test(authority.slice(host.length + 1))) {
+      return host;
+    }
+  }
+  return null;
 }
 
 export async function createMobilePairingTicket(label?: string): Promise<MobilePairTicketPayload> {
@@ -200,7 +216,7 @@ export async function createMobilePairingTicket(label?: string): Promise<MobileP
     throw new Error('Invalid pairing response');
   }
 
-  let droppedMalformedLan = false;
+  const droppedLanHosts = new Set<string>();
   const validRedeemUrls: string[] = [];
   const validLanHosts: string[] = [];
   const alignLanHosts = payload.lan_hosts.length === payload.redeem_urls.length;
@@ -211,10 +227,13 @@ export async function createMobilePairingTicket(label?: string): Promise<MobileP
     if (isValidPairingUrl(url)) {
       validRedeemUrls.push(url);
       if (alignLanHosts) validLanHosts.push(payload.lan_hosts[i]);
-    } else if (isTruncatedIpv6LanUrl(url, payload.lan_hosts)) {
-      droppedMalformedLan = true;
     } else {
-      throw new Error('Invalid pairing link');
+      const malformedHost = matchMalformedIpv6LanHost(url, payload.lan_hosts);
+      if (malformedHost !== null) {
+        droppedLanHosts.add(malformedHost);
+      } else {
+        throw new Error('Invalid pairing link');
+      }
     }
   }
 
@@ -225,8 +244,9 @@ export async function createMobilePairingTicket(label?: string): Promise<MobileP
 
   let primaryUrl = payload.primary_redeem_url;
   if (primaryUrl != null && primaryUrl !== '' && !isValidPairingUrl(primaryUrl)) {
-    if (isTruncatedIpv6LanUrl(primaryUrl, payload.lan_hosts)) {
-      droppedMalformedLan = true;
+    const malformedHost = matchMalformedIpv6LanHost(primaryUrl, payload.lan_hosts);
+    if (malformedHost !== null) {
+      droppedLanHosts.add(malformedHost);
       primaryUrl = isValidPairingUrl(relayUrl) ? relayUrl : validRedeemUrls[0] ?? null;
     } else {
       throw new Error('Invalid pairing link');
@@ -237,15 +257,14 @@ export async function createMobilePairingTicket(label?: string): Promise<MobileP
     throw new Error('Invalid pairing link');
   }
 
-  if (!droppedMalformedLan) {
+  if (droppedLanHosts.size === 0) {
     return payload;
   }
 
   return {
     ...payload,
-    lan_hosts: alignLanHosts
-      ? validLanHosts
-      : payload.lan_hosts.filter(host => !host.startsWith('[') || host.includes(']')),
+    lan_hosts: (alignLanHosts ? validLanHosts : payload.lan_hosts)
+      .filter(host => !droppedLanHosts.has(host)),
     redeem_urls: validRedeemUrls,
     primary_redeem_url: primaryUrl,
   };
