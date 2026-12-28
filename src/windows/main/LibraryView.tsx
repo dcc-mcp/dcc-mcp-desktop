@@ -87,7 +87,7 @@ export function LibraryView() {
   const resources = useMemo(() => items.filter((_, index) => !filtered[index].locator), [items, filtered]);
   const status = !ready ? 'offline' : searchState === 'searching' ? 'searching' : loading ? 'loading'
     : partial ? 'partial' : truncated ? 'truncated'
-    : searchState === 'done' ? 'searched' : searchState === 'idle' ? 'ready' : searchState;
+    : searchState === 'done' ? 'searched' : 'ready';
 
   const systemSlot = (open: OpenResource) => (
     <div className="space-y-5">

@@ -196,6 +196,20 @@ describe('LibraryView generated results', () => {
     expect(statusText()).toContain(i18n.t('materials.offline'));
   });
 
+  it('shows standalone truncated status when partial is false', async () => {
+    const statusText = () => view.root.findAllByProps({ role: 'status' }).flatMap(node => node.children).join(' ');
+    transport.mockImplementation(async input => {
+      const url = new URL(input);
+      if (url.pathname === '/api/v1/accounts/me') return Response.json({ account_id: 'owner' });
+      if (url.pathname === route) {
+        return Response.json({ items, count: items.length, has_more: false, next_offset: null, partial: false, truncated: true });
+      }
+      return Response.json({ artifacts: [], items: [] });
+    });
+    await mount();
+    expect(statusText()).toBe(i18n.t('materials.truncated'));
+  });
+
   it('refreshes scene outliner from systemSlot and renders empty filtered rows', async () => {
     const refreshSceneOutliner = vi.fn();
     useWorkbenchStore.setState({ refreshSceneOutliner });
