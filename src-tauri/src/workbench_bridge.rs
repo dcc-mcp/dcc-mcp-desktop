@@ -1170,9 +1170,9 @@ fn dcc_setup_caller(label: &str, window: &str, url: &Url, dev: Option<&Url>) -> 
         || !url.username().is_empty()
         || url.password().is_some()
         || !matches!(url.path(), "/" | "/index.html")
-        || url.query_pairs().any(|(key, _)| {
-            matches!(key.as_ref(), "cuemesh" | "bridge" | "mobile")
-        })
+        || url
+            .query_pairs()
+            .any(|(key, _)| matches!(key.as_ref(), "cuemesh" | "bridge" | "mobile"))
     {
         return false;
     }
@@ -2469,7 +2469,14 @@ mod tests {
         ] {
             assert!(dcc_setup_receipt(request(other, "install-adapter"), &host, owned()).is_none());
         }
-        for field in ["online", "mode", "lan_enabled", "token_required", "bind", "port"] {
+        for field in [
+            "online",
+            "mode",
+            "lan_enabled",
+            "token_required",
+            "bind",
+            "port",
+        ] {
             let mut stale = host.clone();
             match field {
                 "online" => stale.online = false,
@@ -2491,7 +2498,11 @@ mod tests {
             input[extra] = json!("unexpected");
             assert!(serde_json::from_value::<DccSetupCheck>(input).is_err());
         }
-        for operation in ["refresh-scene", "install_dcc_adapter", "/api/dcc/install-adapter"] {
+        for operation in [
+            "refresh-scene",
+            "install_dcc_adapter",
+            "/api/dcc/install-adapter",
+        ] {
             let input = json!({"origin":origin, "operation":operation});
             assert!(serde_json::from_value::<DccSetupCheck>(input).is_err());
         }
