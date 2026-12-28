@@ -35,6 +35,7 @@ import {
 } from '../platform/platformAdapter';
 import { loopbackAwareFetch as fetch } from './tauriLoopbackFetch';
 import { confirmsNativeDccSetup, dccSetupCheck, dccSetupRoutes } from './dccSetupTransport';
+import { probeWorkspaceMedia } from './workspaceStreamProbe';
 import { readWorkspaceDocumentPreview } from './workspaceDocumentPreview';
 import { isIncompatibleModelBackendPair, pickCompatibleModel } from '../lib/modelCompatibility';
 import { loadModelPreference, saveModelPreference } from '../lib/modelPreferences';
@@ -1681,24 +1682,14 @@ export class CueMeshClient {
       };
     }
     if (!resp.ok) {
-      let detail = '';
-      try {
-        const errBody = (await resp.json()) as { error?: string };
-        if (errBody?.error) detail = `: ${errBody.error}`;
-      } catch {
-        // Ignore non-JSON error body
-      }
-      throw new Error(`CueMesh HTTP ${resp.status} (${path})${detail}`);
+      // A service error may contain command text or an artifact grant.
+      throw new Error(`CueMesh HTTP ${resp.status} (command receipts)`);
     }
-    const text = await resp.text();
-    let parsed: unknown = null;
-    try {
-      parsed = text ? JSON.parse(text) : null;
-    } catch {
-      parsed = null;
-    }
-    const data = parseRunCommandsResponse(parsed);
-    if (!data) {
+    const parsed: unknown = await resp.json().catch(() => null);
+    const data = parseRunCommandsResponse(parsed, runId);
+    if (!data || data.commands.some((row) =>
+      (opts?.commandId !== undefined && row.command_id !== opts.commandId) ||
+      (opts?.attempt !== undefined && row.attempt !== opts.attempt))) {
       const reason = 'Server returned an unsupported command receipts payload';
       return {
         status: 'unsupported',
@@ -2217,20 +2208,25 @@ export class CueMeshClient {
     filePath: string, signal?: AbortSignal, purpose: 'read' | 'document-preview' = 'read',
   ): Promise<LoadedWorkspaceFile> {
     if (purpose === 'document-preview') return this.previewWorkspaceDocument(filePath, signal);
+    const revision = this.getConnectionRevision();
     const resp = await fetch(
       `${this.studioBridgeUrl}/api/workspace/file?path=${encodeURIComponent(filePath)}`,
       { signal },
     );
+    // Packaged CueMesh serves media via Range even without the optional Studio metadata route.
+    const routeMissing = resp.status === 404 && !resp.headers.get('content-type')?.toLowerCase().includes('json');
+    if (routeMissing && this.studioBridgeUrl === this.baseUrl && revision === this.getConnectionRevision()) {
+      const media = await probeWorkspaceMedia(this.baseUrl, filePath, signal);
+      if (revision !== this.getConnectionRevision()) throw new Error('Workspace connection changed');
+      if (media) return media;
+    }
     if (!resp.ok) {
-      const contentType = resp.headers.get('content-type') || '';
       const err = new Error(`Read file HTTP ${resp.status}`) as Error & {
         status?: number;
         routeMissing?: boolean;
       };
       err.status = resp.status;
-      if (resp.status === 404 && !contentType.toLowerCase().includes('application/json')) {
-        err.routeMissing = true;
-      }
+      if (routeMissing) err.routeMissing = true;
       throw err;
     }
     const loaded = (await resp.json()) as LoadedWorkspaceFile;
@@ -3993,3 +3989,5 @@ export class CueMeshClient {
 }
 
 export const cuemeshClient = new CueMeshClient();
+
+
