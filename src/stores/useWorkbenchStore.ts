@@ -6118,7 +6118,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       return;
     }
     const isPersonalSession = Boolean(activeThread.cuemeshSessionId?.startsWith('personal_'));
-    const effectiveMode: 'preempt' | 'steer' = mode ?? (isPersonalSession ? 'steer' : 'preempt');
+    const effectiveMode: 'preempt' | 'steer' = mode ?? 'steer';
     // For personal-assistant sessions, never fall back to an arbitrary background lane
     // (`activeLanes[0]`); target only the thread's active dispatcher run or explicit main lane.
     const dispatcherLane = isPersonalSession
@@ -6159,6 +6159,22 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       });
     }
     if (!isPersonalSession) {
+      if (effectiveMode === 'steer' && (targetRunId || activeThread.running)) {
+        // Standard sessions do not support in-run steering yet. Queue the
+        // follow-up once instead of cancelling the active run.
+        const currentState = get();
+        const targetThread = currentState.threads.find((t) => t.id === activeThread.id);
+        if (
+          currentState.activeThreadId !== activeThread.id ||
+          !isCurrent(currentState) ||
+          !targetThread
+        ) {
+          restoreOriginatingDraft();
+          return;
+        }
+        await submitFollowUp();
+        return;
+      }
       if (targetRunId) {
         await get().cancelLaneRun(targetRunId);
       }

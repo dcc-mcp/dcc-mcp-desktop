@@ -480,7 +480,7 @@
     "newline": "换行",
     "messageTo": "发消息给 {{agent}}",
     "moreActions": "更多对话操作",
-    "steer": "打断纠偏",
+    "steer": "排队追加",
     "steerPersonal": "立即插话",
     "parallel": "并行发送",
     "placeholder": "向 {{agent}} 发送消息，输入 @ 选择文件或 DCC 实例，输入 $ 选择技能…",

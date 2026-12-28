@@ -480,7 +480,7 @@
     "newline": "改行",
     "messageTo": "{{agent}} にメッセージを送信",
     "moreActions": "その他のチャット操作",
-    "steer": "指示を変更",
+    "steer": "キューに追加",
     "steerPersonal": "今すぐ送信",
     "parallel": "並行して送信",
     "placeholder": "{{agent}} に送信（@ でファイル/DCC選択、$ でスキル選択）…",
