@@ -329,4 +329,47 @@ describe('stream ownership and recovery', () => {
     expect(unrelated.agentRequestId).toBeUndefined();
     expect(unrelated.modelUsed).toBeUndefined();
   });
+
+  it('preserves promoted user-facing summaries across tool boundaries and reload without exposing thought deltas', async () => {
+    const storage = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => storage.set(key, value),
+    });
+    const stream = await startStream();
+    const firstPromote = event(3, 'prompt.reply.promote_to_thought', {});
+    stream.onEvents([
+      event(1, 'prompt.delta', { delta: 'Checking scene hierarchy.' }),
+      event(2, 'prompt.thought.delta', { delta: 'private chain of thought' }),
+      firstPromote,
+      event(4, 'prompt.tool.started', { tool_id: 'scan', title: 'Scan nodes' }),
+      event(5, 'prompt.tool.completed', { tool_id: 'scan', title: 'Scan nodes' }),
+      event(6, 'prompt.delta', { delta: 'Checking scene hierarchy.' }),
+      event(7, 'prompt.reply.promote_to_thought', {}),
+    ], 7);
+    // Replaying the same promoted event must not duplicate the summary step.
+    stream.onEvents([firstPromote], 7);
+    expect(turn().replyMarkdown).toBe('');
+    const trace = turn().steps.filter(item => item.kind === 'summary' || item.id === 'tool_scan');
+    expect(trace.map(item => item.kind ?? item.id)).toEqual(['summary', 'tool_scan', 'summary']);
+    expect(trace.map(item => item.text)).toEqual([
+      'Checking scene hierarchy.',
+      'Scan nodes',
+      'Checking scene hierarchy.',
+    ]);
+    expect(JSON.stringify(turn().steps)).not.toContain('private chain of thought');
+
+    stream.onEvents([event(8, 'prompt.delta', { delta: 'All clear.' })], 8);
+    await stream.complete();
+    expect(turn().replyMarkdown).toBe('All clear.');
+
+    const [restored] = parsePersistedMessagesToTurns([
+      { id: 'input', session_id: run.session_id, role: 'user', content: 'Check scene' },
+      { id: 'reply', run_id: run.id, session_id: run.session_id, role: 'assistant', content: 'All clear.' },
+    ], 'lead');
+    expect(restored.steps.filter(item => item.kind === 'summary').map(item => item.text)).toEqual([
+      'Checking scene hierarchy.',
+      'Checking scene hierarchy.',
+    ]);
+  });
 });

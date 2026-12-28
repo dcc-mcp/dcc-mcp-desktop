@@ -6,9 +6,26 @@ import { isBusyActivity } from './assistantExecution';
 import { parseCommandReceipt } from './commandReceipts';
 import { isPublicProgressStep, publicProgressLabel } from './publicProgress';
 
-export function visibleActivitySteps(steps: readonly ExecutionStep[]) {
-  return steps.filter(step => !step.id.startsWith('step_cuemesh_') &&
-    step.id !== 'step_mem_layers' && !/^(?:5-Layer Personal Context|CueMesh Run)/i.test(step.text));
+import type { ReasoningDisplayMode } from '../types/ecosystem';
+
+export function visibleActivitySteps(steps: readonly ExecutionStep[], displayMode?: ReasoningDisplayMode) {
+  return steps.filter(step => {
+    if (step.id.startsWith('step_cuemesh_') || step.id === 'step_mem_layers' ||
+        /^(?:5-Layer Personal Context|CueMesh Run)/i.test(step.text)) return false;
+    if (displayMode === 'steps_only' && step.kind === 'summary') return false;
+    return true;
+  });
+}
+
+export function latestProgressSummary(steps: readonly ExecutionStep[]): string | undefined {
+  for (let i = steps.length - 1; i >= 0; i--) {
+    const step = steps[i];
+    if (step.kind === 'summary') {
+      const text = publicActivityText(step.text);
+      if (text) return text;
+    }
+  }
+  return undefined;
 }
 
 export function activityStatus(
@@ -43,7 +60,7 @@ export function commandSummary(event: CueMeshPromptEvent): ExecutionStep['comman
 }
 
 export function publicActivities(steps: readonly ExecutionStep[], active: boolean): AgentActivity[] {
-  return steps.map(step => {
+  return steps.filter(step => step.kind !== 'summary').map(step => {
     const status = step.cancelled ? 'cancelled' : step.status === 'done' ? 'completed'
       : step.status === 'failed' ? 'failed' : active ? 'running' : 'pending';
     const title = publicActivityText(step.text) || '…';

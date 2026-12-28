@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { AgentCommandCard, AgentToolCard, formatElapsedDuration, useActivityClock } from '@auroraview/agent-ui';
 import { AgentActivityDots, AgentSourcesCard, AgentStreamingCard } from '@auroraview/agent-ui/streaming-cards';
 import { AlertCircle, BookOpen, Pause, ShieldQuestion, TerminalSquare, Users, Wrench } from 'lucide-react';
-import { activityStatus, publicActivityText, visibleActivitySteps } from '../../lib/chatActivity';
+import { activityStatus, latestProgressSummary, publicActivityText, visibleActivitySteps } from '../../lib/chatActivity';
 import { groupStatus, traceGroups, type TraceKind } from './activityTrace';
 import type { PersonaState } from '../../vendor/conversation/Persona';
 import type { ReasoningDisplayMode } from '../../types/ecosystem';
@@ -74,9 +74,14 @@ function TurnActivity({
   // Preserve a manual choice when the entire trace is temporarily hidden.
   const [choices] = useState<OutputChoices>(() => new Map());
   const [origin] = useState(Date.now);
-  const visible = useMemo(() => visibleActivitySteps(steps), [steps]);
+  const visible = useMemo(() => visibleActivitySteps(steps, displayMode), [steps, displayMode]);
   const status = activityStatus(activity, streaming, visible, interrupted);
   const active = status === 'running' || status === 'thinking' || status === 'streaming';
+  const latestSummary = useMemo(
+    () => (displayMode === 'steps_only' ? undefined : latestProgressSummary(visible)),
+    [visible, displayMode],
+  );
+  const compactSummary = latestSummary?.replace(/\s+/g, ' ').trim();
   const labels = useMemo(() => ({
     tool: t('chat.activity.tool'), command: t('chat.activity.command'),
     read: t('chat.activity.fileRead', 'Read file'), delegate: t('chat.activity.delegate', 'Assign subagent'),
@@ -84,7 +89,7 @@ function TurnActivity({
   }), [t]);
   const hidden = displayMode === 'hidden';
   const groups = useMemo(() => hidden ? [] : traceGroups(visible, active, labels), [hidden, visible, active, labels]);
-  if (hidden || (!streaming && !groups.length)) return null;
+  if (hidden || (!streaming && !groups.length && !compactSummary)) return null;
 
   const phaseLabel = pendingLabel && activity === 'thinking'
     ? t('chat.activity.awaitingReply', 'Waiting for a reply')
@@ -111,8 +116,8 @@ function TurnActivity({
     groupStatus(group.items) === status && (status !== 'paused' || (!interrupted && activity !== 'waiting') ||
       group.items.some(item => item.status === 'pending')));
   const Outcome = status === 'error' ? AlertCircle : activity === 'waiting' ? ShieldQuestion : Pause;
-  const publicSummary = streaming && displayMode !== 'steps_only' && lastProgressSummary
-    ? publicActivityText(lastProgressSummary)
+  const publicSummary = displayMode !== 'steps_only' && (compactSummary || (streaming && lastProgressSummary))
+    ? publicActivityText(compactSummary || lastProgressSummary || '')
     : '';
 
   function summary(kind: TraceKind, count: number) {

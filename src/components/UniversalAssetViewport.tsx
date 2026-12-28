@@ -25,6 +25,7 @@ import type * as THREE from 'three';
 import type { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import type { DirectoryPreviewEntry, LoadedWorkspaceFile } from '../types/workbench';
 import { resolveHtmlPreviewBinding } from '../lib/htmlPreviewSandbox';
+import { LocalHtmlPreview } from './LocalHtmlPreview';
 import { SourceFilePreview, sourceExtensions } from './viewport/SourceFilePreview';
 
 interface ModelStats {
@@ -948,7 +949,18 @@ export function UniversalAssetViewport({
   onAskAgentToGenerate: (prompt: string) => void;
   onCaptureToChat?: (dataUrl: string, label: string) => void;
 }) {
-  const [htmlSourceMode, setHtmlSourceMode] = useState(false);
+  const [htmlSourceFile, setHtmlSourceFile] = useState<LoadedWorkspaceFile>();
+  const htmlBinding = file.mediaKind === 'html' ? resolveHtmlPreviewBinding(file) : undefined;
+  if (htmlBinding?.mode === 'blocked' && (file.exists !== false || htmlBinding.reason !== 'empty')) {
+    return (
+      <LocalHtmlPreview
+        key={JSON.stringify([studioOrigin, isolatedHtml, file.path, file.name, file.updatedAt, file.sizeBytes])}
+        file={file}
+        studioOrigin={studioOrigin}
+        reason={htmlBinding.reason}
+      />
+    );
+  }
 
   // 1. Not-Yet-Exported / Planned File Inspector (Zero HTTP 400!)
   if (file.exists === false) {
@@ -1116,8 +1128,8 @@ export function UniversalAssetViewport({
   }
 
   // 5. HTML Live Sandbox + Source Dual Viewer (`krita_showcase.html`, interactive HTML reports)
-  if (file.mediaKind === 'html') {
-    const htmlBinding = resolveHtmlPreviewBinding(file);
+  if (htmlBinding && htmlBinding.mode !== 'blocked') {
+    const htmlSourceMode = htmlSourceFile === file;
     return (
       <div className="flex min-h-0 flex-1 flex-col bg-[var(--dcc-canvas)]">
         <div className="flex h-[42px] shrink-0 items-center justify-between gap-2 border-b border-[var(--dcc-divider)] bg-[var(--dcc-pane)] px-3.5 text-[12px]">
@@ -1137,7 +1149,7 @@ export function UniversalAssetViewport({
           <div className="flex shrink-0 items-center gap-1.5">
             <button
               type="button"
-              onClick={() => setHtmlSourceMode((v) => !v)}
+              onClick={() => setHtmlSourceFile(htmlSourceMode ? undefined : file)}
               className="inline-flex h-[26px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[7px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 text-[11px] font-medium text-[var(--dcc-text)]"
             >
               {htmlSourceMode ? <Eye size={12} /> : <Code2 size={12} />}
@@ -1149,21 +1161,6 @@ export function UniversalAssetViewport({
           <pre className="flex-1 overflow-auto bg-[var(--dcc-code-block)] p-3.5 font-mono-tabular text-[12px] leading-[1.6] text-[var(--dcc-text)]">
             {file.content}
           </pre>
-        ) : htmlBinding.mode === 'blocked' ? (
-          <div
-            data-testid="html-preview-blocked"
-            className="flex flex-1 flex-col items-center justify-center gap-2 bg-[var(--dcc-canvas)] p-6 text-center text-[12.5px] text-[var(--dcc-secondary)]"
-          >
-            <ShieldCheck size={20} className="text-[var(--dcc-muted)]" />
-            <div className="font-medium text-[var(--dcc-text)]">
-              {htmlBinding.reason === 'unsafe-url'
-                ? '已拦截不安全的 HTML 预览链接'
-                : '当前 HTML 文件内容为空，无法渲染预览'}
-            </div>
-            <div className="text-[11.5px] text-[var(--dcc-muted)]">
-              可切换右上角「查看源码」检查原始文本。
-            </div>
-          </div>
         ) : (
           <iframe
             key={isolatedHtml ? 'static' : 'interactive'}

@@ -40,7 +40,8 @@ export function resolveAssistantTurnPresentation({
 }: AssistantTurnPresentationInput): AssistantTurnPresentation {
   const phase: PersonaState = turn.errorText ? 'failed' : turn.reconnecting ? 'idle' : (outcome ?? appearanceState);
   const busy = turn.streaming && isBusyActivity(phase);
-  const hasVisibleTrace = reasoningDisplayMode !== 'hidden' && (busy || visibleActivitySteps(turn.steps).length > 0);
+  const hasVisibleTrace = reasoningDisplayMode !== 'hidden' &&
+    (busy || visibleActivitySteps(turn.steps, reasoningDisplayMode).length > 0);
   // Restored failed runs may retain only an internal step as their failure
   // evidence. The hidden-mode failure card and its Retry control must stay
   // visible; non-hidden trace emptiness is governed by `hasVisibleTrace`.

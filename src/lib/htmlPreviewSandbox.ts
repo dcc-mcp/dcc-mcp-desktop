@@ -89,7 +89,10 @@ export function resolveHtmlPreviewBinding(source: HtmlPreviewSource): HtmlPrevie
     };
   }
 
-  if (content.trim()) {
+  // A link echoed into the content field is still a link. Never reinterpret
+  // a rejected URL (including raw markup in a data URL) as executable srcdoc.
+  const text = content.trim();
+  if (text && text !== trimmedUrl && !/^(?:data:|javascript:|vbscript:|file:|https?:\/\/|\/\/)/i.test(text)) {
     return {
       mode: 'srcDoc',
       srcDoc: content,
@@ -100,7 +103,7 @@ export function resolveHtmlPreviewBinding(source: HtmlPreviewSource): HtmlPrevie
 
   return {
     mode: 'blocked',
-    reason: trimmedUrl ? 'unsafe-url' : 'empty',
+    reason: trimmedUrl || text ? 'unsafe-url' : 'empty',
     sandbox: HTML_PREVIEW_SANDBOX,
     referrerPolicy: HTML_PREVIEW_REFERRER_POLICY,
   };

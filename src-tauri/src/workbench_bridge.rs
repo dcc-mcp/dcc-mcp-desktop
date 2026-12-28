@@ -16,6 +16,8 @@ use crate::sidecar::{BuddySidecarManager, SidecarManager, SidecarState};
 use crate::skills::{self, HydratedSkill, SkillStub};
 use crate::tray;
 
+mod html_preview;
+
 #[derive(Debug, Clone, Serialize)]
 pub struct ServiceProbe {
     pub id: String,
@@ -1170,9 +1172,9 @@ fn dcc_setup_caller(label: &str, window: &str, url: &Url, dev: Option<&Url>) -> 
         || !url.username().is_empty()
         || url.password().is_some()
         || !matches!(url.path(), "/" | "/index.html")
-        || url.query_pairs().any(|(key, _)| {
-            matches!(key.as_ref(), "cuemesh" | "bridge" | "mobile")
-        })
+        || url
+            .query_pairs()
+            .any(|(key, _)| matches!(key.as_ref(), "cuemesh" | "bridge" | "mobile"))
     {
         return false;
     }
@@ -1306,6 +1308,25 @@ pub async fn cuemesh_workbench_fetch(
     let req_method = reqwest::Method::from_bytes(verb.as_bytes())
         .map_err(|_| format!("Unsupported HTTP method: {verb}"))?;
 
+    let explicit_html_preview = headers.as_ref().is_some_and(|values| {
+        values.len() == 1
+            && values
+                .iter()
+                .any(|(key, value)| key.eq_ignore_ascii_case("x-dcc-html-preview") && value == "1")
+    });
+    if html_preview::handles(&parsed_url, &req_method, explicit_html_preview) {
+        if req_method != reqwest::Method::GET
+            || body.is_some()
+            || headers.as_ref().is_some_and(|values| {
+                values.iter().any(|(key, value)| {
+                    !(key.eq_ignore_ascii_case("x-dcc-html-preview") && value == "1")
+                })
+            })
+        {
+            return Err("HTML preview unavailable".into());
+        }
+        return html_preview::fetch(parsed_url, &base_origin).await;
+    }
     let workspace_file = parsed_url.path() == "/api/workspace/file";
     let preview_range = req_method == reqwest::Method::GET
         && parsed_url.path() == "/api/v1/files/stream"
@@ -2469,7 +2490,14 @@ mod tests {
         ] {
             assert!(dcc_setup_receipt(request(other, "install-adapter"), &host, owned()).is_none());
         }
-        for field in ["online", "mode", "lan_enabled", "token_required", "bind", "port"] {
+        for field in [
+            "online",
+            "mode",
+            "lan_enabled",
+            "token_required",
+            "bind",
+            "port",
+        ] {
             let mut stale = host.clone();
             match field {
                 "online" => stale.online = false,
@@ -2491,7 +2519,11 @@ mod tests {
             input[extra] = json!("unexpected");
             assert!(serde_json::from_value::<DccSetupCheck>(input).is_err());
         }
-        for operation in ["refresh-scene", "install_dcc_adapter", "/api/dcc/install-adapter"] {
+        for operation in [
+            "refresh-scene",
+            "install_dcc_adapter",
+            "/api/dcc/install-adapter",
+        ] {
             let input = json!({"origin":origin, "operation":operation});
             assert!(serde_json::from_value::<DccSetupCheck>(input).is_err());
         }

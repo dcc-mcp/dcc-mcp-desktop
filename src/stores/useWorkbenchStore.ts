@@ -11,7 +11,7 @@ import {
 } from '../lib/personalTimeline';
 import { chatPictures, sessionImageIds, sessionPictures } from '../lib/conversationMedia';
 import { belongsToRun } from '../lib/assistantExecution';
-import { advanceReply, currentReplyEvents, finalReply, sessionMessages } from '../lib/chatTranscript';
+import { advanceReply, currentReplyEvents, finalReply, isAssistantSnapshot, sessionMessages } from '../lib/chatTranscript';
 import { commandSummary, publicActivityText, settledSteps } from '../lib/chatActivity';
 import {
   attachmentLimit, attachmentName, canPreviewChatPath, fileMetadata, isPreviewText, localSelection, readSelection, restoredFiles,
@@ -344,6 +344,7 @@ function cachedStep(step: ExecutionStep): ExecutionStep {
   const relative = file && !/^(?:[a-z]:|[\\/])/i.test(file.path) && canPreviewChatPath(file.path);
   return {
     id: step.id, status: step.status, text: publicActivityText(step.text),
+    ...(step.kind ? { kind: step.kind } : {}),
     toolKind: step.toolKind, cancelled: step.cancelled, durationMs: step.durationMs,
     command: step.command && { exitCode: step.command.exitCode, output: publicActivityText(step.command.output ?? '') },
     file: relative ? { ...file, id: file.path, name: attachmentName(file.name) } : undefined,
@@ -1861,6 +1862,9 @@ function applyLiveCueMeshEventsToTurn(
   let pendingPublicSummary = tr.replyMarkdown;
 
   let attempt = tr.replySource?.attempt;
+  const scopedReplyEvents = new Set(currentReplyEvents(events, tr.replySource));
+  let draftText = tr.replyMarkdown;
+  let draftAttempt = tr.replySource?.attempt ?? 0;
   for (const ev of events) {
     const retried = attempt != null && ev.data.attempt != null && ev.data.attempt > attempt;
     attempt = ev.data.attempt ?? attempt;
@@ -1889,6 +1893,37 @@ function applyLiveCueMeshEventsToTurn(
       lastProgressAtMs = progressAtMs;
       approvalRequestedAtMs = undefined;
       approvalExpiresAtMs = undefined;
+    }
+    if (scopedReplyEvents.has(ev)) {
+      const resetDraft = ev.event_type === 'prompt.started' ||
+        (ev.data.attempt != null && ev.data.attempt > draftAttempt);
+      draftAttempt = ev.data.attempt ?? draftAttempt;
+      if (resetDraft) draftText = '';
+      if (ev.event_type === 'prompt.delta' && typeof ev.data.delta === 'string') {
+        draftText += ev.data.delta;
+      } else if (isAssistantSnapshot(ev) && snapshots) {
+        const owner = ev.session_id ?? ev.data.session_id;
+        let snapshot: CueMeshRawMessage | undefined;
+        for (let i = snapshots.length - 1; i >= 0; i--) {
+          const row = snapshots[i];
+          if (row?.id === ev.data.message_id && (!owner || !row.session_id || row.session_id === owner)) {
+            snapshot = row;
+            break;
+          }
+        }
+        if (snapshot?.role === 'assistant' && typeof snapshot.content === 'string' &&
+            (!snapshot.run_id || snapshot.run_id === ev.data.run_id)) {
+          draftText = snapshot.content;
+        }
+      } else if (ev.event_type === 'prompt.reply.promote_to_thought') {
+        const summary = publicActivityText(draftText);
+        const summaryId = `summary_${ev.id || ev.seq}`;
+        if (summary && !steps.some(st => st.id === summaryId)) {
+          if (steps === tr.steps) steps = [...steps];
+          steps.push({ id: summaryId, kind: 'summary', status: 'done', text: summary });
+        }
+        draftText = '';
+      }
     }
     if (
       ev.event_type === 'prompt.delta' ||
@@ -2816,6 +2851,36 @@ export function classifyDirectResourceUrl(rawInput: string): 'presentation' | 'm
     }
   }
   return null;
+}
+
+let htmlOpenGeneration = 0;
+
+function htmlPaneOwner(state: WorkbenchState) {
+  const thread = state.threads.find(item => item.id === state.activeThreadId);
+  return JSON.stringify([
+    state.activeThreadId, state.activeAgentId, thread?.cuemeshSessionId, thread?.agentId,
+    thread ? thread.worktreePath : state.draftWorktreePath,
+    thread ? thread.projectDir : state.draftProjectDir,
+  ]);
+}
+
+// After publication, only this exact file in the active pane can refresh its static preview.
+function htmlPaneScope(get: () => WorkbenchState, path: string) {
+  const ticket = ++htmlOpenGeneration;
+  const owner = htmlPaneOwner(get());
+  const { activeRightTabId, railView } = get();
+  let issued: LoadedWorkspaceFile | undefined;
+  return {
+    current() {
+      const state = get();
+      if (htmlPaneOwner(state) !== owner) return false;
+      if (!issued) return ticket === htmlOpenGeneration && state.activeRightTabId === activeRightTabId &&
+        state.railView === railView;
+      return state.loadedFiles[path] === issued && state.rightTabs.some(tab =>
+        tab.id === state.activeRightTabId && tab.kind === 'asset' && tab.filePath === path);
+    },
+    bind(file: LoadedWorkspaceFile) { issued = file; },
+  };
 }
 
 // The canonical lazy launcher tab. Kept as a factory so a closed Magpie tab
@@ -7187,7 +7252,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     };
     try {
       const rawInput = filePath.trim();
-      if (!isDecodedPath) {
+      const rawHtml = /\.html?$/i.test(rawInput) && cuemeshClient.canPreviewWorkspaceHtml();
+      if (!isDecodedPath && !rawHtml) {
         const directResourceKind = classifyDirectResourceUrl(rawInput);
         if (directResourceKind === 'presentation') {
           get().openPresentationInRightPane(rawInput, title);
@@ -7200,16 +7266,17 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       }
       // Normalize `file://`, `vscode://file/`, `:line:col`, `#L1-L20`, and `.../` prefixes cleanly
       // unless the caller already holds a decoded native filesystem path.
-      const normalizedReq = isDecodedPath
+      const normalizedReq = isDecodedPath || rawHtml
         ? { path: rawInput.replace(/\\/g, '/').trim(), line: undefined, isEllipsisTruncated: false }
         : normalizeWorkspaceFileRequest(filePath);
       let trimmed = normalizedReq.path;
       if (!trimmed) return;
-      const documentPreview = isWorkspaceDocument(trimmed);
+      const desktopHtml = rawHtml || (/\.html?$/i.test(trimmed) && cuemeshClient.canPreviewWorkspaceHtml());
+      const documentPreview = !desktopHtml && isWorkspaceDocument(trimmed);
 
       // Resolve relative and ellipsis-truncated paths against the originating workspace root or exact workspace files.
       const relativeMedia = !normalizedReq.isEllipsisTruncated && isRelativeMediaPath(rawInput, { isDecodedPath });
-      if (!documentPreview && (relativeMedia || normalizedReq.isEllipsisTruncated || !/^(?:[a-zA-Z]:\/|\/)/.test(trimmed))) {
+      if (!desktopHtml && !documentPreview && (relativeMedia || normalizedReq.isEllipsisTruncated || !/^(?:[a-zA-Z]:\/|\/)/.test(trimmed))) {
         const state = get();
         const workspaceRoot = origin.root;
         const normalizedRel = trimmed.replace(/\\/g, '/');
@@ -7274,7 +7341,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       }
 
       requestedMediaPath = trimmed;
-      requestedMediaKind =
+      requestedMediaKind = desktopHtml ? null :
         detectMediaKind(rawInput, { isDecodedPath }) ??
         detectMediaKind(trimmed, { isDecodedPath });
       if (requestedMediaKind && requestedMediaPath) {
@@ -7305,20 +7372,34 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         return;
       }
 
-      const loaded = documentPreview
-        ? await previewDocumentForPane(trimmed, normalizedReq.isEllipsisTruncated, get)
-        : await cuemeshClient.readWorkspaceFile(trimmed);
-      if (!loaded) return;
-      if (requestedMediaKind && !currentMedia()) return;
-      if (requestedMediaKind && loaded.exists === false) {
-        throw Object.assign(new Error('Workspace media not found'), { status: 404 });
+      let loaded: LoadedWorkspaceFile | undefined;
+      if (desktopHtml) {
+        const scope = htmlPaneScope(get, filePath);
+        try {
+          // Pass the untouched argument. Never promote a decoded URI or guessed path.
+          loaded = await cuemeshClient.previewWorkspaceHtml(filePath, scope.current);
+        } catch {
+          if (scope.current()) get().showToast('无法读取 HTML 预览，请确认文件和工作区权限。');
+          return;
+        }
+        if (!scope.current()) return;
+        scope.bind(loaded);
+      } else {
+        loaded = documentPreview
+          ? await previewDocumentForPane(trimmed, normalizedReq.isEllipsisTruncated, get)
+          : await cuemeshClient.readWorkspaceFile(trimmed);
+        if (!loaded) return;
+        if (requestedMediaKind && !currentMedia()) return;
+        if (requestedMediaKind && loaded.exists === false) {
+          throw Object.assign(new Error('Workspace media not found'), { status: 404 });
+        }
+        void cuemeshClient.postTraceLog({
+          category: 'file',
+          action: 'file.opened_in_container',
+          summary: 'Opened file in right container',
+          data: { mediaKind: loaded.mediaKind || 'text' },
+        });
       }
-      void cuemeshClient.postTraceLog({
-        category: 'file',
-        action: 'file.opened_in_container',
-        summary: 'Opened file in right container',
-        data: { mediaKind: loaded.mediaKind || 'text' },
-      });
 
       if (
         (loaded.mediaKind === 'image' || loaded.mediaKind === 'video') &&

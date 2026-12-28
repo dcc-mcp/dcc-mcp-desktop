@@ -381,6 +381,8 @@ export interface GeneratedImageStepMeta {
 
 export interface ExecutionStep {
   id: string;
+  /** User-facing progress summary promoted before a tool boundary; never private reasoning. */
+  kind?: 'summary';
   status: 'running' | 'done' | 'failed';
   text: string;
   /** Canonical MCP/runtime tool identifier when emitted by CueMesh events. */

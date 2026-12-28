@@ -62,10 +62,11 @@ function detail(item: AgentActivity, kind: TraceKind, fallback: string): TraceIt
 
 /** The caller supplies visibleActivitySteps for just one turn, in stream order. */
 export function traceGroups(visible: readonly ExecutionStep[], active: boolean, labels: Record<TraceKind, string>) {
+  const nonSummary = visible.filter(step => step.kind !== 'summary');
   const groups: TraceGroup[] = [];
   const seen = new Set<string>();
-  publicActivities(visible, active).forEach((item, index) => {
-    const step = visible[index];
+  publicActivities(nonSummary, active).forEach((item, index) => {
+    const step = nonSummary[index];
     const kind = isPublicProgressStep(step) ? 'progress' : operation(item, step.toolName);
     let group = groups.at(-1);
     if (!group || group.kind !== kind) {

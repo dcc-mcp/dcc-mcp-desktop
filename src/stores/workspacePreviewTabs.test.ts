@@ -1,6 +1,14 @@
+import { invoke } from '@tauri-apps/api/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as commands from '../api/workbenchCommands';
+import { workspaceHtmlReader } from '../api/workspaceHtmlPreview';
+import * as platform from '../platform/platformAdapter';
 import { cuemeshClient } from '../api/cuemeshClient';
 import { useWorkbenchStore } from './useWorkbenchStore';
+
+vi.mock('@tauri-apps/api/core', async importOriginal => ({
+  ...await importOriginal<typeof import('@tauri-apps/api/core')>(), invoke: vi.fn(),
+}));
 
 const initial = useWorkbenchStore.getState();
 
@@ -22,9 +30,120 @@ beforeEach(() => {
 afterEach(() => {
   useWorkbenchStore.setState(initial, true);
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  vi.mocked(invoke).mockReset();
 });
 
 describe('workspace preview tab identity', () => {
+  it('opens only the exact path through the private client and never stores or traces the source', async ({ onTestFinished }) => {
+    const base = 'http://127.0.0.1:7474';
+    const originalBridge = cuemeshClient.getStudioBridgeUrl();
+    cuemeshClient.setEndpoint(base, undefined, base);
+    onTestFinished(() => cuemeshClient.setEndpoint(base, undefined, originalBridge));
+    const path = 'P:\\qa\\unsafe-preview-probe.html';
+    const source = '<p>private test marker</p><script>window.untrusted()</script>';
+    const network = vi.fn(() => { throw new Error('Unexpected browser request'); });
+    vi.stubGlobal('fetch', network);
+    vi.spyOn(platform, 'isTauriShell').mockReturnValue(true);
+    vi.spyOn(platform, 'resolveCueMeshOrigin').mockReturnValue(base);
+    vi.spyOn(platform, 'usesManagedCueMeshOrigin').mockImplementation(origin => origin === base);
+    vi.spyOn(commands, 'getCueMeshHostStatus').mockResolvedValue({
+      online: true, mode: 'inproc', port: 7474, loopback_url: base, bind: '127.0.0.1:7474',
+      lan_enabled: false, token_required: false, home_dir: '', version: 'test', web_bundle_hosted: false,
+    });
+    const showToast = vi.fn();
+    expect(cuemeshClient.canPreviewWorkspaceHtml()).toBe(true);
+    const name = 'unsafe-preview-probe.html';
+    useWorkbenchStore.setState({ showToast, draftProjectDir: 'P:/qa', workspaceFiles: [
+      { path, relativePath: name, name, ext: '.html', language: 'html', sizeBytes: 128, updatedAt: '', source: 'workspace' },
+    ] });
+    for (const denied of [name, '.../' + name, 'file:///P:/qa/' + name, 'vscode://file/P:/qa/' + name,
+      'javascript:/qa/' + name, 'P:/qa/%2e%2e/' + name, path + '#L1', 'P:/qa/report.htm?view=raw']) {
+      await initial.openFileInRightPane(denied);
+      expect(useWorkbenchStore.getState().rightTabs.length, denied).toBe(0);
+    }
+    expect(invoke).not.toHaveBeenCalled();
+    expect(useWorkbenchStore.getState().rightTabs).toHaveLength(0);
+    expect(JSON.stringify(showToast.mock.calls)).not.toContain(name);
+    vi.mocked(invoke).mockResolvedValueOnce({ status: 404, headers: {}, body: '' })
+      .mockResolvedValueOnce({ status: 200, body: source, headers: {
+        'content-type': 'text/plain; charset=utf-8', 'content-length': String(source.length),
+        'cache-control': 'no-store', 'content-disposition': 'attachment', 'x-content-type-options': 'nosniff',
+        'content-security-policy': "default-src 'none'; sandbox",
+      } });
+    await initial.openFileInRightPane(path, 'QA');
+    const file = useWorkbenchStore.getState().loadedFiles[path];
+    const reader = workspaceHtmlReader(file, base)!;
+    expect(await reader.read(new AbortController().signal)).toBe(source);
+    const { loadedFiles, rightTabs } = useWorkbenchStore.getState();
+    expect(loadedFiles[path].content).toBe('');
+    expect(JSON.stringify({ loadedFiles, rightTabs })).not.toMatch(/private test marker|untrusted|html-source/);
+    expect(vi.mocked(invoke).mock.calls.map(([, args]) => (args as { url: string }).url)).toEqual([
+      base + '/api/workspace/file?path=' + encodeURIComponent(path),
+      base + '/api/v1/files/html-source?path=' + encodeURIComponent(path),
+    ]);
+    useWorkbenchStore.setState({ activeAgentId: 'different' });
+    await expect(reader.read(new AbortController().signal)).rejects.toThrow('HTML preview unavailable');
+    expect(invoke).toHaveBeenCalledTimes(2);
+    expect(cuemeshClient.readWorkspaceFile).not.toHaveBeenCalled();
+    expect(cuemeshClient.postTraceLog).not.toHaveBeenCalled();
+    expect(network).not.toHaveBeenCalled();
+  });
+
+  it('opts in only for the original HTML request without guessing from the workspace', async () => {
+    const path = 'P:\\qa\\report#1.htm';
+    const file = { path, name: 'report#1.htm', ext: '.htm', mediaKind: 'html' as const,
+      content: '', readOnly: true, language: 'html', sizeBytes: 0, updatedAt: '' };
+    vi.spyOn(cuemeshClient, 'canPreviewWorkspaceHtml').mockReturnValue(true);
+    const html = vi.spyOn(cuemeshClient, 'previewWorkspaceHtml').mockResolvedValue(file);
+    await initial.openFileInRightPane(path, 'QA');
+    const { activeRightTabId, rightTabs, loadedFiles } = useWorkbenchStore.getState();
+    expect(html).toHaveBeenCalledWith(path, expect.any(Function));
+    expect(cuemeshClient.readWorkspaceFile).not.toHaveBeenCalled();
+    expect(loadedFiles[path] === file).toBe(true);
+    expect(rightTabs).toMatchObject([{ id: activeRightTabId, kind: 'asset', filePath: path, mediaKind: 'html' }]);
+    const isCurrent = html.mock.calls[0][1];
+    expect(isCurrent()).toBe(true);
+    useWorkbenchStore.setState({ activeRightTabId: 'different' });
+    expect(isCurrent()).toBe(false);
+    expect(cuemeshClient.postTraceLog).not.toHaveBeenCalled();
+  });
+
+  it('does not publish metadata after a newer open, owner change or failed request', async () => {
+    const showToast = vi.fn();
+    useWorkbenchStore.setState({ showToast, activeThreadId: null, draftProjectDir: 'P:/qa' });
+    vi.spyOn(cuemeshClient, 'canPreviewWorkspaceHtml').mockReturnValue(true);
+    const html = vi.spyOn(cuemeshClient, 'previewWorkspaceHtml');
+    const file = { name: 'report.html', ext: '.html', mediaKind: 'html' as const,
+      content: '', readOnly: true, language: 'html', sizeBytes: 0, updatedAt: '' };
+    html.mockImplementationOnce(async path => {
+      useWorkbenchStore.setState({ draftProjectDir: 'P:/different' });
+      return { ...file, path };
+    });
+    await initial.openFileInRightPane('P:/qa/late.html');
+    expect(useWorkbenchStore.getState().rightTabs).toHaveLength(0);
+    html.mockRejectedValueOnce(new Error('private path + source'));
+    await initial.openFileInRightPane('P:/qa/denied.html');
+    expect(showToast).toHaveBeenCalledOnce();
+    expect(JSON.stringify(showToast.mock.calls)).not.toMatch(/private|source|denied|\.html/);
+    expect(useWorkbenchStore.getState().rightTabs).toHaveLength(0);
+    html.mockImplementationOnce(async path => {
+      await initial.openFileInRightPane('P:/qa/second.html');
+      return { ...file, path };
+    }).mockImplementationOnce(async path => ({ ...file, path }));
+    await initial.openFileInRightPane('P:/qa/first.html');
+    expect(Object.keys(useWorkbenchStore.getState().loadedFiles)).toEqual(['P:/qa/second.html']);
+  });
+
+  it('keeps the regular Studio path when the private listener is not in use', async () => {
+    vi.spyOn(cuemeshClient, 'canPreviewWorkspaceHtml').mockReturnValue(false);
+    const html = vi.spyOn(cuemeshClient, 'previewWorkspaceHtml');
+    const path = 'P:/qa/report.html';
+    await initial.openFileInRightPane(path);
+    expect(cuemeshClient.readWorkspaceFile).toHaveBeenCalledWith(path);
+    expect(html).not.toHaveBeenCalled();
+  });
+
   it('keeps an authorized Markdown stream read-only and uses the conversation worktree', async () => {
     const path = 'P:/current/reports/review#2.md';
     const scope = { id: 'thread', agentId: 'lead', cuemeshSessionId: 'session',
