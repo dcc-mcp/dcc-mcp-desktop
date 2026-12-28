@@ -1,8 +1,12 @@
 import type { CueMeshAgentAdmission } from '../../../types/workbench';
 import type { ToolEventData } from '../../../lib/assistantExecution';
 import type { SessionEventPosition } from '../../../lib/cueMeshCursor';
+import type { PolicyProvider, SessionPolicyReader } from '../../../api/sessionPolicy';
 import { invoke } from '@tauri-apps/api/core';
 import { resolveRuntimeProvider } from './runtimeContract.ts';
+import {
+  flattenPermissionOptionValues, isPermissionAcpOption, supportsNativePermissionMode, type PermissionAcpOption,
+} from './permissionModes.ts';
 
 export { resolveRuntimeProvider };
 
@@ -570,6 +574,7 @@ export interface Reply<T> { data: T; revision: number | null }
 export const MAX_RUN_SKILL_IDS = 16;
 
 export type RunOptions = Partial<{
+  permission_mode: 'approval' | 'workspace-write';
   model: string;
   effort: string;
   tier: string;
@@ -580,6 +585,8 @@ export function validateRunOptions(options: RunOptions): RunOptions {
   if (!options || typeof options !== 'object' || Array.isArray(options)) {
     throw new Error('CueMesh run options must be an object');
   }
+  if (options.permission_mode !== undefined && options.permission_mode !== 'approval' &&
+      options.permission_mode !== 'workspace-write') throw new Error('Unsupported desktop permission mode');
   if (options.skill_ids === undefined) return { ...options };
   if (!Array.isArray(options.skill_ids)) {
     throw new Error('CueMesh run Skill IDs must be an array of strings');
@@ -658,6 +665,7 @@ export type Request =
   | { kind: 'create_session'; agent_id: string }
   | { kind: 'fork_session'; session_id: string; agent_id: string; key: string; through_seq?: number }
   | { kind: 'session_acp_options'; session_id: string }
+  | { kind: 'session_policy'; session_id: string; agent_id: string }
   | { kind: 'set_session_acp_option'; session_id: string; config_id: string; value: string }
   | { kind: 'create_run'; session_id: string; content: string; key: string; options: RunOptions; context?: Message['context'] }
   | { kind: 'options' | 'studio_instances'; id: string }
@@ -670,15 +678,87 @@ export type Request =
   | { kind: 'update_agent'; id: string; revision: number; profile: AgentProfile }
   | { kind: 'update_preferences'; revision: number; theme: Preferences['theme']; locale: string };
 
+export function boundedAcpPermission(value: string): boolean {
+  return ['default', 'plan', 'read-only', 'acceptEdits', 'workspace-write'].includes(value);
+}
+
+/** Only a matched local WorkBuddy runtime has a native mode selector. */
+export function isLocalWorkBuddy(agent?: Agent, runtime?: AgentRuntime): boolean {
+  if (!agent || !runtime || agent.id !== runtime.agent_id || !supportsNativePermissionMode(agent, runtime)) return false;
+  const provider = runtime.runtime_contract ?? runtime.runtime_provider;
+  const entry = runtime.entrypoints.acp;
+  return provider?.execution !== 'remote' && provider?.registered !== false &&
+    provider?.availability?.can_submit !== false && provider?.availability?.configured !== false &&
+    (provider?.availability?.login as string | undefined) !== 'required' &&
+    entry.available === true && entry.configured !== false &&
+    (!entry.transport || ['acp', 'stdio'].includes(entry.transport)) &&
+    (!entry.protocol || ['acp', 'codebuddy-acp'].includes(entry.protocol));
+}
+
+export function policyProviderForRuntime(agent?: Agent, runtime?: AgentRuntime): PolicyProvider | undefined {
+  const protocol = runtime?.entrypoints?.acp?.protocol;
+  if (protocol === 'codex-app-server' || protocol === 'claude-cli') return protocol;
+  if (isLocalWorkBuddy(agent, runtime)) return 'generic-acp';
+}
+
+/** Narrow the advertised selector before negotiation. Raw Auto and unrecognized values are never candidates. */
+export function boundedWorkBuddyMode(options: PermissionAcpOption[], desired: 'approval' | 'auto'): PermissionAcpOption | null {
+  const modes = options.filter(option => option.id === 'mode' || option.category === 'mode');
+  if (!modes.length) return null;
+  const [mode] = modes;
+  if (modes.length !== 1 || mode.id !== 'mode' || mode.category !== 'mode' || !isPermissionAcpOption(mode)) {
+    throw new Error('Invalid WorkBuddy permission selector');
+  }
+  const available = flattenPermissionOptionValues(mode);
+  const edits = available.includes('workspace-write') ? 'workspace-write' : 'acceptEdits';
+  const approved = desired === 'auto' ? [edits] : ['default', 'plan', 'read-only'];
+  const choices = approved.filter(value => available.includes(value));
+  if (!choices.length) throw new Error('Unsupported WorkBuddy permission mode');
+  return { ...mode, options: choices.map(value => ({ value })) };
+}
+
+export function confirmWorkBuddyMode(data: unknown, value: string): void {
+  const options = (data as { configOptions?: PermissionAcpOption[] } | null)?.configOptions;
+  const modes = Array.isArray(options) ? options.filter(item => item?.id === 'mode' || item?.category === 'mode') : [];
+  const mode = modes[0];
+  if (!boundedAcpPermission(value) || modes.length !== 1 || mode.id !== 'mode' || mode.category !== 'mode' ||
+      !isPermissionAcpOption(mode) || mode.currentValue !== value || !Array.isArray(mode.options) ||
+      !flattenPermissionOptionValues(mode).includes(value)) throw new Error('Unconfirmed WorkBuddy permission');
+}
+
 export async function request<T>(connection: Connection, request: Request) {
+  if (request.kind === 'set_session_acp_option' && request.config_id === 'mode' && !boundedAcpPermission(request.value)) {
+    throw new Error('Unsupported native permission mode');
+  }
   const validated = request.kind === 'create_run'
     ? { ...request, options: validateRunOptions(request.options) }
     : request;
-  return invoke<Reply<T>>('cuemesh_request', { ...connection, request: validated });
+  const reply = await invoke<Reply<T>>('cuemesh_request', { ...connection, request: validated });
+  if (request.kind === 'set_session_acp_option' && request.config_id === 'mode') {
+    confirmWorkBuddyMode(reply.data, request.value);
+  }
+  return reply;
 }
 
 export async function read<T>(connection: Connection, operation: Request): Promise<T> {
   return (await request<T>(connection, operation)).data;
+}
+
+/** Each immutable selection owns a reader. Never borrow the global workbench endpoint. */
+export function connectionPolicyReader(connection: Connection, current: () => boolean): SessionPolicyReader {
+  const { baseUrl, token } = connection;
+  const active = () => current() && connection.baseUrl === baseUrl && connection.token === token;
+  const reader: SessionPolicyReader = {
+    getConnectionRevision: () => active() ? 0 : -1,
+    async getSessionPolicy(scope) {
+      const { readPolicyProof, SessionPolicyError } = await import('../../../api/sessionPolicy');
+      if (!active()) throw new SessionPolicyError('stale');
+      return readPolicyProof(reader, scope, () => read({ baseUrl, token }, {
+        kind: 'session_policy', session_id: scope.sessionId, agent_id: scope.agentId,
+      }));
+    },
+  };
+  return reader;
 }
 
 export function sessionForkOperation(input: SessionForkRequest): Request {

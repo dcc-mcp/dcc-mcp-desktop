@@ -21,13 +21,16 @@ async function fetchCueMeshJson<T>(path: string, init?: RequestInit): Promise<T>
     credentials: 'include',
     headers: {
       Accept: 'application/json',
+      ...cuemeshClient.getAuthHeaders(),
       ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
       ...(init?.headers ?? {}),
     },
   });
   if (!resp.ok) {
     const errBody = (await resp.json().catch(() => ({}))) as { error?: string; message?: string };
-    throw new Error(errBody.error || errBody.message || `HTTP ${resp.status}`);
+    throw Object.assign(new Error(errBody.error || errBody.message || `HTTP ${resp.status}`), {
+      status: resp.status,
+    });
   }
   return (await resp.json()) as T;
 }
@@ -39,6 +42,8 @@ async function fetchCueMeshJson<T>(path: string, init?: RequestInit): Promise<T>
 export async function listMagpieArtifacts(options?: {
   project_id?: string;
   limit?: number;
+  signal?: AbortSignal;
+  requireList?: boolean;
 }): Promise<MagpieArtifactSummary[]> {
   const qs = new URLSearchParams();
   if (options?.project_id) qs.set('project_id', options.project_id);
@@ -46,8 +51,11 @@ export async function listMagpieArtifacts(options?: {
   const suffix = qs.toString() ? `?${qs.toString()}` : '';
   const data = await fetchCueMeshJson<{ artifacts: MagpieArtifactSummary[] }>(
     `/api/v1/artifacts${suffix}`,
+    { redirect: 'error', cache: 'no-store', signal: options?.signal },
   );
-  return data.artifacts || [];
+  if (Array.isArray(data?.artifacts)) return data.artifacts;
+  if (data?.artifacts == null && !options?.requireList) return [];
+  throw new Error('Invalid artifact list');
 }
 
 export async function readMagpieArtifact(
