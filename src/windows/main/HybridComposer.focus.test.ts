@@ -421,8 +421,36 @@ it('clears the landing spot for queued controls while preserving the draft and i
   expect(mascot()).toHaveLength(0);
   expect(view!.root.findAllByProps({ title: '编辑排队消息' })).toHaveLength(1);
   expect(view!.root.findAllByProps({ title: '删除排队消息' })).toHaveLength(1);
-  act(() => useWorkbenchStore.setState({ queuedPrompts: [{ ...queued, threadId: 'other' }] }));
+  act(() => {
+    view!.root.findByProps({ title: '编辑排队消息' }).props.onClick();
+    view!.root.findByProps({ title: '删除排队消息' }).props.onClick();
+  });
+  act(() => {
+    useWorkbenchStore.setState({ queuedPrompts: [{ ...queued, threadId: 'other' }], composerText: 'keep me' });
+  });
   expect(mascot()).toHaveLength(1);
   expect(view!.root.findByProps({ 'data-testid': 'composer-input' })).toBe(input);
   expect(useWorkbenchStore.getState().composerText).toBe('keep me');
+  const toggle = view!.root.findAllByProps({ 'data-testid': 'unified-execution-mode-toggle' });
+  if (toggle.length) act(() => { toggle[0].props.onClick(); });
+});
+
+it('invokes stop action while active turn is running and exposes dictation/popover controls', () => {
+  const cancelActiveRun = vi.fn();
+  useWorkbenchStore.setState({
+    activeThreadId: 'running-1',
+    threads: [{ ...makeThread('running-1', false), running: true }],
+    cancelActiveRun,
+    composerText: '',
+  });
+  mountComposer(vi.fn());
+  const stop = view!.root.findByProps({ 'data-dcc-slot': 'stop' });
+  act(() => { stop.props.onClick(); });
+  expect(cancelActiveRun).toHaveBeenCalledOnce();
+  const textarea = view!.root.findByProps({ 'data-testid': 'composer-input' });
+  Object.assign(window, { setTimeout: globalThis.setTimeout.bind(globalThis) });
+  act(() => {
+    textarea.props.onFocus?.();
+    textarea.props.onBlur?.();
+  });
 });

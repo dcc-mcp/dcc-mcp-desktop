@@ -154,3 +154,43 @@ it('holds the clicked disclosure in view during a stream and follows again at th
   }
   expect(cancelFrame).toHaveBeenCalledTimes(2);
 });
+
+it('falls back to height delta when prepend has no visible anchor and ignores repeated prepend or non-toggle clicks', () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const scroll = Object.assign(new EventTarget(), {
+    scrollTop: 120, scrollHeight: 800, clientHeight: 400, clientWidth: 600,
+    getBoundingClientRect: () => ({ top: 40 }),
+    querySelectorAll: () => [{
+      dataset: { turnAnchor: 'gone' },
+      getBoundingClientRect: () => ({ top: 0, bottom: 20 }),
+    }],
+    closest: () => null,
+    contains: () => true,
+  });
+  function Fixture({ first, count, loading }: { first: string; count: number; loading: boolean }) {
+    const { scrollRef, beforePrepend } = useConversationScroll('s', first, count, 10, 0, loading);
+    return h('div', { ref: scrollRef }, h('button', { onClick: beforePrepend }));
+  }
+  let view!: ReturnType<typeof create>;
+  try {
+    act(() => {
+      view = create(h(Fixture, { first: 'r1', count: 10, loading: false }), { createNodeMock: () => scroll });
+    });
+    scroll.scrollTop = 100;
+    scroll.dispatchEvent(new Event('scroll'));
+    // Second beforePrepend while pending is a no-op; non-toggle click while pending is ignored.
+    act(() => {
+      view.root.findByType('button').props.onClick();
+      view.root.findByType('button').props.onClick();
+    });
+    scroll.dispatchEvent(new Event('click'));
+    scroll.scrollHeight = 1100;
+    act(() => { view.update(h(Fixture, { first: 'r0', count: 12, loading: false })); });
+    expect(scroll.scrollTop).toBe(400);
+    // Non-toggle click when not pending is ignored.
+    scroll.dispatchEvent(new Event('click'));
+  } finally {
+    act(() => view?.unmount());
+    vi.unstubAllGlobals();
+  }
+});

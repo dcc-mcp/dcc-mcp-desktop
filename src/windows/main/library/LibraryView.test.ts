@@ -165,4 +165,51 @@ describe('LibraryView generated results', () => {
     expect(library().items).toEqual([]);
     expect(library().loading).toBe(false);
   });
+
+  it('wires facet reset, refresh, origin jump, artifact preview, and create space actions', async () => {
+    const showToast = vi.fn();
+    useWorkbenchStore.setState({ showToast });
+    await mount();
+    change('type', 'output:code');
+    expect(library().items).toHaveLength(1);
+    act(() => { library().onFacetChange!('image'); });
+    expect(library().activeFacet).toBe('image');
+    const resourceSpace = view.root.findByType(ResourceSpace);
+    await act(async () => { resourceSpace.props.onOpenArtifact(item); });
+    await act(async () => { library().onJumpToTurn!(library().items[0]); });
+    const callsBeforeRefresh = transport.mock.calls.length;
+    await act(async () => { library().onRefresh!(); });
+    expect(transport.mock.calls.length).toBeGreaterThan(callsBeforeRefresh);
+    act(() => { library().onCreateSpace!(); });
+    expect(useWorkbenchStore.getState().railView).toBe('home');
+    change('type', 'sent');
+    const rowButtons = view.root.findAllByType('button').filter(btn => btn.props.title === 'Input');
+    if (rowButtons.length) await act(async () => { rowButtons[0].props.onClick(); });
+  });
+
+  it('shows truncated status without partial and offline status when disconnected', async () => {
+    listing = () => Response.json({ items, count: items.length, has_more: true, next_offset: 1, partial: false, truncated: true });
+    await mount();
+    const statusText = () => view.root.findAllByProps({ role: 'status' }).flatMap(node => node.children).join(' ');
+    expect(statusText()).toContain(i18n.t('materials.truncated'));
+    await act(async () => { useWorkbenchStore.setState({ cuemeshOnline: false }); });
+    expect(statusText()).toContain(i18n.t('materials.offline'));
+  });
+
+  it('refreshes scene outliner from systemSlot and renders empty filtered rows', async () => {
+    const refreshSceneOutliner = vi.fn();
+    useWorkbenchStore.setState({ refreshSceneOutliner });
+    listing = () => Response.json({ items: [], count: 0, has_more: false, next_offset: null, partial: false, truncated: false });
+    await mount();
+    act(() => { library().onFacetChange!('system'); });
+    const refreshScene = view.root.findAllByType('button').find(btn => btn.children.includes('刷新场景'));
+    expect(refreshScene).toBeTruthy();
+    act(() => { refreshScene!.props.onClick(); });
+    expect(refreshSceneOutliner).toHaveBeenCalled();
+    change('type', 'link');
+    expect(JSON.stringify(view.toJSON())).toContain(i18n.t('materials.empty'));
+    change('search', 'nothing');
+    await submit();
+    expect(JSON.stringify(view.toJSON())).toContain(i18n.t('materials.searched'));
+  });
 });

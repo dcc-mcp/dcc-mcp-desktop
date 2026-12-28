@@ -3,9 +3,11 @@ import { create, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cuemeshClient } from '../../../api/cuemeshClient';
 import { SessionPolicyError, type SessionPolicy } from '../../../api/sessionPolicy';
-import { useSessionPolicyStore } from '../../../stores/sessionPolicy';
+import { sessionPolicyScope, useSessionPolicyStore } from '../../../stores/sessionPolicy';
 import { useWorkbenchStore } from '../../../stores/useWorkbenchStore';
 import { ExecutionPolicyMenu, policySelection } from './ExecutionPolicyMenu';
+import { usePermissionStatus } from './PermissionStatus';
+import { useGuidanceStore } from '../../../stores/useGuidanceStore';
 
 const base: SessionPolicy = {
   provider: 'claude-cli', account_id: 'profile', session_id: 'shot', sync_state: 'configured',
@@ -119,4 +121,70 @@ it('only maps equivalent approval levels to visible choices', () => {
   }
   expect(policySelection({ ...base, revoked: true })).toBeNull();
   expect(policySelection({ ...base, provider: 'model-api' })).toBeNull();
+});
+
+it('toggles continuation when supported and opens voice settings from the footer', async () => {
+  const setPersistentMode = vi.fn();
+  const setRailView = vi.fn();
+  const onClose = vi.fn();
+  const requestSettingsTab = vi.spyOn(useGuidanceStore.getState(), 'requestSettingsTab');
+  useWorkbenchStore.setState({
+    runCapabilities: { persistent: true },
+    persistentMode: false,
+    setPersistentMode,
+    setRailView,
+  });
+  await mount({ onClose });
+  act(() => { view.root.findByProps({ role: 'switch' }).props.onClick(); });
+  expect(setPersistentMode).toHaveBeenCalledWith(true);
+  const footer = view.root.findByType('footer');
+  const voiceButton = footer.findAllByType('button')[0];
+  act(() => { voiceButton.props.onClick(); });
+  expect(onClose).toHaveBeenCalledOnce();
+  expect(requestSettingsTab).toHaveBeenCalledWith('voice');
+  expect(setRailView).toHaveBeenCalledWith('settings');
+});
+
+describe('usePermissionStatus', () => {
+  function Probe({ session, agent, locked }: { session: string | null; agent: string; locked: boolean }) {
+    const status = usePermissionStatus(session, agent, locked);
+    return createElement('span', { 'data-label': status.label, 'data-elevated': String(status.elevated) });
+  }
+
+  it('maps local, locked, revoked, full-access, and provider policy modes', () => {
+    const mountProbe = (session: string | null, locked = false) => {
+      act(() => { view = create(createElement(Probe, { session, agent: 'lead', locked })); });
+      return view.root.findByType('span').props;
+    };
+
+    useWorkbenchStore.setState({ permissionMode: 'approval' });
+    expect(mountProbe(null)['data-label']).toBeTruthy();
+    useWorkbenchStore.setState({ permissionMode: 'auto' });
+    expect(mountProbe(null)['data-label']).toBeTruthy();
+    expect(mountProbe('shot', true)['data-label']).toBe('');
+
+    const scope = sessionPolicyScope('shot', 'lead')!;
+    const setReady = (policy: SessionPolicy) => act(() => {
+      useSessionPolicyStore.setState({
+        state: { scope, status: 'ready', policy, choices: ['plan', 'approval', 'workspace-write'], canSave: true, error: null },
+      });
+    });
+
+    setReady({ ...base, revoked: true });
+    expect(mountProbe('shot')['data-label']).toBe('');
+    setReady({ ...base, configured: null });
+    expect(mountProbe('shot')['data-label']).toBe('');
+    setReady({ ...base, configured: { permission_mode: 'plan' } });
+    expect(mountProbe('shot')['data-label']).toBeTruthy();
+    setReady({ ...base, configured: { permission_mode: 'acceptEdits' } });
+    expect(mountProbe('shot')['data-label']).toBeTruthy();
+    setReady({ ...base, configured: { permission_mode: 'default' } });
+    expect(mountProbe('shot')['data-label']).toBeTruthy();
+    setReady({ ...base, provider: 'codex-app-server', configured: { sandbox: 'read-only', approval_policy: 'on-request' } });
+    expect(mountProbe('shot')['data-label']).toBeTruthy();
+    setReady({ ...base, provider: 'codex-app-server', configured: { sandbox: 'workspace-write', approval_policy: 'on-request' } });
+    expect(mountProbe('shot')['data-label']).toBeTruthy();
+    setReady({ ...base, provider: 'codex-app-server', configured: { sandbox: 'danger-full-access', approval_policy: 'never' } });
+    expect(mountProbe('shot')['data-elevated']).toBe('true');
+  });
 });

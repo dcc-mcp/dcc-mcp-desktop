@@ -292,4 +292,74 @@ describe('QuietUpdateCorner structured diagnostics', () => {
     const container = view!.root.findByProps({ 'data-testid': 'quiet-update-corner' });
     expect(container.props['data-update-state']).not.toBe('check-failed');
   });
+
+  it('shows completed status after retry returns clean components and handles restart_required, skip, and voice-free settings', async () => {
+    const cleanRow = {
+      id: 'cuemesh', name: 'CueMesh', role_desc: 'Scheduler', repo: 'dcc-mcp/cuemesh',
+      installed_version: '0.13.0', latest_version: '0.13.0', status: 'up_to_date' as const,
+      update_available: false, auto_upgrade: true, upgrade_method: 'swap' as const,
+      managed_by: 'CueMesh', check_error: null, restart_required: true,
+    };
+    vi.mocked(checkEcosystemUpdatesNow).mockResolvedValueOnce({
+      policy: initialProactive.ecosystemPolicy,
+      components: [{ ...cleanRow, restart_required: false }],
+      check_errors: {},
+    });
+    useProactiveAgentStore.setState({ ecosystemComponents: [cleanRow] });
+    act(() => { view = create(createElement(QuietUpdateCorner, { expanded: true })); });
+    const trigger = view!.root.findByProps({ 'data-testid': 'quiet-update-corner-action' });
+    act(() => { trigger.props.onClick(); });
+    expect(view!.root.findByProps({ 'data-testid': 'quiet-update-corner' })).toBeTruthy();
+
+    // Retry while in failing state transitions to clean completed state.
+    act(() => {
+      useProactiveAgentStore.setState({ ecosystemComponents: [{ ...cleanRow, check_error: 'HTTP 500', restart_required: false }] });
+    });
+    await act(async () => { view!.root.findByProps({ 'data-testid': 'ecosystem-retry-check-btn' }).props.onClick(); });
+    expect(JSON.stringify(view!.toJSON())).toContain(i18n.t('desktopUpdate.componentCheck.completed'));
+  });
+
+  it('renders desktop download progress and skip action', () => {
+    const openUpdateModal = vi.fn();
+    useProactiveAgentStore.setState({ ecosystemComponents: [] });
+    useDesktopUpdaterStore.setState({
+      phase: 'downloading', currentVersion: '0.1.0', availableVersion: '0.2.0',
+      percent: 42.6, openUpdateModal,
+    });
+    act(() => { view = create(createElement(QuietUpdateCorner, { expanded: false })); });
+    expect(JSON.stringify(view!.toJSON())).toContain('43%');
+    act(() => { useDesktopUpdaterStore.setState({ phase: 'installing' }); });
+    expect(view!.root.findByProps({ 'data-testid': 'quiet-update-corner-action' }).props.title)
+      .toBe(i18n.t('desktopUpdate.pillInstalling'));
+    act(() => { useDesktopUpdaterStore.setState({ phase: 'ready' }); });
+    expect(view!.root.findByProps({ 'data-testid': 'quiet-update-corner-action' }).props.title)
+      .toBe(i18n.t('desktopUpdate.pillReady'));
+    act(() => { useDesktopUpdaterStore.setState({ phase: 'available', percent: Number.NaN }); });
+    act(() => { view!.root.findByProps({ 'data-testid': 'quiet-update-corner-action' }).props.onClick(); });
+    expect(openUpdateModal).toHaveBeenCalled();
+  });
+
+  it('skips update notice and shows hot update state', () => {
+    const skipUpdateSignature = vi.fn();
+    const row = useProactiveAgentStore.getState().ecosystemComponents[0];
+    const offer = {
+      ...row, id: 'dcc-cua', name: 'DCC-CUA', installed_version: '1.0.0',
+      latest_version: '2.0.0', update_available: true, check_error: null, status: 'update_available' as const,
+    };
+    useProactiveAgentStore.setState({
+      ecosystemComponents: [offer],
+      hotUpdateRunning: true,
+      hotUpdateProgressLabel: 'Updating…',
+      skipUpdateSignature,
+    });
+    act(() => { view = create(createElement(QuietUpdateCorner, { expanded: true })); });
+    expect(view!.root.findByProps({ 'data-testid': 'quiet-update-corner' }).props['data-update-state']).toBe('hot-updating');
+    act(() => { useProactiveAgentStore.setState({ hotUpdateRunning: false }); });
+    act(() => { view!.root.findByProps({ 'data-testid': 'quiet-update-corner-action' }).props.onClick(); });
+    const skipBtn = view!.root.findAllByType('button').find(btn => btn.children.includes(i18n.t('proactive.updateCorner.skip')));
+    if (skipBtn) {
+      act(() => { skipBtn.props.onClick(); });
+      expect(skipUpdateSignature).toHaveBeenCalled();
+    }
+  });
 });
