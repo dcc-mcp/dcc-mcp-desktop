@@ -452,6 +452,10 @@ export interface ChatTurn {
   reconnecting?: boolean;
   streaming: boolean;
   errorText?: string;
+  /** True pre-delta lifecycle stage before first reply delta or tool start. */
+  runStage?: 'queued' | 'connecting' | 'awaiting_output' | 'active';
+  /** Bounded last public progress summary retained across tool promotions and quiet gaps. */
+  lastProgressSummary?: string;
   /** Epoch milliseconds when this turn started, used to bound the CueMesh ACP read loop. */
   startedAtMs?: number;
   /** Epoch milliseconds of the latest meaningful ACP progress event in this turn. */

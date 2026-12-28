@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { AgentCommandCard, AgentToolCard, formatElapsedDuration, useActivityClock } from '@auroraview/agent-ui';
 import { AgentActivityDots, AgentSourcesCard, AgentStreamingCard } from '@auroraview/agent-ui/streaming-cards';
 import { AlertCircle, BookOpen, Pause, ShieldQuestion, TerminalSquare, Users, Wrench } from 'lucide-react';
-import { activityStatus, visibleActivitySteps } from '../../lib/chatActivity';
+import { activityStatus, publicActivityText, visibleActivitySteps } from '../../lib/chatActivity';
 import { groupStatus, traceGroups, type TraceKind } from './activityTrace';
 import type { PersonaState } from '../../vendor/conversation/Persona';
 import type { ReasoningDisplayMode } from '../../types/ecosystem';
@@ -21,6 +21,8 @@ interface Props {
   activity?: PersonaState;
   interrupted?: boolean;
   pendingLabel?: string;
+  /** Last public progress summary retained across tool promotions and quiet gaps. */
+  lastProgressSummary?: string;
   displayMode?: ReasoningDisplayMode;
   requiresApproval?: boolean;
   onOpenWebLink?: (url: string, label?: string) => void;
@@ -66,7 +68,7 @@ function TraceCard({ defaultOpen, waiting, choices, groupKey, ...card }: TraceCa
 
 function TurnActivity({
   steps, streaming, activity = streaming ? 'thinking' : 'idle', interrupted,
-  thoughtDurationSec, displayMode = 'minimal', requiresApproval = false, pendingLabel, onOpenWebLink,
+  thoughtDurationSec, displayMode = 'minimal', requiresApproval = false, pendingLabel, lastProgressSummary, onOpenWebLink,
 }: Props) {
   const { t } = useTranslation();
   // Preserve a manual choice when the entire trace is temporarily hidden.
@@ -109,6 +111,9 @@ function TurnActivity({
     groupStatus(group.items) === status && (status !== 'paused' || (!interrupted && activity !== 'waiting') ||
       group.items.some(item => item.status === 'pending')));
   const Outcome = status === 'error' ? AlertCircle : activity === 'waiting' ? ShieldQuestion : Pause;
+  const publicSummary = streaming && displayMode !== 'steps_only' && lastProgressSummary
+    ? publicActivityText(lastProgressSummary)
+    : '';
 
   function summary(kind: TraceKind, count: number) {
     return t(`chat.activity.groups.${kind}`, {
@@ -185,6 +190,14 @@ function TurnActivity({
         <Outcome size={16} aria-hidden="true" />
         {status === 'error' ? failed : paused}
       </div>}
+      {publicSummary && (
+        <p
+          data-testid="last-progress-summary"
+          className="mt-1 px-1 text-[12px] leading-relaxed text-[var(--dcc-secondary)] line-clamp-2"
+        >
+          {publicSummary}
+        </p>
+      )}
     </div>
   );
 }

@@ -664,6 +664,17 @@ const TurnItem = memo(function TurnItem({
           return null;
         }
 
+        const hasRunningTool = turn.steps.some((st) => st.status === 'running' && !st.id.startsWith('step_cuemesh_'));
+        const preDeltaLabel = turn.streaming && !turn.reconnecting && !turn.replyMarkdown && !hasRunningTool
+          ? turn.runStage === 'queued'
+            ? t('chat.activity.queued')
+            : turn.runStage === 'connecting'
+              ? t('chat.activity.connecting')
+              : turn.runStage === 'awaiting_output'
+                ? t('chat.activity.awaitingOutput')
+                : undefined
+          : undefined;
+
         return (
       <div data-assistant-turn="true" aria-label={agentName} className="min-w-0 space-y-1.5">
         {!cleanUserText && <TurnOutputAction />}
@@ -676,12 +687,12 @@ const TurnItem = memo(function TurnItem({
         {presentation.showStatusPill && (
             <span
               role="status"
-              data-turn-status={turn.reconnecting ? 'reconnecting' : turn.interrupted ? 'cancelled' : phase}
+              data-turn-status={turn.reconnecting ? 'reconnecting' : turn.interrupted ? 'cancelled' : (preDeltaLabel ? turn.runStage : phase)}
               className={turn.reconnecting || turn.interrupted || phase === 'waiting' || phase === 'failed'
                 ? 'dcc-reply-state' : 'sr-only'}
             >
               {turn.reconnecting ? t('chat.activity.reconnecting') : turn.interrupted
-                ? t('chat.activity.cancelled') : t(`personaStatus.${phase}`)}
+                ? t('chat.activity.cancelled') : (preDeltaLabel ?? t(`personaStatus.${phase}`))}
             </span>
           )}
         {reasoningDisplayMode === 'hidden' ? (
@@ -741,6 +752,8 @@ const TurnItem = memo(function TurnItem({
             steps={turn.steps}
             activity={phase}
             streaming={turn.streaming}
+            pendingLabel={preDeltaLabel}
+            lastProgressSummary={!turn.replyMarkdown ? turn.lastProgressSummary : undefined}
             displayMode={reasoningDisplayMode}
             requiresApproval={phase === 'waiting' && !turn.interrupted}
             onOpenWebLink={(url, label) => openBrowserTab(url, label)}

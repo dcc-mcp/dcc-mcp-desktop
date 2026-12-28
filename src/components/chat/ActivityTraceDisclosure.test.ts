@@ -146,6 +146,44 @@ describe('public Agent UI activity', () => {
     expect(activitySources(steps).map(source => source.url)).toEqual(['https://host.example/a']);
     expect(activitySources(Array.from({ length: 20 }, (_, i) => step(String(i), 'https://host.example/' + i)))).toHaveLength(12);
   });
+
+  it('retains a redacted public progress summary while streaming and respects hidden/steps_only modes', () => {
+    const summary = 'Inspecting rig joints in scene C:\\Users\\user\\hero.ma';
+    const shown = renderToStaticMarkup(h(ActivityTraceDisclosure, {
+      steps: [],
+      streaming: true,
+      pendingLabel: 'Awaiting first response…',
+      lastProgressSummary: summary,
+      displayMode: 'minimal',
+    }));
+    expect(shown).toContain('Waiting for a reply');
+    expect(shown).toContain('data-testid="last-progress-summary"');
+    expect(shown).toContain('Inspecting rig joints in scene');
+    expect(shown).not.toContain('hero.ma');
+
+    const stepsOnly = renderToStaticMarkup(h(ActivityTraceDisclosure, {
+      steps: [],
+      streaming: true,
+      lastProgressSummary: summary,
+      displayMode: 'steps_only',
+    }));
+    expect(stepsOnly).not.toContain('data-testid="last-progress-summary"');
+
+    const settled = renderToStaticMarkup(h(ActivityTraceDisclosure, {
+      steps: [step('t1', 'Done')],
+      streaming: false,
+      lastProgressSummary: summary,
+      displayMode: 'minimal',
+    }));
+    expect(settled).not.toContain('data-testid="last-progress-summary"');
+
+    expect(renderToStaticMarkup(h(ActivityTraceDisclosure, {
+      steps: [],
+      streaming: true,
+      lastProgressSummary: summary,
+      displayMode: 'hidden',
+    }))).toBe('');
+  });
 });
 
 describe('chronological activity disclosures', () => {
