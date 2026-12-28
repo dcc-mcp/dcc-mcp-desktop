@@ -1430,6 +1430,8 @@ export interface WorkbenchState {
   feedPreferences: FeedPreferences;
   feedFetchedAt: string | null;
   feedLoading: boolean;
+  feedError: string | null;
+  feedUnavailable: boolean;
   feedFromCache: boolean;
   feedInheritedFromLegacy: boolean;
   feedFreshCount: number;
@@ -2972,6 +2974,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   feedPreferences: initialFeedPrefs,
   feedFetchedAt: initialCachedFeed.fetchedAt,
   feedLoading: false,
+  feedError: null,
+  feedUnavailable: false,
   feedFromCache: initialCachedFeed.items.length > 0,
   feedInheritedFromLegacy: false,
   feedFreshCount: 0,
