@@ -112,6 +112,12 @@ async function fixture() {
       case 'options': return { models: [], efforts: [], tiers: [] };
       case 'messages': return { session_id: request.session_id, messages: [], event_cursor: -1 };
       case 'events': return { session_id: request.session_id, next_after: -1, events: [] };
+      case 'session_policy': return {
+        account: { account_id: 'default', subject_id: 'local-owner' },
+        session: { id: request.session_id, agent_id: request.agent_id, status: 'open' },
+        policy_status: 404,
+        policy: null,
+      };
       case 'workspace':
         if (request.op === 'nodes') return roster;
         if (request.op === 'task') return run;
