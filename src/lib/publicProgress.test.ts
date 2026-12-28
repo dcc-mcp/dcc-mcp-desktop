@@ -12,7 +12,13 @@ const context: PublicProgressContext = { sessionId: 'session-a', runId: 'run-a',
 function event(seq: number, summary: string, extra: Record<string, unknown> = {}): CueMeshPromptEvent {
   return {
     event_type: 'prompt.progress', session_id: context.sessionId, seq,
-    data: { run_id: context.runId, attempt: context.attempt, summary, ...extra } as CueMeshPromptEvent['data'],
+    data: {
+      run_id: context.runId,
+      attempt: context.attempt,
+      visibility: 'public',
+      summary,
+      ...extra,
+    } as CueMeshPromptEvent['data'],
   };
 }
 
