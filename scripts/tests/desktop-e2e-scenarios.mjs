@@ -603,7 +603,7 @@ async function runScenarios(argv) {
 
     // Scenario 5: Open & close live DCC viewport stage (must mount and unmount cleanly)
     await runScenario('5. Open and close live DCC viewport stage', async () => {
-      const opened = await evalJs(`(() => {
+      const clickViewportControl = `(() => {
         const btn =
           document.querySelector('[data-testid="rail-open-dcc-viewport"]') ||
           document.querySelector('[data-testid="right-pane-open-screen"]') ||
@@ -614,7 +614,45 @@ async function runScenarios(argv) {
         if (!btn) return false;
         btn.click();
         return true;
-      })()`);
+      })()`;
+
+      let opened = await evalJs(clickViewportControl);
+      if (!opened) {
+        // Fresh chat landings keep the activity rail and idle right pane collapsed until requested.
+        const toggledRight = await evalJs(`(() => {
+          const btn = [...document.querySelectorAll('button')].find((b) =>
+            /展开 \\/ 收起右侧检查器|Toggle right inspector|右インスペクタ/i.test(
+              [b.getAttribute('aria-label'), b.getAttribute('title')].filter(Boolean).join(' '),
+            )
+          );
+          if (btn) {
+            btn.click();
+            return true;
+          }
+          const moreBtn = document.querySelector('[data-layout-more]');
+          if (!moreBtn) return false;
+          moreBtn.click();
+          return 'more';
+        })()`);
+        if (toggledRight === 'more') {
+          await waitUntil(
+            evalJs,
+            `document.querySelector('[data-testid="layout-more-menu"] button[aria-keyshortcuts="Control+\\\\"]') !== null`,
+            3000,
+            'right pane toggle menu item visible in LayoutMore',
+          );
+          await evalJs(`document.querySelector('[data-testid="layout-more-menu"] button[aria-keyshortcuts="Control+\\\\"]')?.click()`);
+        } else {
+          assert.ok(toggledRight, 'Right pane toggle control must be reachable on a fresh landing');
+        }
+        await waitUntil(
+          evalJs,
+          `document.querySelector('[data-testid="right-pane-open-screen"]') !== null || document.querySelector('[data-testid="rail-open-dcc-viewport"]') !== null`,
+          5000,
+          'Live DCC Viewport control mounted after opening right pane',
+        );
+        opened = await evalJs(clickViewportControl);
+      }
       assert.ok(opened, 'Accessible Live DCC Viewport control must be present and clickable');
 
       await waitUntil(

@@ -233,7 +233,7 @@ async fn routes_are_reconstructed_without_caller_authority() {
                 assert_eq!(headers.len(), 1);
             }
         }
-        let bytes = to_bytes(request.into_body(), 512 * 1024).await.unwrap();
+        let bytes = to_bytes((*request).into_body(), 512 * 1024).await.unwrap();
         if method == Method::GET {
             assert!(bytes.is_empty());
         } else {
