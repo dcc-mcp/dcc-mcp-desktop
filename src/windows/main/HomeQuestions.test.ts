@@ -2,7 +2,9 @@ import { act, createElement } from 'react';
 import { create } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cuemeshClient } from '../../api/cuemeshClient';
+import * as workbenchCommands from '../../api/workbenchCommands';
 import { useExternalSessionsStore } from '../../stores/useExternalSessionsStore';
+import { useGuidanceStore } from '../../stores/useGuidanceStore';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
 import { HomeQuestions } from './HomeQuestions';
 
@@ -140,5 +142,62 @@ describe('HomeQuestions session actions', () => {
 
     expect(selectThread).not.toHaveBeenCalled();
     expect(showToast).toHaveBeenCalledOnce();
+  });
+});
+
+describe('HomeQuestions agent discovery', () => {
+  it('auto-discovers installed local agents on standard landing when CueMesh has none', async () => {
+    const listAgents = vi.spyOn(cuemeshClient, 'listAgents').mockResolvedValue([]);
+    const scanLocalAgents = vi.spyOn(workbenchCommands, 'scanLocalAgents').mockResolvedValue([
+      { display_name: 'Blender', installed: true },
+      { display_name: 'Maya', installed: false },
+    ] as Awaited<ReturnType<typeof workbenchCommands.scanLocalAgents>>);
+    const requestSettingsTab = vi.fn();
+    const setRailView = vi.fn();
+    vi.spyOn(useGuidanceStore, 'getState').mockReturnValue({
+      ...useGuidanceStore.getState(),
+      requestSettingsTab,
+    });
+    useWorkbenchStore.setState({
+      cuemeshAgents: [],
+      cuemeshOnline: true,
+      setRailView,
+    });
+
+    await act(async () => {
+      view = create(createElement(HomeQuestions, { portrait: null, landing: 'standard' }));
+    });
+
+    expect(listAgents).toHaveBeenCalled();
+    expect(scanLocalAgents).toHaveBeenCalled();
+    const panel = view!.root.findByProps({ 'data-testid': 'home-agent-discovery' });
+    const text = panel.findAllByType('span').flatMap((node) => node.children);
+    expect(text).toContain('Blender');
+    expect(text).not.toContain('Maya');
+
+    const settingsBtn = panel.findByProps({ 'aria-label': '打开 Agent 设置' });
+    act(() => {
+      settingsBtn.props.onClick();
+    });
+    expect(requestSettingsTab).toHaveBeenCalledWith('mcp');
+    expect(setRailView).toHaveBeenCalledWith('settings');
+
+    // Refresh handles rejection gracefully and returns discovered remote agents.
+    listAgents.mockRejectedValueOnce(new Error('offline'));
+    scanLocalAgents.mockRejectedValueOnce(new Error('scan failed'));
+    const refreshBtn = panel.findAllByType('button')[0];
+    await act(async () => {
+      refreshBtn.props.onClick();
+    });
+
+    listAgents.mockResolvedValueOnce([{ id: 'agent-1', name: 'Lead' }] as Awaited<
+      ReturnType<typeof cuemeshClient.listAgents>
+    >);
+    await act(async () => {
+      refreshBtn.props.onClick();
+    });
+
+    expect(useWorkbenchStore.getState().cuemeshAgents).toHaveLength(1);
+    expect(view!.root.findAllByProps({ 'data-testid': 'home-agent-discovery' })).toHaveLength(0);
   });
 });
