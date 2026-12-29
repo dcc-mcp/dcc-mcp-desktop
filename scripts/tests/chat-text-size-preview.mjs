@@ -38,15 +38,31 @@ async function verifyProfile(server, profile, index) {
       await cdp.evalJs(`document.querySelector(${JSON.stringify(selector)}).click()`);
     }
     const settingsButton = '[data-testid="sidebar-footer-settings-btn"], [data-testid="compact-rail-settings"]';
+    const findActiveSettingsButtonExpr = `[...document.querySelectorAll(${JSON.stringify(settingsButton)})].find(el => !el.closest('[inert], [aria-hidden="true"]'))`;
     async function showSettingsButton() {
-      if (!await cdp.evalJs(`Boolean(document.querySelector(${JSON.stringify(settingsButton)}))`)) {
-        await click('[data-sidebar-toggle]');
+      for (let attempt = 0; attempt < 20; attempt += 1) {
+        if (await cdp.evalJs(`Boolean(${findActiveSettingsButtonExpr})`)) return;
+        await cdp.evalJs(`(() => {
+          const toggle = [...document.querySelectorAll('[data-sidebar-toggle]')]
+            .find(el => !el.closest('[inert], [aria-hidden="true"]'));
+          toggle?.click();
+        })()`);
+        await sleep(450);
       }
-      await waitFor(`Boolean(document.querySelector(${JSON.stringify(settingsButton)}))`);
+      throw new Error(`Timed out in fixture waiting for active settings button: ${settingsButton}`);
     }
     async function openAppearance() {
       await showSettingsButton();
-      await click(settingsButton);
+      for (let attempt = 0; attempt < 10; attempt += 1) {
+        const clicked = await cdp.evalJs(`(() => {
+          const btn = ${findActiveSettingsButtonExpr};
+          if (!btn) return false;
+          btn.click();
+          return true;
+        })()`);
+        if (clicked) break;
+        await showSettingsButton();
+      }
       await click('[data-testid="settings-tab-appearance"]');
       await waitFor('Boolean(document.querySelector(\'[data-testid="chat-text-size-preview"]\'))');
     }
