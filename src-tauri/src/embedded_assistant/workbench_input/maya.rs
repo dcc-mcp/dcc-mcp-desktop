@@ -15,7 +15,7 @@ const GET: &str = "maya_scene__get_selection";
 enum Call<'a> {
     Session,
     Transforms,
-    Select(&'a str),
+    Select(&'a str, Option<&'a LocalPath>),
     Selection,
 }
 
@@ -24,47 +24,127 @@ impl Call<'_> {
         match self {
             Self::Session => (INFO, json!({})),
             Self::Transforms => (LIST, json!({"object_type":"transform"})),
-            Self::Select(name) => (SET, json!({"objects":[name]})),
+            Self::Select(name, Some(scene)) => (
+                SET,
+                json!({"objects":[name], "expected_scene_file":scene.text()}),
+            ),
+            Self::Select(name, None) => (SET, json!({"objects":[name]})),
             Self::Selection => (GET, json!({})),
         }
     }
 }
 
-fn available(hits: &[Value], id: Uuid, tool: &str) -> bool {
+fn same_tool(hit: &Value, id: Uuid, tool: &str) -> bool {
     let full = format!("maya.{id}.{tool}");
     let short = format!("maya.{}.{tool}", &id.simple().to_string()[..8]);
+    hit["backend_tool"] == tool
+        && hit["instance_id"] == json!(id)
+        && hit["dcc_type"] == "maya"
+        && hit["skill_name"] == "maya-scene"
+        && (hit["tool_slug"] == full || hit["tool_slug"] == short)
+        && hit["loaded"] == true
+}
+
+fn available(hits: &[Value], id: Uuid, tool: &str) -> bool {
     let mut found = hits.iter().filter(|hit| hit["backend_tool"] == tool);
     let Some(hit) = found.next() else {
         return false;
     };
     found.next().is_none()
-        && hit["instance_id"] == json!(id)
-        && hit["dcc_type"] == "maya"
-        && hit["skill_name"] == "maya-scene"
-        && (hit["tool_slug"] == full || hit["tool_slug"] == short)
+        && same_tool(hit, id, tool)
         && hit["callable"] == true
-        && hit["loaded"] == true
         && hit["kind"] != "skill_candidate"
         && hit.get("requires_load_skill").is_none_or(|v| v == false)
 }
 
-fn context(mut reply: Value, id: Uuid, pid: u32, tool: &str) -> Result<Value, Failure> {
+fn scene_guard(description: &Value, id: Uuid) -> Result<bool, Failure> {
+    let record = &description["record"];
+    let tool = &description["tool"];
+    let schema = &tool["inputSchema"];
+    if !same_tool(record, id, SET)
+        || record["has_schema"] != true
+        || tool["name"] != SET
+        || schema["type"] != "object"
+        || schema["properties"]["objects"]["type"] != "array"
+        || schema["properties"]["objects"]["items"]["type"] != "string"
+    {
+        return Err(Failure::SkillUnavailable);
+    }
+    match schema["properties"].get("expected_scene_file") {
+        None => Ok(false),
+        Some(field) if field["type"] == "string" => Ok(true),
+        Some(_) => Err(Failure::SkillUnavailable),
+    }
+}
+
+fn guarded_target<'a>(
+    receipt: &'a Value,
+    name: &str,
+    scene: &LocalPath,
+) -> Result<&'a str, Failure> {
+    let path = receipt["scene_file"].as_str().ok_or(Failure::Conflict)?;
+    let dag = receipt["selection"][0].as_str().ok_or(Failure::Conflict)?;
+    if receipt["count"] != 1
+        || receipt["selection"].as_array().map(Vec::len) != Some(1)
+        || !scene.matches(&LocalPath::scene(path)?)
+        || !dag.starts_with('|')
+        || !super::links::literal_node(dag)
+        || (dag != name && dag.rsplit('|').next() != Some(name))
+    {
+        return Err(Failure::Conflict);
+    }
+    Ok(dag)
+}
+
+fn context(
+    mut reply: Value,
+    id: Uuid,
+    pid: u32,
+    tool: &str,
+    request_id: &str,
+    requires_proof: bool,
+) -> Result<Value, Failure> {
     let meta = &reply["_meta"]["dcc"];
-    let body = &reply["structuredContent"];
+    // A sidecar can return MCP structured content or the Gateway's REST
+    // envelope. Never mix a request ID, result or proof from different bodies.
+    let key = match (reply.get("structuredContent"), reply.get("output")) {
+        (Some(result), None)
+            if reply["isError"] == false
+                && result["request_id"] == request_id
+                && reply.get("request_id").is_none_or(|v| v == request_id) =>
+        {
+            "structuredContent"
+        }
+        (None, Some(result))
+            if reply["slug"] == tool
+                && reply["request_id"] == request_id
+                && result.get("request_id").is_none_or(|v| v == request_id)
+                && reply.get("isError").is_none_or(|v| v == false)
+                && (tool != SET || reply["validation_skipped"] == false) =>
+        {
+            "output"
+        }
+        _ => return Err(Failure::GatewayUnavailable),
+    };
+    let body = &reply[key];
     if meta["instance_id"] != json!(id)
         || meta["dcc_type"] != "maya"
         || meta.get("host_pid").is_some_and(|host| host != pid)
         || meta.get("backend_tool").is_some_and(|name| name != tool)
-        || reply["isError"] != false
+        || request_id.is_empty()
         || body["success"] != true
-        || !body["request_id"]
-            .as_str()
-            .is_some_and(|s| !s.trim().is_empty())
+        || !body["error"].is_null()
         || !body["context"].is_object()
     {
         return Err(Failure::GatewayUnavailable);
     }
-    Ok(reply["structuredContent"]["context"].take())
+    // Core puts effect verification beside context. An echo of the input
+    // or a successful dispatch is insufficient evidence of a selection.
+    let proof = &body["postcondition"];
+    if requires_proof && (proof["verified"] != true || proof["method"] != "selection_readback") {
+        return Err(Failure::Conflict);
+    }
+    Ok(reply[key]["context"].take())
 }
 
 fn unique_transform(list: &Value, name: &str, total: Option<u64>) -> bool {
@@ -114,6 +194,7 @@ impl<'a> Maya<'a> {
     }
 
     async fn post(&self, call: Option<Call<'_>>) -> Result<Value, Failure> {
+        let requires_proof = matches!(&call, Some(Call::Select(_, Some(_))));
         let scope = &self.grant.scope;
         let instance = &scope.instance;
         let id = instance.instance_id;
@@ -138,6 +219,19 @@ impl<'a> Maya<'a> {
                 )
             }
         };
+        let (reply, request_id) = self.request(endpoint, body).await?;
+        match tool {
+            Some(tool) => context(reply, id, instance.pid, tool, &request_id, requires_proof),
+            None => Ok(reply),
+        }
+    }
+
+    async fn request(
+        &self,
+        endpoint: &'static str,
+        body: Value,
+    ) -> Result<(Value, String), Failure> {
+        let scope = &self.grant.scope;
         let request_id = Uuid::new_v4().to_string();
         let request = self
             .client
@@ -169,11 +263,7 @@ impl<'a> Maya<'a> {
         }
         .await;
         self.frame.validate().await?;
-        let reply = reply?;
-        match tool {
-            Some(tool) => context(reply, id, instance.pid, tool),
-            None => Ok(reply),
-        }
+        Ok((reply?, request_id))
     }
 
     pub(super) async fn require_tools(&self, selection: bool) -> Result<(), Failure> {
@@ -216,6 +306,19 @@ impl<'a> Maya<'a> {
 
     pub(super) async fn select(&self, scene: LocalPath, name: &str) -> Result<(), Failure> {
         self.require_tools(true).await?;
+        // Discover support before writing. A timeout or an invalid schema is
+        // never grounds for retrying the operation without the scene guard.
+        let id = self.grant.scope.instance.instance_id;
+        let (description, _) = self
+            .request(
+                "describe",
+                json!({
+                    "tool_slug":format!("maya.{id}.{SET}"), "response_format":"json",
+                    "include_schema":true
+                }),
+            )
+            .await?;
+        let guarded = scene_guard(&description, id)?;
         let (file, total) = self.scene_file(scene).await?;
         let list = self.post(Some(Call::Transforms)).await?;
         if !unique_transform(&list, name, total) {
@@ -226,14 +329,23 @@ impl<'a> Maya<'a> {
         if count != total {
             return Err(Failure::Conflict);
         }
-        let file = file.recheck(before).await?;
-        let set = self.post(Some(Call::Select(name))).await?;
-        if set["selection"] != json!([name]) {
-            return Err(Failure::Conflict);
-        }
-        // The setter echoes its input. Only a separate host read can confirm it.
+        let file = file.recheck(before.clone()).await?;
+        let set = self
+            .post(Some(Call::Select(name, guarded.then_some(&before))))
+            .await?;
+        let selected = if guarded {
+            guarded_target(&set, name, &before)?
+        } else {
+            if set["selection"] != json!([name]) {
+                return Err(Failure::Conflict);
+            }
+            name
+        };
+        // Legacy setters only echo their input. Always verify the live selection.
         let read = self.post(Some(Call::Selection)).await?;
-        if read["selection"] != json!([name]) || read["count"] != 1 {
+        if read["count"] != 1
+            || (read["selection"] != json!([name]) && read["selection"] != json!([selected]))
+        {
             return Err(Failure::Conflict);
         }
         file.recheck(self.session().await?.0).await.map(drop)

@@ -15,20 +15,25 @@ pub(super) enum Link {
     Select { scene: LocalPath, object: String },
 }
 
-fn node(name: &str) -> bool {
+pub(super) fn node(name: &str) -> bool {
+    name.is_ascii() && name.len() <= 256 && literal_node(name)
+}
+
+// A short name supplied by the page can resolve to a much deeper full path
+// in Maya. The request limit must not reject an otherwise valid host receipt.
+pub(super) fn literal_node(name: &str) -> bool {
     let segment = |s: &str| {
-        let mut bytes = s.bytes();
-        bytes
+        let mut chars = s.chars();
+        chars
             .next()
-            .is_some_and(|b| b == b'_' || b.is_ascii_alphabetic())
-            && bytes.all(|b| b == b'_' || b.is_ascii_alphanumeric())
+            .is_some_and(|ch| ch == '_' || ch.is_alphabetic())
+            && chars.all(|ch| ch == '_' || ch.is_alphanumeric())
     };
     let qualified = |s: &str| s.split(':').all(segment);
-    name.len() <= 256
-        && match name.strip_prefix('|') {
-            Some(dag) => dag.split('|').all(qualified),
-            None => qualified(name),
-        }
+    match name.strip_prefix('|') {
+        Some(dag) => dag.split('|').all(qualified),
+        None => qualified(name),
+    }
 }
 
 impl Link {
@@ -66,22 +71,14 @@ impl Offer {
 }
 
 impl Frame {
-    pub(super) async fn offer(&self, grant: &Arc<Grant>) -> Result<&Offer, Failure> {
+    pub(super) fn offer(&self, grant: &Arc<Grant>) -> Result<&Offer, Failure> {
         self.check(grant)?;
-        if let Some(offer) = self.links.get() {
-            return Ok(offer);
-        }
-        // A local picker is available to every linked host. Never load a Maya
-        // skill to populate a menu or let discovery block the other inputs.
-        let select = match Maya::bound(self, grant) {
-            Ok(maya) => matches!(
-                tokio::time::timeout(Duration::from_millis(1500), maya.require_tools(true)).await,
-                Ok(Ok(()))
-            ),
-            Err(_) => false,
-        };
-        self.check(grant)?;
-        Ok(self.links.get_or_init(|| Offer { select }))
+        // Negotiate the protocol only. The first scene read can load the
+        // skill after this handshake. Check the live catalog on every click
+        // in Maya::select, without delaying other inputs or caching a miss.
+        Ok(self.links.get_or_init(|| Offer {
+            select: grant.scope.instance.dcc_type == "maya",
+        }))
     }
 
     pub(super) async fn remember_project(

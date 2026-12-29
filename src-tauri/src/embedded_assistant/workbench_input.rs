@@ -348,7 +348,7 @@ impl Assistant {
             Action::Capabilities => {
                 let mut value = capabilities(dictation::languages());
                 if supports_links(&req.web_sha256) {
-                    let offer = frame.offer(grant).await?;
+                    let offer = frame.offer(grant)?;
                     value["links"] = offer.actions();
                 }
                 value
