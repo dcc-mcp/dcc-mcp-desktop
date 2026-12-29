@@ -41,6 +41,7 @@ function parseArgs(argv) {
     steps: isCiFlag ? 30 : 45,
     seed: isCiFlag ? 20261217 : (Date.now() & 0x7fffffff) || 1337,
     resize: !argv.includes('--no-resize'),
+    coverageGuided: argv.includes('--coverage-guided'),
     faultRate: 0,
     engine: 'cdp',
     failFast: false,
@@ -72,6 +73,7 @@ function parseArgs(argv) {
     const commit = execFileSync('git', ['rev-parse', '--verify', 'HEAD'], { encoding: 'utf8' }).trim();
     if (!/^[0-9a-f]{40,64}$/.test(commit)) throw new Error('Cannot derive seed from the checked-out commit.');
     opts.seedCommit = commit;
+    opts.coverageGuided = true;
     opts.seed = Number.parseInt(commit.slice(0, 8), 16);
   }
   return opts;
@@ -87,6 +89,7 @@ function buildReproducerCommand(opts, failingStep) {
   else parts.push(`--url ${JSON.stringify(opts.url)}`);
   parts.push(`--seed ${opts.seed}`);
   parts.push(`--steps ${Math.max(1, failingStep)}`);
+  if (opts.coverageGuided) parts.push('--coverage-guided');
   if (opts.resize) parts.push('--resize');
   else parts.push('--no-resize');
   if (opts.faultRate > 0) parts.push(`--fault-rate ${opts.faultRate}`);
@@ -470,11 +473,10 @@ async function main() {
       const roll = rng();
       // In the commit-derived lane, reserve bounded slots for unvisited
       // viewports so responsive exploration cannot be starved by chance.
-      const unvisitedViewports = opts.seedCommit && opts.resize && step % 6 === 0
+      const unvisitedViewports = opts.coverageGuided && opts.resize && step % 6 === 0
         ? CHAOS_VIEWPORTS.filter((vp) => !coverage.viewports.has(vp.id))
         : [];
       const uncoveredVp = unvisitedViewports[Math.floor(roll * unvisitedViewports.length)];
-
 
       // 1. Periodic Escape when inside a modal for several steps so exploration never traps itself.
       if (!uncoveredVp && discovered.hasModal && consecutiveModalSteps >= 4) {
@@ -498,7 +500,7 @@ async function main() {
       }
       // If random actions have not left the initial rail, schedule a supported
       // navigation shortcut instead of accepting an under-covered run.
-      else if (opts.seedCommit && !discovered.hasModal && step >= 8 && step % 5 === 0 && coverage.railViews.size < 2) {
+      else if (opts.coverageGuided && !discovered.hasModal && step >= 8 && step % 5 === 0 && coverage.railViews.size < 2) {
         await dispatchKey(',', 'Comma', 2);
         coverage.shortcutsDispatched += 1;
         actionDesc = 'key(Ctrl+,:explore-rail)';
