@@ -317,8 +317,8 @@ export function StandardBrowserSurface({
   useEffect(() => {
     setPageLoading(true);
     setPageLoadTimedOut(false);
-    const fallback = window.setTimeout(() => setPageLoadTimedOut(true), 10_000);
-    return () => window.clearTimeout(fallback);
+    const fallback = setTimeout(() => setPageLoadTimedOut(true), 10_000);
+    return () => clearTimeout(fallback);
   }, [activeUrl, reloadNonce]);
 
   useEffect(() => {
