@@ -106,7 +106,7 @@ function ArtifactSettings({
           </button>
         </div>
         <p className="text-[11px] leading-relaxed text-[var(--dcc-muted)]">
-          绑定后主 Agent 才会在受限 MCP 会话里发现交互产物、版本、评论与资料空间索引。不会自动授予文件、终端或外部网络权限。
+          保存当前服务地址与主 Agent ID 的绑定元数据；不会自动授予文件、终端或外部网络权限。
         </p>
         <div className="flex flex-wrap gap-1.5 text-[10px] text-[var(--dcc-muted)]">
           {['发布交互产物', '读取版本', '评论与评审', '资料空间索引'].map((capability) => (

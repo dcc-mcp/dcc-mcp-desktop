@@ -1006,11 +1006,13 @@ export function CodexSettingsWorkspace({ onReturnToChat }: { onReturnToChat?: ()
                 onOpenMagpie={openMagpieTab}
                 onBindLeadAgent={async () => {
                   const store = useWorkbenchStore.getState();
-                  await store.savePluginConfiguration('cuemesh-magpie-artifacts', {
+                  const saved = await store.savePluginConfiguration('cuemesh-magpie-artifacts', {
                     endpoint: resolveCueMeshOrigin().replace(/\/$/, '') + '/mcp',
                     boundAgentIds: [store.leadAgentId],
                   });
-                  store.showToast('Magpie 能力已绑定到当前主 Agent');
+                  if (saved) {
+                    store.showToast('已保存当前主 Agent 的 Magpie 绑定配置');
+                  }
                 }}
               />
             </div>

@@ -403,8 +403,8 @@ export function WorkTrackersAndInboxView({ collaboration = false }: { collaborat
     setBusyKey(`delete:${item.id}`);
     try {
       const result = await deleteIssue(item.id);
-      setSelectedIssueId(null);
-      setSyncPreview(null);
+      setSelectedIssueId((current) => (current === item.id ? null : current));
+      setSyncPreview((current) => (current?.issueId === item.id ? null : current));
       await loadAll();
       showToast(result.count > 1 ? `已删除工单及 ${result.count - 1} 个子任务` : '已删除工单');
     } catch (err) {
@@ -755,7 +755,7 @@ export function WorkTrackersAndInboxView({ collaboration = false }: { collaborat
           <button type="button" className="mx-4 h-8 shrink-0 self-start whitespace-nowrap text-sm text-[var(--dcc-link)]"
             onClick={() => setFocus(null)}>{ZH_WORK_TRACKER_LABELS.clearFilters}</button>
         )}
-        <div className="relative min-h-0 min-w-0 flex-1">
+        <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
           <WorkItemsWorkspace
             key={source}
             items={mappedItems}

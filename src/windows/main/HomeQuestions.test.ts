@@ -4,7 +4,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cuemeshClient } from '../../api/cuemeshClient';
 import * as workbenchCommands from '../../api/workbenchCommands';
 import { useExternalSessionsStore } from '../../stores/useExternalSessionsStore';
-import { useGuidanceStore } from '../../stores/useGuidanceStore';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
 import { HomeQuestions } from './HomeQuestions';
 
@@ -152,16 +151,11 @@ describe('HomeQuestions agent discovery', () => {
       { display_name: 'Blender', installed: true },
       { display_name: 'Maya', installed: false },
     ] as Awaited<ReturnType<typeof workbenchCommands.scanLocalAgents>>);
-    const requestSettingsTab = vi.fn();
-    const setRailView = vi.fn();
-    vi.spyOn(useGuidanceStore, 'getState').mockReturnValue({
-      ...useGuidanceStore.getState(),
-      requestSettingsTab,
-    });
+    const setAgentProfileOpen = vi.fn();
     useWorkbenchStore.setState({
       cuemeshAgents: [],
       cuemeshOnline: true,
-      setRailView,
+      setAgentProfileOpen,
     });
 
     await act(async () => {
@@ -175,12 +169,11 @@ describe('HomeQuestions agent discovery', () => {
     expect(text).toContain('Blender');
     expect(text).not.toContain('Maya');
 
-    const settingsBtn = panel.findByProps({ 'aria-label': '打开 Agent 设置' });
+    const settingsBtn = panel.findAllByType('button')[1];
     act(() => {
       settingsBtn.props.onClick();
     });
-    expect(requestSettingsTab).toHaveBeenCalledWith('mcp');
-    expect(setRailView).toHaveBeenCalledWith('settings');
+    expect(setAgentProfileOpen).toHaveBeenCalledWith(true, 'backend');
 
     // Refresh handles rejection gracefully and returns discovered remote agents.
     listAgents.mockRejectedValueOnce(new Error('offline'));

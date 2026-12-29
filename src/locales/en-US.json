@@ -448,6 +448,12 @@
     "sessionUnavailable": "The selected session is no longer available in the live roster.",
     "discover": "Ideas"
   },
+  "homeDiscovery": {
+    "noAgents": "No available agents yet",
+    "refresh": "Refresh",
+    "openSettings": "Open Agent settings",
+    "description": "Automatically discover newly installed local tools."
+  },
   "memoryPage": {
     "title": "Shared memory",
     "description": "The desktop and connected DCC panels share the index, topics and archives for {{agent}}.",

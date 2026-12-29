@@ -231,7 +231,7 @@ export function StandardBrowserSurface({
         y: Math.round(rect.top),
         width: Math.max(0, Math.round(rect.width)),
         height: Math.max(0, Math.round(rect.height)),
-        visible: rect.width > 40 && rect.height > 40,
+        visible: !pageLoadTimedOut && rect.width > 40 && rect.height > 40,
         theme: themeRef.current,
       });
     };
@@ -253,7 +253,7 @@ export function StandardBrowserSurface({
       ro.disconnect();
       window.removeEventListener('resize', scheduleSync);
     };
-  }, [shouldMountNativeKernel, activeUrl, rightPaneCollapsed]);
+  }, [shouldMountNativeKernel, activeUrl, rightPaneCollapsed, pageLoadTimedOut]);
 
   // Sync live color scheme immediately when the user toggles Light / Dark theme.
   useEffect(() => {
@@ -313,13 +313,25 @@ export function StandardBrowserSurface({
     };
   }, [composerText, setComposerText, setQuotedSelection, showToast, t]);
 
+  const loadTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const clearLoadTimeout = useCallback(() => {
+    if (loadTimeoutRef.current !== null) {
+      clearTimeout(loadTimeoutRef.current);
+      loadTimeoutRef.current = null;
+    }
+  }, []);
+
   // Show loading shimmer + skeleton backdrop while navigating or mounting WebView2.
   useEffect(() => {
+    clearLoadTimeout();
     setPageLoading(true);
     setPageLoadTimedOut(false);
-    const fallback = setTimeout(() => setPageLoadTimedOut(true), 10_000);
-    return () => clearTimeout(fallback);
-  }, [activeUrl, reloadNonce]);
+    loadTimeoutRef.current = setTimeout(() => {
+      loadTimeoutRef.current = null;
+      setPageLoadTimedOut(true);
+    }, 10_000);
+    return clearLoadTimeout;
+  }, [activeUrl, reloadNonce, clearLoadTimeout]);
 
   useEffect(() => {
     if (!isTauriRuntime()) return undefined;
@@ -330,7 +342,10 @@ export function StandardBrowserSurface({
         if (!mounted) return;
         if (typeof payload?.loading === 'boolean') {
           setPageLoading(payload.loading);
-          if (!payload.loading) setPageLoadTimedOut(false);
+          if (!payload.loading) {
+            clearLoadTimeout();
+            setPageLoadTimedOut(false);
+          }
         }
         const {location, canGoBack, canGoForward} = payload ?? {};
         if (typeof location === 'string' && /^https?:\/\//i.test(location)
@@ -343,7 +358,7 @@ export function StandardBrowserSurface({
       mounted = false;
       void unlistenPromise.then((fn) => fn());
     };
-  }, []);
+  }, [clearLoadTimeout]);
 
   useEffect(() => {
     if (!isTauriRuntime()) return undefined;
@@ -869,7 +884,7 @@ export function StandardBrowserSurface({
             </div>
           </div>
         )}
-        {!isVideoUrl && !isImageUrl && pageLoadTimedOut && (
+        {!isVideoUrl && !isImageUrl && pageLoading && pageLoadTimedOut && (
           <div
             role="alert"
             className="absolute inset-0 z-20 flex items-center justify-center bg-[var(--dcc-canvas)]/95 p-6"
@@ -886,7 +901,7 @@ export function StandardBrowserSurface({
                 onClick={() => {
                   setPageLoadTimedOut(false);
                   setPageLoading(true);
-                  setReloadNonce(value => value + 1);
+                  handleReload();
                 }}
                 className="inline-flex h-8 items-center rounded-full bg-[var(--dcc-ink-btn)] px-3.5 text-[11.5px] font-medium text-[var(--dcc-ink-btn-fg)]"
               >
@@ -927,7 +942,11 @@ export function StandardBrowserSurface({
                 key={`${activeUrl}-${reloadNonce}`}
                 src={standardFrameSrc}
                 title={tab.title}
-                onLoad={() => setPageLoading(false)}
+                onLoad={() => {
+                  clearLoadTimeout();
+                  setPageLoadTimedOut(false);
+                  setPageLoading(false);
+                }}
                 allow="autoplay; clipboard-read; clipboard-write; encrypted-media; fullscreen; picture-in-picture"
                 className="relative z-10 h-full w-full border-0 bg-[var(--dcc-canvas)]"
               />

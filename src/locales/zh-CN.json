@@ -448,6 +448,12 @@
     "sessionUnavailable": "所选会话已不在当前实时列表中，请刷新后重试。",
     "discover": "灵感"
   },
+  "homeDiscovery": {
+    "noAgents": "还没有可用 Agent",
+    "refresh": "刷新",
+    "openSettings": "打开 Agent 设置",
+    "description": "自动发现本机新安装的工具。"
+  },
   "memoryPage": {
     "title": "互通记忆",
     "description": "桌面端和已连接的 DCC 面板共享「{{agent}}」的核心索引、专题与归档。",

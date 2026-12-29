@@ -448,6 +448,12 @@
     "sessionUnavailable": "選択したセッションは現在の一覧に存在しません。更新して再試行してください。",
     "discover": "アイデア"
   },
+  "homeDiscovery": {
+    "noAgents": "利用可能な Agent がまだありません",
+    "refresh": "更新",
+    "openSettings": "Agent 設定を開く",
+    "description": "この端末に新しくインストールされたツールを自動検出します。"
+  },
   "memoryPage": {
     "title": "共有メモリ",
     "description": "デスクトップと接続中の DCC パネルは「{{agent}}」の索引、トピック、履歴を共有します。",

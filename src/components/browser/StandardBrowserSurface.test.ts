@@ -139,10 +139,13 @@ it('shows a timeout alert after 10 seconds, supports reload, and clears on nav-s
 
     await act(async () => { vi.advanceTimersByTime(10_000); });
     const alert = tree.root.findByProps({ role: 'alert' });
+    expect(browser.sync).toHaveBeenLastCalledWith(expect.objectContaining({ visible: false }));
     const reloadBtn = alert.findByType('button');
     expect(reloadBtn.children).toEqual(['重新加载']);
 
+    browser.action.mockClear();
     await act(async () => { reloadBtn.props.onClick(); });
+    expect(browser.action).toHaveBeenCalledWith('reload');
     expect(tree.root.findAllByProps({ role: 'alert' })).toHaveLength(0);
 
     await act(async () => { vi.advanceTimersByTime(10_000); });
@@ -158,6 +161,21 @@ it('shows a timeout alert after 10 seconds, supports reload, and clears on nav-s
         },
       });
     });
+    expect(tree.root.findAllByProps({ role: 'alert' })).toHaveLength(0);
+
+    // Reload and finish early: timer must be cancelled so alert never appears.
+    await act(async () => { button('重新加载').props.onClick(); });
+    await act(async () => {
+      browser.events.get('embedded-browser://nav-state')!({
+        payload: {
+          location: 'https://example.test/slow',
+          canGoBack: false,
+          canGoForward: false,
+          loading: false,
+        },
+      });
+    });
+    await act(async () => { vi.advanceTimersByTime(10_000); });
     expect(tree.root.findAllByProps({ role: 'alert' })).toHaveLength(0);
   } finally {
     vi.useRealTimers();

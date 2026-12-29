@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ArrowUpRight, Clock3, History, PenLine, RefreshCw, Settings2 } from 'lucide-react';
 import { cuemeshClient } from '../../api/cuemeshClient';
@@ -39,50 +39,82 @@ function keyOf(action: HomeAction) {
 }
 
 function HomeAgentDiscovery() {
+  const { t } = useTranslation();
   const agentCount = useWorkbenchStore((state) => state.cuemeshAgents.length);
   const online = useWorkbenchStore((state) => state.cuemeshOnline);
   const [checking, setChecking] = useState(false);
   const [found, setFound] = useState<string[]>([]);
+  const requestIdRef = useRef(0);
+  const mountedRef = useRef(true);
 
-  const discover = async () => {
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      requestIdRef.current += 1;
+    };
+  }, []);
+
+  const discover = useCallback(async () => {
+    const requestId = ++requestIdRef.current;
+    const connectionRevision = cuemeshClient.getConnectionRevision();
+    const initialAgents = useWorkbenchStore.getState().cuemeshAgents;
     setChecking(true);
     try {
       const [agents, local] = await Promise.all([
         cuemeshClient.listAgents().catch(() => []),
         scanLocalAgents().catch(() => []),
       ]);
-      if (agents.length > 0) {
+      if (
+        !mountedRef.current ||
+        requestId !== requestIdRef.current ||
+        connectionRevision !== cuemeshClient.getConnectionRevision()
+      ) {
+        return;
+      }
+      const currentAgents = useWorkbenchStore.getState().cuemeshAgents;
+      if (agents.length > 0 && currentAgents === initialAgents && currentAgents.length === 0) {
         useWorkbenchStore.setState({ cuemeshAgents: agents });
         return;
       }
       useWorkbenchStore.setState({ detectedAgents: local });
       setFound(local.filter((item) => item.installed).map((item) => item.display_name).slice(0, 4));
     } finally {
-      setChecking(false);
+      if (mountedRef.current && requestId === requestIdRef.current) {
+        setChecking(false);
+      }
     }
-  };
+  }, []);
 
   useEffect(() => {
-    if (agentCount === 0 && online) void discover();
-  }, [agentCount, online]);
+    if (agentCount === 0 && online) {
+      void discover();
+    } else {
+      requestIdRef.current += 1;
+      setChecking(false);
+    }
+    return () => {
+      requestIdRef.current += 1;
+    };
+  }, [agentCount, online, discover]);
 
   if (agentCount > 0) return null;
   return (
     <div data-testid="home-agent-discovery" className="mb-3 rounded-[12px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-3 py-2.5">
       <div className="flex items-center gap-2">
-        <span className="min-w-0 flex-1 text-[12px] font-medium text-[var(--dcc-text)]">还没有可用 Agent</span>
+        <span className="min-w-0 flex-1 text-[12px] font-medium text-[var(--dcc-text)]">{t('homeDiscovery.noAgents')}</span>
         <button type="button" onClick={() => void discover()} disabled={checking}
           className="inline-flex h-7 items-center gap-1 rounded-lg border border-[var(--dcc-card-border)] px-2 text-[11px] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)] disabled:opacity-50">
           <RefreshCw size={12} className={checking ? 'animate-spin' : ''} aria-hidden="true" />
-          <span>刷新</span>
+          <span>{t('homeDiscovery.refresh')}</span>
         </button>
-        <button type="button" onClick={() => { useGuidanceStore.getState().requestSettingsTab('mcp'); useWorkbenchStore.getState().setRailView('settings'); }}
-          title="打开 Agent 设置" aria-label="打开 Agent 设置"
+        <button type="button" onClick={() => useWorkbenchStore.getState().setAgentProfileOpen(true, 'backend')}
+          title={t('homeDiscovery.openSettings')} aria-label={t('homeDiscovery.openSettings')}
           className="grid size-7 place-items-center rounded-lg text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]">
           <Settings2 size={13} aria-hidden="true" />
         </button>
       </div>
-      <p className="mt-1 text-[11px] text-[var(--dcc-muted)]">自动发现本机新安装的工具。</p>
+      <p className="mt-1 text-[11px] text-[var(--dcc-muted)]">{t('homeDiscovery.description')}</p>
       {found.length > 0 && <div className="mt-2 flex flex-wrap gap-1.5">{found.map((name) => <span key={name} className="rounded-full border border-[var(--dcc-card-border)] px-2 py-0.5 text-[10px] text-[var(--dcc-secondary)]">{name}</span>)}</div>}
     </div>
   );

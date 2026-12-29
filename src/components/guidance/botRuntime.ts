@@ -111,13 +111,9 @@ export async function readBotDirectory(signal: AbortSignal) {
 export async function readBotModels(choice: BotRuntime, signal: AbortSignal): Promise<ModelOptionItem[]> {
   if (choice.status !== 'ready') return [];
   const request = AbortSignal.any([signal, AbortSignal.timeout(5000)]);
-  // A failed authoritative read must remain a failed read. Empty success is
-  // the only safe case for the compatibility catalog fallback.
-  let rows = await cuemeshClient.listAgentModels(choice.templateId, request);
-  if (!rows.length) {
-    const catalog = await cuemeshClient.discoverModelCatalog(choice.templateId);
-    rows = catalog.models;
-  }
+  // Only template-scoped authoritative reads may authorize model overrides.
+  // Do not fall back to the shared host catalog when a template returns empty.
+  const rows = await cuemeshClient.listAgentModels(choice.templateId, request);
   request.throwIfAborted();
   const seen = new Set<string>();
   return rows.flatMap(row => {
