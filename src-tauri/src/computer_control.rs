@@ -50,18 +50,18 @@ impl<R: Runtime> CuaWindowGate<R> {
             };
         }
         let mut main = None;
-        if let Some(window) = app.get_webview_window("main")
-            && window.is_visible().unwrap_or(false)
-        {
-            let _ = window.hide();
-            main = Some(window);
+        if let Some(window) = app.get_webview_window("main") {
+            if window.is_visible().unwrap_or(false) {
+                let _ = window.hide();
+                main = Some(window);
+            }
         }
         let mut pet = None;
-        if let Some(window) = app.get_webview_window("pet")
-            && window.is_visible().unwrap_or(false)
-        {
-            let _ = window.hide();
-            pet = Some(window);
+        if let Some(window) = app.get_webview_window("pet") {
+            if window.is_visible().unwrap_or(false) {
+                let _ = window.hide();
+                pet = Some(window);
+            }
         }
         Self { main, pet }
     }
