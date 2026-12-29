@@ -133,6 +133,10 @@ function CreateBotForm({ connection, online }: { connection: number; online: boo
   const selected = directory.choices.find(choice => choice.status === 'ready' && choice.templateId === selection?.templateId);
   useEffect(() => {
     if (!selected) return;
+    if (!selected.offersModels) {
+      setCatalog({ owner: selected, rows: [] });
+      return;
+    }
     const controller = new AbortController();
     const receive = (rows: ModelOptionItem[] | null) => {
       if (!controller.signal.aborted && current()) setCatalog({ owner: selected, rows });

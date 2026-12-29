@@ -111,15 +111,9 @@ export async function readBotDirectory(signal: AbortSignal) {
 export async function readBotModels(choice: BotRuntime, signal: AbortSignal): Promise<ModelOptionItem[]> {
   if (choice.status !== 'ready') return [];
   const request = AbortSignal.any([signal, AbortSignal.timeout(5000)]);
-  let rows: ModelOptionItem[] = [];
-  try {
-    rows = await cuemeshClient.listAgentModels(choice.templateId, request);
-  } catch {
-    // Older CueMesh versions may expose the catalog through run-options only.
-    // Keep the selected runtime authoritative and retry through the same
-    // authenticated CueMesh catalog resolver.
-    rows = [];
-  }
+  // A failed authoritative read must remain a failed read. Empty success is
+  // the only safe case for the compatibility catalog fallback.
+  let rows = await cuemeshClient.listAgentModels(choice.templateId, request);
   if (!rows.length) {
     const catalog = await cuemeshClient.discoverModelCatalog(choice.templateId);
     rows = catalog.models;
