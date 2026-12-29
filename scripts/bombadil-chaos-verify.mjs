@@ -457,6 +457,7 @@ async function main() {
     await checkState(0, 'initial-mount');
 
     let consecutiveModalSteps = 0;
+    const minimumShortcuts = opts.steps >= 20 ? Math.min(5, Math.max(3, Math.floor(opts.steps / 10))) : 0;
 
     for (let step = 1; step <= opts.steps; step += 1) {
       const discovered = await discoverInteractiveControls();
@@ -472,9 +473,23 @@ async function main() {
 
       let actionDesc = '';
       const roll = rng();
+      const remainingSteps = opts.steps - step + 1;
+      const needsInput = opts.coverageGuided && opts.steps >= 20 && coverage.uniqueInputsFuzzed.size < 1;
+      const shortcutDeficit = opts.coverageGuided && opts.steps >= 20
+        ? Math.max(0, minimumShortcuts - coverage.shortcutsDispatched)
+        : 0;
+      const forceShortcut = shortcutDeficit > 0 && remainingSteps <= shortcutDeficit + (needsInput ? 1 : 0);
+      const inputChoice = needsInput && step >= 6 && !forceShortcut
+        ? selectNextChaosTarget(
+            discovered.controls.filter((c) => c.kind === 'input'),
+            visitCounts,
+            rng,
+            contextTag,
+          )
+        : null;
       // In the commit-derived lane, reserve bounded slots for unvisited
       // viewports so responsive exploration cannot be starved by chance.
-      const unvisitedViewports = opts.coverageGuided && opts.resize && step % 6 === 0
+      const unvisitedViewports = opts.coverageGuided && opts.resize && !forceShortcut && step % 6 === 0
         ? CHAOS_VIEWPORTS.filter((vp) => !coverage.viewports.has(vp.id))
         : [];
       const uncoveredVp = unvisitedViewports[Math.floor(roll * unvisitedViewports.length)];
@@ -486,7 +501,7 @@ async function main() {
         actionDesc = 'key(Escape:exit-modal)';
       }
       // 2. Responsive viewport resize chaos across AuroraView Dock / Compact / Laptop / Desktop.
-      else if (uncoveredVp || (opts.resize && step >= 4 && roll < 0.12)) {
+      else if (uncoveredVp || (!forceShortcut && opts.resize && step >= 4 && roll < 0.12)) {
         const nextVp = uncoveredVp ?? CHAOS_VIEWPORTS[Math.floor(rng() * CHAOS_VIEWPORTS.length)];
         activeViewport = nextVp;
         coverage.viewports.add(nextVp.id);
@@ -506,8 +521,14 @@ async function main() {
         coverage.shortcutsDispatched += 1;
         actionDesc = 'key(Ctrl+,:explore-rail)';
       }
+      // Reserve a single guided slot for fuzzing an input when none has been visited yet.
+      else if (inputChoice) {
+        visitCounts.set(inputChoice.key, (visitCounts.get(inputChoice.key) ?? 0) + 1);
+        coverage.uniqueControlsClicked.add(inputChoice.key);
+        actionDesc = await executeControlAction(inputChoice.item, step);
+      }
       // 3. Keyboard shortcut chaos (Settings, Profile Drawer, Back, Escape, Tab).
-      else if (roll < 0.24 || discovered.controls.length === 0) {
+      else if (forceShortcut || roll < 0.24 || discovered.controls.length === 0) {
         const shortcuts = [
           { name: 'Escape', run: () => dispatchKey('Escape', 'Escape', 0) },
           { name: 'Ctrl+,', run: () => dispatchKey(',', 'Comma', 2) },
