@@ -16,19 +16,24 @@ pub(super) enum Link {
 }
 
 pub(super) fn node(name: &str) -> bool {
+    name.is_ascii() && name.len() <= 256 && literal_node(name)
+}
+
+// A short name supplied by the page can resolve to a much deeper full path
+// in Maya. The request limit must not reject an otherwise valid host receipt.
+pub(super) fn literal_node(name: &str) -> bool {
     let segment = |s: &str| {
-        let mut bytes = s.bytes();
-        bytes
+        let mut chars = s.chars();
+        chars
             .next()
-            .is_some_and(|b| b == b'_' || b.is_ascii_alphabetic())
-            && bytes.all(|b| b == b'_' || b.is_ascii_alphanumeric())
+            .is_some_and(|ch| ch == '_' || ch.is_alphabetic())
+            && chars.all(|ch| ch == '_' || ch.is_alphanumeric())
     };
     let qualified = |s: &str| s.split(':').all(segment);
-    name.len() <= 256
-        && match name.strip_prefix('|') {
-            Some(dag) => dag.split('|').all(qualified),
-            None => qualified(name),
-        }
+    match name.strip_prefix('|') {
+        Some(dag) => dag.split('|').all(qualified),
+        None => qualified(name),
+    }
 }
 
 impl Link {

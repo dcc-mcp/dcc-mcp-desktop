@@ -296,6 +296,14 @@ impl Core {
                 match core.fault {
                     "guard_switched" => receipt["scene_file"] = json!("C:/other.ma"),
                     "guard_alias" => receipt["selection"] = json!(["|other|ns:Cube"]),
+                    "guard_deep" => {
+                        receipt["selection"] =
+                            json!([format!("{}|ns:Cube", "|资产组:模型".repeat(100))])
+                    }
+                    "guard_deep_invalid" => {
+                        receipt["selection"] =
+                            json!([format!("{}|bad*|ns:Cube", "|group".repeat(100))])
+                    }
                     "guard_legacy_echo" => receipt = json!({"selection":[OBJECT]}),
                     "guard_multi" => receipt["selection"] = json!([OBJECT, OBJECT]),
                     _ => {}
@@ -368,7 +376,10 @@ impl Core {
     }
 
     fn object(&self) -> &'static str {
-        if self.fault == "guard_cold" {
+        if matches!(
+            self.fault,
+            "guard_cold" | "guard_deep" | "guard_deep_invalid"
+        ) {
             "ns:Cube"
         } else {
             OBJECT
@@ -439,6 +450,8 @@ async fn a_late_scene_skill_does_not_require_a_new_panel_or_an_automatic_retry()
 async fn scene_guard_is_negotiated_before_selection_and_never_downgraded_after_a_write() {
     for (fault, writes, ok) in [
         ("guard_verified", 1, true),
+        ("guard_deep", 1, true),
+        ("guard_deep_invalid", 1, false),
         ("guard_other_receipt", 1, false),
         ("guard_rest", 1, true),
         ("guard_rest_duplicate", 1, false),

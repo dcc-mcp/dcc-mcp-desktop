@@ -88,7 +88,7 @@ fn guarded_target<'a>(
         || receipt["selection"].as_array().map(Vec::len) != Some(1)
         || !scene.matches(&LocalPath::scene(path)?)
         || !dag.starts_with('|')
-        || !super::links::node(dag)
+        || !super::links::literal_node(dag)
         || (dag != name && dag.rsplit('|').next() != Some(name))
     {
         return Err(Failure::Conflict);
