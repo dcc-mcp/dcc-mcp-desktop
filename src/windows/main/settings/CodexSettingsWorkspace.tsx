@@ -414,6 +414,7 @@ export function CodexSettingsWorkspace({ onReturnToChat }: { onReturnToChat?: ()
             </div>
             <button
               type="button"
+              data-testid="settings-back-to-chat"
               onClick={onReturnToChat ?? (() => setRailView('home'))}
               title="返回对话"
               className="inline-flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[7px] px-2 text-[11px] text-[var(--dcc-muted)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
