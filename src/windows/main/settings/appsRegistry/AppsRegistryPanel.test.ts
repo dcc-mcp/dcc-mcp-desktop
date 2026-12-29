@@ -58,6 +58,7 @@ describe('Apps settings projection fixture', () => {
     expect(markup()).toContain('Private Editor');
     expect(markup()).toContain('Authorization: Denied');
     expect(markup()).toContain('Capability: Not confirmed');
+    act(() => button('Inspect Preview Job').props.onClick());
     expect(markup()).toContain('Connection: Not required');
     expect(button('Register app').props.disabled).toBe(true);
   });
@@ -67,7 +68,7 @@ describe('Apps settings projection fixture', () => {
     act(() => button('Installed').props.onClick());
     expect(markup()).toContain('Private Editor');
     expect(markup()).not.toContain('Preview Job');
-    act(() => button('Available').props.onClick());
+    act(() => button('Discovered').props.onClick());
     expect(markup()).toContain('Preview Job');
     act(() => view.root.findByType('input').props.onChange({ target: { value: 'PAINT' } }));
     expect(markup()).toContain('Private Editor');
@@ -75,6 +76,81 @@ describe('Apps settings projection fixture', () => {
     act(() => button('Custom').props.onClick());
     expect(markup()).toContain('Private Editor');
     expect(onRefresh).not.toHaveBeenCalled();
+  });
+
+  it('opens the selected application evidence without changing authority or invoking actions', () => {
+    mount(ready);
+    expect(button('Inspect Private Editor').props['aria-pressed']).toBe(true);
+    expect(button('Inspect Preview Job').props['aria-pressed']).toBe(false);
+    act(() => button('Inspect Preview Job').props.onClick());
+    expect(button('Inspect Private Editor').props['aria-pressed']).toBe(false);
+    expect(button('Inspect Preview Job').props['aria-pressed']).toBe(true);
+    expect(markup()).toContain('Connection: Not required');
+    expect(markup()).toContain('Capability: Not confirmed');
+    expect(markup()).not.toContain('Authorization: Denied');
+    expect(onRefresh).not.toHaveBeenCalled();
+    expect(button('Register app').props.disabled).toBe(true);
+  });
+
+  it('keeps the selected evidence in the visible filtered list, with a safe empty state and clear search', () => {
+    mount(ready);
+    act(() => button('Inspect Preview Job').props.onClick());
+    act(() => button('Installed').props.onClick());
+    expect(markup()).not.toContain('Preview Job');
+    expect(button('Inspect Private Editor').props['aria-pressed']).toBe(true);
+    act(() => view.root.findByType('input').props.onChange({ target: { value: 'not-a-match' } }));
+    expect(markup()).toContain('No matching applications.');
+    expect(markup()).not.toContain('Authorization: Denied');
+    act(() => button('Clear search').props.onClick());
+    expect(view.root.findByType('input').props.value).toBe('');
+    expect(button('Inspect Private Editor').props['aria-pressed']).toBe(true);
+  });
+
+  it('never keeps evidence for a removed selection or for a prior disconnected snapshot', () => {
+    mount(ready);
+    act(() => button('Inspect Preview Job').props.onClick());
+    if (ready.kind !== 'ready') throw Error('Invalid fixture');
+    act(() => view.update(createElement(AppsRegistryPanel, {
+      state: { ...ready, applications: ready.applications.slice(0, 1) }, onRefresh,
+    })));
+    expect(markup()).not.toContain('Preview Job');
+    expect(button('Inspect Private Editor').props['aria-pressed']).toBe(true);
+    act(() => view.update(createElement(AppsRegistryPanel, { state: { kind: 'unsupported' }, onRefresh })));
+    expect(markup()).not.toContain('Private Editor');
+    expect(markup()).not.toContain('Authorization: Denied');
+  });
+
+  it('restores list selection after the compact inspector closes without invoking registry actions', () => {
+    mount(ready);
+    act(() => button('Inspect Preview Job').props.onClick());
+    const focus = vi.fn();
+    act(() => button('Close details').props.onClick({
+      currentTarget: { closest: () => ({ querySelector: () => ({ focus }) }) },
+    }));
+    expect(focus).toHaveBeenCalledOnce();
+    expect(button('Inspect Private Editor').props['aria-pressed']).toBe(true);
+    expect(view.root.findAllByType('button').some(b => b.props['aria-label'] === 'Close details')).toBe(false);
+    expect(onRefresh).not.toHaveBeenCalled();
+  });
+
+  it('uses the existing exact catalog mark only with explicit presentation identity', () => {
+    if (ready.kind !== 'ready') throw Error('Invalid fixture');
+    const app = ready.applications[0];
+    mount({
+      ...ready,
+      applications: [
+        { ...app, id: 'catalog-fixture', name: 'Blender', brandCatalogId: 'blender' },
+        { ...app, id: 'unmapped-fixture', name: 'Maya', brandCatalogId: 'autodesk maya' },
+        { ...app, id: 'name-only-fixture', name: 'Houdini' },
+      ],
+    });
+    const images = view.root.findAllByType('img');
+    expect(images.length).toBeGreaterThan(0);
+    expect(images.every(image => image.props.src === '/dcc-logos/blender.svg')).toBe(true);
+    expect(images.every(image => image.props.alt === '')).toBe(true);
+    expect(markup()).not.toContain('/dcc-logos/maya.svg');
+    expect(markup()).not.toContain('/dcc-logos/houdini.svg');
+    expect(button('Register app').props.disabled).toBe(true);
   });
 
   it('discards supplied app rows on peer disconnect and delegates refresh alone', () => {

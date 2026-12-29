@@ -29,7 +29,7 @@ panel. All ready rows in the test are synthetic; no live app is reported.
    native pickers and overlapping dialogs must satisfy useOverlayOcclusion.
 5. Wire discovery, installation, authorization, connectivity, and verification
    independently from explicit readback; unknown observations stay unknown.
-   "Available" in the fixture means a provider-confirmed discovery, which
+   "Discovered" in the fixture means a provider-confirmed discovery, which
    does not imply installability, access, or a verified callable capability.
    Existing StudioDiscoveryAndDeployCard has a legacy catalogue fallback that
    marks some unobserved adapters installed. Keep its legacy policy controls
@@ -77,3 +77,27 @@ idempotency and revision handling, distinct permission gates and live
 capability receipts. Handle u64 revisions losslessly; JavaScript numbers above
 MAX_SAFE_INTEGER must never be silently rounded. Keep writes disabled until
 those service capabilities are verified.
+
+## Compact application-library design
+
+The disconnected fixture uses the existing Desktop semantic theme tokens and
+Lucide glyphs. The library surfaces app identity, source, installation and
+authorization separately in compact rows; the selected inspector preserves all
+five explicit evidence domains. Desktop widths use an adjacent inspector, while
+narrow widths keep the library visible until a row is explicitly opened and
+display compact inline evidence. Closing the inline inspector restores focus to
+its row. Registration and execution remain disabled.
+
+The search and filter counts are transient projections of the supplied rows.
+"Discovered" means confirmed discovery, not installability. Optional app kind,
+generic glyph and exact catalog mark are presentation-only. A mark is loaded
+from the existing approved DCC catalog only when a presentation adapter supplies
+its exact canonical ID. Unknown IDs and similarly named applications use
+generic glyphs; no name-based inference, external image loading, or brand-based
+authority is introduced. See the existing DCC asset notices.
+
+The isolated browser preview is tested in dark and light, wide and narrow,
+including keyboard row selection, independent evidence readback, close-and-
+restore-focus, search and reset. These remain fixture tests; the live Settings,
+native WebView2, actual registry service, and full workbench chaos gates are
+still pending.

@@ -1,0 +1,604 @@
+.apps-registry {
+  container: apps-registry / inline-size;
+  min-width: 0;
+  color: var(--dcc-text);
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.apps-registry h2,
+.apps-registry h3,
+.apps-registry h4,
+.apps-registry p {
+  margin: 0;
+}
+
+.apps-registry button {
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+
+.apps-registry button:focus-visible,
+.apps-registry input:focus-visible {
+  outline: 2px solid var(--dcc-link, var(--dcc-text));
+  outline-offset: 2px;
+}
+
+.apps-registry button:disabled {
+  cursor: default;
+  opacity: 0.48;
+}
+
+.apps-registry-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  margin-bottom: 14px;
+}
+
+.apps-registry-title {
+  flex: 1;
+  min-width: 0;
+}
+
+.apps-registry-title h2 {
+  font-size: 23px;
+  font-weight: 650;
+  line-height: 1.15;
+  letter-spacing: -0.035em;
+}
+
+.apps-registry-title p,
+.apps-registry-context {
+  margin-top: 5px;
+  color: var(--dcc-secondary);
+  font-size: 12px;
+}
+
+.apps-registry-context,
+.apps-registry-action,
+.apps-registry-readonly {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.apps-registry-context svg,
+.apps-registry-readonly svg {
+  flex-shrink: 0;
+}
+
+.apps-registry-context span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.apps-registry-action {
+  flex-shrink: 0;
+  justify-content: center;
+  white-space: nowrap;
+  min-height: 34px;
+  padding: 0 9px;
+  border: 1px solid var(--dcc-divider);
+  border-radius: 7px;
+  background: transparent;
+}
+
+.apps-registry-action:hover:not(:disabled) {
+  background: var(--dcc-hover, var(--dcc-card));
+}
+
+.apps-registry-action:active:not(:disabled) {
+  background: var(--dcc-active, var(--dcc-elevated));
+}
+
+.apps-registry-readonly {
+  align-items: flex-start;
+  padding: 10px 12px;
+  margin-bottom: 21px !important;
+  color: var(--dcc-secondary);
+  background: var(--dcc-card);
+  border-radius: 7px;
+  font-size: 12px;
+}
+
+.apps-registry-readonly svg {
+  margin-top: 1px;
+}
+
+.apps-registry-readonly strong {
+  color: var(--dcc-text);
+  font-weight: 600;
+}
+
+.apps-registry-toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 22px;
+}
+
+.apps-registry-search {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  min-width: 0;
+  gap: 9px;
+  padding: 0 12px;
+  min-height: 37px;
+  border: 1px solid var(--dcc-divider);
+  border-radius: 8px;
+  color: var(--dcc-secondary);
+}
+
+.apps-registry-search:focus-within {
+  border-color: var(--dcc-focus-border, var(--dcc-text));
+}
+
+.apps-registry-search input {
+  flex: 1;
+  min-width: 0;
+  background: transparent;
+  border: 0;
+  color: var(--dcc-text);
+  font: inherit;
+}
+
+.apps-registry-search input:focus-visible {
+  outline: none;
+}
+
+.apps-registry-search input::placeholder {
+  color: var(--dcc-muted, var(--dcc-secondary));
+}
+
+.apps-registry-search button {
+  display: grid;
+  place-items: center;
+  flex: none;
+  padding: 3px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+}
+
+.apps-registry-search button:hover {
+  background: var(--dcc-hover, var(--dcc-card));
+}
+
+.apps-registry-filters {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 2px;
+  padding: 3px;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  background: var(--dcc-card);
+  border-radius: 8px;
+}
+
+.apps-registry-filters button {
+  display: flex;
+  flex: 1 0 auto;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 29px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 5px;
+  color: var(--dcc-secondary);
+  background: transparent;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.apps-registry-filters button[aria-pressed="true"] {
+  background: var(--dcc-canvas);
+  color: var(--dcc-text);
+  font-weight: 600;
+  box-shadow: 0 1px 2px var(--dcc-divider);
+}
+
+.apps-registry-filters button:hover:not([aria-pressed="true"]) {
+  background: var(--dcc-hover, var(--dcc-elevated));
+}
+
+.apps-registry-filter-count {
+  font-variant-numeric: tabular-nums;
+  color: var(--dcc-muted, var(--dcc-secondary));
+  font-size: 11px;
+}
+
+.apps-registry-library-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.apps-registry-library-heading h3 {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.apps-registry-library-heading span {
+  color: var(--dcc-secondary);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.apps-registry-library {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+}
+
+.apps-registry-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  min-width: 0;
+}
+
+.apps-registry-list li {
+  min-width: 0;
+  border-bottom: 1px solid var(--dcc-divider);
+}
+
+.apps-registry-list li:last-child {
+  border-bottom: 0;
+}
+
+.apps-registry-row {
+  display: grid;
+  grid-template-columns: 42px minmax(0, 1fr) 16px;
+  grid-template-areas: "mark identity arrow" "mark evidence arrow";
+  align-items: center;
+  gap: 3px 10px;
+  width: 100%;
+  min-width: 0;
+  min-height: 72px;
+  padding: 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  text-align: left;
+}
+
+.apps-registry-row:hover {
+  background: var(--dcc-hover, var(--dcc-card));
+}
+
+.apps-registry-row[aria-pressed="true"] {
+  background: var(--dcc-card);
+  box-shadow: inset 2px 0 var(--dcc-secondary);
+}
+
+.apps-registry-mark {
+  display: grid;
+  grid-area: mark;
+  place-items: center;
+  flex: none;
+  width: 42px;
+  height: 42px;
+  background: var(--dcc-elevated, var(--dcc-card));
+  color: var(--dcc-text);
+  border-radius: 10px;
+  border: 1px solid var(--dcc-divider);
+}
+
+.apps-registry-brand-logo {
+  width: 30px;
+  height: 30px;
+  object-fit: contain;
+  border-radius: 6px;
+}
+
+.apps-registry-brand-logo-padded {
+  width: 26px;
+  height: 26px;
+}
+
+.apps-registry-row .apps-registry-identity {
+  grid-area: identity;
+}
+
+.apps-registry-identity {
+  min-width: 0;
+  display: grid;
+  gap: 3px;
+}
+
+.apps-registry-name,
+.apps-registry-inspector-heading h3 {
+  font-size: 14px;
+  font-weight: 600;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.apps-registry-source,
+.apps-registry-inspector-heading p {
+  color: var(--dcc-secondary);
+  font-size: 12px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.apps-registry-row-evidence {
+  display: flex;
+  grid-area: evidence;
+  min-width: 0;
+  flex-wrap: wrap;
+  gap: 3px 10px;
+  color: var(--dcc-secondary);
+  font-size: 11px;
+}
+
+.apps-registry-chevron {
+  grid-area: arrow;
+  color: var(--dcc-muted, var(--dcc-secondary));
+  flex-shrink: 0;
+}
+
+.apps-registry-cue {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.apps-registry-cue svg {
+  flex: none;
+  color: var(--dcc-muted, var(--dcc-secondary));
+}
+
+.apps-registry-cue span {
+  min-width: 0;
+}
+
+.apps-registry-cue[data-evidence="confirmed"] svg {
+  color: var(--dcc-connected);
+}
+
+.apps-registry-cue[data-evidence="denied"] svg {
+  color: var(--dcc-failed);
+}
+
+.apps-registry-cue[data-evidence="unavailable"] svg {
+  color: var(--dcc-deferred);
+}
+
+.apps-registry-wide-inspector {
+  display: none;
+}
+
+.apps-registry-inline-inspector {
+  padding: 5px 12px 13px 15px;
+}
+
+.apps-registry-inspector {
+  min-width: 0;
+  padding: 14px;
+  border-radius: 8px;
+  background: var(--dcc-card);
+}
+
+.apps-registry-inspector-heading {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-width: 0;
+}
+
+.apps-registry-inspector-heading .apps-registry-mark {
+  width: 48px;
+  height: 48px;
+  border-radius: 12px;
+}
+
+.apps-registry-inspector-heading h3 {
+  font-size: 16px;
+}
+
+.apps-registry-inspector-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 13px 0 19px;
+}
+
+.apps-registry-inspector-meta span {
+  color: var(--dcc-secondary);
+  font-size: 11px;
+  padding: 3px 7px;
+  border-radius: 5px;
+  background: var(--dcc-elevated, var(--dcc-inset));
+}
+
+.apps-registry-inspector-title {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+}
+
+.apps-registry-close {
+  flex: none;
+  display: grid;
+  place-items: center;
+  padding: 4px;
+  border-radius: 5px;
+  border: 0;
+  background: transparent;
+}
+
+.apps-registry-close:hover {
+  background: var(--dcc-hover, var(--dcc-elevated));
+}
+
+.apps-registry-inline-inspector .apps-registry-evidence > div {
+  padding: 6px 0;
+}
+
+.apps-registry-inspector h4 {
+  font-weight: 600;
+  font-size: 12px;
+}
+
+.apps-registry-inspector-hint {
+  margin-top: 3px !important;
+  color: var(--dcc-secondary);
+  font-size: 11px;
+}
+
+.apps-registry-evidence {
+  margin: 12px 0 0;
+  padding: 0;
+}
+
+.apps-registry-evidence > div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--dcc-divider);
+  font-size: 12px;
+}
+
+.apps-registry-evidence dt {
+  color: var(--dcc-secondary);
+}
+
+.apps-registry-evidence dd {
+  margin: 0;
+  min-width: 0;
+  text-align: right;
+}
+
+.apps-registry-aliases {
+  margin-top: 17px;
+}
+
+.apps-registry-aliases p {
+  margin-top: 4px;
+  color: var(--dcc-secondary);
+  overflow-wrap: anywhere;
+  font-size: 12px;
+}
+
+.apps-registry-inspector-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  margin-top: 19px !important;
+  color: var(--dcc-secondary);
+  font-size: 11px;
+}
+
+.apps-registry-inspector-note svg {
+  flex: none;
+  margin-top: 1px;
+}
+
+.apps-registry-notice,
+.apps-registry-empty {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  color: var(--dcc-secondary);
+  padding: 22px 12px;
+}
+
+.apps-registry-empty {
+  flex-direction: column;
+  padding: 40px 12px;
+  text-align: center;
+}
+
+.apps-registry-empty p {
+  color: var(--dcc-text);
+  font-weight: 600;
+}
+
+.apps-registry-empty span {
+  color: var(--dcc-secondary);
+  font-size: 12px;
+}
+
+.apps-registry-notice svg {
+  flex: none;
+}
+
+@container apps-registry (max-width: 420px) {
+  .apps-registry-action span {
+    display: none;
+  }
+}
+
+@container apps-registry (max-width: 340px) {
+  .apps-registry-action {
+    padding: 0 8px;
+  }
+  .apps-registry-filter-count {
+    display: none;
+  }
+  .apps-registry-inline-inspector {
+    padding-left: 4px;
+    padding-right: 4px;
+  }
+}
+
+@container apps-registry (min-width: 640px) {
+  .apps-registry-toolbar {
+    flex-direction: row;
+    align-items: stretch;
+  }
+
+  .apps-registry-filters {
+    flex-shrink: 0;
+  }
+}
+
+@container apps-registry (min-width: 780px) {
+  .apps-registry-library {
+    grid-template-columns: minmax(0, 1fr) minmax(270px, 33%);
+    gap: 22px;
+    align-items: start;
+  }
+
+  .apps-registry-wide-inspector {
+    display: block;
+    min-width: 0;
+  }
+
+  .apps-registry-inline-inspector {
+    display: none;
+  }
+
+  .apps-registry-row {
+    grid-template-columns: 42px minmax(0, 1fr) minmax(116px, auto) 16px;
+    grid-template-areas: "mark identity evidence arrow";
+    gap: 12px;
+    padding: 11px 12px;
+  }
+
+  .apps-registry-row-evidence {
+    flex-direction: column;
+    gap: 5px;
+  }
+
+  .apps-registry-inspector {
+    padding: 19px;
+  }
+}
