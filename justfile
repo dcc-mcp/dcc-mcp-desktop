@@ -40,6 +40,10 @@ coverage-baseline: install
 test-ai-ui-audit out=".audit-output": build-frontend
     vx node scripts/ai-ui-audit.mjs --serve-dist --fail-on-error --out "{{out}}"
     vx node scripts/bombadil-chaos-verify.mjs --serve-dist --ci --seed 20261217 --steps 30 --fault-rate 0.08 --out "{{out}}/bombadil-report.json"
+    # Recorded regression: responsive layout and live-call retry overlap.
+    vx node scripts/bombadil-chaos-verify.mjs --serve-dist --ci --seed 1062679136 --steps 7 --resize --fail-fast --out "{{out}}/bombadil-retry-regression.json"
+    # Explore a fresh, reproducible schedule for each checked-out commit.
+    vx node scripts/bombadil-chaos-verify.mjs --serve-dist --ci --seed-commit --steps 30 --resize --out "{{out}}/bombadil-commit-exploration.json"
 
 # Local autonomous seeded chaos explorer (fresh seed every run, responsive resize + optional fault injection)
 test-chaos steps="45" seed="" fault_rate="0": build-frontend
