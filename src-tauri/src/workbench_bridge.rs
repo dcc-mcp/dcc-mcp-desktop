@@ -383,6 +383,14 @@ pub fn trigger_p0_capture_gate<R: Runtime>(
     let started = Instant::now();
     let hold_ms = ttl_ms.unwrap_or(650).clamp(50, 10_000);
 
+    let mut main_was_visible = false;
+    if let Some(main_window) = app.get_webview_window("main")
+        && main_window.is_visible().unwrap_or(false)
+    {
+        main_was_visible = true;
+        let _ = main_window.hide();
+    }
+
     let mut pet_was_visible = false;
     if let Some(pet_window) = app.get_webview_window("pet") {
         if pet_window.is_visible().unwrap_or(false) {
@@ -401,12 +409,19 @@ pub fn trigger_p0_capture_gate<R: Runtime>(
         }),
     );
 
-    if pet_was_visible {
+    if main_was_visible || pet_was_visible {
         let app_clone = app.clone();
         tauri::async_runtime::spawn(async move {
             tokio::time::sleep(Duration::from_millis(hold_ms)).await;
+            if main_was_visible
+                && let Some(main_window) = app_clone.get_webview_window("main")
+            {
+                let _ = main_window.show();
+            }
             if let Some(pet_window) = app_clone.get_webview_window("pet") {
-                let _ = pet_window.show();
+                if pet_was_visible {
+                    let _ = pet_window.show();
+                }
             }
         });
     }
