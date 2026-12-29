@@ -30,7 +30,6 @@ import { DccSkillPicker } from './cuemesh/DccSkillPicker';
 import { confirmDccSkill, liveSkillTargets, resolveDccChoice, sameTarget, type DccChoice } from './cuemesh/dccTurnSkills';
 import { ForkRetries } from './cuemesh/forkRetries';
 import CueMeshThread, { type PendingTurn } from './cuemesh/Thread';
-import { attachmentName } from '../../lib/chatAttachments';
 import { sessionImageIds } from '../../lib/conversationMedia';
 import { advanceReply, sessionMessages } from '../../lib/chatTranscript';
 import { applyApprovalEvents } from './cuemesh/approvalEvents';
@@ -1823,11 +1822,10 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
       if (reference && !enterprise) {
         if (!context) throw new Error('DCC context is unavailable');
         previousPolicy = (await verifyRecipient(previousPolicy)).policy;
-        const data = await readReference(reference);
+        const { name, mimeType, base64Data } = await readReference(reference);
         if (!policyCurrent()) throw new SessionPolicyError('stale');
         const image = await read<{ id: string }>(request, {
-          kind: 'upload_image', session_id: id, name: attachmentName(reference.name), mime_type: reference.type,
-          data,
+          kind: 'upload_image', session_id: id, name, mime_type: mimeType, data: base64Data,
         });
         assertCurrent();
         if (!sessionImageIds({ reference_image_id: image?.id }).length) {

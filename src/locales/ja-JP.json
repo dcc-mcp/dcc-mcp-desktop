@@ -753,7 +753,8 @@
       "reading": "読み込み中…",
       "uploading": "アップロード中…",
       "ready": "アップロード済み",
-      "failed": "読み込めません。画像は 1 MiB 以内の PNG、JPEG、WebP に対応しています。",
+      "failed": "読み込みまたは圧縮に失敗しました。画像は 10 MiB 以内の PNG、JPEG、WebP に対応しています。",
+      "imageTooLarge": "画像が 10 MiB を超えています（{{size}} バイト）。削除して小さい画像を添付してください。",
       "uploadFailed": "アップロードに失敗したため、メッセージは未送信です。",
       "unavailable": "プレビューできません。",
       "metadata": "ファイル情報のみ送信します。内容は端末に残ります。",
@@ -1425,6 +1426,17 @@
       "shortLabel": "TD",
       "desc": "高密度な組版と狭い余白で、ツール結果をより多く表示"
     }
+  },
+  "chatTextSize": {
+    "title": "チャットの文字サイズ",
+    "description": "メッセージと入力欄の文字だけを調整します。その他の操作部品と埋め込み DCC パネルのサイズは変わりません。",
+    "compact": "コンパクト",
+    "standard": "標準",
+    "comfortable": "ゆったり",
+    "reset": "チャットの文字サイズをリセット",
+    "preview": "ライブプレビュー",
+    "previewHeading": "シーンの準備",
+    "previewBody": "現在のシーンを確認し、再利用できるアセットを準備します。"
   },
   "chatFonts": {
     "title": "チャットの書体とウェイト",

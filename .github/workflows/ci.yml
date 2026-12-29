@@ -102,6 +102,8 @@ jobs:
           setup: "true"
       - name: Run AI-native UI audit and Bombadil chaos invariants
         run: vx just test-ai-ui-audit .audit-output
+      - name: Verify conversation text size at desktop breakpoints
+        run: vx node scripts/tests/chat-text-size-preview.mjs
       - name: Run deterministic core desktop E2E scenarios & visual baseline checks
         run: vx node scripts/tests/desktop-e2e-scenarios.mjs --visual-check --out .audit-output/e2e-scenarios
       - name: Run automated UI E2E suites

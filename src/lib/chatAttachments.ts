@@ -5,7 +5,8 @@ import { classifyFileExtension, parseFileReference, type ParsedFileRef } from '.
 import type { AttachedFileRef, AttachedImageRef } from '../types/workbench';
 
 export const attachmentLimit = 12;
-const imageLimit = 1024 * 1024;
+const uploadLimit = 1024 * 1024; // CueMesh MAX_IMAGE_BYTES, before Base64.
+export const imageSelectionLimit = 10 * 1024 * 1024;
 const textLimit = 3000;
 const rasterTypes = ['image/png', 'image/jpeg', 'image/webp'];
 
@@ -126,9 +127,12 @@ export function restoredFiles(attrs?: Record<string, unknown>): AttachedFileRef[
 export function localSelection(file: File, id: string): AttachedFileRef {
   const name = attachmentName(file.name);
   const ext = extension(name);
+  const type = mediaType(file.type);
+  const mimeType = type === 'image/x-png' ? 'image/png'
+    : type === 'image/jpg' || type === 'image/pjpeg' ? 'image/jpeg' : type;
   return {
     id, name, ext, path: '', relativePath: name, language: ext.slice(1) || 'plaintext',
-    mimeType: mediaType(file.type), sizeBytes: file.size, localFile: file, readState: 'reading',
+    mimeType, sizeBytes: file.size, localFile: file, readState: 'reading',
   };
 }
 
@@ -151,23 +155,73 @@ export function isPreviewText(file: Pick<AttachedFileRef, 'name' | 'mimeType' | 
   return !file.path || (canPreviewChatPath(file.path) && isTextFormat(file.path));
 }
 
-/** Only read the bounded bytes required by the existing CueMesh image/snippet contracts. */
+export function isRasterSelection({ mimeType: type, name }: AttachedFileRef) {
+  return rasterTypes.includes(type) || ((!type || type === 'application/octet-stream') &&
+    /\.(?:png|jpe?g|webp)$/i.test(name));
+}
+
+export function isOversizedImage(file: AttachedFileRef) {
+  return !!file.localFile && file.localFile.size > imageSelectionLimit && isRasterSelection(file);
+}
+
+function checkedRaster(bytes: Uint8Array, type?: string) {
+  const mime = rasterType(bytes);
+  if (!mime || (type && rasterTypes.includes(type) && type !== mime)) throw new Error('image-type');
+  return mime;
+}
+
+/** Keep the original file local. Only the copy that fits the wire budget is Base64 encoded. */
+async function compressImage(file: File, name: string, type?: string) {
+  if (file.size > imageSelectionLimit) throw new Error('image-size');
+  checkedRaster(new Uint8Array(await file.slice(0, 12).arrayBuffer()), type);
+  const source = await createImageBitmap(file);
+  try {
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d');
+    if (!ctx || !source.width || !source.height) throw new Error('image-decode');
+    const pixels = source.width * source.height;
+    let scale = Math.min(1, Math.sqrt(16 * 1024 * 1024 / pixels), 8192 / Math.max(source.width, source.height));
+    for (let step = 0; step < 4; step++) {
+      canvas.width = Math.max(1, Math.round(source.width * scale));
+      canvas.height = Math.max(1, Math.round(source.height * scale));
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(source, 0, 0, canvas.width, canvas.height);
+      // Try PNG before lossy encoding. Always resize from the original pixels.
+      let encodedSize = 0;
+      for (const quality of step === 0 ? [undefined, 0.94, 0.86] : [0.86]) {
+        const blob = await new Promise<Blob | null>(resolve =>
+          canvas.toBlob(resolve, quality === undefined ? 'image/png' : 'image/webp', quality));
+        if (!blob || !blob.size) throw new Error('image-encode');
+        if (blob.size <= uploadLimit) {
+          const ext = blob.type === 'image/webp' ? '.webp' : '.png';
+          const stem = name.replace(/\.[^.]+$/, '').slice(0, 160) || 'image';
+          return { blob, name: stem + '-compressed' + ext, type: blob.type };
+        }
+        encodedSize = blob.size;
+      }
+      scale *= Math.min(0.9, 0.96 * Math.sqrt(uploadLimit / encodedSize));
+    }
+    throw new Error('image-size');
+  } finally {
+    source.close();
+  }
+}
+
 export async function readSelection(ref: AttachedFileRef): Promise<AttachedFileRef | AttachedImageRef> {
   const file = ref.localFile!;
-  const type = ref.mimeType;
-  if (rasterTypes.includes(type) || ((!type || type === 'application/octet-stream') &&
-      /\.(?:png|jpe?g|webp)$/i.test(ref.name))) {
-    if (file.size > imageLimit) throw new Error('image-size');
-    const bytes = new Uint8Array(await file.arrayBuffer());
-    const mimeType = rasterType(bytes);
-    if (!mimeType || (rasterTypes.includes(type) && type !== mimeType)) throw new Error('image-type');
+  if (isRasterSelection(ref)) {
+    const { blob, name, type } = file.size > uploadLimit
+      ? await compressImage(file, ref.name, ref.mimeType)
+      : { blob: file, name: ref.name, type: ref.mimeType };
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    const mimeType = checkedRaster(bytes, type);
     let binary = '';
     for (let i = 0; i < bytes.length; i += 32768) {
       binary += String.fromCharCode(...bytes.subarray(i, i + 32768));
     }
     const base64Data = btoa(binary);
     return {
-      id: ref.id, name: ref.name, kind: 'upload', mimeType, base64Data,
+      id: ref.id, name, kind: 'upload', mimeType, base64Data,
       dataUrl: 'data:' + mimeType + ';base64,' + base64Data,
     };
   }

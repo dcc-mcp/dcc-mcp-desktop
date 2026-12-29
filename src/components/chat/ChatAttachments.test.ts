@@ -71,7 +71,9 @@ describe('DCC Buddy attachment projection', () => {
     const template = new File(['<html>'], 'fake.png', { type: 'image/png' });
     await expect(readReference(template)).rejects.toThrow();
     const bytes = Uint8Array.from(atob('iVBORw0KGgo='), value => value.charCodeAt(0));
-    await expect(readReference(new File([bytes], 'ok.png', { type: 'image/png' }))).resolves.toBe('iVBORw0KGgo=');
+    await expect(readReference(new File([bytes], 'ok.png', { type: 'image/png' }))).resolves.toMatchObject({
+      name: 'ok.png', mimeType: 'image/png', base64Data: 'iVBORw0KGgo=',
+    });
     await expect(readReference(new File([bytes], 'mismatch.jpg', { type: 'image/jpeg' }))).rejects.toThrow();
   });
 
@@ -193,6 +195,71 @@ describe('DCC Buddy attachment projection', () => {
     expect(view.root.findAllByType('img')).toHaveLength(2);
   });
 
+  it.each([
+    ['image/x-png', 'image/png', 'screen.png', [137, 80, 78, 71, 13, 10, 26, 10]],
+    ['image/jpg', 'image/jpeg', 'photo.jpg', [255, 216, 255, 217]],
+    ['image/pjpeg', 'image/jpeg', 'photo.jpeg', [255, 216, 255, 217]],
+  ] as const)('validates %s as an image instead of sending file metadata', async (type, mimeType, name, header) => {
+    const file = new File([new Uint8Array(header)], name, { type });
+    expect(await readSelection(localSelection(file, 'ref'))).toMatchObject({ kind: 'upload', mimeType });
+    await expect(readSelection(selected(type, name, '<html>'))).rejects.toThrow('image-type');
+  });
+
+  it('leaves images at the upload limit byte-for-byte unchanged', async () => {
+    const data = 'RIFF1234WEBP' + 'a'.repeat(1024 * 1024 - 12);
+    const file = selected('image/webp', 'ref.webp', data);
+    const image = await readSelection(file) as AttachedImageRef;
+    expect(image.name).toBe('ref.webp');
+    expect(atob(image.base64Data)).toBe(data);
+  });
+
+  it.each(['png', 'webp', 'resize', 'failure'])('prepares a 10 MiB reference with %s', async mode => {
+    const source = { width: 2048, height: 1024, close: vi.fn() };
+    vi.stubGlobal('createImageBitmap', vi.fn().mockResolvedValue(source));
+    const drawImage = vi.fn();
+    const png = Uint8Array.from(atob('iVBORw0KGgo='), c => c.charCodeAt(0));
+    const mib = 1024 * 1024;
+    const file = new File([png, new Uint8Array(10 * mib - png.length)], 'ref.png', { type: 'image/x-png' });
+    const read = vi.spyOn(file, 'arrayBuffer');
+    const canvas = {
+      width: 0, height: 0, getContext: () => ({ drawImage }),
+      toBlob(done: (blob: Blob | null) => void, type: string, quality?: number) {
+        if (mode === 'failure') return done(null);
+        const fits = mode === 'png' || (mode === 'webp' && quality === 0.86) || canvas.width < source.width;
+        done(new Blob([fits ? type === 'image/png' ? png : 'RIFF1234WEBP' : new Uint8Array(mib + 1)], { type }));
+      },
+    };
+    vi.stubGlobal('document', { createElement: () => canvas });
+    if (mode === 'failure') {
+      await expect(readSelection(localSelection(file, 'ref'))).rejects.toThrow('image-encode');
+    } else {
+      const ext = mode === 'png' ? 'png' : 'webp';
+      const image = await readReference(file);
+      expect(image).toMatchObject({ mimeType: 'image/' + ext, name: 'ref-compressed.' + ext });
+      expect(atob(image.base64Data).length).toBeLessThanOrEqual(mib);
+      expect(canvas.width).toBe(mode === 'resize' ? Math.round(source.width * 0.9) : source.width);
+      expect(drawImage).toHaveBeenLastCalledWith(source, 0, 0, canvas.width, canvas.height);
+    }
+    expect(source.close).toHaveBeenCalledOnce();
+    expect(read).not.toHaveBeenCalled();
+    expect(file.name).toBe('ref.png');
+    expect(file.size).toBe(10 * mib);
+  });
+
+  it('offers removal instead of retrying the same oversized image', async () => {
+    const file = selected('image/x-png', 'screen.png', 'x'.repeat(10 * 1024 * 1024 + 1));
+    const read = vi.spyOn(file.localFile!, 'arrayBuffer');
+    await expect(readSelection(file)).rejects.toThrow('image-size');
+    expect(read).not.toHaveBeenCalled();
+    const remove = vi.fn();
+    act(() => { view = create(h(FileAttachment, {
+      file: { ...file, readState: 'failed' }, onRemove: remove, onRetry: vi.fn(),
+    })); });
+    expect(view.root.findByProps({ role: 'alert' }).children).toContain('chat.attachments.imageTooLarge');
+    act(() => view.root.findByType('button').props.onClick());
+    expect(remove).toHaveBeenCalledWith(file.id);
+  });
+
   it('uses bounded snippets and rejects binary, oversized or mislabeled image bytes', async () => {
     const text = selected('text/plain', 'large.txt', 'x'.repeat(50000));
     const read = vi.spyOn(text.localFile, 'text');
@@ -200,7 +267,7 @@ describe('DCC Buddy attachment projection', () => {
     expect(read).not.toHaveBeenCalled();
     expect((await readSelection(selected('text/plain', 'b', 'x\0binary')) as AttachedFileRef).previewContent).toBeUndefined();
     await expect(readSelection(selected('image/png', 'x.png', '<html>'))).rejects.toThrow('image-type');
-    await expect(readSelection(selected('image/png', 'x.png', 'x'.repeat(1024 * 1024 + 1)))).rejects.toThrow('image-size');
+    await expect(readSelection(selected('image/png', 'x.png', 'x'.repeat(1024 * 1024 + 1)))).rejects.toThrow('image-type');
     const jpeg = new File([new Uint8Array([255, 216, 255, 217])], 'screen.jpg');
     const image = await readSelection(localSelection(jpeg, 'id')) as AttachedImageRef;
     expect(imageCard(image)).toEqual({ id: 'id', kind: 'image', name: 'screen.jpg', typeLabel: 'image/jpeg', sizeBytes: 4 });

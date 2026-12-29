@@ -36,9 +36,15 @@ test('reference picker exposes uncertainty and lets the user remove an unsupport
     await act(async () => { renderer = create(React.createElement(Picker, props)); });
     assert.ok(renderer.root.findByType('label').children.some((child) => typeof child === 'string' && child.includes('能力未确认')));
     assert.match(renderer.root.findByType('label').props.title, /后续消息需要重新添加/);
-    await act(async () => renderer.root.findByType('input').props.onChange({ currentTarget: { files: [{ type: 'image/png', size: 1024 * 1024 + 1 }], value: 'image' } }));
-    assert.match(errors.at(-1), /1 MiB/);
+    const select = size => renderer.root.findByType('input').props.onChange({
+      currentTarget: { files: [{ name: 'ref.png', type: 'image/x-png', size }], value: 'image' },
+    });
+    await act(async () => select(10 * 1024 * 1024 + 1));
+    assert.match(errors.at(-1), /10 MiB/);
     assert.equal(changes.length, 0);
+    await act(async () => select(10 * 1024 * 1024));
+    assert.equal(changes.at(-1).name, 'ref.png');
+    assert.equal(errors.at(-1), '');
     await act(async () => renderer.update(React.createElement(Picker, { ...props, capability: 'unsupported', file: { name: 'pending.png' } })));
     assert.equal(renderer.root.findByType('input').props.disabled, true);
     const remove = renderer.root.findByProps({ 'aria-label': '移除待发送的参考图' });

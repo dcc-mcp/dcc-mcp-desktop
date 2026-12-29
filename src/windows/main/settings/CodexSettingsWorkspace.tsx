@@ -319,6 +319,8 @@ export function CodexSettingsWorkspace({ onReturnToChat }: { onReturnToChat?: ()
     setChatSkin,
     chatFont,
     setChatFont,
+    chatTextSize,
+    setChatTextSize,
     reasoningDisplayMode,
     setReasoningDisplayMode,
     locale,
@@ -412,6 +414,7 @@ export function CodexSettingsWorkspace({ onReturnToChat }: { onReturnToChat?: ()
             </div>
             <button
               type="button"
+              data-testid="settings-back-to-chat"
               onClick={onReturnToChat ?? (() => setRailView('home'))}
               title="返回对话"
               className="inline-flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[7px] px-2 text-[11px] text-[var(--dcc-muted)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
@@ -725,6 +728,59 @@ export function CodexSettingsWorkspace({ onReturnToChat }: { onReturnToChat?: ()
                         </button>
                       );
                     })}
+                  </div>
+                </div>
+                <div className="space-y-2 border-t border-[var(--dcc-divider)] pt-3">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <h3 id="chat-text-size-heading" className="text-[12.5px] font-medium text-[var(--dcc-text)]">
+                        {t('chatTextSize.title')}
+                      </h3>
+                      <p className="mt-0.5 text-[11px] leading-relaxed text-[var(--dcc-muted)]">
+                        {t('chatTextSize.description')}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      data-testid="chat-text-size-reset"
+                      onClick={() => setChatTextSize('standard')}
+                      disabled={chatTextSize === 'standard'}
+                      aria-label={t('chatTextSize.reset')}
+                      title={t('chatTextSize.reset')}
+                      className="grid h-8 w-8 shrink-0 place-items-center rounded-[8px] text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] disabled:opacity-40"
+                    >
+                      <RotateCcw size={14} aria-hidden="true" />
+                    </button>
+                  </div>
+                  <div role="group" aria-labelledby="chat-text-size-heading" className="grid grid-cols-3 gap-2">
+                    {(['compact', 'standard', 'comfortable'] as const).map((size) => (
+                      <button
+                        key={size}
+                        type="button"
+                        data-testid={`chat-text-size-${size}`}
+                        aria-pressed={chatTextSize === size}
+                        onClick={() => setChatTextSize(size)}
+                        className={`flex min-h-[44px] min-w-0 flex-col items-center justify-center gap-0.5 rounded-[10px] border px-1 py-1.5 text-center transition-colors ${
+                          chatTextSize === size
+                            ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-active)]'
+                            : 'border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] hover:bg-[var(--dcc-hover)]'
+                        }`}
+                      >
+                        <span className="max-w-full truncate text-[12px] font-medium text-[var(--dcc-text)]">
+                          {t(`chatTextSize.${size}`)}
+                        </span>
+                        <span className="font-mono-tabular text-[11px] text-[var(--dcc-muted)]">
+                          {size === 'compact' ? 12 : size === 'comfortable' ? 16 : 14}px
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                  <div data-testid="chat-text-size-preview" data-chat-text-size={chatTextSize} className="rounded-[11px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] p-3">
+                    <div className="mb-1.5 text-[11px] text-[var(--dcc-muted)]">{t('chatTextSize.preview')}</div>
+                    <div className="dcc-prose dc-prose">
+                      <h3>{t('chatTextSize.previewHeading')}</h3>
+                      <p>{t('chatTextSize.previewBody')}</p>
+                    </div>
                   </div>
                 </div>
               </section>

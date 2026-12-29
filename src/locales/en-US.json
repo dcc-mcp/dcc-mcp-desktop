@@ -753,7 +753,8 @@
       "reading": "Reading…",
       "uploading": "Uploading…",
       "ready": "Uploaded",
-      "failed": "Could not read this file. Images must be PNG, JPEG or WebP up to 1 MiB.",
+      "failed": "Could not read or compress this file. Images must be PNG, JPEG or WebP up to 10 MiB.",
+      "imageTooLarge": "Image exceeds 10 MiB ({{size}} bytes). Remove it and attach a smaller image.",
       "uploadFailed": "Upload failed. The message was not sent.",
       "unavailable": "Preview unavailable.",
       "metadata": "File details only. Contents stay local.",
@@ -1425,6 +1426,17 @@
       "shortLabel": "TD",
       "desc": "High information density and tight spacing to show more tool receipts per screen"
     }
+  },
+  "chatTextSize": {
+    "title": "Conversation text size",
+    "description": "Adjust message and composer text only. Other controls and embedded DCC panels keep their size.",
+    "compact": "Compact",
+    "standard": "Standard",
+    "comfortable": "Comfortable",
+    "reset": "Reset conversation text size",
+    "preview": "Live preview",
+    "previewHeading": "Scene preparation",
+    "previewBody": "Review the active scene and prepare its reusable assets."
   },
   "chatFonts": {
     "title": "Chat typography and stroke weight",

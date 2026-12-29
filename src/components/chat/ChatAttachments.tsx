@@ -3,7 +3,7 @@ import { AgentAttachmentCard } from '@auroraview/agent-ui';
 import { Archive, Box, Download, FileAudio, FileVideo, RotateCcw, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import {
-  attachmentCategory, attachmentName, canOpenWorkspaceFile, fileCard, imageCard, localPlayer, publishedRaster,
+  attachmentCategory, attachmentName, canOpenWorkspaceFile, fileCard, imageCard, isOversizedImage, localPlayer, publishedRaster,
 } from '../../lib/chatAttachments';
 import type { AttachedFileRef, AttachedImageRef } from '../../types/workbench';
 
@@ -102,6 +102,7 @@ export const FileAttachment = memo(function FileAttachment({ file, onRemove, onR
   const openFile = canOpenWorkspaceFile(file) && onOpenFile ? () => onOpenFile(file.path, card.name)
     : (url && player && !unsupported) || card.previewText ? () => setOpen(value => !value) : undefined;
   const failed = file.readState === 'failed';
+  const oversized = failed && isOversizedImage(file);
   const state = file.readState ?? (file.metadataOnly ? 'restored' : card.previewText ? 'excerpt' : 'metadata');
   return <div className="w-[19rem] min-w-0 max-w-full" data-attachment-state={state}>
     <div className="flex min-w-0 items-center gap-1">
@@ -111,11 +112,11 @@ export const FileAttachment = memo(function FileAttachment({ file, onRemove, onR
       </div>
       {url && <a className={action} href={url} download={card.name}
         aria-label={t('chat.attachments.download', { name: card.name })}><Download size={15} /></a>}
-      <FileActions id={card.id} name={card.name} onRemove={onRemove} onRetry={failed ? onRetry : undefined} />
+      <FileActions id={card.id} name={card.name} onRemove={onRemove} onRetry={failed && !oversized ? onRetry : undefined} />
     </div>
     <div role={failed ? 'alert' : file.readState ? 'status' : undefined}
       className={failed ? 'text-xs text-[var(--dcc-danger)]' : 'text-xs text-[var(--dcc-secondary)]'}>
-      {t(`chat.attachments.${state}`)}
+      {oversized ? t('chat.attachments.imageTooLarge', { size: file.sizeBytes.toLocaleString() }) : t(`chat.attachments.${state}`)}
       {unsupported && ' ' + t('chat.attachments.unavailable')}
     </div>
     {open && url && player === 'video' && !unsupported &&

@@ -1,5 +1,5 @@
 import { sessionImageIds, sessionPictures, type SessionImage } from '../../../lib/conversationMedia';
-import { attachmentName, localSelection, readSelection } from '../../../lib/chatAttachments';
+import { attachmentName, imageSelectionLimit, isRasterSelection, localSelection, readSelection } from '../../../lib/chatAttachments';
 import { ImageDownload } from '../../../components/chat/ChatAttachments';
 import { ImagePlus, X } from 'lucide-react';
 import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
@@ -10,10 +10,11 @@ const ConversationGallery = lazy(() => import('../../../components/ConversationG
 
 const imageTypes = ['image/png', 'image/jpeg', 'image/webp'];
 
-export async function readReference(file: File): Promise<string> {
-  if (imageTypes.includes(file.type)) {
-    const result = await readSelection(localSelection(file, 'reference')).catch(() => undefined);
-    if (result && 'base64Data' in result) return result.base64Data;
+export async function readReference(file: File) {
+  const ref = localSelection(file, 'reference');
+  if (isRasterSelection(ref)) {
+    const result = await readSelection(ref).catch(() => undefined);
+    if (result && 'base64Data' in result) return result;
   }
   throw new Error('Invalid reference image');
 }
@@ -36,8 +37,8 @@ export function ReferencePicker({ file, locked, capability, onChange, onError }:
           const selected = currentTarget.files?.[0];
           currentTarget.value = '';
           if (!selected) return;
-          if (!imageTypes.includes(selected.type) || selected.size > 1024 * 1024 || !selected.size) {
-            onError('请选择 1 MiB 以内的 PNG、JPEG 或 WebP 图片。');
+          if (!isRasterSelection(localSelection(selected, 'reference')) || selected.size > imageSelectionLimit || !selected.size) {
+            onError('请选择不超过 10 MiB 的 PNG、JPEG 或 WebP 图片。');
             return;
           }
           onError('');

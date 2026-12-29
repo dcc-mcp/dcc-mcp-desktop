@@ -203,6 +203,41 @@ describe('production chat transport with synthetic CueMesh reads', () => {
     expect(client.startSessionRun).not.toHaveBeenCalled();
   });
 
+  it('keeps the draft through a failed conversion and dispatches only the prepared reference on retry', async () => {
+    const id = 'c'.repeat(32);
+    const upload = vi.spyOn(client, 'uploadSessionImage').mockResolvedValue({ id });
+    const file = new File([image(1), new Uint8Array(1024 * 1024)], 'source.png', { type: 'image/png' });
+    const bitmap = { width: 512, height: 512, close: vi.fn() };
+    vi.stubGlobal('createImageBitmap', vi.fn().mockRejectedValueOnce(new Error('decode')).mockResolvedValue(bitmap));
+    await get().attachNativeFileList([file]);
+    await get().sendPrompt();
+    expect(upload).not.toHaveBeenCalled();
+    expect(client.startSessionRun).not.toHaveBeenCalled();
+    expect(get().composerText).toBe('Inspect');
+    const pending = get().pendingFiles[0];
+    expect(pending.readState).toBe('failed');
+
+    const bytes = 'RIFF1234WEBP';
+    vi.stubGlobal('document', { createElement: () => ({
+      getContext: () => ({ drawImage: vi.fn() }),
+      toBlob: (done: BlobCallback, type: string) => done(new Blob([
+        type === 'image/png' ? new Uint8Array(file.size) : bytes,
+      ], { type })),
+    }) });
+    await get().retryPendingFile(pending.id);
+    expect(get().pendingImages[0].id).toBe(pending.id);
+    expect(upload).not.toHaveBeenCalled();
+    await get().sendPrompt();
+    expect(upload).toHaveBeenCalledOnce();
+    expect(upload).toHaveBeenCalledWith({
+      sessionId: session, name: 'source-compressed.webp', mimeType: 'image/webp', base64Data: btoa(bytes),
+    });
+    expect(client.startSessionRun).toHaveBeenCalledOnce();
+    expect(vi.mocked(client.startSessionRun).mock.calls[0][0].context.attrs).toMatchObject({
+      reference_image_id: id, desktop_image_ids: [id],
+    });
+  });
+
   it('never dispatches a partial upload, retains selection IDs and reuses only successful receipts on retry', async () => {
     const upload = vi.spyOn(client, 'uploadSessionImage')
       .mockResolvedValueOnce({ id: 'a'.repeat(32) })

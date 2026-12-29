@@ -34,6 +34,7 @@ export type ChatSkinId =
   | 'compact-td';
 
 export type ChatFontPreset = 'codex-sans' | 'antigravity-sans' | 'crisp-medium';
+export type ChatTextSize = 'compact' | 'standard' | 'comfortable';
 
 export type UiLocale = string;
 
