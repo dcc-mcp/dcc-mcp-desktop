@@ -26,6 +26,8 @@ import { launchHeadlessCdp, startDistPreviewServer } from './lib/cdp-preview-har
 import {
   CHAOS_VIEWPORTS,
   FUZZ_TEXT_CORPUS,
+  buildReproducerCommand,
+  computeCoverageSchedule,
   createPrng,
   evaluateChaosCoverage,
   isFatalConsoleError,
@@ -81,21 +83,6 @@ function parseArgs(argv) {
 
 async function waitMs(ms) {
   await new Promise((r) => setTimeout(r, ms));
-}
-
-function buildReproducerCommand(opts, failingStep) {
-  const parts = ['node scripts/bombadil-chaos-verify.mjs'];
-  if (opts.serveDist) parts.push('--serve-dist');
-  else parts.push(`--url ${JSON.stringify(opts.url)}`);
-  parts.push(`--seed ${opts.seed}`);
-  parts.push(`--steps ${Math.max(1, failingStep)}`);
-  if (opts.ci) parts.push('--ci');
-  if (opts.coverageGuided) parts.push('--coverage-guided');
-  if (opts.resize) parts.push('--resize');
-  else parts.push('--no-resize');
-  if (opts.faultRate > 0) parts.push(`--fault-rate ${opts.faultRate}`);
-  parts.push('--fail-fast');
-  return parts.join(' ');
 }
 
 function runNativeBombadilEngine(targetUrl) {
@@ -433,7 +420,7 @@ async function main() {
           action: actionDesc,
           viewport: activeViewport.id,
           screenshotPath,
-          reproducer: buildReproducerCommand(opts, stepIndex),
+          reproducer: buildReproducerCommand(opts),
           failedChecks: (result?.checks || []).filter((c) => !c.ok),
           auditErrorDetails: result?.auditErrorDetails || [],
           result: result?.missing ? { missing: true } : undefined,
@@ -457,7 +444,6 @@ async function main() {
     await checkState(0, 'initial-mount');
 
     let consecutiveModalSteps = 0;
-    const minimumShortcuts = opts.steps >= 20 ? Math.min(5, Math.max(3, Math.floor(opts.steps / 10))) : 0;
 
     for (let step = 1; step <= opts.steps; step += 1) {
       const discovered = await discoverInteractiveControls();
@@ -473,12 +459,13 @@ async function main() {
 
       let actionDesc = '';
       const roll = rng();
-      const remainingSteps = opts.steps - step + 1;
-      const needsInput = opts.coverageGuided && opts.steps >= 20 && coverage.uniqueInputsFuzzed.size < 1;
-      const shortcutDeficit = opts.coverageGuided && opts.steps >= 20
-        ? Math.max(0, minimumShortcuts - coverage.shortcutsDispatched)
-        : 0;
-      const forceShortcut = shortcutDeficit > 0 && remainingSteps <= shortcutDeficit + (needsInput ? 1 : 0);
+      const { needsInput, forceShortcut } = computeCoverageSchedule({
+        steps: opts.steps,
+        step,
+        coverageGuided: opts.coverageGuided,
+        inputsFuzzed: coverage.uniqueInputsFuzzed.size,
+        shortcutsDispatched: coverage.shortcutsDispatched,
+      });
       const inputChoice = needsInput && step >= 6 && !forceShortcut
         ? selectNextChaosTarget(
             discovered.controls.filter((c) => c.kind === 'input'),
@@ -588,11 +575,12 @@ async function main() {
       ...(opts.seedCommit ? { seedCommit: opts.seedCommit } : {}),
       stepsRequested: opts.steps,
       checkedStates: trace.length,
+      ...(violations[0] ? { failingStep: violations[0].step } : {}),
       faultRate: opts.faultRate,
       injectedFaults: previewServer?.getInjectedFaultCount?.() ?? 0,
       faultedRoutes: previewServer?.getInjectedFaultRoutes?.() ?? {},
       targetUrl,
-      reproducer: buildReproducerCommand(opts, violations[0]?.step ?? opts.steps),
+      reproducer: buildReproducerCommand(opts),
       traceDigest,
       coverage: coverageSummary,
       coverageAdequate: coverageEvaluation.adequate,

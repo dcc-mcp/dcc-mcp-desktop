@@ -171,3 +171,51 @@ export function evaluateChaosCoverage(summary, { steps = 30, resize = true, chec
   }
   return { adequate: gaps.length === 0, gaps, advisories };
 }
+
+/**
+ * Computes coverage-guided scheduling flags for a single chaos step.
+ * Depends on the original run budget (`steps`), not a truncated failing step,
+ * so replaying with the generated reproducer command preserves identical scheduling.
+ */
+export function computeCoverageSchedule({
+  steps,
+  step,
+  coverageGuided = false,
+  inputsFuzzed = 0,
+  shortcutsDispatched = 0,
+}) {
+  const minimumShortcuts = steps >= 20 ? Math.min(5, Math.max(3, Math.floor(steps / 10))) : 0;
+  const remainingSteps = steps - step + 1;
+  const needsInput = Boolean(coverageGuided && steps >= 20 && inputsFuzzed < 1);
+  const shortcutDeficit = coverageGuided && steps >= 20
+    ? Math.max(0, minimumShortcuts - shortcutsDispatched)
+    : 0;
+  const forceShortcut = shortcutDeficit > 0 && remainingSteps <= shortcutDeficit + (needsInput ? 1 : 0);
+  return {
+    minimumShortcuts,
+    remainingSteps,
+    needsInput,
+    shortcutDeficit,
+    forceShortcut,
+  };
+}
+
+/**
+ * Builds the deterministic CLI command to replay a chaos run.
+ * Preserves the original step budget (`opts.steps`) because coverage-guided
+ * scheduling thresholds and `forceShortcut` timing depend on it.
+ */
+export function buildReproducerCommand(opts) {
+  const parts = ['node scripts/bombadil-chaos-verify.mjs'];
+  if (opts.serveDist) parts.push('--serve-dist');
+  else parts.push(`--url ${JSON.stringify(opts.url)}`);
+  parts.push(`--seed ${opts.seed}`);
+  parts.push(`--steps ${Math.max(1, opts.steps)}`);
+  if (opts.ci) parts.push('--ci');
+  if (opts.coverageGuided) parts.push('--coverage-guided');
+  if (opts.resize) parts.push('--resize');
+  else parts.push('--no-resize');
+  if (opts.faultRate > 0) parts.push(`--fault-rate ${opts.faultRate}`);
+  parts.push('--fail-fast');
+  return parts.join(' ');
+}

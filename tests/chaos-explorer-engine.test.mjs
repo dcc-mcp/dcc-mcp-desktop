@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   buildControlKey,
+  buildReproducerCommand,
+  computeCoverageSchedule,
   createPrng,
   evaluateChaosCoverage,
   isDangerousControl,
@@ -81,4 +83,164 @@ test('chaos coverage evidence rejects a shallow run and accepts the measured exp
   assert.deepEqual(baseline.gaps, []);
   assert.ok(baseline.advisories.includes('no range control was dragged'));
   assert.ok(baseline.advisories.includes('only one workspace mode was visited'));
+});
+
+function parseReproducerFlags(cmd) {
+  const tokens = cmd.match(/"[^"]*"|\S+/g) || [];
+  const parsed = { steps: 0, seed: 0, ci: false, coverageGuided: false, resize: false, failFast: false, faultRate: 0 };
+  for (let i = 0; i < tokens.length; i += 1) {
+    const t = tokens[i];
+    if (t === '--steps') parsed.steps = Number(tokens[++i]);
+    else if (t === '--seed') parsed.seed = Number(tokens[++i]);
+    else if (t === '--fault-rate') parsed.faultRate = Number(tokens[++i]);
+    else if (t === '--ci') parsed.ci = true;
+    else if (t === '--coverage-guided') parsed.coverageGuided = true;
+    else if (t === '--resize') parsed.resize = true;
+    else if (t === '--no-resize') parsed.resize = false;
+    else if (t === '--fail-fast') parsed.failFast = true;
+  }
+  return parsed;
+}
+
+function runSchedulePrefix({ steps, seed, coverageGuided, prefixLength, inputsFuzzedAt = () => 0, shortcutsAt = () => 0 }) {
+  const rng = createPrng(seed);
+  const actions = [];
+  for (let step = 1; step <= prefixLength; step += 1) {
+    const roll = rng();
+    const sched = computeCoverageSchedule({
+      steps,
+      step,
+      coverageGuided,
+      inputsFuzzed: inputsFuzzedAt(step),
+      shortcutsDispatched: shortcutsAt(step),
+    });
+    let action = 'control';
+    if (sched.needsInput && step >= 6 && !sched.forceShortcut) action = 'guided-input';
+    else if (sched.forceShortcut || roll < 0.24) action = sched.forceShortcut ? 'forced-shortcut' : 'shortcut';
+    actions.push({ step, action, ...sched });
+  }
+  return actions;
+}
+
+test('buildReproducerCommand preserves original step budget and replays identical prefix for failing step < 20', () => {
+  const opts = {
+    serveDist: true,
+    url: 'http://127.0.0.1:4173',
+    seed: 20261229,
+    steps: 30,
+    ci: true,
+    coverageGuided: true,
+    resize: true,
+    faultRate: 0.08,
+  };
+  const failingStep = 12;
+  const cmd = buildReproducerCommand(opts);
+  const replayOpts = parseReproducerFlags(cmd);
+
+  assert.equal(replayOpts.steps, 30, `expected reproducer to keep --steps 30, got: ${cmd}`);
+  assert.equal(replayOpts.seed, opts.seed);
+  assert.equal(replayOpts.ci, true);
+  assert.equal(replayOpts.coverageGuided, true);
+  assert.equal(replayOpts.resize, true);
+  assert.equal(replayOpts.faultRate, 0.08);
+  assert.equal(replayOpts.failFast, true);
+
+  const original = runSchedulePrefix({
+    steps: opts.steps,
+    seed: opts.seed,
+    coverageGuided: opts.coverageGuided,
+    prefixLength: failingStep,
+  });
+  const truncated = runSchedulePrefix({
+    steps: failingStep,
+    seed: opts.seed,
+    coverageGuided: opts.coverageGuided,
+    prefixLength: failingStep,
+  });
+  const replayed = runSchedulePrefix({
+    steps: replayOpts.steps,
+    seed: replayOpts.seed,
+    coverageGuided: replayOpts.coverageGuided,
+    prefixLength: failingStep,
+  });
+
+  // Red check: truncating --steps below 20 disables coverage-guided scheduling and diverges.
+  assert.equal(truncated[failingStep - 1].minimumShortcuts, 0);
+  assert.equal(truncated[failingStep - 1].needsInput, false);
+  assert.notDeepEqual(
+    truncated.map((e) => e.action),
+    original.map((e) => e.action),
+  );
+
+  // Green check: generated reproducer command preserves identical schedule prefix.
+  assert.deepEqual(replayed, original);
+});
+
+test('buildReproducerCommand prevents early forceShortcut drift from remainingSteps truncation', () => {
+  const opts = {
+    serveDist: true,
+    url: 'http://127.0.0.1:4173',
+    seed: 987654321,
+    steps: 30,
+    ci: true,
+    coverageGuided: true,
+    resize: true,
+    faultRate: 0,
+  };
+  const failingStep = 22;
+  const cmd = buildReproducerCommand(opts);
+  const replayOpts = parseReproducerFlags(cmd);
+
+  assert.equal(replayOpts.steps, 30);
+
+  // Simulate a run that still has 0 inputs fuzzed and 0 shortcuts dispatched by step 22.
+  const original = runSchedulePrefix({
+    steps: opts.steps,
+    seed: opts.seed,
+    coverageGuided: opts.coverageGuided,
+    prefixLength: failingStep,
+  });
+  const truncated = runSchedulePrefix({
+    steps: failingStep,
+    seed: opts.seed,
+    coverageGuided: opts.coverageGuided,
+    prefixLength: failingStep,
+  });
+  const replayed = runSchedulePrefix({
+    steps: replayOpts.steps,
+    seed: replayOpts.seed,
+    coverageGuided: replayOpts.coverageGuided,
+    prefixLength: failingStep,
+  });
+
+  // Red check: at step 22, remainingSteps drops from 9 to 1 under truncation, forcing shortcut early.
+  assert.equal(original[failingStep - 1].remainingSteps, 9);
+  assert.equal(original[failingStep - 1].forceShortcut, false);
+  assert.equal(truncated[failingStep - 1].remainingSteps, 1);
+  assert.equal(truncated[failingStep - 1].forceShortcut, true);
+  assert.notEqual(truncated[failingStep - 1].action, original[failingStep - 1].action);
+
+  // Green check: generated reproducer command matches original schedule prefix exactly.
+  assert.deepEqual(replayed, original);
+});
+
+test('computeCoverageSchedule preserves minimumShortcuts across larger budgets', () => {
+  const fullBudget = computeCoverageSchedule({
+    steps: 50,
+    step: 30,
+    coverageGuided: true,
+    inputsFuzzed: 1,
+    shortcutsDispatched: 2,
+  });
+  const truncatedBudget = computeCoverageSchedule({
+    steps: 30,
+    step: 30,
+    coverageGuided: true,
+    inputsFuzzed: 1,
+    shortcutsDispatched: 2,
+  });
+  assert.equal(fullBudget.minimumShortcuts, 5);
+  assert.equal(fullBudget.forceShortcut, false);
+  assert.equal(truncatedBudget.minimumShortcuts, 3);
+  assert.equal(truncatedBudget.forceShortcut, true);
 });
