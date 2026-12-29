@@ -72,7 +72,7 @@ test('CodeRabbit hardening regressions stay enforced across review drafts, chaos
 
   const chaos = readRel('scripts/bombadil-chaos-verify.mjs');
   assert.doesNotMatch(chaos, /spawnSync/, 'native bombadil runner must use async spawn so preview server responds');
-  assert.match(chaos, /import \{ spawn \} from 'node:child_process'/);
+  assert.match(chaos, /import \{[^}]*\bspawn\b[^}]*\} from 'node:child_process'/);
 
   const proactiveStore = readRel('src/stores/useProactiveAgentStore.ts');
   assert.match(proactiveStore, /previewSimulated/, 'only explicit local preview notices may simulate upgrades');
