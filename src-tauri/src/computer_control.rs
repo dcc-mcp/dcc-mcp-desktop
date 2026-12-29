@@ -19,6 +19,65 @@ pub const PUBLISHED_EXTENSION_ID: &str = "nnldjiodjadodfjfeheoiojhpfmhgnbi";
 const SETTINGS_FILE: &str = "computer_control.json";
 const DCC_CUA_SIDECAR: &str = "dcc-cua";
 
+fn dcc_cua_needs_overlay_gate(args: &[String]) -> bool {
+    matches!(
+        args.first().map(String::as_str),
+        Some(
+            "snapshot"
+                | "act"
+                | "verify"
+                | "restore-activate"
+                | "set-window-frame"
+                | "invoke-menu"
+                | "clipboard-write"
+                | "file-dialog"
+                | "desktop-act"
+        )
+    )
+}
+
+struct CuaWindowGate<R: Runtime> {
+    main: Option<tauri::WebviewWindow<R>>,
+    pet: Option<tauri::WebviewWindow<R>>,
+}
+
+impl<R: Runtime> CuaWindowGate<R> {
+    fn begin(app: &AppHandle<R>, args: &[String]) -> Self {
+        if !dcc_cua_needs_overlay_gate(args) {
+            return Self {
+                main: None,
+                pet: None,
+            };
+        }
+        let mut main = None;
+        if let Some(window) = app.get_webview_window("main")
+            && window.is_visible().unwrap_or(false)
+        {
+            let _ = window.hide();
+            main = Some(window);
+        }
+        let mut pet = None;
+        if let Some(window) = app.get_webview_window("pet")
+            && window.is_visible().unwrap_or(false)
+        {
+            let _ = window.hide();
+            pet = Some(window);
+        }
+        Self { main, pet }
+    }
+}
+
+impl<R: Runtime> Drop for CuaWindowGate<R> {
+    fn drop(&mut self) {
+        if let Some(window) = &self.main {
+            let _ = window.show();
+        }
+        if let Some(window) = &self.pet {
+            let _ = window.show();
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Browser {
     Chrome,
@@ -221,6 +280,7 @@ fn normalize(mut settings: ComputerControlSettings) -> ComputerControlSettings {
 }
 
 async fn run_dcc_cua<R: Runtime>(app: &AppHandle<R>, args: &[String]) -> Result<String, String> {
+    let _window_gate = CuaWindowGate::begin(app, args);
     let output = app
         .shell()
         .sidecar(DCC_CUA_SIDECAR)
@@ -360,5 +420,15 @@ mod tests {
         });
         assert_eq!(settings.allowed_apps.len(), 1);
         assert_eq!(settings.allowed_apps[0].id, "c:\\b\\blender.exe");
+    }
+
+    #[test]
+    fn visual_cua_commands_yield_desktop_windows_but_discovery_does_not() {
+        assert!(dcc_cua_needs_overlay_gate(&["snapshot".into()]));
+        assert!(dcc_cua_needs_overlay_gate(&["act".into()]));
+        assert!(dcc_cua_needs_overlay_gate(&["restore-activate".into()]));
+        assert!(dcc_cua_needs_overlay_gate(&["desktop-act".into()]));
+        assert!(!dcc_cua_needs_overlay_gate(&["apps".into()]));
+        assert!(!dcc_cua_needs_overlay_gate(&["doctor".into()]));
     }
 }
