@@ -132,7 +132,7 @@ function CreateBotForm({ connection, online }: { connection: number; online: boo
 
   const selected = directory.choices.find(choice => choice.status === 'ready' && choice.templateId === selection?.templateId);
   useEffect(() => {
-    if (!selected?.offersModels) return;
+    if (!selected) return;
     const controller = new AbortController();
     const receive = (rows: ModelOptionItem[] | null) => {
       if (!controller.signal.aborted && current()) setCatalog({ owner: selected, rows });
@@ -151,7 +151,7 @@ function CreateBotForm({ connection, online }: { connection: number; online: boo
 
   const activeCatalog = selected && catalog?.owner === selected ? catalog : null;
   const models = activeCatalog?.rows ?? [];
-  const modelsLoading = !!selected?.offersModels && !activeCatalog;
+  const modelsLoading = !!selected && !activeCatalog;
   const model = selection?.model;
   const modelValid = !model || models.some(item => item.value === model);
   const outgoing = bindPlatform !== 'none';

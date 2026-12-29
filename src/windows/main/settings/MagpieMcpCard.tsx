@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Check, Copy, Layers } from 'lucide-react';
+import { Check, Copy, Layers, Link2, RefreshCw } from 'lucide-react';
 import { extractCloudRelayNodePrefix, resolveCueMeshOrigin } from '../../../platform/platformAdapter';
+import { useWorkbenchStore } from '../../../stores/useWorkbenchStore';
 
 // This card describes the configured CueMesh endpoint, never a login link.
 // Only a bare service origin or the standard relay prefix may be copied.
@@ -32,11 +33,29 @@ function ArtifactSettings({
   onOpenMagpie?: () => void;
 }) {
   const { t } = useTranslation();
+  const { leadAgentId, savePluginConfiguration, showToast } = useWorkbenchStore();
   const [status, setStatus] = useState<'idle' | 'copied' | 'failed'>('idle');
+  const [binding, setBinding] = useState(false);
   const snippet = endpoint && JSON.stringify({
     mcpServers: { 'cuemesh-artifacts': { type: 'http', url: endpoint } },
   }, null, 2);
   const copied = status === 'copied';
+
+  const bindToLeadAgent = async () => {
+    if (!endpoint || !leadAgentId) return;
+    setBinding(true);
+    try {
+      await savePluginConfiguration('cuemesh-magpie-artifacts', {
+        endpoint,
+        boundAgentIds: [leadAgentId],
+      });
+      showToast('Magpie 能力已绑定到当前主 Agent');
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : '绑定 Magpie 能力失败');
+    } finally {
+      setBinding(false);
+    }
+  };
 
   const copyConfig = async () => {
     if (!endpoint || !snippet) return;
@@ -70,6 +89,31 @@ function ArtifactSettings({
         </div>
       ) : <p role="status">{t('cueMeshArtifacts.invalid')}</p>}
       <p className="text-[var(--dcc-secondary)]">{t('cueMeshArtifacts.help')}</p>
+      <div className="space-y-2 rounded-xl border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] p-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-2 text-[12px] font-medium">
+            <Link2 size={14} aria-hidden="true" className="shrink-0 text-[var(--dcc-secondary)]" />
+            <span className="truncate">主 Agent 能力绑定</span>
+          </div>
+          <button
+            type="button"
+            disabled={!endpoint || !leadAgentId || binding}
+            onClick={() => void bindToLeadAgent()}
+            className="inline-flex min-h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 text-[11px] hover:border-[var(--dcc-border-strong)] disabled:cursor-wait disabled:opacity-50"
+          >
+            {binding ? <RefreshCw size={12} className="animate-spin" aria-hidden="true" /> : <Link2 size={12} aria-hidden="true" />}
+            <span>{binding ? '绑定中…' : '绑定当前主 Agent'}</span>
+          </button>
+        </div>
+        <p className="text-[11px] leading-relaxed text-[var(--dcc-muted)]">
+          绑定后主 Agent 才会在受限 MCP 会话里发现交互产物、版本、评论与资料空间索引。不会自动授予文件、终端或外部网络权限。
+        </p>
+        <div className="flex flex-wrap gap-1.5 text-[10px] text-[var(--dcc-muted)]">
+          {['发布交互产物', '读取版本', '评论与评审', '资料空间索引'].map((capability) => (
+            <span key={capability} className="rounded-full border border-[var(--dcc-card-border)] px-2 py-0.5">{capability}</span>
+          ))}
+        </div>
+      </div>
       {onOpenMagpie && (
         <a
           href="#magpie"

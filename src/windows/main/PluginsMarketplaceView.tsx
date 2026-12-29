@@ -105,6 +105,13 @@ function buildTryPromptsForPlugin(plugin: StudioPluginEntry, agentName = BUDDY_N
       '检查当前工作区未提交的改动并按模块给出精简代码审查建议',
     ];
   }
+  if (plugin.id === 'cuemesh-magpie-artifacts') {
+    return [
+      '把当前讨论整理成一个可交互的 Magpie 产物，并在右侧预览，不要自动发布到外部平台',
+      '查看当前 Magpie 产物的版本、评论和评审状态，给出下一步修改建议',
+      '在资料空间搜索与当前会话相关的交互产物，并引用最匹配的版本',
+    ];
+  }
   if (plugin.id === 'figma') {
     return [
       '整理一套面向桌面端深浅双色主题的间距、字号与边框设计 Token 检查清单',

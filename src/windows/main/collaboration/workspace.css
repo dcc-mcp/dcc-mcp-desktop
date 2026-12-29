@@ -14,3 +14,15 @@
   min-width: 0;
   flex: 1;
 }
+
+/* Keep the inspector action reachable while the shared drawer changes from
+   a side column to a full-width narrow-pane overlay. */
+.dcc-work-item-delete {
+  right: min(28.5rem, calc(100% - 4.5rem));
+}
+
+@container (max-width: 960px) {
+  .dcc-work-item-delete {
+    right: 3.25rem;
+  }
+}

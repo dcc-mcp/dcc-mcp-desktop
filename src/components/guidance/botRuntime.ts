@@ -109,9 +109,21 @@ export async function readBotDirectory(signal: AbortSignal) {
 // Only a per-template catalog can authorize a model override. Global preferences,
 // a different session's ACP options and platform example lists are not substitutes.
 export async function readBotModels(choice: BotRuntime, signal: AbortSignal): Promise<ModelOptionItem[]> {
-  if (choice.status !== 'ready' || !choice.offersModels) return [];
+  if (choice.status !== 'ready') return [];
   const request = AbortSignal.any([signal, AbortSignal.timeout(5000)]);
-  const rows = await cuemeshClient.listAgentModels(choice.templateId, request);
+  let rows: ModelOptionItem[] = [];
+  try {
+    rows = await cuemeshClient.listAgentModels(choice.templateId, request);
+  } catch {
+    // Older CueMesh versions may expose the catalog through run-options only.
+    // Keep the selected runtime authoritative and retry through the same
+    // authenticated CueMesh catalog resolver.
+    rows = [];
+  }
+  if (!rows.length) {
+    const catalog = await cuemeshClient.discoverModelCatalog(choice.templateId);
+    rows = catalog.models;
+  }
   request.throwIfAborted();
   const seen = new Set<string>();
   return rows.flatMap(row => {

@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { AudioLines, CircleAlert } from 'lucide-react';
+import { CircleAlert } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
 import { isTauriRuntime } from '../api/workbenchCommands';
 import type { LiveDccTarget } from '@dcc-mcp/live-call/types';
@@ -8,6 +8,7 @@ import { captureCallBinding } from '../lib/liveCallBinding';
 import { resolveDispatchCatalog } from '../lib/runOptions';
 import { isDraftThreadId } from '../lib/threadLifecycle';
 import type { SessionModelCatalog } from '../types/workbench';
+import { SkydiveMark } from './SkydiveMark';
 
 export interface VoiceContext {
   choice: { agent: string; model: string; effort: string; tier: string };
@@ -110,7 +111,7 @@ export function VoiceControlButton({ disabled, context, onError }: Props) {
       aria-busy={busy}
       className="grid size-[30px] shrink-0 place-items-center whitespace-nowrap rounded-full text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)] disabled:opacity-50"
     >
-      {error ? <CircleAlert size={15} className="shrink-0 text-[var(--dcc-warning)]" /> : <AudioLines size={15} />}
+      {error ? <CircleAlert size={15} className="shrink-0 text-[var(--dcc-warning)]" /> : <SkydiveMark size={15} />}
       {error && <span role="status" className="sr-only">{error}</span>}
     </button>
   );

@@ -994,6 +994,15 @@ export async function patchIssue(
   return { issue: normalizeIssueRecord(res.issue) };
 }
 
+export async function deleteIssue(
+  idOrKey: string,
+): Promise<{ deleted: boolean; id: string; count: number }> {
+  return requestJson<{ deleted: boolean; id: string; count: number }>(
+    `/api/v1/issues/${encodeURIComponent(idOrKey)}`,
+    { method: 'DELETE' },
+  );
+}
+
 export async function syncIssue(
   idOrKey: string,
   input: {

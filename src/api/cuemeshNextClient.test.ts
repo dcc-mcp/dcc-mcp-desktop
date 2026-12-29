@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   createIssue,
+  deleteIssue,
   handshakeCustomRuntime,
   listIssuePrs,
   listIssues,
@@ -150,5 +151,18 @@ describe('cuemeshNextClient PR #107 Super Agent APIs', () => {
       apply: false,
       target_path: undefined,
     });
+  });
+
+  it('deletes a local issue through the CueMesh issue contract', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(JSON.stringify({ deleted: true, id: 'iss_1', count: 2 }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+
+    await expect(deleteIssue('iss_1')).resolves.toEqual({ deleted: true, id: 'iss_1', count: 2 });
+    expect(fetchSpy.mock.calls[0]?.[1]?.method).toBe('DELETE');
+    expect(String(fetchSpy.mock.calls[0]?.[0] ?? '')).toContain('/api/v1/issues/iss_1');
   });
 });
