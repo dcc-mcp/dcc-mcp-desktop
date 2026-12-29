@@ -1426,6 +1426,17 @@
       "desc": "High information density and tight spacing to show more tool receipts per screen"
     }
   },
+  "chatTextSize": {
+    "title": "Conversation text size",
+    "description": "Adjust message and composer text only. Other controls and embedded DCC panels keep their size.",
+    "compact": "Compact",
+    "standard": "Standard",
+    "comfortable": "Comfortable",
+    "reset": "Reset conversation text size",
+    "preview": "Live preview",
+    "previewHeading": "Scene preparation",
+    "previewBody": "Review the active scene and prepare its reusable assets."
+  },
   "chatFonts": {
     "title": "Chat typography and stroke weight",
     "codex-sans": {

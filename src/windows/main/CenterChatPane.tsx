@@ -1174,6 +1174,7 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
     workspaceMode,
     layoutOverrides,
     chatSkin,
+    chatTextSize,
     reasoningDisplayMode,
     voiceListening,
     navHistory,
@@ -1985,7 +1986,7 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
       )}
 
       {/* Keep the same transcript, composer and input nodes through all layout changes. */}
-      <div className="dcc-chat-body contents">
+      <div className="dcc-chat-body contents" data-chat-text-size={!embedded && !mobile ? chatTextSize : undefined}>
       {landing && !chat.minimal && (
         <ComposerSnow background empty={!composerText && !callActive && !isAgentActive} />
       )}

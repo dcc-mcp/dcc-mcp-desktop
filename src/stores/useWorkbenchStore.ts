@@ -261,6 +261,7 @@ import type {
   BotChannelBinding,
   BuddyInstance,
   ChatFontPreset,
+  ChatTextSize,
   ChatInputOwner,
   ChatSkinId,
   ChatTurn,
@@ -411,6 +412,7 @@ interface PersistedPrefs {
   brightness?: number;
   chatSkin?: ChatSkinId;
   chatFont?: ChatFontPreset;
+  chatTextSize?: ChatTextSize;
   reasoningDisplayMode?: ReasoningDisplayMode;
   locale?: UiLocale;
   voiceEngine?: VoiceEngineId;
@@ -1279,6 +1281,7 @@ export interface WorkbenchState {
 
   // Appearance & Personalization
   chatFont: ChatFontPreset;
+  chatTextSize: ChatTextSize;
   reasoningDisplayMode: ReasoningDisplayMode;
   locale: UiLocale;
   oraPhase: OraPhase;
@@ -1499,6 +1502,7 @@ export interface WorkbenchState {
   setBrightness: (value: number) => void;
   setChatSkin: (chatSkin: ChatSkinId) => void;
   setChatFont: (chatFont: ChatFontPreset) => void;
+  setChatTextSize: (chatTextSize: ChatTextSize) => void;
   setReasoningDisplayMode: (mode: ReasoningDisplayMode) => void;
   setLocale: (locale: UiLocale) => void;
   setVoiceEngine: (engine: VoiceEngineId) => void;
@@ -2305,6 +2309,10 @@ const initialBrightness = initialPrefs.brightness ?? 1;
 const initialChatSkin: ChatSkinId =
   initialPrefs.chatSkin ?? initialEffectiveLayout.recommendedChatSkin;
 const initialChatFont: ChatFontPreset = initialPrefs.chatFont ?? 'codex-sans';
+const initialChatTextSize: ChatTextSize =
+  initialPrefs.chatTextSize === 'compact' || initialPrefs.chatTextSize === 'comfortable'
+    ? initialPrefs.chatTextSize
+    : 'standard';
 const initialReasoningDisplayMode: ReasoningDisplayMode =
   initialPrefs.reasoningDisplayMode === 'hidden' ||
   initialPrefs.reasoningDisplayMode === 'minimal' ||
@@ -2923,6 +2931,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   brightness: initialBrightness,
   chatSkin: initialChatSkin,
   chatFont: initialChatFont,
+  chatTextSize: initialChatTextSize,
   reasoningDisplayMode: initialReasoningDisplayMode,
   locale: initialLocale,
   oraPhase: 'idle',
@@ -3441,6 +3450,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       get().workspaceMode,
     );
     set({ chatFont });
+  },
+
+  setChatTextSize: (chatTextSize) => {
+    savePrefs({ chatTextSize });
+    set({ chatTextSize });
   },
 
   setReasoningDisplayMode: (reasoningDisplayMode) => {

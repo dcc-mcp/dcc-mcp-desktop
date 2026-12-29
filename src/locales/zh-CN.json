@@ -1426,6 +1426,17 @@
       "desc": "高信息密度排版与紧凑间距，同屏展示更多工具回执"
     }
   },
+  "chatTextSize": {
+    "title": "对话字号",
+    "description": "仅调整对话正文与输入框的字号，其他控件及嵌入的 DCC 面板尺寸不变。",
+    "compact": "紧凑",
+    "standard": "标准",
+    "comfortable": "舒适",
+    "reset": "重置对话字号",
+    "preview": "实时预览",
+    "previewHeading": "场景准备",
+    "previewBody": "检查当前场景，并准备可复用的资产。"
+  },
   "chatFonts": {
     "title": "对话字体与笔画字重",
     "codex-sans": {

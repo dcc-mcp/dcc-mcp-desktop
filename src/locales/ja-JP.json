@@ -1426,6 +1426,17 @@
       "desc": "高密度な組版と狭い余白で、ツール結果をより多く表示"
     }
   },
+  "chatTextSize": {
+    "title": "チャットの文字サイズ",
+    "description": "メッセージと入力欄の文字だけを調整します。その他の操作部品と埋め込み DCC パネルのサイズは変わりません。",
+    "compact": "コンパクト",
+    "standard": "標準",
+    "comfortable": "ゆったり",
+    "reset": "チャットの文字サイズをリセット",
+    "preview": "ライブプレビュー",
+    "previewHeading": "シーンの準備",
+    "previewBody": "現在のシーンを確認し、再利用できるアセットを準備します。"
+  },
   "chatFonts": {
     "title": "チャットの書体とウェイト",
     "codex-sans": {

@@ -813,6 +813,34 @@ button:focus-visible {
   font-variant-numeric: tabular-nums;
 }
 
+/* Desktop conversation text density stays local to the transcript, composer, and preview.
+   Native hosts keep their own typography; UI controls keep the root scale. */
+[data-chat-text-size="compact"] {
+  --dcc-type-body: 12px;
+  --dcc-type-h3: 13px;
+  --dcc-type-h2: 14px;
+  --dcc-type-h1: 16px;
+}
+[data-chat-text-size="comfortable"] {
+  --dcc-type-body: 16px;
+  --dcc-type-h3: 17px;
+  --dcc-type-h2: 18px;
+  --dcc-type-h1: 20px;
+}
+[data-chat-text-size] .dcc-prose {
+  font-size: var(--dcc-type-body);
+}
+[data-chat-text-size] .dc-prose.dcc-prose {
+  font-size: var(--dcc-type-body);
+  line-height: 1.68;
+}
+[data-chat-text-size] .dcc-prose h1 { font-size: var(--dcc-type-h1); }
+[data-chat-text-size] .dcc-prose h2 { font-size: var(--dcc-type-h2); }
+[data-chat-text-size] .dcc-prose h3 { font-size: var(--dcc-type-h3); }
+[data-chat-text-size] .dcc-prose h4 { font-size: var(--dcc-type-body); }
+.dcc-chat-body[data-chat-text-size] .dcc-composer-box textarea {
+  font-size: var(--dcc-type-body);
+}
 /* Unified Editorial GFM Prose Typography (Codex & Antigravity integer-px standard) */
 .dcc-prose {
   font-family: var(--dcc-font-sans);
