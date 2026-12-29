@@ -86,7 +86,7 @@ authorization separately in compact rows; the selected inspector preserves all
 five explicit evidence domains. Desktop widths use an adjacent inspector, while
 narrow widths keep the library visible until a row is explicitly opened and
 display compact inline evidence. Closing the inline inspector restores focus to
-its row. Registration and execution remain disabled.
+its row and leaves every compact row collapsed. At the 780px container breakpoint, the single visible inspector switches between adjacent selection (aria-pressed) and inline expansion (aria-expanded); explicitly selected rows and keyboard focus are preserved across resize. Registration and execution remain disabled.
 
 The search and filter counts are transient projections of the supplied rows.
 "Discovered" means confirmed discovery, not installability. Optional app kind,

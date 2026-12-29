@@ -25,8 +25,18 @@ const ready: AppsRegistryViewState = {
 };
 let view: ReactTestRenderer;
 const onRefresh = vi.fn();
+let resizeCallback: ResizeObserverCallback;
+const disconnect = vi.fn();
+const resize = (width: number) => act(() => resizeCallback(
+  [{ contentRect: { width } } as ResizeObserverEntry], {} as ResizeObserver,
+));
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.stubGlobal('ResizeObserver', class {
+    constructor(callback: ResizeObserverCallback) { resizeCallback = callback; }
+    observe() {}
+    disconnect = disconnect;
+  });
   vi.stubGlobal('fetch', vi.fn(() => { throw new Error('Unexpected network'); }));
 });
 afterEach(() => {
@@ -35,8 +45,11 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.resetAllMocks();
 });
-const mount = (state: AppsRegistryViewState) => act(() => {
-  view = create(createElement(AppsRegistryPanel, { state, onRefresh }));
+const mount = (state: AppsRegistryViewState, width = 900) => act(() => {
+  view = create(createElement(AppsRegistryPanel, { state, onRefresh }), {
+    createNodeMock: element => element.props.className === 'apps-registry-toolbar'
+      ? { getBoundingClientRect: () => ({ width }) } : null,
+  });
 });
 const markup = () => JSON.stringify(view.toJSON());
 const button = (label: string) => view.root.findAllByType('button').find(
@@ -120,17 +133,48 @@ describe('Apps settings projection fixture', () => {
     expect(markup()).not.toContain('Authorization: Denied');
   });
 
-  it('restores list selection after the compact inspector closes without invoking registry actions', () => {
-    mount(ready);
+  it('restores focus and closes all compact evidence without selecting another row', () => {
+    mount(ready, 380);
+    expect(button('Inspect Private Editor').props['aria-expanded']).toBe(false);
+    expect(button('Inspect Preview Job').props['aria-expanded']).toBe(false);
+    expect(markup()).not.toContain('Authorization: Denied');
     act(() => button('Inspect Preview Job').props.onClick());
     const focus = vi.fn();
     act(() => button('Close details').props.onClick({
       currentTarget: { closest: () => ({ querySelector: () => ({ focus }) }) },
     }));
     expect(focus).toHaveBeenCalledOnce();
-    expect(button('Inspect Private Editor').props['aria-pressed']).toBe(true);
+    expect(button('Inspect Private Editor').props['aria-expanded']).toBe(false);
+    expect(button('Inspect Preview Job').props['aria-expanded']).toBe(false);
+    expect(button('Inspect Private Editor').props['aria-pressed']).toBeUndefined();
+    expect(markup()).not.toContain('Capability: Not confirmed');
     expect(view.root.findAllByType('button').some(b => b.props['aria-label'] === 'Close details')).toBe(false);
     expect(onRefresh).not.toHaveBeenCalled();
+  });
+
+  it('keeps responsive selection truthful across the container breakpoint', () => {
+    mount(ready, 779);
+    const job = 'Inspect Preview Job';
+    expect(button(job).props['aria-expanded']).toBe(false);
+    resize(780);
+    expect(button('Inspect Private Editor').props['aria-pressed']).toBe(true);
+    expect(button(job).props['aria-expanded']).toBeUndefined();
+    resize(779);
+    expect(button('Inspect Private Editor').props['aria-expanded']).toBe(false);
+    act(() => button(job).props.onClick());
+    expect(button(job).props['aria-expanded']).toBe(true);
+    expect(markup()).toContain('Connection: Not required');
+    resize(780);
+    expect(button(job).props['aria-pressed']).toBe(true);
+    expect(markup()).not.toContain('Close details');
+    resize(779);
+    expect(button(job).props['aria-expanded']).toBe(true);
+    expect(markup()).toContain('Close details');
+    act(() => button(job).props.onClick());
+    expect(button(job).props['aria-expanded']).toBe(false);
+    expect(markup()).not.toContain('Connection: Not required');
+    act(() => view.update(createElement(AppsRegistryPanel, { state: { kind: 'disconnected' }, onRefresh })));
+    expect(disconnect).toHaveBeenCalledOnce();
   });
 
   it('uses the existing exact catalog mark only with explicit presentation identity', () => {

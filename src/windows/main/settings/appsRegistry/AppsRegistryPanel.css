@@ -276,7 +276,8 @@
   background: var(--dcc-hover, var(--dcc-card));
 }
 
-.apps-registry-row[aria-pressed="true"] {
+.apps-registry-row[aria-pressed="true"],
+.apps-registry-row[aria-expanded="true"] {
   background: var(--dcc-card);
   box-shadow: inset 2px 0 var(--dcc-secondary);
 }
@@ -379,7 +380,7 @@
 }
 
 .apps-registry-wide-inspector {
-  display: none;
+  min-width: 0;
 }
 
 .apps-registry-inline-inspector {
@@ -575,15 +576,6 @@
     grid-template-columns: minmax(0, 1fr) minmax(270px, 33%);
     gap: 22px;
     align-items: start;
-  }
-
-  .apps-registry-wide-inspector {
-    display: block;
-    min-width: 0;
-  }
-
-  .apps-registry-inline-inspector {
-    display: none;
   }
 
   .apps-registry-row {

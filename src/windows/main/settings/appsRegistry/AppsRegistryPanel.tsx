@@ -5,7 +5,7 @@
  * Until the negotiated CueMesh contract is wired, this panel is fixture-only.
  * Do not populate it with process guesses, legacy discovery, paths or secrets.
  */
-import { useState, type MouseEvent } from 'react';
+import { useLayoutEffect, useRef, useState, type MouseEvent } from 'react';
 import {
   AppWindow, Box, Check, ChevronRight, CircleAlert, CircleHelp, Clapperboard,
   FolderOpen, LockKeyhole, Minus, Monitor, Paintbrush, Plus, RefreshCw, Search,
@@ -172,16 +172,38 @@ function AppLibrary({ applications }: { applications: readonly AppsRegistryRow[]
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<AppFilter>('All');
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [wide, setWide] = useState(false);
+  const toolbar = useRef<HTMLDivElement>(null);
+  const inlineInspector = useRef<HTMLDivElement>(null);
+
+  // Match the named CSS container's 780px breakpoint, not the viewport width.
+  // Render only the applicable inspector so its visual and accessible states agree.
+  useLayoutEffect(() => {
+    const element = toolbar.current;
+    if (!element) return;
+    const update = (width: number) => {
+      const nextWide = width >= 780;
+      const inspector = inlineInspector.current;
+      if (nextWide && inspector?.contains(inspector.ownerDocument.activeElement)) {
+        inspector.closest('li')?.querySelector('button')?.focus();
+      }
+      setWide(nextWide);
+    };
+    update(element.getBoundingClientRect().width);
+    const observer = new ResizeObserver(([entry]) => update(entry.contentRect.width));
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
   const query = search.trim().toLocaleLowerCase();
   const searched = applications.filter(app =>
     [app.name, ...app.aliases].some(value => value.toLocaleLowerCase().includes(query)),
   );
   const visible = searched.filter(app => matchesFilter(app, filter));
-  const selected = visible.find(app => app.id === selectedId) ?? visible[0];
+  const selected = visible.find(app => app.id === selectedId) ?? (wide ? visible[0] : undefined);
 
   return (
     <>
-      <div className="apps-registry-toolbar">
+      <div className="apps-registry-toolbar" ref={toolbar}>
         <div className="apps-registry-search">
           <Search aria-hidden="true" size={17} strokeWidth={1.8} />
           <input
@@ -233,8 +255,9 @@ function AppLibrary({ applications }: { applications: readonly AppsRegistryRow[]
                   type="button"
                   className="apps-registry-row"
                   aria-label={`Inspect ${app.name}`}
-                  aria-pressed={selected?.id === app.id}
-                  onClick={() => setSelectedId(app.id)}
+                  aria-pressed={wide ? selected?.id === app.id : undefined}
+                  aria-expanded={wide ? undefined : selected?.id === app.id}
+                  onClick={() => setSelectedId(!wide && selectedId === app.id ? null : app.id)}
                 >
                   <AppMark app={app} />
                   <span className="apps-registry-identity">
@@ -249,8 +272,8 @@ function AppLibrary({ applications }: { applications: readonly AppsRegistryRow[]
                   </span>
                   <ChevronRight className="apps-registry-chevron" aria-hidden="true" size={16} strokeWidth={1.8} />
                 </button>
-                {selected?.id === app.id && selectedId === app.id && (
-                  <div className="apps-registry-inline-inspector">
+                {!wide && selected?.id === app.id && (
+                  <div className="apps-registry-inline-inspector" ref={inlineInspector}>
                     <AppInspector
                       app={selected}
                       onClose={event => {
@@ -263,7 +286,7 @@ function AppLibrary({ applications }: { applications: readonly AppsRegistryRow[]
               </li>
             ))}
           </ul>
-          {selected && (
+          {wide && selected && (
             <aside className="apps-registry-wide-inspector">
               <AppInspector app={selected} />
             </aside>
