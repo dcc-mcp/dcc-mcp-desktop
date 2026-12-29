@@ -103,7 +103,7 @@ import { submitAction, submitShortcut, type SubmitMode } from '../../platform/do
 import { liveCallUnavailableMessage, useLiveCallStore } from '../../stores/useLiveCallStore';
 import { captureCallBinding } from '../../lib/liveCallBinding';
 import { resolveCallShortcut } from '@dcc-mcp/live-call/shortcuts';
-import { isLiveCallActive } from '@dcc-mcp/live-call/types';
+import { isLiveCallActive, isLiveCallVisible } from '@dcc-mcp/live-call/types';
 import { userFacingGoals } from '../../lib/autonomy';
 import { isDraftThreadId } from '../../lib/threadLifecycle';
 import { AudioLines, Crosshair, GitPullRequest, Globe, History, PhoneCall } from 'lucide-react';
@@ -1823,7 +1823,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
           )}
 
           <div className={layered ? 'dcc-composer-stack' : undefined} data-context={showContext || undefined}>
-          {home && showContext && !visibleQueuedPrompts.length && !isRunning && !isLiveCallActive(livePhase) && !composerStatusOpen &&
+          {home && showContext && !visibleQueuedPrompts.length && !isRunning && !isLiveCallVisible(livePhase) && !composerStatusOpen &&
             !showDockedOngoingGoal && !lastHangupSummary && <ComposerBuddy />}
           {showContext && <ProjectContextBar compactRow mode="full"
             onRequestExpand={() => setWorkspaceBarExpanded(true)} />}

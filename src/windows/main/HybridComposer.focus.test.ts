@@ -1,6 +1,7 @@
 import { act, createElement } from 'react';
 import { create } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { useLiveCallStore } from '../../stores/useLiveCallStore';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
 import { HybridComposer } from './HybridComposer';
 import * as clipboard from '../../api/clipboardClient';
@@ -433,6 +434,29 @@ it('clears the landing spot for queued controls while preserving the draft and i
   expect(useWorkbenchStore.getState().composerText).toBe('keep me');
   const toggle = view!.root.findAllByProps({ 'data-testid': 'unified-execution-mode-toggle' });
   if (toggle.length) act(() => { toggle[0].props.onClick(); });
+});
+
+it('keeps the home mascot out of the visible call retry card and restores it on dismissal', () => {
+  vi.stubGlobal('document', Object.assign(new EventTarget(), {
+    querySelector: () => null, getElementById: () => null,
+  }));
+  const original = useLiveCallStore.getState();
+  try {
+    act(() => useLiveCallStore.setState({ phase: 'idle', lastHangupSummary: null, mediaIssue: null }));
+    act(() => { view = create(createElement(HybridComposer, { home: true })); });
+    const mascot = () => view!.root.findAllByProps({ 'data-testid': 'composer-buddy' });
+    expect(mascot()).toHaveLength(1);
+    for (const phase of ['error', 'ended'] as const) {
+      act(() => useLiveCallStore.setState({ phase, caption: 'Voice connection failed' }));
+      expect(mascot()).toHaveLength(0);
+      expect(view!.root.findByProps({ 'data-testid': 'live-call-bar' }).props['data-live-call-phase']).toBe(phase);
+      expect(view!.root.findByProps({ 'data-testid': 'live-call-retry' })).toBeDefined();
+    }
+    act(() => useLiveCallStore.setState({ phase: 'idle' }));
+    expect(mascot()).toHaveLength(1);
+  } finally {
+    act(() => useLiveCallStore.setState(original, true));
+  }
 });
 
 it('invokes stop action while active turn is running and exposes dictation/popover controls', () => {
