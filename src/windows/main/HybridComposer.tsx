@@ -1295,7 +1295,8 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
   const permission = usePermissionStatus(policySession, pickerAgent, liveControls.ownsChat || !!selectedPlan);
   const permissionTitle = [permission.title, permission.label].filter(Boolean).join(' · ');
   const layered = !embedded && !minimal && !bottomDock;
-  const showContext = layered && !workspaceBarExpanded;
+  const existingThread = Boolean(activeThread && !activeThread.isDraft);
+  const showContext = layered && !workspaceBarExpanded && !existingThread;
 
   return (
     <div ref={rootContainerRef} className="dcc-composer shrink-0 px-3 pb-4 pt-1 sm:px-5 lg:px-6">
@@ -1481,6 +1482,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
             explicitlyExpanded: workspaceBarExpanded,
             isPersonalThread: compactContext,
           });
+          if (existingThread && !workspaceBarExpanded) return null;
           if (showContext && hasBoundProject) return null;
           if (showContext || barMode === 'hidden' || (barMode === 'bound-pill' && !workspaceBarExpanded)) {
             return (

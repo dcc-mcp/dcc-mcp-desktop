@@ -2,7 +2,6 @@ import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Check, Copy, Layers, Link2, RefreshCw } from 'lucide-react';
 import { extractCloudRelayNodePrefix, resolveCueMeshOrigin } from '../../../platform/platformAdapter';
-import { useWorkbenchStore } from '../../../stores/useWorkbenchStore';
 
 // This card describes the configured CueMesh endpoint, never a login link.
 // Only a bare service origin or the standard relay prefix may be copied.
@@ -19,21 +18,28 @@ function artifactEndpoint(raw: string): string | null {
   }
 }
 
-export function MagpieMcpCard({ onOpenMagpie }: { onOpenMagpie?: () => void }) {
+export function MagpieMcpCard({
+  onOpenMagpie,
+  onBindLeadAgent,
+}: {
+  onOpenMagpie?: () => void;
+  onBindLeadAgent?: () => Promise<void>;
+}) {
   const endpoint = artifactEndpoint(resolveCueMeshOrigin());
   // Discard pending clipboard results and confirmations when connections change.
-  return <ArtifactSettings key={endpoint} endpoint={endpoint} onOpenMagpie={onOpenMagpie} />;
+  return <ArtifactSettings key={endpoint} endpoint={endpoint} onOpenMagpie={onOpenMagpie} onBindLeadAgent={onBindLeadAgent} />;
 }
 
 function ArtifactSettings({
   endpoint,
   onOpenMagpie,
+  onBindLeadAgent,
 }: {
   endpoint: string | null;
   onOpenMagpie?: () => void;
+  onBindLeadAgent?: () => Promise<void>;
 }) {
   const { t } = useTranslation();
-  const { leadAgentId, savePluginConfiguration, showToast } = useWorkbenchStore();
   const [status, setStatus] = useState<'idle' | 'copied' | 'failed'>('idle');
   const [binding, setBinding] = useState(false);
   const snippet = endpoint && JSON.stringify({
@@ -42,16 +48,10 @@ function ArtifactSettings({
   const copied = status === 'copied';
 
   const bindToLeadAgent = async () => {
-    if (!endpoint || !leadAgentId) return;
+    if (!onBindLeadAgent) return;
     setBinding(true);
     try {
-      await savePluginConfiguration('cuemesh-magpie-artifacts', {
-        endpoint,
-        boundAgentIds: [leadAgentId],
-      });
-      showToast('Magpie 能力已绑定到当前主 Agent');
-    } catch (error) {
-      showToast(error instanceof Error ? error.message : '绑定 Magpie 能力失败');
+      await onBindLeadAgent();
     } finally {
       setBinding(false);
     }
@@ -89,7 +89,7 @@ function ArtifactSettings({
         </div>
       ) : <p role="status">{t('cueMeshArtifacts.invalid')}</p>}
       <p className="text-[var(--dcc-secondary)]">{t('cueMeshArtifacts.help')}</p>
-      <div className="space-y-2 rounded-xl border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] p-3">
+      {onBindLeadAgent && <div className="space-y-2 rounded-xl border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] p-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2 text-[12px] font-medium">
             <Link2 size={14} aria-hidden="true" className="shrink-0 text-[var(--dcc-secondary)]" />
@@ -97,7 +97,7 @@ function ArtifactSettings({
           </div>
           <button
             type="button"
-            disabled={!endpoint || !leadAgentId || binding}
+            disabled={!endpoint || binding}
             onClick={() => void bindToLeadAgent()}
             className="inline-flex min-h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 text-[11px] hover:border-[var(--dcc-border-strong)] disabled:cursor-wait disabled:opacity-50"
           >
@@ -113,7 +113,7 @@ function ArtifactSettings({
             <span key={capability} className="rounded-full border border-[var(--dcc-card-border)] px-2 py-0.5">{capability}</span>
           ))}
         </div>
-      </div>
+      </div>}
       {onOpenMagpie && (
         <a
           href="#magpie"

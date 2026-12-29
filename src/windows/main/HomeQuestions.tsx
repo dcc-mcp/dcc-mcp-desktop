@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ArrowUpRight, Clock3, History, PenLine } from 'lucide-react';
+import { ArrowUpRight, Clock3, History, PenLine, RefreshCw, Settings2 } from 'lucide-react';
 import { cuemeshClient } from '../../api/cuemeshClient';
+import { scanLocalAgents } from '../../api/workbenchCommands';
 import { useExternalSessionsStore } from '../../stores/useExternalSessionsStore';
 import { useGuidanceStore } from '../../stores/useGuidanceStore';
 import { useProactiveAgentStore } from '../../stores/useProactiveAgentStore';
@@ -35,6 +36,56 @@ function keyOf(action: HomeAction) {
   if ('threadId' in action) return [action.kind, action.threadId, action.title].join(':');
   if (action.kind === 'setup') return action.kind + ':' + action.id;
   return action.kind;
+}
+
+function HomeAgentDiscovery() {
+  const agentCount = useWorkbenchStore((state) => state.cuemeshAgents.length);
+  const online = useWorkbenchStore((state) => state.cuemeshOnline);
+  const [checking, setChecking] = useState(false);
+  const [found, setFound] = useState<string[]>([]);
+
+  const discover = async () => {
+    setChecking(true);
+    try {
+      const [agents, local] = await Promise.all([
+        cuemeshClient.listAgents().catch(() => []),
+        scanLocalAgents().catch(() => []),
+      ]);
+      if (agents.length > 0) {
+        useWorkbenchStore.setState({ cuemeshAgents: agents });
+        return;
+      }
+      useWorkbenchStore.setState({ detectedAgents: local });
+      setFound(local.filter((item) => item.installed).map((item) => item.display_name).slice(0, 4));
+    } finally {
+      setChecking(false);
+    }
+  };
+
+  useEffect(() => {
+    if (agentCount === 0 && online) void discover();
+  }, [agentCount, online]);
+
+  if (agentCount > 0) return null;
+  return (
+    <div data-testid="home-agent-discovery" className="mb-3 rounded-[12px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-3 py-2.5">
+      <div className="flex items-center gap-2">
+        <span className="min-w-0 flex-1 text-[12px] font-medium text-[var(--dcc-text)]">还没有可用 Agent</span>
+        <button type="button" onClick={() => void discover()} disabled={checking}
+          className="inline-flex h-7 items-center gap-1 rounded-lg border border-[var(--dcc-card-border)] px-2 text-[11px] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)] disabled:opacity-50">
+          <RefreshCw size={12} className={checking ? 'animate-spin' : ''} aria-hidden="true" />
+          <span>刷新</span>
+        </button>
+        <button type="button" onClick={() => { useGuidanceStore.getState().requestSettingsTab('mcp'); useWorkbenchStore.getState().setRailView('settings'); }}
+          title="打开 Agent 设置" aria-label="打开 Agent 设置"
+          className="grid size-7 place-items-center rounded-lg text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]">
+          <Settings2 size={13} aria-hidden="true" />
+        </button>
+      </div>
+      <p className="mt-1 text-[11px] text-[var(--dcc-muted)]">自动发现本机新安装的工具。</p>
+      {found.length > 0 && <div className="mt-2 flex flex-wrap gap-1.5">{found.map((name) => <span key={name} className="rounded-full border border-[var(--dcc-card-border)] px-2 py-0.5 text-[10px] text-[var(--dcc-secondary)]">{name}</span>)}</div>}
+    </div>
+  );
 }
 
 export function HomeQuestions({ portrait, landing }: {
@@ -112,6 +163,7 @@ export function HomeQuestions({ portrait, landing }: {
   return (
     <section data-testid="home-questions" className="w-full min-w-0">
       {illustrated ? <HomeIllustration portrait={portrait} heading={heading} /> : heading}
+      {landing === 'standard' && <HomeAgentDiscovery />}
       <div className="dcc-chat-suggestions grid gap-0.5">
         {actions.slice(0, more ? 3 : 2).map((action) => {
           const label = t(`homeIdeas.${action.kind}`, {
