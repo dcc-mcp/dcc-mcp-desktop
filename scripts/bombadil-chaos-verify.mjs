@@ -40,6 +40,7 @@ function parseArgs(argv) {
     url: 'http://127.0.0.1:4173/?cuemesh=http://127.0.0.1:17488',
     serveDist: false,
     distDir: path.resolve(process.cwd(), 'dist'),
+    customDist: false,
     steps: isCiFlag ? 30 : 45,
     seed: isCiFlag ? 20261217 : (Date.now() & 0x7fffffff) || 1337,
     resize: !argv.includes('--no-resize'),
@@ -58,6 +59,7 @@ function parseArgs(argv) {
     else if (a === '--dist' && argv[i + 1]) {
       opts.serveDist = true;
       opts.distDir = path.resolve(argv[++i]);
+      opts.customDist = true;
     } else if (a === '--steps' && argv[i + 1]) opts.steps = Math.max(1, Number(argv[++i]) || 30);
     else if (a === '--seed' && argv[i + 1]) opts.seed = Number(argv[++i]) >>> 0;
     else if (a === '--resize') opts.resize = true;
@@ -420,7 +422,7 @@ async function main() {
           action: actionDesc,
           viewport: activeViewport.id,
           screenshotPath,
-          reproducer: buildReproducerCommand(opts),
+          reproducer: buildReproducerCommand(opts.customDist ? opts : { ...opts, distDir: undefined }),
           failedChecks: (result?.checks || []).filter((c) => !c.ok),
           auditErrorDetails: result?.auditErrorDetails || [],
           result: result?.missing ? { missing: true } : undefined,
@@ -441,11 +443,14 @@ async function main() {
     await waitMs(450);
 
     // Step 0 baseline check
-    await checkState(0, 'initial-mount');
+    const baselineOk = await checkState(0, 'initial-mount');
+    if (!baselineOk) {
+      console.error(`[chaos] 0/${opts.steps} FAIL ${activeViewport.id} initial-mount`);
+    }
 
     let consecutiveModalSteps = 0;
 
-    for (let step = 1; step <= opts.steps; step += 1) {
+    for (let step = 1; step <= opts.steps && (baselineOk || !opts.failFast); step += 1) {
       const discovered = await discoverInteractiveControls();
       if (discovered.hasModal) {
         coverage.modalsEncountered += 1;
@@ -580,7 +585,7 @@ async function main() {
       injectedFaults: previewServer?.getInjectedFaultCount?.() ?? 0,
       faultedRoutes: previewServer?.getInjectedFaultRoutes?.() ?? {},
       targetUrl,
-      reproducer: buildReproducerCommand(opts),
+      reproducer: buildReproducerCommand(opts.customDist ? opts : { ...opts, distDir: undefined }),
       traceDigest,
       coverage: coverageSummary,
       coverageAdequate: coverageEvaluation.adequate,

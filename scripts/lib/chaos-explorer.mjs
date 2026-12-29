@@ -207,8 +207,12 @@ export function computeCoverageSchedule({
  */
 export function buildReproducerCommand(opts) {
   const parts = ['node scripts/bombadil-chaos-verify.mjs'];
-  if (opts.serveDist) parts.push('--serve-dist');
-  else parts.push(`--url ${JSON.stringify(opts.url)}`);
+  if (opts.serveDist) {
+    parts.push('--serve-dist');
+    if (opts.distDir) parts.push(`--dist ${JSON.stringify(opts.distDir)}`);
+  } else {
+    parts.push(`--url ${JSON.stringify(opts.url)}`);
+  }
   parts.push(`--seed ${opts.seed}`);
   parts.push(`--steps ${Math.max(1, opts.steps)}`);
   if (opts.ci) parts.push('--ci');

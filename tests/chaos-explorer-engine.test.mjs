@@ -244,3 +244,33 @@ test('computeCoverageSchedule preserves minimumShortcuts across larger budgets',
   assert.equal(truncatedBudget.minimumShortcuts, 3);
   assert.equal(truncatedBudget.forceShortcut, true);
 });
+
+test('buildReproducerCommand preserves custom distDir when supplied and omits it when undefined', () => {
+  const customDist = 'custom build/dist';
+  const withDist = buildReproducerCommand({
+    serveDist: true,
+    distDir: customDist,
+    url: 'http://127.0.0.1:4173',
+    seed: 42,
+    steps: 30,
+    ci: false,
+    coverageGuided: false,
+    resize: true,
+    faultRate: 0,
+  });
+  assert.match(withDist, /--serve-dist\b/);
+  assert.ok(withDist.includes(`--dist ${JSON.stringify(customDist)}`), `expected --dist in: ${withDist}`);
+
+  const withoutDist = buildReproducerCommand({
+    serveDist: true,
+    url: 'http://127.0.0.1:4173',
+    seed: 42,
+    steps: 30,
+    ci: false,
+    coverageGuided: false,
+    resize: true,
+    faultRate: 0,
+  });
+  assert.match(withoutDist, /--serve-dist\b/);
+  assert.doesNotMatch(withoutDist, /--dist\b/);
+});
