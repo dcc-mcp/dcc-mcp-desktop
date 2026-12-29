@@ -1068,7 +1068,8 @@
     "composerPlusPlugins": "Manage Plugins (DCC-MCP / GitHub / Figma…)",
     "toastInstalled": "Installed and enabled plugin: {{name}}",
     "toastUninstalled": "Uninstalled plugin: {{name}}",
-    "toastConfigured": "Saved plugin settings: {{name}}"
+    "toastConfigured": "Saved plugin settings: {{name}}",
+    "toastConfigureMissing": "Plugin \"{{name}}\" was not found in the updated catalog."
   },
   "cards": {
     "personalAgent": "Personal Agent",

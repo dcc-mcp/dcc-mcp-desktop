@@ -3737,6 +3737,31 @@ function discoverRealHostCatalogEntries() {
     configKeyLabel: 'DCC_CUA_SKIN',
   });
 
+  // B2. Core Built-in #3: Magpie Interactive Artifacts
+  entriesById.set('cuemesh-magpie-artifacts', {
+    id: 'cuemesh-magpie-artifacts',
+    name: 'Magpie Interactive Artifacts',
+    publisher: 'CueMesh',
+    category: 'collab',
+    version: '0.4.0',
+    iconBg: '#27272a',
+    iconFg: '#f4f4f5',
+    monogram: 'MA',
+    isBuiltInDefault: true,
+    defaultInstalled: true,
+    defaultEnabled: true,
+    transport: 'streamable-http',
+    endpoint: `${(runtimeCfg.cuemeshUrl || CUEMESH_URL).replace(/\/$/, '')}/mcp`,
+    authType: 'hmac-capability',
+    repoUrl: 'https://github.com/dcc-mcp/cuemesh',
+    summaryZh: '内嵌沙箱化交互微应用发布、批注审阅与单端口 /mcp 服务',
+    summaryEn: 'Sandboxed interactive review artifacts and built-in /mcp endpoint',
+    summaryJa: 'サンドボックス化されたインタラクティブ成果物と内蔵 /mcp エンドポイント',
+    mcpServers: ['cuemesh-artifacts'],
+    bundledSkills: ['generative_ui'],
+    configKeyLabel: 'MCP Endpoint',
+  });
+
   // C. Real Antigravity Installed Plugins on Disk (~/.gemini/config/plugins/*/plugin.json)
   const agyPluginsDir = path.join(home, '.gemini', 'config', 'plugins');
   if (fs.existsSync(agyPluginsDir)) {

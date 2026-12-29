@@ -188,6 +188,14 @@ export function StandardBrowserSurface({
   const themeRef = useRef(theme);
   themeRef.current = theme;
 
+  const loadTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const clearLoadTimeout = useCallback(() => {
+    if (loadTimeoutRef.current !== null) {
+      clearTimeout(loadTimeoutRef.current);
+      loadTimeoutRef.current = null;
+    }
+  }, []);
+
   // Hide native child WebView2 only when StandardBrowserSurface actually unmounts,
   // never on in-place URL navigation or theme toggles (which caused flicker & multi-second stalls).
   useEffect(() => {
@@ -210,6 +218,7 @@ export function StandardBrowserSurface({
     if (!isTauriRuntime()) return;
 
     let rafId = 0;
+    let cancelled = false;
     const syncBounds = () => {
       const el = containerRef.current;
       if (!el || !shouldMountNativeKernel) {
@@ -225,14 +234,22 @@ export function StandardBrowserSurface({
         return;
       }
       const rect = el.getBoundingClientRect();
-      void syncEmbeddedBrowser({
-        url: activeUrl,
-        x: Math.round(rect.left),
-        y: Math.round(rect.top),
-        width: Math.max(0, Math.round(rect.width)),
-        height: Math.max(0, Math.round(rect.height)),
-        visible: !pageLoadTimedOut && rect.width > 40 && rect.height > 40,
-        theme: themeRef.current,
+      void Promise.resolve(
+        syncEmbeddedBrowser({
+          url: activeUrl,
+          x: Math.round(rect.left),
+          y: Math.round(rect.top),
+          width: Math.max(0, Math.round(rect.width)),
+          height: Math.max(0, Math.round(rect.height)),
+          visible: !pageLoadTimedOut && rect.width > 40 && rect.height > 40,
+          theme: themeRef.current,
+        }),
+      ).then((nativeLoading) => {
+        if (!cancelled && nativeLoading === false) {
+          clearLoadTimeout();
+          setPageLoadTimedOut(false);
+          setPageLoading(false);
+        }
       });
     };
 
@@ -249,11 +266,12 @@ export function StandardBrowserSurface({
     if (containerRef.current) ro.observe(containerRef.current);
     window.addEventListener('resize', scheduleSync);
     return () => {
+      cancelled = true;
       if (rafId) window.cancelAnimationFrame(rafId);
       ro.disconnect();
       window.removeEventListener('resize', scheduleSync);
     };
-  }, [shouldMountNativeKernel, activeUrl, rightPaneCollapsed, pageLoadTimedOut]);
+  }, [shouldMountNativeKernel, activeUrl, rightPaneCollapsed, pageLoadTimedOut, clearLoadTimeout]);
 
   // Sync live color scheme immediately when the user toggles Light / Dark theme.
   useEffect(() => {
@@ -312,14 +330,6 @@ export function StandardBrowserSurface({
       void unlistenPromise.then((fn) => fn());
     };
   }, [composerText, setComposerText, setQuotedSelection, showToast, t]);
-
-  const loadTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const clearLoadTimeout = useCallback(() => {
-    if (loadTimeoutRef.current !== null) {
-      clearTimeout(loadTimeoutRef.current);
-      loadTimeoutRef.current = null;
-    }
-  }, []);
 
   // Show loading shimmer + skeleton backdrop while navigating or mounting WebView2.
   useEffect(() => {

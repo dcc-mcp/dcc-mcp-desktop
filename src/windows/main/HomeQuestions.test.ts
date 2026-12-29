@@ -193,4 +193,35 @@ describe('HomeQuestions agent discovery', () => {
     expect(useWorkbenchStore.getState().cuemeshAgents).toHaveLength(1);
     expect(view!.root.findAllByProps({ 'data-testid': 'home-agent-discovery' })).toHaveLength(0);
   });
+
+  it('preserves local scan results when CueMesh goes offline mid-scan', async () => {
+    let resolveLocal!: (items: Awaited<ReturnType<typeof workbenchCommands.scanLocalAgents>>) => void;
+    vi.spyOn(cuemeshClient, 'listAgents').mockRejectedValueOnce(new Error('offline'));
+    vi.spyOn(workbenchCommands, 'scanLocalAgents').mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveLocal = resolve;
+      }),
+    );
+    useWorkbenchStore.setState({
+      cuemeshAgents: [],
+      cuemeshOnline: true,
+    });
+
+    await act(async () => {
+      view = create(createElement(HomeQuestions, { portrait: null, landing: 'standard' }));
+    });
+    // CueMesh drops offline while the local scan is still in flight.
+    await act(async () => {
+      useWorkbenchStore.setState({ cuemeshOnline: false });
+    });
+    await act(async () => {
+      resolveLocal([
+        { display_name: 'Houdini', installed: true },
+      ] as Awaited<ReturnType<typeof workbenchCommands.scanLocalAgents>>);
+    });
+
+    const panel = view!.root.findByProps({ 'data-testid': 'home-agent-discovery' });
+    const text = panel.findAllByType('span').flatMap((node) => node.children);
+    expect(text).toContain('Houdini');
+  });
 });

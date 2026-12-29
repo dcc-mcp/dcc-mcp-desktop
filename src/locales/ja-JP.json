@@ -1068,7 +1068,8 @@
     "composerPlusPlugins": "プラグイン管理 (DCC-MCP / GitHub / Figma…)",
     "toastInstalled": "プラグインを導入・有効化しました：{{name}}",
     "toastUninstalled": "プラグインを解除しました：{{name}}",
-    "toastConfigured": "プラグイン設定を保存しました：{{name}}"
+    "toastConfigured": "プラグイン設定を保存しました：{{name}}",
+    "toastConfigureMissing": "更新後のプラグイン一覧に {{name}} が見つかりません。"
   },
   "cards": {
     "personalAgent": "パーソナルアシスタント",

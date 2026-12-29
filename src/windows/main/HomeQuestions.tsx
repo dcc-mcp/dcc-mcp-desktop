@@ -45,6 +45,7 @@ function HomeAgentDiscovery() {
   const [checking, setChecking] = useState(false);
   const [found, setFound] = useState<string[]>([]);
   const requestIdRef = useRef(0);
+  const remoteRequestIdRef = useRef(0);
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -52,11 +53,13 @@ function HomeAgentDiscovery() {
     return () => {
       mountedRef.current = false;
       requestIdRef.current += 1;
+      remoteRequestIdRef.current += 1;
     };
   }, []);
 
   const discover = useCallback(async () => {
     const requestId = ++requestIdRef.current;
+    const remoteRequestId = ++remoteRequestIdRef.current;
     const connectionRevision = cuemeshClient.getConnectionRevision();
     const initialAgents = useWorkbenchStore.getState().cuemeshAgents;
     setChecking(true);
@@ -65,15 +68,19 @@ function HomeAgentDiscovery() {
         cuemeshClient.listAgents().catch(() => []),
         scanLocalAgents().catch(() => []),
       ]);
-      if (
-        !mountedRef.current ||
-        requestId !== requestIdRef.current ||
-        connectionRevision !== cuemeshClient.getConnectionRevision()
-      ) {
+      if (!mountedRef.current || requestId !== requestIdRef.current) {
         return;
       }
+      const canApplyRemote =
+        remoteRequestId === remoteRequestIdRef.current &&
+        connectionRevision === cuemeshClient.getConnectionRevision();
       const currentAgents = useWorkbenchStore.getState().cuemeshAgents;
-      if (agents.length > 0 && currentAgents === initialAgents && currentAgents.length === 0) {
+      if (
+        canApplyRemote &&
+        agents.length > 0 &&
+        currentAgents === initialAgents &&
+        currentAgents.length === 0
+      ) {
         useWorkbenchStore.setState({ cuemeshAgents: agents });
         return;
       }
@@ -90,11 +97,14 @@ function HomeAgentDiscovery() {
     if (agentCount === 0 && online) {
       void discover();
     } else {
-      requestIdRef.current += 1;
-      setChecking(false);
+      remoteRequestIdRef.current += 1;
+      if (agentCount > 0) {
+        requestIdRef.current += 1;
+        setChecking(false);
+      }
     }
     return () => {
-      requestIdRef.current += 1;
+      remoteRequestIdRef.current += 1;
     };
   }, [agentCount, online, discover]);
 

@@ -204,13 +204,13 @@ export function WorkTrackersAndInboxView({ collaboration = false }: { collaborat
   }, [source, projectFilter, liveRosterRevision, leadAgentId]);
 
   const serverQuery = searchQuery.includes(':') ? searchQuery.trim() : undefined;
-  const loadAll = useCallback(async () => {
+  const loadAll = useCallback(async (): Promise<string | null> => {
     const current = ++request.current;
     setLoadError(false);
     setLoading(true);
     try {
       const fresh = await loadCollaborationData(serverQuery);
-      if (current !== request.current) return;
+      if (current !== request.current) return null;
       setData(fresh);
       setExternalItems([]);
       const extTrackers = fresh.sources.filter((t) => t.id !== 'local' && connected(t));
@@ -229,13 +229,16 @@ export function WorkTrackersAndInboxView({ collaboration = false }: { collaborat
       } else {
         setExternalItems([]);
       }
+      return null;
     } catch (err) {
-      if (current !== request.current) return;
+      if (current !== request.current) return null;
+      const message = err instanceof Error ? err.message : '加载工单与审批数据失败';
       setData(emptyCollaboration);
       setExternalItems([]);
       setSelectedIssueId(null);
       setLoadError(true);
-      if (!collaboration) showToast(err instanceof Error ? err.message : '加载工单与审批数据失败');
+      if (!collaboration) showToast(message);
+      return message;
     } finally {
       if (current === request.current) setLoading(false);
     }
@@ -405,8 +408,9 @@ export function WorkTrackersAndInboxView({ collaboration = false }: { collaborat
       const result = await deleteIssue(item.id);
       setSelectedIssueId((current) => (current === item.id ? null : current));
       setSyncPreview((current) => (current?.issueId === item.id ? null : current));
-      await loadAll();
-      showToast(result.count > 1 ? `已删除工单及 ${result.count - 1} 个子任务` : '已删除工单');
+      const reloadError = await loadAll();
+      const deletedMsg = result.count > 1 ? `已删除工单及 ${result.count - 1} 个子任务` : '已删除工单';
+      showToast(reloadError ? `${deletedMsg}，但刷新列表失败：${reloadError}` : deletedMsg);
     } catch (err) {
       showToast(err instanceof Error ? err.message : '删除工单失败');
     } finally {

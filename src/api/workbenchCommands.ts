@@ -567,10 +567,12 @@ export async function syncEmbeddedBrowser(params: {
   height: number;
   visible: boolean;
   theme?: 'dark' | 'light';
-}): Promise<void> {
+}): Promise<boolean | null> {
   if (isTauriRuntime()) {
-    await invoke<void>('sync_embedded_browser', params);
+    const loading = await invoke<boolean | null>('sync_embedded_browser', params);
+    return typeof loading === 'boolean' ? loading : null;
   }
+  return null;
 }
 
 export interface EmbeddedBrowserAgentOp {

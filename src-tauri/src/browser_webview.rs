@@ -16,7 +16,7 @@ use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, Url, WebviewUrl, W
 
 static AGENT_OP_SEQ: AtomicU64 = AtomicU64::new(1);
 
-const EMBEDDED_BROWSER_LABEL: &str = "embedded_standard_browser";
+pub const EMBEDDED_BROWSER_LABEL: &str = "embedded_standard_browser";
 /// Fixed UUID (`dcc-embed-browser-store`) identifying the embedded browser's own
 /// `WKWebsiteDataStore`, so clearing it can never touch the main window's data.
 #[cfg(target_os = "macos")]
@@ -25,7 +25,6 @@ const EMBEDDED_BROWSER_DATA_STORE_ID: [u8; 16] = [
 ];
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 const BROWSER_ELEMENT_COMMENT_EVENT: &str = "embedded-browser://element-comment";
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 const BROWSER_NAV_STATE_EVENT: &str = "embedded-browser://nav-state";
 const BROWSER_DOWNLOAD_EVENT: &str = "embedded-browser://download";
 
@@ -395,8 +394,23 @@ pub struct EmbeddedBrowserState {
     last_url: Mutex<String>,
     last_theme: Mutex<String>,
     last_bounds: Mutex<Option<(i32, i32, i32, i32)>>,
+    is_loading: Mutex<bool>,
     #[cfg(target_os = "windows")]
     pending_agent_ops: Mutex<HashMap<String, tokio::sync::oneshot::Sender<serde_json::Value>>>,
+}
+
+pub fn report_page_load(app: &AppHandle<Wry>, loading: bool) {
+    if let Some(state) = app.try_state::<EmbeddedBrowserState>() {
+        *state
+            .is_loading
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = loading;
+    }
+    let _ = app.emit_to(
+        "main",
+        BROWSER_NAV_STATE_EVENT,
+        serde_json::json!({ "loading": loading }),
+    );
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -523,10 +537,7 @@ fn attach_comment_bridge(webview: &tauri::Webview<Wry>, app: AppHandle<Wry>) {
         let mut start_token = 0i64;
         let app_start = app.clone();
         let start_handler = NavigationStartingEventHandler::create(Box::new(move |_, _| {
-            let _ = app_start.emit(
-                BROWSER_NAV_STATE_EVENT,
-                serde_json::json!({ "loading": true }),
-            );
+            report_page_load(&app_start, true);
             Ok(())
         }));
         let _ = core.add_NavigationStarting(&start_handler, &mut start_token);
@@ -534,10 +545,7 @@ fn attach_comment_bridge(webview: &tauri::Webview<Wry>, app: AppHandle<Wry>) {
         let mut done_token = 0i64;
         let app_done = app.clone();
         let done_handler = NavigationCompletedEventHandler::create(Box::new(move |_, _| {
-            let _ = app_done.emit(
-                BROWSER_NAV_STATE_EVENT,
-                serde_json::json!({ "loading": false }),
-            );
+            report_page_load(&app_done, false);
             Ok(())
         }));
         let _ = core.add_NavigationCompleted(&done_handler, &mut done_token);
@@ -1058,12 +1066,12 @@ pub async fn sync_embedded_browser(
     height: f64,
     visible: bool,
     theme: Option<String>,
-) -> Result<(), String> {
+) -> Result<Option<bool>, String> {
     let state = app.state::<EmbeddedBrowserState>();
     // Serialize concurrent ResizeObserver / mount calls so we never race child creation.
     let _serial = state.sync_gate.lock().await;
     if crate::desktop_lifecycle::is_exiting(&app) {
-        return Ok(());
+        return Ok(None);
     }
     let is_dark = theme
         .as_deref()
@@ -1083,7 +1091,7 @@ pub async fn sync_embedded_browser(
                 *bounds_guard = None;
             }
         }
-        return Ok(());
+        return Ok(None);
     }
 
     let normalized = if trimmed.starts_with("http://")
@@ -1153,16 +1161,30 @@ pub async fn sync_embedded_browser(
             }
         };
         if should_navigate {
+            *state
+                .is_loading
+                .lock()
+                .unwrap_or_else(|error| error.into_inner()) = true;
             let _ = existing.navigate(parsed_url);
+            return Ok(Some(true));
         }
-        return Ok(());
+        let loading = *state
+            .is_loading
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let _ = app.emit_to(
+            "main",
+            BROWSER_NAV_STATE_EVENT,
+            serde_json::json!({ "loading": loading }),
+        );
+        return Ok(Some(loading));
     }
 
     let Some(_permit) = crate::DeferredWebviews::acquire(&app).await else {
-        return Ok(());
+        return Ok(None);
     };
     let Some(main_win) = app.get_window("main") else {
-        return Ok(());
+        return Ok(None);
     };
 
     // CRITICAL (Windows WebView2 / wry#583):
@@ -1201,10 +1223,14 @@ pub async fn sync_embedded_browser(
 
     if crate::desktop_lifecycle::is_exiting(&app) {
         let _ = child.close();
-        return Ok(());
+        return Ok(None);
     }
     apply_webview2_color_scheme(&child, is_dark);
     attach_comment_bridge(&child, app.clone());
+    *state
+        .is_loading
+        .lock()
+        .unwrap_or_else(|error| error.into_inner()) = true;
     let _ = child.show();
     *state
         .last_url
@@ -1223,7 +1249,7 @@ pub async fn sync_embedded_browser(
         width.round() as i32,
         height.round() as i32,
     ));
-    Ok(())
+    Ok(Some(true))
 }
 
 /// The first explicit prefetch may need a hidden child. The caller holds
@@ -1378,6 +1404,14 @@ pub async fn embedded_browser_action(app: AppHandle<Wry>, action: String) -> Res
         return webview
             .eval(&script)
             .map_err(|error| format!("browser highlight failed: {error}"));
+    }
+    if action == "reload" {
+        if let Some(state) = app.try_state::<EmbeddedBrowserState>() {
+            *state
+                .is_loading
+                .lock()
+                .unwrap_or_else(|error| error.into_inner()) = true;
+        }
     }
     let script = match action.as_str() {
         "back" => "window.history.back();",

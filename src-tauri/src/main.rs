@@ -1312,6 +1312,12 @@ fn run() {
                     tauri::webview::PageLoadEvent::Started => "main navigation started",
                     tauri::webview::PageLoadEvent::Finished => "main navigation finished",
                 });
+            } else if webview.label() == browser_webview::EMBEDDED_BROWSER_LABEL {
+                #[cfg(not(target_os = "windows"))]
+                {
+                    let loading = matches!(payload.event(), tauri::webview::PageLoadEvent::Started);
+                    browser_webview::report_page_load(webview.app_handle(), loading);
+                }
             }
         })
         .on_window_event(move |window, event| {

@@ -1068,7 +1068,8 @@
     "composerPlusPlugins": "管理插件 (DCC-MCP / GitHub / Figma…)",
     "toastInstalled": "已安装并启用插件：{{name}}",
     "toastUninstalled": "已卸载插件：{{name}}",
-    "toastConfigured": "已保存插件配置：{{name}}"
+    "toastConfigured": "已保存插件配置：{{name}}",
+    "toastConfigureMissing": "更新后的插件目录中未找到 {{name}}。"
   },
   "cards": {
     "personalAgent": "个人助手",
