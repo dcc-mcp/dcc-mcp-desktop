@@ -89,6 +89,7 @@ function buildReproducerCommand(opts, failingStep) {
   else parts.push(`--url ${JSON.stringify(opts.url)}`);
   parts.push(`--seed ${opts.seed}`);
   parts.push(`--steps ${Math.max(1, failingStep)}`);
+  if (opts.ci) parts.push('--ci');
   if (opts.coverageGuided) parts.push('--coverage-guided');
   if (opts.resize) parts.push('--resize');
   else parts.push('--no-resize');
