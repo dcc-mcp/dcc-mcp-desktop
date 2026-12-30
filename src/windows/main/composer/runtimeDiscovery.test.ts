@@ -21,7 +21,7 @@ it('waits only for the requested agent, even if the previous probe reported avai
   const read = readRuntimeDirectory(client, ids, () => true, true);
   await vi.advanceTimersByTimeAsync(300);
   expect((await read)?.agents[0]).toEqual(ready);
-  expect(client.listRuntimes.mock.calls).toEqual([[true], [false], [false]]);
+  expect(client.listRuntimes.mock.calls.map(([refresh]) => refresh)).toEqual([true, false, false]);
   expect(client.listAgents).toHaveBeenCalledTimes(2);
 });
 
@@ -51,6 +51,28 @@ it.each(['missing', 'revoked', 'changed-owner', 'timeout', 'forbidden'])(
     expect(client.listRuntimes.mock.calls.every(args => !args.length || !args[0])).toBe(true);
   },
 );
+
+it.each([false, true])('ends discovery at the deadline despite a non-cancellable native read (force=%s)', async force => {
+  vi.useFakeTimers();
+  let complete!: () => void;
+  const client = {
+    listRuntimes: vi.fn(() => new Promise<{ runtimes: CueMeshRuntimeEntry[] }>(done => {
+      complete = () => done({ runtimes: [runtime] });
+    })),
+    listAgents: vi.fn(async () => [ready]),
+  };
+  const settled = vi.fn();
+  const read = readRuntimeDirectory(client, ids, () => true, force).then(settled);
+  await vi.advanceTimersByTimeAsync(12_001);
+  const timedOut = settled.mock.calls.length;
+  complete();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(timedOut).toBe(1);
+  await read;
+  expect(settled).toHaveBeenCalledExactlyOnceWith(undefined);
+  expect(client.listRuntimes).toHaveBeenCalledOnce();
+  expect(client.listAgents).toHaveBeenCalledTimes(force ? 0 : 1);
+});
 
 it('rejects ambiguous or disabled inventory when checking for pending probes', () => {
   expect(checkingAgent(ids, [checking, checking], [runtime])).toBe(false);

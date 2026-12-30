@@ -700,7 +700,7 @@ export class CueMeshClient {
     return typeof data?.default_agent_id === 'string' ? data.default_agent_id : null;
   }
 
-  async listRuntimes(refresh = false): Promise<{
+  async listRuntimes(refresh = false, signal?: AbortSignal): Promise<{
     inventory: AssistantInventory;
     runtimes: CueMeshRuntimeEntry[];
     installedCommands: Array<{ id: string; name: string; command: string }>;
@@ -716,8 +716,10 @@ export class CueMeshClient {
       discovery_pending?: boolean;
       default_agent_id?: string;
     }>(refresh ? '/api/v1/runtimes?refresh=true' : '/api/v1/runtimes', {
-      signal: AbortSignal.timeout(5000), cache: 'no-store', redirect: 'error',
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(5000)]) : AbortSignal.timeout(5000),
+      cache: 'no-store', redirect: 'error',
     });
+    signal?.throwIfAborted();
     if (revision !== this.endpointGeneration) throw new Error('CueMesh endpoint changed');
     const runtimes = Array.isArray(data?.runtimes) ? data.runtimes : [];
     if (order === this.runtimeOrder) {

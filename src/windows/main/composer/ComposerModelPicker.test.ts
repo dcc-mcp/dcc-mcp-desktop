@@ -195,11 +195,28 @@ it('checks only on an explicit refresh when a profile is missing and never start
   await act(async () => {
     view.root.findByProps({ children: 'runtimePicker.refreshAgents' }).props.onClick();
   });
-  expect(refresh.mock.calls).toEqual([[true], [false]]);
+  expect(refresh.mock.calls.map(([force]) => force)).toEqual([true, false]);
   expect(profiles).toHaveBeenCalledTimes(1);
   expect(view.root.findByProps({ 'data-testid': 'agent-switch-confirm' })).toBeDefined();
   expect(useWorkbenchStore.getState().activeAgentId).toBe('lead');
   expect(createSession).not.toHaveBeenCalled();
+});
+
+it('consumes a manual refresh once even when the agent stays unavailable', async () => {
+  selectOnlineThread();
+  vi.spyOn(cuemeshClient, 'getEngineOptions').mockResolvedValue(null);
+  vi.spyOn(cuemeshClient, 'listAgents').mockResolvedValue([]);
+  const inventory = { runtimes: [], inventory: { installed: [], probes: [], pending: false }, installedCommands: [] };
+  const refresh = vi.spyOn(cuemeshClient, 'listRuntimes')
+    .mockResolvedValueOnce(inventory).mockResolvedValueOnce(inventory)
+    .mockRejectedValue(new Error('unexpected repeated probe'));
+  await act(async () => { show(); });
+  click('composer-runtime-codex');
+  const reload = () => view.root.findByProps({ children: 'runtimePicker.refreshAgents' });
+  await act(async () => { reload().props.onClick(); });
+  expect(refresh.mock.calls.map(([force]) => force)).toEqual([true, false]);
+  expect(reload().props.disabled).toBe(false);
+  expect(view.root.findAllByProps({ 'data-testid': 'agent-switch-confirm' })).toHaveLength(0);
 });
 
 it('refreshes a checking registration and confirms the agent even if the in-chat engine list is unavailable', async () => {
@@ -218,7 +235,7 @@ it('refreshes a checking registration and confirms the agent even if the in-chat
   await act(async () => { show(); });
   await act(async () => { click('composer-runtime-codex'); });
   expect(view.root.findByProps({ 'data-testid': 'agent-switch-confirm' })).toBeDefined();
-  expect(cuemeshClient.listRuntimes).toHaveBeenCalledExactlyOnceWith(false);
+  expect(cuemeshClient.listRuntimes).toHaveBeenCalledExactlyOnceWith(false, expect.any(AbortSignal));
   act(() => view.root.findByProps({ children: 'runtimePicker.cancel' }).props.onClick());
   expect(create).not.toHaveBeenCalled();
   expect(useWorkbenchStore.getState().composerText).toBe('keep this draft');

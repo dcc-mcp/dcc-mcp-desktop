@@ -183,7 +183,7 @@ import {
 } from './libraryRegistration';
 import {
   captureThreadOwners, isLocalDraft, personalProjectSession, preserveReassignedDrafts, projectCreationObserver, projectMetadata,
-  confirmedThreadActions, sidebarSessions, validSessionIndex,
+  confirmedThreadActions, preserveAnonymousComposer, sidebarSessions, validSessionIndex,
 } from './projectThread';
 import { notifyProjectRegistryChanged } from '../api/projectRegistry';
 import {
@@ -2668,6 +2668,13 @@ export function captureDraftGuard(state: WorkbenchState) {
     matchesInputOwner(owner, current.threads.find(thread => thread.id === id));
 }
 
+function migrateDraftValue<T>(values: Record<string, T>, from: string, to: string) {
+  if (!Object.hasOwn(values, from)) return values;
+  const next = { ...values, [to]: values[from] };
+  delete next[from];
+  return next;
+}
+
 function keepThreadWithInput(state: WorkbenchState, thread: WorkbenchThread): boolean {
   if (!thread.isDraft) return true;
   if (thread.id === state.activeThreadId) {
@@ -2895,17 +2902,18 @@ async function changeManagedChoice(kind: 'model' | 'effort', value: string) {
   const revision = cuemeshClient.getConnectionRevision();
   const request = state.modelCatalogRequestId + 1;
   const owner = inputOwner(thread);
-  const current = () => read().modelCatalogRequestId === request && read().modelCatalog === catalog &&
-    read().activeThreadId === thread.id && read().activeAgentId === state.activeAgentId &&
+  const sameSession = () => read().activeThreadId === thread.id && read().activeAgentId === state.activeAgentId &&
     revision === cuemeshClient.getConnectionRevision() &&
     matchesInputOwner(owner, read().threads.find(row => row.id === thread.id));
+  const current = () => sameSession() && read().modelCatalogRequestId === request && read().modelCatalog === catalog;
+  let superseded = false;
   const fail = () => read().showToast(i18n.t(kind === 'model' ? 'composer.modelChangeFailed' : 'composerPanel.effortFailed'));
   write({ pendingModelWrite: thread.agentId, modelCatalogRequestId: request });
   try {
     const { catalog: receipt, resolvedDefault } = await cuemeshClient.changeSessionChoice(
       thread.agentId, session, config, value,
     );
-    if (!current()) return;
+    if (!current()) { superseded = true; return; }
     const updated = { ...receipt, preferenceScope: catalog.preferenceScope };
     const matched = kind === 'model'
       ? updated.modelConfigId === config && updated.currentModel === value
@@ -2918,9 +2926,12 @@ async function changeManagedChoice(kind: 'model' | 'effort', value: string) {
     if (current()) {
       write({ modelCatalog: { ...catalog, unconfirmed: true } });
       fail();
-    }
+    } else superseded = true;
   } finally {
     if (read().pendingModelWrite === thread.agentId) write({ pendingModelWrite: null });
+    // A return visit can have read the session before the write committed.
+    // Refresh only that session, without repeating the original mutation.
+    if (superseded && sameSession()) await read().reloadActiveModels();
   }
 }
 
@@ -4554,15 +4565,40 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       } : {}),
     }));
 
+    const destination = get();
+    const connection = cuemeshClient.getConnectionRevision();
+    const stillHere = (id: string) => {
+      const now = get();
+      return now.activeThreadId === id && now.activeAgentId === agentId &&
+        now.draftGeneration === destination.draftGeneration && now.railView === destination.railView &&
+        now.pendingImages === destination.pendingImages && now.pendingFiles === destination.pendingFiles &&
+        now.pendingThreadRefs === destination.pendingThreadRefs && now.pendingFeedRefs === destination.pendingFeedRefs &&
+        now.pendingSkillIds === destination.pendingSkillIds && now.pendingDccRefs === destination.pendingDccRefs &&
+        now.quotedSelection === destination.quotedSelection && connection === cuemeshClient.getConnectionRevision();
+    };
     await refreshDraftModels(dispatchedThread, state.activeAgentId);
-    if (trimmedPrompt && get().activeThreadId === newId) {
-      if (!dispatchCatalog(get(), dispatchedThread)) {
-        if (!get().composerText) get().setComposerText(trimmedPrompt);
-        return newId;
+    if (trimmedPrompt && stillHere(newId)) {
+      if (get().composerText !== destination.composerText) return newId;
+      let id = newId;
+      if (get().modelCatalog.sessionManaged) {
+        // Keep the prompt recoverable while CueMesh creates its own destination.
+        get().setComposerText(trimmedPrompt);
+        if (!get().cuemeshOnline || get().pendingModelWrite || get().runtimeChangePending ||
+            get().cuemeshAgents.some(agent => agent.id === agentId && agent.can_chat === false)) return newId;
+        const session = await get().materializeDraftThread(newId);
+        if (!session) return newId;
+        id = session;
+        if (!stillHere(id) || get().composerText !== trimmedPrompt) return id;
       }
+      const next = get().threads.find(thread => thread.id === id && thread.agentId === agentId);
+      if (!next || !next.createdByPersonal || !dispatchCatalog(get(), next)) {
+        if (!get().composerText) get().setComposerText(trimmedPrompt);
+        return id;
+      }
+      if (preserveDraft && get().composerText === trimmedPrompt) get().setComposerText('');
       get().showToast('✓ 已派发至独立研发任务线程，详细代码变更与日志将在此保留');
       await get().sendPrompt(trimmedPrompt, undefined, { preservePendingInputs: preserveDraft });
-      return newId;
+      return id;
     }
     if (!trimmedPrompt) {
       get().showToast('✓ 已派发至独立研发任务线程，详细代码变更与日志将在此保留');
@@ -4613,6 +4649,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     const projectDir = target?.projectDir || get().draftProjectDir || undefined;
     const gitBranch = target?.gitBranch || get().draftGitBranch || undefined;
     const worktreePath = target?.worktreePath || get().draftWorktreePath || undefined;
+    const managed = !!get().modelCatalog.sessionManaged;
     const work = (async (): Promise<string | null> => {
       const owner = engineOwner(target, agentId, cuemeshClient.getConnectionRevision());
       const handoff = beginEngineDraftHandoff(owner);
@@ -4627,6 +4664,12 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
           throw new Error('Invalid session response: missing session id');
         }
         if (sess.agent_id !== agentId) {
+          throw new Error(i18n.t('chat.failure.notReady'));
+        }
+        if (managed && (sess.status !== 'open' || sess.archived || sess.id.startsWith('personal_') ||
+            sess.external_id || sess.source || !(await validSessionIndex([sess], cuemeshClient, connection)) ||
+            cuemeshClient.getConnectionRevision() !== connection ||
+            get().threads.some(row => row.id === sess.id || row.cuemeshSessionId === sess.id))) {
           throw new Error(i18n.t('chat.failure.notReady'));
         }
         if (handoff) {
@@ -4659,7 +4702,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
           turns: target?.turns ?? [],
         };
         set((s) => {
-          const isStillSelected = s.activeThreadId === targetId || !s.activeThreadId;
+          const isStillSelected = s.activeThreadId === targetId || (!managed && !s.activeThreadId);
           const attachmentDrafts = { ...s.attachmentDrafts };
           if (targetId && attachmentDrafts[targetId]) {
             if (matchesInputOwner(attachmentDrafts[targetId].owner, target)) {
@@ -4675,6 +4718,12 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
               ...s.threads.filter((t) => t.id !== targetId && t.id !== sess.id),
             ],
             attachmentDrafts,
+            ...(managed && targetId && {
+              draftsByThreadId: migrateDraftValue(s.draftsByThreadId, targetId, sess.id),
+              voiceDraftsByThreadId: migrateDraftValue(s.voiceDraftsByThreadId, targetId, sess.id),
+              composerRevision: migrateDraftValue(s.composerRevision, targetId, sess.id),
+              navHistory: s.navHistory.map(entry => entry.threadId === targetId ? { ...entry, threadId: sess.id } : entry),
+            }),
             queuedPrompts: s.queuedPrompts.map(item => queuedForThread(item, target)
               ? { ...item, threadId: sess.id, inputOwner: inputOwner(materialized) } : item),
             activeThreadId: isStillSelected ? sess.id : s.activeThreadId,
@@ -4692,18 +4741,20 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         if (get().activeThreadId !== sess.id) return sess.id;
         const draftCatalogRequestId = get().modelCatalogRequestId + 1;
         set({ modelCatalogRequestId: draftCatalogRequestId });
-        void cuemeshClient
+        const loading = cuemeshClient
           .discoverModelCatalog(
             agentId,
             sess.id,
             isWrapperAgentId(agentId) ? wrapperBackendOverride(get(), agentId) : runtimeIdForAgent(agentId),
           )
           .then((catalog) => {
-            if (get().activeThreadId === sess.id && get().modelCatalogRequestId === draftCatalogRequestId) {
+            if (connection === cuemeshClient.getConnectionRevision() && get().activeThreadId === sess.id &&
+                get().modelCatalogRequestId === draftCatalogRequestId) {
               set({ modelCatalog: catalog });
             }
           })
           .catch(() => undefined);
+        if (managed) await loading;
         return sess.id;
       } catch (err) {
         if (handoff) {
@@ -4716,7 +4767,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
           const personalThread = get().threads.find(
             (candidate) => candidate.cuemeshSessionId === personalId,
           );
-          if (agentId === leadAgentId && personalThread) {
+          if (!managed && agentId === leadAgentId && personalThread) {
             // Only drag the user back to the main assistant when the draft that
             // triggered this request is still selected (or nothing is selected).
             // Otherwise an in-flight fallback would hijack a thread the user
@@ -5039,7 +5090,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     const threadCatalogRequestId = prevState.modelCatalogRequestId + 1;
     recentThreadVisitOrder = touchRecentThreadOrder(recentThreadVisitOrder, resolvedId);
     sessionPrefetcher.cancel(thread.cuemeshSessionId);
-    set((s) => {
+    set((current) => {
+      const s = preserveAnonymousComposer(current, { hasInputs: hasDraftInputs, newTitle: () => i18n.t('sidebar.newConversation') });
       const kept = thread.isDraft ? s.threads : s.threads.filter(t => keepThreadWithInput(s, t));
       const evictIds = selectEvictableThreadIds(kept, {
         activeThreadId: resolvedId,
@@ -6038,9 +6090,12 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         return;
       }
     }
-    const currentCatalog = dispatchCatalog(state, thread, plan);
-    if (!currentCatalog) return;
     const draft = !thread || thread.isDraft || isDraftThreadId(thread.cuemeshSessionId);
+    const needsSession = draft && !plan && state.modelCatalog.sessionManaged;
+    if (needsSession && (!state.cuemeshOnline || state.pendingModelWrite || state.runtimeChangePending ||
+        state.cuemeshAgents.some(agent => agent.id === (thread?.agentId || state.activeAgentId) && agent.can_chat === false))) return;
+    let currentCatalog = needsSession ? null : dispatchCatalog(state, thread, plan);
+    if (!currentCatalog && !needsSession) return;
     let registration = captureRegistration(registrationScope(thread, connection,
       state.activeAgentId || state.leadAgentId, state.draftWorktreePath || state.draftProjectDir || ''));
     if (draft) {
@@ -6059,12 +6114,18 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
             state.pendingDccRefs !== current.pendingDccRefs || state.composerText !== current.composerText)) return;
         thread = current.threads.find((t) => t.id === materializedId);
         if (!thread) return;
+        if (needsSession) {
+          if (current.draftGeneration !== state.draftGeneration || current.activeAgentId !== state.activeAgentId ||
+              !current.modelCatalog.sessionManaged || currentRunReview(thread)) return;
+          currentCatalog = dispatchCatalog(current, thread);
+        }
         registration = materializeRegistration(registration, thread, connection);
       } finally {
         pendingDraftSubmissions.delete(submissionKey);
       }
     }
 
+    if (!currentCatalog) return;
     if (!thread.cuemeshSessionId?.trim() || !thread.agentId?.trim()) {
       get().showToast(i18n.t('chat.failure.notReady'));
       return;
@@ -9266,10 +9327,15 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       ]);
 
       if (connection !== cuemeshClient.getConnectionRevision()) return;
+      if (tl.session?.agent_id && tl.session.agent_id !== 'voxy-lead') return;
+      const verified = tl.session?.id === 'personal_voxy-lead' && tl.session.agent_id === 'voxy-lead';
+      if (verified && !(await validSessionIndex([tl.session], cuemeshClient, connection))) return;
+      if (connection !== cuemeshClient.getConnectionRevision()) return;
       const stateSnap = get();
       const prevLaneKey = stateSnap.activeLanes.map((l) => `${l.run_id}:${l.status}`).join('|');
       const active = stateSnap.threads.find(t => t.id === 'personal_voxy-lead');
-      if (!active || (tl.session?.id && tl.session.id !== active.cuemeshSessionId) ||
+      if (!active || (active.personalPlaceholder && (!verified || active.agentId !== tl.session?.agent_id)) ||
+          (tl.session?.id && tl.session.id !== active.cuemeshSessionId) ||
           !Number.isSafeInteger(tl.event_cursor) || tl.event_cursor < active.eventCursor) return;
       const currentLanes = lanesRes.active.filter(lane => !isSuppressed(lane.run_id) &&
         ['running', 'queued', 'retry_wait'].includes(lane.status));
@@ -9289,7 +9355,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       // last message content, and memory gauge are unchanged, skip state mutation completely so
       // historical DOM nodes (especially <video> elements) NEVER re-render!
       if (
-        active &&
+        !active.personalPlaceholder &&
         prevLaneKey === nextLaneKey &&
         activeLaneRunIds.size === 0 &&
         !active.running &&
@@ -9426,6 +9492,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
           );
           return {
             ...updateThreadTurns(th, allTurns),
+            ...(th.personalPlaceholder && { personalPlaceholder: false }),
             historyLoaded: true,
             eventCursor: Math.max(th.eventCursor, tl.event_cursor),
             updatedAt: tl.session?.updated_at || th.updatedAt,

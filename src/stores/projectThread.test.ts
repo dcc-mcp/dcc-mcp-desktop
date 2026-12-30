@@ -71,6 +71,27 @@ afterEach(() => {
 describe('verified runtime conversation', () => {
   const fresh = { id: 'ses_runtime', agent_id: 'codex', account_id: 'qa', status: 'open', updated_at: stamp };
 
+  it('keeps unsaved input and attachments in a navigable local draft when selecting an existing chat', async () => {
+    const thread = { ...draft('ses_target'), agentId: 'codex', isDraft: false };
+    store.setState({ activeThreadId: null, newChatThreadId: null, threads: [thread], pendingDccRefs: [] });
+    vi.spyOn(client, 'getSessionMessages').mockResolvedValue({ messages: [], event_cursor: 0 });
+    const approvals = vi.spyOn(client, 'listSessionApprovals').mockResolvedValue([]);
+    const before = read();
+    await read().selectThread(thread.id, { focusComposer: true });
+    expect(approvals.mock.calls.map(([sessionId]) => sessionId)).toEqual([thread.cuemeshSessionId]);
+    const saved = read().threads.find(item => item.isDraft);
+    expect(saved).toMatchObject({ agentId: 'artist', projectDir: before.draftProjectDir });
+    expect(read().draftsByThreadId[saved!.id]).toBe(before.composerText);
+    expect(read().attachmentDrafts[saved!.id].images).toEqual(before.pendingImages);
+    expect(read().navHistory.some(entry => entry.threadId === saved!.id)).toBe(true);
+    expect(read().pendingImages).toEqual([]);
+    expect(read().composerText).toBe('');
+    await read().selectThread(saved!.id);
+    expect(read().composerText).toBe(before.composerText);
+    expect(read().pendingImages).toEqual(before.pendingImages);
+    expect(client.createSession).not.toHaveBeenCalled();
+  });
+
   it('switches only after confirmation and preserves the old draft without carrying the project or attachments', async () => {
     const before = read();
     vi.mocked(client.createSession).mockResolvedValueOnce(fresh);

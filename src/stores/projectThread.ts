@@ -209,6 +209,26 @@ function projectOwner(state: WorkbenchState, agent: string, revision: number) {
   return chat?.id === agent ? owner?.id : undefined;
 }
 
+/** Give anonymous input a local owner before navigating to a new or existing session. */
+export function preserveAnonymousComposer(
+  state: WorkbenchState, ops: Pick<Operations, 'newTitle' | 'hasInputs'>,
+): WorkbenchState {
+  if (state.activeThreadId || !(state.composerText || state.composerVoiceMeta || ops.hasInputs(state))) return state;
+  const agentId = state.activeAgentId || state.leadAgentId;
+  const base = createDraftThreadId(agentId);
+  let key = base;
+  for (let i = 1; collides(state, key); i++) key = base + ':' + i;
+  const draft: WorkbenchThread = {
+    id: key, cuemeshSessionId: key, agentId, title: ops.newTitle(), isDraft: true, turns: [],
+    projectDir: state.draftProjectDir || undefined, gitBranch: state.draftGitBranch || undefined,
+    worktreePath: state.draftWorktreePath || undefined, running: false, updatedAt: new Date().toISOString(), eventCursor: -1,
+  };
+  const nav = pushNavHistory({ entries: state.navHistory, index: state.navHistoryIndex },
+    { railView: 'home', threadId: draft.id });
+  return { ...state, activeThreadId: key, threads: [draft, ...state.threads],
+    navHistory: nav.entries, navHistoryIndex: nav.index };
+}
+
 function selection(state: WorkbenchState, session: Session, ops: Operations): Partial<WorkbenchState> {
   const id = session.id;
   const thread: Thread = {
@@ -218,24 +238,10 @@ function selection(state: WorkbenchState, session: Session, ops: Operations): Pa
     rawTitleWasSessionId: false, ...projectMetadata(session),
     running: false, turns: [], eventCursor: -1, updatedAt: session.updated_at,
   };
-  // An empty workspace can still own unsent input. Give it a local draft before
-  // switching so it can be selected later without creating a second server session.
-  let previous = state;
-  if (!state.activeThreadId && (state.composerText || state.composerVoiceMeta || ops.hasInputs(state))) {
-    const agentId = state.activeAgentId || state.leadAgentId;
-    const base = createDraftThreadId(agentId);
-    let key = base;
-    for (let i = 1; collides(state, key); i++) key = base + ':' + i;
-    const draft: WorkbenchThread = {
-      id: key, cuemeshSessionId: key, agentId, title: ops.newTitle(), isDraft: true, turns: [],
-      projectDir: state.draftProjectDir || undefined, gitBranch: state.draftGitBranch || undefined,
-      worktreePath: state.draftWorktreePath || undefined, running: false, updatedAt: new Date().toISOString(), eventCursor: -1,
-    };
-    previous = { ...state, activeThreadId: key, threads: [draft, ...state.threads] };
-  }
+  const previous = preserveAnonymousComposer(state, ops);
   // Local drafts are hidden in the sidebar. Back must still reach the saved composer.
-  const history = { entries: state.navHistory, index: state.navHistoryIndex };
-  const origin = previous.activeThreadId
+  const history = { entries: previous.navHistory, index: previous.navHistoryIndex };
+  const origin = state.activeThreadId
     ? pushNavHistory(history, { railView: 'home', threadId: previous.activeThreadId }) : history;
   const nav = pushNavHistory(origin, { railView: 'home', threadId: id });
   return {

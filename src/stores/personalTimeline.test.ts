@@ -68,6 +68,20 @@ afterEach(() => {
 });
 
 describe('personal timeline windows', () => {
+  it('marks an unchanged home timeline real only after a matching session and agent receipt', async () => {
+    const timeline = setup();
+    const blank = { ...page([], false, 500), total_messages: 0 };
+    store.setState({ threads: [{ ...store.getState().threads[0], personalPlaceholder: true, turns: [] }],
+      personalTotalMessages: 0, personalEpisodes: [], activeLanes: [] });
+    for (const claim of [{ id: 'other', agent_id: lead }, { id, agent_id: 'other' }, { id }]) {
+      timeline.mockResolvedValueOnce({ ...blank, session: claim } as typeof blank);
+      await store.getState().syncPersonalTimeline();
+      expect(store.getState().threads[0].personalPlaceholder).toBe(true);
+    }
+    timeline.mockResolvedValueOnce({ ...blank, session: { ...blank.session, id, agent_id: lead } });
+    await store.getState().syncPersonalTimeline();
+    expect(store.getState().threads[0].personalPlaceholder).toBeFalsy();
+  });
   it('restores only published viewed images, separately from outputs and without repeating prose', () => {
     const blocks = [
       { kind: 'viewed' as const, images: [

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { cuemeshClient } from '../../../api/cuemeshClient';
 import { useWorkbenchStore } from '../../../stores/useWorkbenchStore';
 import { checkingAgent, readRuntimeDirectory, runtimeAgentIds } from './runtimeDiscovery';
@@ -8,13 +8,16 @@ export function useRuntimeRefresh(engine: string | undefined, connection: number
   const agents = useWorkbenchStore(state => state.cuemeshAgents);
   const runtimes = useWorkbenchStore(state => state.cuemeshRuntimes);
   const pending = !!engine && checkingAgent(runtimeAgentIds(engine), agents, runtimes);
-  const [request, setRequest] = useState<string>();
+  const [request, setRequest] = useState(0);
+  const consumed = useRef(0);
   const [checking, setChecking] = useState(false);
   useEffect(() => {
-    const forced = !!engine && request === engine;
+    // Publishing a fresh roster changes both effect dependencies. A click may
+    // force one probe only, even when that probe still finds no available agent.
+    const forced = request !== consumed.current;
+    consumed.current = request;
     if (!engine || (!pending && !forced)) {
       setChecking(false);
-      setRequest(undefined);
       return;
     }
     let disposed = false;
@@ -36,12 +39,9 @@ export function useRuntimeRefresh(engine: string | undefined, connection: number
     }).catch(() => {
       // Keep the prior roster; a failed refresh cannot grant a switch.
     }).finally(() => {
-      if (!disposed) {
-        setChecking(false);
-        setRequest(undefined);
-      }
+      if (!disposed) setChecking(false);
     });
     return () => { disposed = true; };
   }, [agents, connection, engine, pending, request, runtimes]);
-  return { checking, refresh: () => setRequest(engine) };
+  return { checking, refresh: () => setRequest(value => value + 1) };
 }

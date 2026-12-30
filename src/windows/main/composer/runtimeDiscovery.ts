@@ -24,7 +24,7 @@ export function checkingAgent(
 
 type Inventory = { runtimes: readonly CueMeshRuntimeEntry[] };
 type Discovery<T extends Inventory> = Pick<CueMeshClient, 'listAgents'> & {
-  listRuntimes(refresh: boolean): Promise<T>;
+  listRuntimes(refresh: boolean, signal?: AbortSignal): Promise<T>;
 };
 
 // A runtime probe can expire between opening the menu and pressing Confirm.
@@ -32,15 +32,37 @@ type Discovery<T extends Inventory> = Pick<CueMeshClient, 'listAgents'> & {
 export async function readRuntimeDirectory<T extends Inventory>(
   client: Discovery<T>, ids: string[], current: () => boolean, refresh = false,
 ) {
-  if (refresh && current()) await client.listRuntimes(true);
-  const deadline = Date.now() + 12_000;
-  for (const pause of [0, 250, 500, 1000, 1500, 2000, 3000, 3500]) {
-    if (pause) await new Promise(resolve => setTimeout(resolve, pause));
-    if (!current() || Date.now() >= deadline) return;
-    const [agents, inventory] = await Promise.all([
-      client.listAgents(AbortSignal.timeout(5000)), client.listRuntimes(false),
-    ]);
-    if (!current()) return;
-    if (!checkingAgent(ids, agents, inventory.runtimes)) return { agents, inventory };
+  const controller = new AbortController();
+  const timeout = 12_000;
+  const deadline = Date.now() + timeout;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let delay: ReturnType<typeof setTimeout> | undefined;
+  const expiry = new Promise<undefined>(resolve => {
+    timer = setTimeout(() => {
+      resolve(undefined);
+      controller.abort();
+    }, timeout);
+  });
+  const active = () => !controller.signal.aborted && Date.now() < deadline && current();
+  async function discover() {
+    if (refresh && active()) await client.listRuntimes(true, controller.signal);
+    for (const pause of [0, 250, 500, 1000, 1500, 2000, 3000, 3500]) {
+      if (pause) await new Promise<void>(resolve => { delay = setTimeout(resolve, pause); });
+      if (!active()) return;
+      const [agents, inventory] = await Promise.all([
+        client.listAgents(AbortSignal.any([controller.signal, AbortSignal.timeout(5000)])),
+        client.listRuntimes(false, controller.signal),
+      ]);
+      if (!active()) return;
+      if (!checkingAgent(ids, agents, inventory.runtimes)) return { agents, inventory };
+    }
+  }
+  // The native loopback bridge can finish after abort. Bound the caller as well as the transport.
+  try {
+    return await Promise.race([discover(), expiry]);
+  } finally {
+    clearTimeout(timer);
+    clearTimeout(delay);
+    controller.abort();
   }
 }
