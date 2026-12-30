@@ -8,6 +8,7 @@
 
 import type { DccUiAuditGlobal } from './uiAuditRuntime';
 import type { DccTelemetryGlobal } from './telemetryLogger';
+import { readClientHealth } from './clientHealth';
 
 export interface AppContractStateInput {
   workspaceMode: string;
@@ -52,6 +53,7 @@ export interface AppInvariantCheck {
 
 export interface AppContractBridge {
   snapshot: () => AppContractSnapshot;
+  diagnostics: typeof readClientHealth;
   checkInvariants: () => { ok: boolean; checks: AppInvariantCheck[]; snapshot: AppContractSnapshot };
 }
 
@@ -199,6 +201,7 @@ export function installAppContractBridge(): void {
   if (typeof window === 'undefined') return;
   const bridge: AppContractBridge = {
     snapshot: buildAppContractSnapshot,
+    diagnostics: readClientHealth,
     checkInvariants: () => {
       const snapshot = buildAppContractSnapshot();
       const checks = evaluateContractInvariants(snapshot);

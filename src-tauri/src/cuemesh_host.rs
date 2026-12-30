@@ -7,6 +7,8 @@
 //! and Magpie Interactive Review Artifacts (`/api/v1/artifacts`, `/a/{id}`)
 //! work out of the box with zero external daemon setup.
 
+#[cfg(test)]
+mod agent_contract;
 #[cfg(windows)]
 mod desktop_engines;
 mod foreground_review;

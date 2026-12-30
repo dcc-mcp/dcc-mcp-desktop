@@ -10,6 +10,7 @@ import {
 import { nativeRecoveryHints, type StartupRecoveryReason } from './lib/startupRecovery';
 import { resolveWorkbenchEntrySurface, setDesktopCueMeshOrigin } from './platform/platformAdapter';
 import { installTelemetryBridge } from './lib/telemetryLogger';
+import { reportClientIncidents } from './lib/clientHealth';
 import { installUiAuditBridge } from './lib/uiAuditRuntime';
 import { installAppContractBridge } from './lib/appContract';
 
@@ -206,6 +207,9 @@ if (container && monitorEntry) {
     );
   });
 } else if (container && storageReady) {
+  if (isTauri()) {
+    reportClientIncidents(issue => invoke<boolean>('report_client_issue', { issue }));
+  }
   installTelemetryBridge();
   installUiAuditBridge();
   installAppContractBridge();

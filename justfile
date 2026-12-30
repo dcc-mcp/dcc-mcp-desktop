@@ -128,6 +128,21 @@ test-cuemesh-codebuddy-desktop-options cuemesh:
 test-cuemesh-acp-hook-contract cuemesh:
     vx node scripts/tests/cuemesh-acp-hook-contract.mjs "{{cuemesh}}"
 
+# Send a single authenticated, session-scoped JSON request via stdin.
+agent-session:
+    @vx node node_modules/vite-node/vite-node.mjs scripts/agent-session.ts
+
+# Offline client contracts. The live variant requires authenticated local providers.
+test-agent-session:
+    vx node node_modules/vitest/vitest.mjs run src/api/agentSession.test.ts src/lib/clientHealth.test.ts src/windows/main/composer/runtimeConversation.test.ts src/windows/main/composer/runtimeDiscovery.test.ts src/stores/useWorkbenchStore.modelCompatibility.test.ts src/stores/projectThread.test.ts src/api/sessionPolicy.test.ts
+
+test-agent-session-live:
+    vx node scripts/tests/run-agent-contract.mjs
+
+# Explicitly consume at most one short, tool-free echo per provider.
+test-agent-session-echo:
+    vx node scripts/tests/run-agent-contract.mjs --echo
+
 test-cuemesh-codex cuemesh:
     vx node scripts/tests/cuemesh-codex-smoke.mjs "{{cuemesh}}"
 

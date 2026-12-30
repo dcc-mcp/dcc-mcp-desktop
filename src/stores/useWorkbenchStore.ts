@@ -2909,7 +2909,10 @@ async function changeManagedChoice(kind: 'model' | 'effort', value: string) {
     matchesInputOwner(owner, read().threads.find(row => row.id === thread.id));
   const current = () => sameSession() && read().modelCatalogRequestId === request && read().modelCatalog === catalog;
   let superseded = false;
-  const fail = () => read().showToast(i18n.t(kind === 'model' ? 'composer.modelChangeFailed' : 'composerPanel.effortFailed'));
+  const fail = () => {
+    logTelemetry({ category: 'thread', level: 'warn', action: 'agent.models', ok: false });
+    read().showToast(i18n.t(kind === 'model' ? 'composer.modelChangeFailed' : 'composerPanel.effortFailed'));
+  };
   write({ pendingModelWrite: thread.agentId, modelCatalogRequestId: request });
   try {
     const { catalog: receipt, resolvedDefault } = await cuemeshClient.changeSessionChoice(

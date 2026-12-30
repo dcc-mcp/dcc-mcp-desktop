@@ -118,6 +118,7 @@ import type {
 } from '../types/workbench';
 
 export interface CueMeshRuntimeSummary {
+  instance_id?: string;
   product?: string;
   mode?: string;
   bind?: string;
@@ -627,6 +628,18 @@ export class CueMeshClient {
   async getRuntime(): Promise<CueMeshRuntimeSummary> {
     const { data } = await this.requestJson<CueMeshRuntimeSummary>('/api/v1/runtime');
     return data;
+  }
+
+  async schedulerHealth(signal?: AbortSignal) {
+    const revision = this.endpointGeneration;
+    const { data } = await this.requestJson<{
+      product?: string; instance_id?: string; status?: string; last_tick?: string;
+    }>('/api/v1/scheduler', { signal, cache: 'no-store', redirect: 'error' });
+    if (revision !== this.endpointGeneration || data?.product !== 'CueMesh' ||
+        typeof data.instance_id !== 'string' || !data.instance_id) throw new Error('Unverified scheduler');
+    const tick = typeof data.last_tick === 'string' ? Date.parse(data.last_tick) : NaN;
+    return { instance: data.instance_id, tick: Number.isFinite(tick) ? tick : null,
+      status: data.status === 'running' ? 'running' : data.status === 'starting' ? 'starting' : 'degraded' };
   }
 
   async getRunCapabilities(): Promise<CueMeshRunCapabilities> {
@@ -1549,12 +1562,13 @@ export class CueMeshClient {
       baseUrl && baseUrl.replace(/\/$/, '') !== this.baseUrl
         ? this.requestJsonAt<R>(baseUrl.replace(/\/$/, '') + targetPath, targetPath, init)
         : this.requestJson<R>(targetPath, init);
+    const init = { redirect: 'error', signal: AbortSignal.timeout(16_000), cache: 'no-store' } as const;
     if (operation.kind === 'session_acp_options') {
-      const { data } = await requestJson<T>(path);
+      const { data } = await requestJson<T>(path, init);
       return data;
     }
     const { data } = await requestJson<T>(path, {
-      method: 'PUT',
+      ...init, method: 'PUT',
       jsonBody: { configId: operation.config_id, value: operation.value },
     });
     return data;
@@ -1591,6 +1605,7 @@ export class CueMeshClient {
 
   async startSessionRun(params: {
     sessionId: string;
+    requestId?: string;
     agentId?: string;
     content: string;
     options?: Record<string, unknown>;
@@ -1598,7 +1613,9 @@ export class CueMeshClient {
     context?: Record<string, unknown>;
   }): Promise<CueMeshRunRecord> {
     const options = cueMeshRunOptions(params.options, params.capabilities, params);
-    if ('execution' in options) return startEngineRun(this, 'session', params, options, makeIdempotencyKey());
+    const key = params.requestId ?? makeIdempotencyKey();
+    if (params.requestId !== undefined && !/^[a-zA-Z0-9_-]{16,96}$/.test(key)) throw new Error('Invalid request ID');
+    if ('execution' in options) return startEngineRun(this, 'session', params, options, key);
     const body: Record<string, unknown> = {
       content: params.content,
       options,
@@ -1610,7 +1627,8 @@ export class CueMeshClient {
       `/api/v1/sessions/${encodeURIComponent(params.sessionId)}/runs`,
       {
         method: 'POST',
-        extraHeaders: { 'Idempotency-Key': makeIdempotencyKey() },
+        ...(params.requestId !== undefined && { redirect: 'error' as const, signal: AbortSignal.timeout(15_000) }),
+        extraHeaders: { 'Idempotency-Key': key },
         jsonBody: body,
       },
     );
@@ -1619,13 +1637,25 @@ export class CueMeshClient {
 
   private async readSessionReview(sessionId: string, agentId: string) {
     const { data } = await this.requestJson<RunResume>(
-      `/api/v1/sessions/${encodeURIComponent(sessionId)}/resume`, { signal: AbortSignal.timeout(10_000), redirect: 'error' },
+      `/api/v1/sessions/${encodeURIComponent(sessionId)}/resume`, {
+        signal: AbortSignal.timeout(10_000), redirect: 'error', cache: 'no-store',
+      },
     );
     return { snapshot: data, pending: reviewRunIds(data, sessionId, agentId) };
   }
 
   async getUnresolvedRuns(sessionId: string, agentId: string) {
     return (await this.readSessionReview(sessionId, agentId)).pending;
+  }
+
+  async sessionActivityState(sessionId: string, agentId: string) {
+    const { snapshot, pending } = await this.readSessionReview(sessionId, agentId);
+    if (pending.length) return 'needs_reconciliation' as const;
+    if (!Array.isArray(snapshot.active_tasks) || !Array.isArray(snapshot.pending_approval_ids) ||
+        snapshot.truncated?.unresolved_run_ids !== false || snapshot.truncated.active_tasks !== false ||
+        snapshot.truncated.pending_approval_ids !== false) return 'unverified' as const;
+    if (snapshot.pending_approval_ids.length) return 'awaiting_approval' as const;
+    return snapshot.active_tasks.length ? 'busy' as const : 'idle' as const;
   }
 
   /** Only the interruption the user reviewed may be acknowledged. Never resubmit a prompt here. */

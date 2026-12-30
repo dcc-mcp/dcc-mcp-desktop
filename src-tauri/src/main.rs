@@ -5,6 +5,7 @@ mod agent_workspace;
 mod app_updater;
 mod assay_bridge;
 mod browser_webview;
+mod client_health;
 mod clipboard;
 mod commands;
 mod computer_control;
@@ -1633,6 +1634,7 @@ fn run() {
             live_call_commands::live_call_speak,
             live_call_commands::live_call_stop,
             live_call_commands::live_call_capabilities,
+            client_health::report_client_issue,
             debug_commands::debug_bridge_status,
             debug_commands::set_debug_bridge,
             debug_commands::restart_app,

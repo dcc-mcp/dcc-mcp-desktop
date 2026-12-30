@@ -4,9 +4,8 @@ import type { SessionEventPosition } from '../../../lib/cueMeshCursor';
 import type { PolicyProvider, SessionPolicyReader } from '../../../api/sessionPolicy';
 import { invoke } from '@tauri-apps/api/core';
 import { resolveRuntimeProvider } from './runtimeContract.ts';
-import {
-  flattenPermissionOptionValues, isPermissionAcpOption, supportsNativePermissionMode, type PermissionAcpOption,
-} from './permissionModes.ts';
+import { boundedAcpPermission, confirmWorkBuddyMode, isLocalWorkBuddy } from './permissionModes.ts';
+export { boundedAcpPermission, boundedWorkBuddyMode, confirmWorkBuddyMode, isLocalWorkBuddy } from './permissionModes.ts';
 
 export { resolveRuntimeProvider };
 
@@ -690,52 +689,10 @@ export type Request =
   | { kind: 'update_agent'; id: string; revision: number; profile: AgentProfile }
   | { kind: 'update_preferences'; revision: number; theme: Preferences['theme']; locale: string };
 
-export function boundedAcpPermission(value: string): boolean {
-  return ['default', 'plan', 'read-only', 'acceptEdits', 'workspace-write'].includes(value);
-}
-
-/** Only a matched local WorkBuddy runtime has a native mode selector. */
-export function isLocalWorkBuddy(agent?: Agent, runtime?: AgentRuntime): boolean {
-  if (!agent || !runtime || agent.id !== runtime.agent_id || !supportsNativePermissionMode(agent, runtime)) return false;
-  const provider = runtime.runtime_contract ?? runtime.runtime_provider;
-  const entry = runtime.entrypoints.acp;
-  return provider?.execution !== 'remote' && provider?.registered !== false &&
-    provider?.availability?.can_submit !== false && provider?.availability?.configured !== false &&
-    (provider?.availability?.login as string | undefined) !== 'required' &&
-    entry.available === true && entry.configured !== false &&
-    (!entry.transport || ['acp', 'stdio'].includes(entry.transport)) &&
-    (!entry.protocol || ['acp', 'codebuddy-acp'].includes(entry.protocol));
-}
-
 export function policyProviderForRuntime(agent?: Agent, runtime?: AgentRuntime): PolicyProvider | undefined {
   const protocol = runtime?.entrypoints?.acp?.protocol;
   if (protocol === 'codex-app-server' || protocol === 'claude-cli') return protocol;
   if (isLocalWorkBuddy(agent, runtime)) return 'generic-acp';
-}
-
-/** Narrow the advertised selector before negotiation. Raw Auto and unrecognized values are never candidates. */
-export function boundedWorkBuddyMode(options: PermissionAcpOption[], desired: 'approval' | 'auto'): PermissionAcpOption | null {
-  const modes = options.filter(option => option.id === 'mode' || option.category === 'mode');
-  if (!modes.length) return null;
-  const [mode] = modes;
-  if (modes.length !== 1 || mode.id !== 'mode' || mode.category !== 'mode' || !isPermissionAcpOption(mode)) {
-    throw new Error('Invalid WorkBuddy permission selector');
-  }
-  const available = flattenPermissionOptionValues(mode);
-  const edits = available.includes('workspace-write') ? 'workspace-write' : 'acceptEdits';
-  const approved = desired === 'auto' ? [edits] : ['default', 'plan', 'read-only'];
-  const choices = approved.filter(value => available.includes(value));
-  if (!choices.length) throw new Error('Unsupported WorkBuddy permission mode');
-  return { ...mode, options: choices.map(value => ({ value })) };
-}
-
-export function confirmWorkBuddyMode(data: unknown, value: string): void {
-  const options = (data as { configOptions?: PermissionAcpOption[] } | null)?.configOptions;
-  const modes = Array.isArray(options) ? options.filter(item => item?.id === 'mode' || item?.category === 'mode') : [];
-  const mode = modes[0];
-  if (!boundedAcpPermission(value) || modes.length !== 1 || mode.id !== 'mode' || mode.category !== 'mode' ||
-      !isPermissionAcpOption(mode) || mode.currentValue !== value || !Array.isArray(mode.options) ||
-      !flattenPermissionOptionValues(mode).includes(value)) throw new Error('Unconfirmed WorkBuddy permission');
 }
 
 export async function request<T>(connection: Connection, request: Request) {

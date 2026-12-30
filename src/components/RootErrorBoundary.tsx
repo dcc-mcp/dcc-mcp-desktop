@@ -1,6 +1,7 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react';
 import { openExternalUrl } from '../api/workbenchCommands';
 import { getBundledAppVersion } from '../services/showcaseRegistry';
+import { logTelemetry } from '../lib/telemetryLogger';
 
 const GITHUB_ISSUES_NEW_URL = 'https://github.com/dcc-mcp/dcc-mcp-desktop/issues/new';
 
@@ -155,6 +156,7 @@ export class RootErrorBoundary extends Component<RootErrorBoundaryProps, RootErr
   }
 
   componentDidCatch(error: Error, info: ErrorInfo) {
+    logTelemetry({ category: 'error', action: 'render.failed', ok: false });
     const stack = info.componentStack?.trim() ?? '';
     this.setState({ componentStack: stack });
     console.error('[RootErrorBoundary] Unhandled render exception', {
