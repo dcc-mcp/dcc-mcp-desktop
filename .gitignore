@@ -1,5 +1,6 @@
 node_modules/
 dist/
+dist-agent-session/
 .vite/
 *.log
 *.tsbuildinfo

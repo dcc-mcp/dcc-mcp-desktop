@@ -128,6 +128,10 @@ test-cuemesh-codebuddy-desktop-options cuemesh:
 test-cuemesh-acp-hook-contract cuemesh:
     vx node scripts/tests/cuemesh-acp-hook-contract.mjs "{{cuemesh}}"
 
+# Package a relocatable Node 22 controller. Only the build needs project dependencies.
+build-agent-session out="dist-agent-session": install
+    vx node scripts/ci/build-agent-session.mjs "{{out}}"
+
 # Send a single authenticated, session-scoped JSON request via stdin.
 agent-session:
     @vx node node_modules/vite-node/vite-node.mjs scripts/agent-session.ts

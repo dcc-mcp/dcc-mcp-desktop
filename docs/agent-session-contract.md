@@ -16,6 +16,12 @@ Use the repository's normal desktop build prerequisites, installed sidecars and 
 
 The live runner requires an unambiguous Flash option from the requested family on each side. It stops if either is missing. It checks the server identity, a moving scheduler heartbeat, both catalogs, an existing conversation, one new conversation, two independent drafts and both return visits. The restricted route accepts no run submissions by default. The optional echo test accepts only its fixed-format nonce and one submission per provider. It requires both a run result and the corresponding persisted assistant message. No retry or approval is automatic. A nonzero exit is a failed or blocked check. Progress goes to stderr and the final result is JSON.
 
+## Portable command
+
+Run `vx just build-agent-session` in a checkout to build the controller in `dist-agent-session`. Copy the three output files together. A machine with Node.js 22 can run `node dcc-buddy-agent.mjs` or `node dcc-buddy-agent.mjs --stream` from that folder. No npm installation or desktop window is required at runtime. Keep service credentials separate from the package.
+
+Start with `{"operation":"describe"}` on stdin. For authenticated work, send a `targets` request through a protected input stream. Use the returned agent and session IDs for `inspect`. Check `activity`, `scheduler`, `controls` and `policy` before any change. A call to `submit` can incur model charges.
+
 The standard project checks do not require live credentials or billable calls. Keep live logs and recordings outside the project. Use a bound window and a continuous recording only for visual behavior or an explicitly authorized interaction that cannot be checked through an interface.
 
 ## Calling from an agent

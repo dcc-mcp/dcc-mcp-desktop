@@ -1,12 +1,10 @@
 // Opt-in only. This launches the linked CueMesh router and a Node instance of
 // the production workbench. No WebView, input controller or existing daemon.
-import { spawn, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { rm } from 'node:fs/promises';
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
-import { setTimeout as delay } from 'node:timers/promises';
+import { existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync } from 'node:fs';
+import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
+import { runContract } from './agent-contract-lifecycle.mjs';
 
 const windows = process.platform === 'win32';
 const test = 'cuemesh_host::agent_contract::live_session_contract';
@@ -53,52 +51,19 @@ function testBinary() {
   return realpathSync(executables[0].executable);
 }
 
-function completed(child) {
-  return new Promise(resolve => {
-    child.once('error', () => resolve(-1));
-    child.once('exit', code => resolve(code ?? -1));
-  });
-}
-
 const codex = codebuddy ? null : codexBin();
+// Tauri embeds the frontend even in an ignored Rust test. Use the already
+// prepared dependency tree on a clean checkout without running npm again.
+if (!existsSync(resolve('dist/index.html'))) {
+  const build = spawnSync(process.execPath, [resolve('node_modules/vite/bin/vite.js'), 'build'], {
+    windowsHide: true, stdio: ['ignore', 'inherit', 'inherit'],
+  });
+  if (build.status !== 0 || !existsSync(resolve('dist/index.html'))) throw new Error('Frontend build failed.');
+}
 const binary = testBinary();
-const parent = realpathSync(tmpdir());
-const root = mkdtempSync(join(parent, 'dcc-buddy-contract-'));
 const secret = randomBytes(32).toString('hex');
 const nonce = echo ? randomBytes(12).toString('hex') : '';
-let host, client, closed, clientClosed, cleaning;
-async function cleanup(signal) {
-  if (cleaning) return cleaning;
-  cleaning = (async () => {
-    if (signal) process.exitCode = process.exitCode || 1;
-    if (client && client.exitCode === null && client.signalCode === null) {
-      client.kill();
-      if (clientClosed) {
-        const timer = setTimeout(() => client.kill('SIGKILL'), 3000);
-        await clientClosed;
-        clearTimeout(timer);
-      }
-    }
-    if (host && closed) {
-      try { writeFileSync(join(root, 'stop'), ''); } catch {}
-      const timer = setTimeout(() => host.kill(), 8000);
-      const status = await closed;
-      clearTimeout(timer);
-      if (status !== 0) process.exitCode = 1;
-    }
-    if (dirname(root) === parent && basename(root).startsWith('dcc-buddy-contract-') && realpathSync(root) === root) {
-      // Provider processes can release the workspace handle just after the host exits on Windows.
-      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 240 });
-    }
-  })();
-  return cleaning;
-}
-const onSignal = signal => {
-  void cleanup(signal).finally(() => process.exit(process.exitCode || 1));
-};
-process.once('SIGINT', onSignal);
-process.once('SIGTERM', onSignal);
-try {
+await runContract(async ({ root, launchHost, launchClient }) => {
   const path = [];
   if (windows) {
     if (codex) path.push(dirname(codex));
@@ -123,27 +88,13 @@ try {
     ...(codebuddy && { DCC_BUDDY_CONTRACT_AGENT: 'codebuddy' }),
     ...(echo && { DCC_BUDDY_CONTRACT_ECHO: nonce }),
   });
-  host = spawn(binary, ['--ignored', '--exact', test, '--test-threads=1'], {
-    cwd: root, env, stdio: 'ignore', windowsHide: true,
-  });
-  closed = completed(host);
-  const ready = join(root, 'ready.json');
-  for (let i = 0; i < 150 && !existsSync(ready) && host.exitCode === null; i++) await delay(100);
-  if (!existsSync(ready)) throw new Error('Isolated CueMesh did not start.');
-  const address = JSON.parse(readFileSync(ready, 'utf8'));
+  const host = await launchHost(binary, ['--ignored', '--exact', test, '--test-threads=1'], { env });
+  if (!host) return;
+  const address = JSON.parse(readFileSync(host.file, 'utf8'));
   if (address.pid !== host.pid || !/^http:\/\/127\.0\.0\.1:\d+$/.test(address.origin) || !address.instance) {
     throw new Error('Could not bind the isolated service owner.');
   }
-  client = spawn(process.execPath, [runner, 'scripts/tests/agent-contract.ts'], {
+  return launchClient(process.execPath, [runner, 'scripts/tests/agent-contract.ts'], {
     env: { ...env, DCC_BUDDY_CONTRACT_TOKEN: '', DCC_BUDDY_CONTRACT_ECHO: '', NODE_ENV: 'test' },
-    windowsHide: true, timeout: 200_000, stdio: ['pipe', 'inherit', 'inherit'],
-  });
-  clientClosed = completed(client);
-  client.stdin.on('error', () => {});
-  client.stdin.end(JSON.stringify({ ...address, token: secret, nonce, codebuddy }));
-  if (await clientClosed !== 0) process.exitCode = 1;
-} finally {
-  process.removeListener('SIGINT', onSignal);
-  process.removeListener('SIGTERM', onSignal);
-  await cleanup();
-}
+  }, JSON.stringify({ ...address, token: secret, nonce, codebuddy }));
+});
