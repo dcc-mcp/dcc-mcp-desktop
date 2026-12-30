@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { useWorkbenchStore } from '../../../stores/useWorkbenchStore';
 import { cuemeshClient } from '../../../api/cuemeshClient';
 import type { EngineOptions } from '../../../api/engineOptions';
-import { confirmedChoice, engineOwner, planFor, useEngineSelections } from '../../../stores/engineSelection';
+import { confirmedChoice, engineOwner, ownerKey, planFor, useEngineSelections } from '../../../stores/engineSelection';
 import { ComposerModelPicker } from './ComposerModelPicker';
 import { watchChoiceBoundary, nextChoices } from '../../../stores/nextSessionChoice';
 import { currentRuntime, modelChoices } from './modelChoices';
@@ -79,7 +79,7 @@ it('matches onboarding metadata without advertising local presence as permission
 
 function selectOnlineThread(empty = false) {
   const thread = { id: 'thread', agentId: 'lead', cuemeshSessionId: 'session', running: false, title: 'Shot',
-    turns: empty ? [] : [{ id: 'existing-message' } as never], eventCursor: 0, updatedAt: '' };
+    turns: empty ? [] : [{ id: 'existing-message' } as never], historyLoaded: true, eventCursor: 0, updatedAt: '' };
   useWorkbenchStore.setState({ cuemeshOnline: true, activeThreadId: 'thread', threads: [thread],
     composerText: 'keep this draft' });
   return engineOwner(thread, 'lead', cuemeshClient.getConnectionRevision());
@@ -109,9 +109,11 @@ it.each(['claude-code', 'codebuddy', 'antigravity', 'workbuddy'] as const)(
     const runtime = { agent_id: id, type: id === 'workbuddy' ? 'workbuddy' : 'generic', entrypoints: { acp: {
       protocol: id === 'dcc-main' ? 'claude-cli' : 'acp', available: true, configured: true, transport: 'command',
     } } };
-    const create = vi.fn(async () => {
+    const create = vi.fn<typeof initial.createRuntimeThread>(async (_agent, connection, _current, options) => {
+      const target = { ...original, id: 'new', cuemeshSessionId: 'new', agentId: id };
       useWorkbenchStore.setState({ activeAgentId: id, activeThreadId: 'new', composerText: '',
-        threads: [{ ...original, id: 'new', cuemeshSessionId: 'new', agentId: id }, original, old] });
+        pendingDestinationModel: options?.model && { model: options.model, owner: ownerKey(engineOwner(target, id, connection)) },
+        threads: [target, original, old] });
       return 'new';
     });
     const resume = vi.fn();
@@ -172,7 +174,7 @@ it('marks the selected model pending before an empty draft finishes opening', as
   expect(props.onSelect).not.toHaveBeenCalled();
 });
 
-it.each(['confirmed', 'missing', 'changed'] as const)(
+it.each(['confirmed', 'missing', 'changed', 'away-and-back', 'superseded'] as const)(
   'accepts the first preview click on an empty existing session and verifies its own catalog (%s)', async result => {
     const owner = selectOnlineThread(true);
     const connection = owner.connection;
@@ -201,13 +203,18 @@ it.each(['confirmed', 'missing', 'changed'] as const)(
     expect(useWorkbenchStore.getState().pendingDestinationModel?.model.value).toBe('opus');
     expect(write).not.toHaveBeenCalled();
     await act(async () => {
+      if (result === 'away-and-back') useWorkbenchStore.setState({ activeThreadId: 'other' });
+      if (result === 'superseded') useWorkbenchStore.setState({
+        pendingDestinationModel: { owner: ownerKey(owner), model: { value: 'sonnet', label: 'Sonnet' } },
+      });
       useWorkbenchStore.setState({ modelCatalog: { ...state.modelCatalog, models: result === 'missing' ? [] : models },
         activeThreadId: result === 'changed' ? 'another-chat' : owner.threadId });
       release();
     });
     expect(write).toHaveBeenCalledTimes(result === 'confirmed' ? 1 : 0);
     expect(props.onClose).toHaveBeenCalledTimes(result === 'confirmed' ? 1 : 0);
-    expect(useWorkbenchStore.getState().pendingDestinationModel).toBeUndefined();
+    if (result === 'superseded') expect(useWorkbenchStore.getState().pendingDestinationModel?.model.value).toBe('sonnet');
+    else expect(useWorkbenchStore.getState().pendingDestinationModel).toBeUndefined();
     expect(useWorkbenchStore.getState().composerText).toBe('keep this draft');
     expect(materialize).not.toHaveBeenCalled();
     expect(create).not.toHaveBeenCalled();
@@ -606,6 +613,18 @@ it('refreshes a checking registration and confirms the agent even if the in-chat
   act(() => view.root.findByProps({ children: 'runtimePicker.cancel' }).props.onClick());
   expect(create).not.toHaveBeenCalled();
   expect(useWorkbenchStore.getState().composerText).toBe('keep this draft');
+});
+
+it('does not silently switch a listed conversation while its history is still loading', async () => {
+  const owner = selectOnlineThread(true);
+  useWorkbenchStore.setState(s => ({ threads: s.threads.map(row => ({ ...row, historyLoaded: false, eventCursor: -1 })) }));
+  vi.spyOn(cuemeshClient, 'getEngineOptions').mockResolvedValue(engineCatalog);
+  await act(async () => { show(); });
+  click('composer-runtime-codex');
+  act(() => view.root.findByProps({ 'data-model-value': 'code-1' }).props.onClick());
+  expect(view.root.findByProps({ 'data-testid': 'engine-accept' })).toBeDefined();
+  expect(planFor(owner)).toBeUndefined();
+  expect(props.onClose).not.toHaveBeenCalled();
 });
 
 it.each([true, false])('stages an exact choice only after confirmation with explicit history=%s', async include => {

@@ -24,7 +24,8 @@ let row: SessionPolicy;
 const client = new CueMeshClient(origin, origin);
 const read = () => client.getSessionPolicy(selection);
 const owner = { origin, current: () => true, read };
-const turn = { origin, fullAccess: scope, content: 'Synthetic direct input', options: { model: 'example' }, stillCurrent: () => true };
+const context = { kind: 'other', app: 'desktop', origin_source: 'desktop', attrs: {} };
+const turn = { origin, fullAccess: scope, content: 'Synthetic direct input', context, options: { model: 'example' }, stillCurrent: () => true };
 
 beforeEach(() => {
   row = structuredClone(base);
@@ -97,6 +98,19 @@ describe('private foreground permission transport', () => {
     await expect(proof.confirm(() => true)).rejects.toMatchObject({ code: 'unverified' });
   });
 
+  it('keeps an accepted run receipt if the operator changes focus after dispatch', async () => {
+    let focused = true;
+    const native = vi.fn(async () => {
+      focused = false;
+      return { id: 'accepted', status: 'running', full_access: scope, session_id: scope.session_id, agent_id: scope.agent_id };
+    });
+    const request = { ...turn, stillCurrent: () => focused };
+    const api = nativePolicyClient(native);
+    await expect(api.submit(request)).resolves.toMatchObject({ id: 'accepted' });
+    await expect(api.submit(request)).rejects.toMatchObject({ code: 'unsafe' });
+    expect(native).toHaveBeenCalledOnce();
+  });
+
   it('binds the explicit turn to the same account, session and revision and never accepts background options', async () => {
     const run = { id: 'run', status: 'running', full_access: scope, session_id: scope.session_id, agent_id: scope.agent_id };
     const native = vi.fn().mockResolvedValueOnce(run).mockResolvedValueOnce({ ...run, session_id: 'peer' });
@@ -104,7 +118,9 @@ describe('private foreground permission transport', () => {
     expect(await api.submit(turn)).toMatchObject({ id: 'run' });
     expect(native).toHaveBeenCalledWith({ origin, scope, action: { kind: 'submit', content: turn.content, options: turn.options } });
     await expect(api.submit(turn)).rejects.toMatchObject({ code: 'unverified' });
-    for (const change of [{ options: { persistent: true } }, { stillCurrent: () => false }, { options: { permission_mode: 'auto' } }]) {
+    for (const change of [{ options: { persistent: true } }, { stillCurrent: () => false }, { options: { permission_mode: 'auto' } },
+      { context: { ...context, kind: 'voice' } }, { context: { ...context, attrs: { desktop_file_refs: ['item'] } } },
+      { context: { ...context, target: 'other' } }]) {
       await expect(api.submit({ ...turn, ...change })).rejects.toMatchObject({ code: 'unsafe' });
     }
     expect(native).toHaveBeenCalledTimes(2);

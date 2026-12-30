@@ -18,7 +18,7 @@ import { WORKSPACE_MODE_LIST, type WorkspaceModeId } from '../../config/workspac
 import { getAvailableLocales } from '../../i18n';
 import { useOverlayOcclusion } from '../../lib/useOverlayOcclusion';
 import { useGuidanceStore } from '../../stores/useGuidanceStore';
-import { draftPermissionChoice, useWorkbenchStore } from '../../stores/useWorkbenchStore';
+import { canInheritEnginePermissions, draftPermissionChoice, useWorkbenchStore } from '../../stores/useWorkbenchStore';
 import { CHAT_SKIN_PRESETS, skinLabel } from '../../windows/main/HybridComposer';
 import type { ReasoningDisplayMode } from '../../types/ecosystem';
 
@@ -146,6 +146,7 @@ export function OnboardingWizardModal() {
   } = useGuidanceStore();
 
   const workbench = useWorkbenchStore();
+  const canInherit = wizardOpen && wizardStep === 4 && canInheritEnginePermissions();
   const {
     workspaceMode,
     setWorkspaceMode,
@@ -617,7 +618,7 @@ export function OnboardingWizardModal() {
                 </p>
               </div>
 
-              <div className="grid gap-3 sm:grid-cols-3">
+              <div className={canInherit ? 'grid gap-3 sm:grid-cols-3' : 'grid gap-3 sm:grid-cols-2'}>
                 {(
                   [
                     {
@@ -639,7 +640,7 @@ export function OnboardingWizardModal() {
                       desc: t('executionPolicy.workspaceDefaultHint'),
                     },
                   ] as const
-                ).map((opt) => {
+                ).filter(opt => opt.id !== 'inherit' || canInherit).map((opt) => {
                   const choice = draftPermissionChoice(workbench);
                   const active = (choice === 'workspace-write' ? 'auto' : choice) === opt.id;
                   return (

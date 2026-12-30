@@ -1,5 +1,7 @@
 {
   "accessReview": {
+    "textOnly": "完全访问仅支持纯文本。如需携带附件、引用或工具，请先切换到受限权限。",
+    "notSent": "未发送。输入框已保留你刚写的新草稿。",
     "disableContinuation": "如需完全访问，请先关闭持续执行。完全访问只用于你在本机确认发送的请求。",
     "title": "完全访问",
     "subtitle": "允许在本机运行命令、读写文件并联网",
@@ -1603,6 +1605,9 @@
     "allowOnce": "仅本次允许",
     "allowSession": "本次会话允许",
     "allowCommandSession": "本会话允许此命令",
+    "directory": "工作目录",
+    "sessionFooter": "只有选择会话授权，后续匹配的请求才会沿用本次决定。",
+    "onceFooter": "本次决定只适用于当前请求。",
     "commandSessionHint": "CueMesh 只记住当前目录中的这条命令。更改权限或重新连接后需再次确认，不会写入长期规则。",
     "sessionHint": "会话授权仅限当前引擎会话。重新连接或更改权限后需再次确认。",
     "commandHint": "请选择下方操作，也可以停止任务。",

@@ -115,7 +115,7 @@ pub(super) fn still_foreground(main: usize) -> bool {
     }
 }
 
-pub(super) fn caller(webview: &Webview, bridge: &Bridge) -> Result<usize, &'static str> {
+pub(super) fn bound_caller(webview: &Webview, bridge: &Bridge) -> Result<usize, &'static str> {
     if webview.label() != "main" || webview.window().label() != "main" {
         return Err(DENIED);
     }
@@ -134,6 +134,11 @@ pub(super) fn caller(webview: &Webview, bridge: &Bridge) -> Result<usize, &'stat
         bridge.revoke();
         return Err(DENIED);
     }
+    Ok(hwnd)
+}
+
+pub(super) fn require_focus(webview: &Webview, hwnd: usize) -> Result<(), &'static str> {
+    let window = webview.window();
     // SAFETY: GetForegroundWindow takes no pointers and transfers no ownership.
     if unsafe { GetForegroundWindow() } as usize != hwnd
         || !window.is_focused().unwrap_or(false)
@@ -142,5 +147,5 @@ pub(super) fn caller(webview: &Webview, bridge: &Bridge) -> Result<usize, &'stat
     {
         return Err(DENIED);
     }
-    Ok(hwnd)
+    Ok(())
 }

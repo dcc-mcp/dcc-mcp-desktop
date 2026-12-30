@@ -44,6 +44,14 @@ function claude(mode: string): SessionPolicy {
   });
 }
 
+function acp(provider: 'antigravity-acp' | 'workbuddy-code', mode: string) {
+  const base = claude(mode);
+  return policy({ ...base, provider, capabilities: {
+    ...base.capabilities, provider,
+    supported_permission_modes: ['default', 'plan', provider === 'antigravity-acp' ? 'accept-edits' : 'acceptEdits', 'auto', 'fullAccess'],
+  } });
+}
+
 function fixture(saved = policy()) {
   const read = vi.fn(async () => saved);
   vi.spyOn(cuemeshClient, 'getSessionPolicy').mockImplementation(read);
@@ -107,6 +115,10 @@ describe('live call permissions', () => {
     [policy({ configured: workspace, desired: { permission_mode: 'approval' } }), 'workspace-write'],
     [claude('plan'), 'read-only'],
     [claude('acceptEdits'), 'workspace-write'],
+    [acp('antigravity-acp', 'plan'), 'read-only'],
+    [acp('workbuddy-code', 'plan'), 'read-only'],
+    [acp('antigravity-acp', 'accept-edits'), 'workspace-write'],
+    [acp('workbuddy-code', 'acceptEdits'), 'workspace-write'],
     [policy({ desired: null, configured: null, effective: workspace, sync_state: 'effective' }), 'read-only'],
   ] as const)('verifies case %# independently of the automatic approval channel', async (saved, mode) => {
     const f = fixture(saved);
@@ -136,6 +148,9 @@ describe('live call permissions', () => {
 
   it.each([
     claude('default'), claude('bypassPermissions'), policy({ revoked: true }),
+    acp('antigravity-acp', 'default'), acp('antigravity-acp', 'auto'), acp('antigravity-acp', 'acceptEdits'),
+    acp('workbuddy-code', 'dontAsk'), acp('workbuddy-code', 'fullAccess'), acp('workbuddy-code', 'accept-edits'),
+    { ...acp('workbuddy-code', 'acceptEdits'), can_write: false },
     policy({ sync_state: 'pending' }), policy({ sync_state: 'drift' }),
     policy({ configured: { ...plan, approval_policy: 'untrusted' } }),
     policy({ configured: { ...workspace, approval_policy: 'on-failure' } }),

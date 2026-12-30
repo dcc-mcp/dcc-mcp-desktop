@@ -125,6 +125,7 @@ export async function startDeterministicE2eFixture(distDir = path.resolve(proces
         run_id: runId,
         title: 'Run Maya Export Check',
         detail: 'Inspect selected meshes and verify UV mirrors in Maya 2025.',
+        expires_at: new Date(Date.now() + 300_000).toISOString(),
         options: [
           { id: 'allow_once', label: 'Allow once', kind: 'allow_once' },
           { id: 'reject_once', label: 'Deny', kind: 'reject_once' },
@@ -349,7 +350,7 @@ export async function startDeterministicE2eFixture(distDir = path.resolve(proces
       const sessionApprovalsMatch = p.match(/^\/api\/v1\/sessions\/([^/]+)\/approvals$/);
       if (sessionApprovalsMatch) {
         const sid = decodeURIComponent(sessionApprovalsMatch[1]);
-        return sendJson(req, res, { approvals: state.approvalsBySession.get(sid) ?? [] });
+        return sendJson(req, res, { session_id: sid, approvals: state.approvalsBySession.get(sid) ?? [] });
       }
 
       if (p === '/api/v1/accounts/me') {
@@ -386,14 +387,22 @@ export async function startDeterministicE2eFixture(distDir = path.resolve(proces
         const approvalId = decodeURIComponent(approvalResolveMatch[2]);
         const optionId = String(body.option_id || 'allow_once');
         const run = state.runs.get(runId);
-        const sid = run?.session_id || 'personal_voxy-lead';
+        const sid = run?.session_id;
+        if (!sid || (body.session_id !== undefined && body.session_id !== sid)) {
+          return sendJson(req, res, { error: 'approval_session_changed' }, 409);
+        }
         const cur = state.approvalsBySession.get(sid) ?? [];
+        const card = cur.find(a => a.run_id === runId && a.approval_id === approvalId);
+        if (!card?.options?.some(option => option.id === optionId)) {
+          return sendJson(req, res, { error: 'approval_not_pending' }, 409);
+        }
         state.approvalsBySession.set(
           sid,
-          cur.filter((a) => a.approval_id !== approvalId),
+          cur.filter((a) => a !== card),
         );
         state.approvalDecisions.push({ runId, approvalId, optionId });
         pushEvent(sid, 'prompt.approval.resolved', {
+          session_id: sid,
           approval_id: approvalId,
           run_id: runId,
           option_id: optionId,
@@ -409,10 +418,12 @@ export async function startDeterministicE2eFixture(distDir = path.resolve(proces
           pushMessage(sid, { role: 'assistant', run_id: runId, content: outcome });
         }
         return sendJson(req, res, {
+          session_id: sid,
           run_id: runId,
           approval_id: approvalId,
           option_id: optionId,
           status: 'resolved',
+          control: { outcome: 'resolved' },
         });
       }
 

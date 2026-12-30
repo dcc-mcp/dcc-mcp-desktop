@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { cuemeshClient } from '../../../api/cuemeshClient';
 import { useWorkbenchStore } from '../../../stores/useWorkbenchStore';
+import { ownerKey } from '../../../stores/engineSelection';
 import { ModelDirectory, modelPreview, selectDestinationModel, warmTargets } from './modelDirectory';
 
 const snapshot = (agent = 'codex') => ({
@@ -142,18 +143,24 @@ it('selects the requested model only after verifying the new session and reading
   useWorkbenchStore.setState({ activeThreadId: thread.id, activeAgentId: thread.agentId, threads: [thread],
     cuemeshOnline: true, selectModelOption: select, modelCatalog: { ...initial.modelCatalog, models: [], currentModel: '' } });
   const destination = { agentId: 'codex', threadId: 'one', sessionId: 'one', connection: scope };
-  const pending = selectDestinationModel(destination, 'one');
+  const [choice, disabled] = snapshot().models;
+  const token = { owner: ownerKey(destination), model: choice };
+  useWorkbenchStore.setState({ pendingDestinationModel: token });
+  const pending = selectDestinationModel(destination, choice);
   expect(select).not.toHaveBeenCalled();
   useWorkbenchStore.setState(s => ({ modelCatalog: { ...s.modelCatalog, models: snapshot().models } }));
   expect(await pending).toBe(true);
-  expect(await selectDestinationModel(destination, 'one')).toBe(true);
-  expect(await selectDestinationModel(destination, 'two')).toBe(false);
-  expect(await selectDestinationModel({ ...destination, agentId: 'different' }, 'one')).toBe(false);
-  expect(await selectDestinationModel({ ...destination, connection: scope + 1 }, 'one')).toBe(false);
-  expect(await selectDestinationModel({ ...destination, sessionId: 'other' }, 'one')).toBe(false);
-  expect(await selectDestinationModel({ ...destination, threadId: 'other' }, 'one')).toBe(false);
+  expect(await selectDestinationModel(destination, choice)).toBe(true);
+  expect(await selectDestinationModel(destination, { ...choice })).toBe(false);
+  useWorkbenchStore.setState({ pendingDestinationModel: { ...token, model: disabled } });
+  expect(await selectDestinationModel(destination, disabled)).toBe(false);
+  useWorkbenchStore.setState({ pendingDestinationModel: token });
+  expect(await selectDestinationModel({ ...destination, agentId: 'different' }, choice)).toBe(false);
+  expect(await selectDestinationModel({ ...destination, connection: scope + 1 }, choice)).toBe(false);
+  expect(await selectDestinationModel({ ...destination, sessionId: 'other' }, choice)).toBe(false);
+  expect(await selectDestinationModel({ ...destination, threadId: 'other' }, choice)).toBe(false);
   const other = { ...thread, id: 'two', cuemeshSessionId: 'two' };
   useWorkbenchStore.setState({ activeThreadId: 'two', threads: [thread, other] });
-  expect(await selectDestinationModel(destination, 'one')).toBe(false);
+  expect(await selectDestinationModel(destination, choice)).toBe(false);
   expect(select).toHaveBeenCalledExactlyOnceWith('one');
 });

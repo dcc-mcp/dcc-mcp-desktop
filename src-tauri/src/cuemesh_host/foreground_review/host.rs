@@ -359,9 +359,14 @@ pub(crate) async fn desktop_foreground_policy(
     if owner.instance != instance {
         return Err(STALE);
     }
+    let submitting = matches!(invocation.action, Action::Submit { .. });
     let reply = owner
         .invoke(invocation.scope, invocation.action, main, current)
         .await?;
+    if submitting {
+        management::verify_run_recipient(&host, &webview, &invocation.origin, main, &instance)?;
+        return Ok(reply);
+    }
     let (_, active, _) = management::foreground_caller(&host, &webview, &invocation.origin)?;
     if active != instance {
         return Err(STALE);

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useSyncExternalStore } from 'react';
 import { cuemeshClient, type CueMeshClient } from '../../../api/cuemeshClient';
 import type { ModelOptionItem } from '../../../types/workbench';
 import { useWorkbenchStore, type WorkbenchState } from '../../../stores/useWorkbenchStore';
-import type { EngineOwner } from '../../../stores/engineSelection';
+import { pendingFor, type EngineOwner } from '../../../stores/engineSelection';
 import { runtimeAgentIds } from './runtimeDiscovery';
 import { runtimeBusy } from './runtimeConversation';
 
@@ -206,11 +206,13 @@ export function useModelWarmup(state: WorkbenchState, agent: string, engine: str
 
 /** Preview rows are never write authority. Validate the actual destination's
  * response and wait for the session receipt before reporting success. */
-export async function selectDestinationModel(destination: EngineOwner, model: string): Promise<boolean> {
+export async function selectDestinationModel(destination: EngineOwner, request: ModelOptionItem): Promise<boolean> {
+  const model = request.value;
   const { agentId: agent, connection: revision, sessionId, threadId } = destination;
   const initial = useWorkbenchStore.getState();
   if (!sessionId || !threadId) return false;
   const owns = (state: WorkbenchState) => revision === cuemeshClient.getConnectionRevision() && state.cuemeshOnline &&
+    pendingFor(state.pendingDestinationModel, destination) === request &&
     state.activeAgentId === agent && state.activeThreadId === threadId && !runtimeBusy(state) &&
     state.threads.some(t => !t.isDraft && t.id === threadId && t.agentId === agent && t.cuemeshSessionId === sessionId);
   if (owns(initial) && !initial.modelCatalog.models.length && !initial.modelCatalog.unconfirmed) {

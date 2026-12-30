@@ -98,7 +98,7 @@ export function applyApprovalEvents(
           t,
         }, choices)
         : matchToolCall;
-    result = { run_id: runId, approval_id: data.approval_id, title: description.title,
+    result = { run_id: runId, approval_id: data.approval_id, requested_seq: events[i].seq, title: description.title,
       detail: description.detail, expires_at: data.expires_at, options: choices,
       ui: data.ui, call_id: data.call_id ?? data.tool_call_id,
       ...(approvalKind ? { approval_kind: approvalKind } : {}),

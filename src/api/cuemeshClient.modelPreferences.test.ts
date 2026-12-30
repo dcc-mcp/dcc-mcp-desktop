@@ -49,6 +49,25 @@ describe('CueMeshClient model catalog recovery', () => {
     { category: 'thought_level', id: 'level', currentValue, options: [{ value: 'high' }, { value: 'enabled' }] },
   ] });
 
+  it('bounds a stalled native catalog read and permits a new refresh even when abort is ignored', async () => {
+    vi.useFakeTimers();
+    try {
+      const client = new CueMeshClient('http://127.0.0.1:7474', 'http://127.0.0.1:7474');
+      let late!: (response: Response) => void;
+      mockFetch.mockImplementationOnce(() => new Promise(resolve => { late = resolve; }))
+        .mockResolvedValueOnce(jsonResponse({ models: ['new'] }));
+      const failed = expect(client.browseModels('codex', true)).rejects.toThrow('timed out');
+      await vi.advanceTimersByTimeAsync(20_000);
+      await failed;
+      expect(mockFetch.mock.calls[0][1].signal.aborted).toBe(true);
+      await expect(client.browseModels('codex', true)).resolves.toEqual({ models: ['new'] });
+      late(jsonResponse({ models: ['old'] }));
+      expect(mockFetch).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('shares concurrent lookups only until the next connection or native write', async () => {
     const base = 'http://127.0.0.1:7474';
     const client = new CueMeshClient(base, base);

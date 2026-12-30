@@ -322,6 +322,19 @@ describe('Muse draft composer focus', () => {
     expect(trigger().findAllByProps({ children: model.label })).toHaveLength(0);
   });
 
+  it('keeps the last session model after a failed refresh instead of displaying the agent default', () => {
+    useWorkbenchStore.setState({ modelCatalog: { ...initial.modelCatalog, currentModel: 'current',
+      models: [{ value: 'current', label: 'Last session choice' }], unconfirmed: true, source: 'run_options' } });
+    mountComposer(vi.fn());
+    const trigger = view!.root.findByProps({ 'data-tour-anchor': 'model' });
+    expect(trigger.props['aria-label']).toContain('Last session choice');
+    expect(trigger.findAllByProps({ children: 'Last session choice' })).toHaveLength(1);
+    expect(trigger.findAllByProps({ className: 'dcc-model-pending' })).toHaveLength(1);
+    act(() => useWorkbenchStore.setState(s => ({ modelCatalog: { ...s.modelCatalog, currentModel: 'missing' } })));
+    expect(trigger.props['aria-label']).not.toContain('Last session choice');
+    expect(trigger.props['aria-label']).not.toContain('missing');
+  });
+
   it('keeps the confirmed model visible while waiting for its own selection receipt', () => {
     const current = { ...initial.modelCatalog, currentModel: 'current', source: 'run_options' as const,
       models: [{ value: 'current', label: 'Current model' }, { value: 'next', label: 'New model' }] };

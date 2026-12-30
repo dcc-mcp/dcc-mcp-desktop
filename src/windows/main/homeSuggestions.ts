@@ -3,6 +3,7 @@ import type { CueMeshPendingApproval } from '../../api/cuemeshClient';
 import type { DetectedDcc } from '../../types/dcc';
 import type { WorkbenchThread } from '../../types/workbench';
 import { isProactiveThread } from '../../lib/autonomy';
+import { isDeciding } from '../../lib/approvalDecision';
 import { normalizeProjectKey } from '../../lib/projectAliases';
 import { linkedDcc } from '../../platform/linkedDcc.js';
 
@@ -41,7 +42,7 @@ export function homeSuggestions(input: Input): { first: boolean; actions: HomeAc
   for (const thread of roster) {
     if (thread.id === current?.id) continue;
     const pending = input.approvals[thread.cuemeshSessionId]?.find((entry) =>
-      entry.session_id === thread.cuemeshSessionId && entry.approval_id && !input.resolving[entry.approval_id] &&
+      entry.session_id === thread.cuemeshSessionId && entry.approval_id && !isDeciding(input.resolving, entry) &&
       (!entry.expires_at || Date.parse(entry.expires_at) > now));
     if (pending && pending.title.trim()) {
       actions.push({ kind: 'approval', threadId: thread.id, title: pending.title.trim(),

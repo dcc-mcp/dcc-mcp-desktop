@@ -4,7 +4,7 @@ import { MessageNotSentError } from '@assistant-ui/react';
 import { Blocks, Bot, ChevronDown, Circle, ListChecks, PanelRight, Settings2, UsersRound, Waypoints } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import CueMeshReports from './cuemesh/Reports';
-import { approvalKey, matchesApprovalReceipt, pendingDecision } from '../../lib/approvalDecision';
+import { approvalKey, confirmApprovalReceipt, pendingDecision } from '../../lib/approvalDecision';
 import { bindCommandReview, confirmReviewTarget, workspaceLink, type WorkspaceLink } from './remote/workspaceClient';
 import type { ReviewRequest } from '../../lib/workspaceReceipts';
 import AgentAvatar from './cuemesh/Avatar';
@@ -2147,8 +2147,10 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
     setError('');
     try {
       const receipt = await read(connection, choice);
+      const confirmed = await confirmApprovalReceipt(receipt, choice, approval.requested_seq ?? -1, current,
+        after => read<SessionEventPage>(connection, { kind: 'events', session_id: sessionId, after }));
       if (!current()) return;
-      if (!matchesApprovalReceipt(receipt, choice)) throw new Error(t('approval.unconfirmed'));
+      if (!confirmed) throw new Error(t('approval.unconfirmed'));
       setRunApproval(undefined);
     } catch {
       if (!current()) return;

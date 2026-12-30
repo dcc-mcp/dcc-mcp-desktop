@@ -6,6 +6,7 @@ import {
   isNativeCommandApprovalContext,
   isPersistentGrantOption,
   isRejectApprovalOption,
+  approvalDirectoryLabel,
   nativeSessionOption,
   oneTimeApprovalLabel,
   resolveApprovalDescription,
@@ -80,6 +81,11 @@ export const InlineApprovalCard = memo(function InlineApprovalCard({
       : approval.options.filter((opt) => !isPersistentGrantOption(opt) ||
         nativeSessionOption(approval.command_execution, description.identified, opt));
 
+  const offersSession = isNativeCommand && options.some(opt =>
+    nativeSessionOption(approval.command_execution, description.identified, opt));
+  const directory = offersSession && approval.command_execution?.session_scope === 'cuemesh_command'
+    ? approvalDirectoryLabel(approval.command_execution.cwd) : undefined;
+
   return (
     <article
       data-testid="inline-approval-card"
@@ -109,6 +115,9 @@ export const InlineApprovalCard = memo(function InlineApprovalCard({
             {description.detail}
           </div>
         )}
+        {directory && <div data-testid="approval-directory" className="break-words text-[11.5px] text-[var(--dcc-secondary)]">
+          {t('approval.directory', 'Working directory')} · <bdi>{directory}</bdi>
+        </div>}
         {!description.identified && (
           <div data-testid="approval-unidentified-hint" className="text-[11.5px] leading-[1.45] text-[var(--dcc-muted)]">
             {t('approval.unidentifiedHint', 'The runtime did not identify the requested operation or arguments. Review the runtime trace before allowing.')}
@@ -118,7 +127,7 @@ export const InlineApprovalCard = memo(function InlineApprovalCard({
       <div className="flex w-full flex-wrap items-center justify-between gap-2">
         <span className="min-w-0 text-[11px] text-[var(--dcc-muted)]">
           {isNativeCommand
-            ? options.some(opt => nativeSessionOption(approval.command_execution, description.identified, opt))
+            ? offersSession
               ? approval.command_execution?.session_scope === 'cuemesh_command'
                 ? t('approval.commandSessionHint', 'Only this exact command in this directory is remembered until permissions change or the engine reconnects.')
                 : t('approval.sessionHint', 'Session approval expires when the engine reconnects or permissions change.')

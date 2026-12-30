@@ -83,6 +83,15 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+it('does not offer a local engine preference on a manually selected connection', () => {
+  vi.spyOn(platform, 'usesManagedCueMeshOrigin').mockReturnValue(false);
+  useWorkbenchStore.setState({ implicitPermissionMode: true });
+  useGuidanceStore.setState({ wizardOpen: true, wizardStep: 4 });
+  act(() => { view = create(h(OnboardingWizardModal)); });
+  expect(view.root.findAllByProps({ 'data-permission-choice': 'inherit' })).toHaveLength(0);
+  expect(view.root.findByProps({ 'data-permission-choice': 'approval' }).props['aria-pressed']).toBe(true);
+});
+
 it('uses the same local default in setup and the composer and preserves an explicit Ask choice', () => {
   vi.spyOn(platform, 'usesManagedCueMeshOrigin').mockReturnValue(true);
   useWorkbenchStore.setState({ implicitPermissionMode: true });

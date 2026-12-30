@@ -81,7 +81,7 @@ export function beforeFirstTurn(thread: WorkbenchThread | undefined): boolean {
   return !thread?.turns.length && !thread?.running && !thread?.activeRunId &&
     !thread?.runReview && !thread?.sourceChannel && !thread?.scheduledJobId && !thread?.dispatchedFromThreadId &&
     !thread?.importSource && !thread?.forkedFrom && thread?.threadKind !== 'voice' &&
-    !(thread?.historyLoaded === false && !thread.isDraft && thread.eventCursor > 0);
+    (!thread || thread.isDraft === true || thread.historyLoaded === true);
 }
 
 export function runtimeBusy(state: WorkbenchState, threadId = state.activeThreadId) {
@@ -154,7 +154,7 @@ export async function openRuntimeConversation(
         (session.thread_kind && session.thread_kind !== 'chat') ||
         !(await validSessionIndex([session], client, revision)) || !owns() || !findTarget()) return false;
     id = previous.threadId;
-    await state().selectThread(id, { focusComposer: true });
+    await state().selectThread(id, { focusComposer: true, ...(selection.model && { pendingModel: selection.model }) });
   } else {
     if (!selection.newChat && runtimePeer(source, candidate)) return false;
     const keepDraft = !!selection.keepDraft && !target.bound;

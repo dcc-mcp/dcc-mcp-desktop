@@ -2,7 +2,7 @@ import { act, createElement } from 'react';
 import { create, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { InlineApprovalCard } from '../../../components/chat/InlineApprovalCard';
-import { oneTimeApprovalLabel } from '../../../lib/approvalDescription';
+import { approvalDirectoryLabel, oneTimeApprovalLabel } from '../../../lib/approvalDescription';
 import { useWorkbenchStore as store } from '../../../stores/useWorkbenchStore';
 import { cuemeshClient as client, type CueMeshPendingApproval } from '../../../api/cuemeshClient';
 import { applyApprovalEvents } from './approvalEvents';
@@ -50,6 +50,12 @@ describe('approval cards through the session decision contract', () => {
     expect(oneTimeApprovalLabel({ kind: 'allow_once', label: 'Read only' }, translate)).toBe('Read only');
     expect(oneTimeApprovalLabel({ kind: 'allow_always', label: 'Allow once' }, translate)).toBe('Allow once');
   });
+  it('distinguishes project directories without exposing a home account name', () => {
+    expect(approvalDirectoryLabel('/home/example/one/work')).toBe('~ › one › work');
+    expect(approvalDirectoryLabel('/home/example/two/work')).toBe('~ › two › work');
+    expect(approvalDirectoryLabel('D:\\shots\\测试')).toBe('D: › shots › 测试');
+  });
+
   it('distinguishes CueMesh command memory from a native session grant on both cards', async () => {
     const request = event();
     request.data.command_execution = { ...command, approval_id: undefined, cwd: 'workspace', session_scope: 'cuemesh_command' };
@@ -65,6 +71,8 @@ describe('approval cards through the session decision contract', () => {
       approval, ui: approval.ui, sessionId: session, onDecision,
     })); });
     expect(view.root.findAllByProps({ 'data-option-id': 'acceptForSession' })).toHaveLength(0);
+    expect(view.root.findByProps({ 'data-testid': 'approval-directory' }).findByType('bdi').children).toEqual(['workspace']);
+    expect(view.root.findByType('footer').children.join('')).toContain('session choice');
     await act(async () => { view.root.findByProps({ 'data-option-id': option }).props.onClick(); });
     expect(onDecision).toHaveBeenCalledExactlyOnceWith({
       kind: 'decide_run_approval', run_id: run, approval_id: callback, option_id: option,
@@ -74,11 +82,13 @@ describe('approval cards through the session decision contract', () => {
       approval: { ...approval, session_id: session }, onDecide,
     })); });
     expect(view.root.findAllByProps({ 'data-testid': 'approval-option-acceptForSession' })).toHaveLength(0);
+    expect(view.root.findByProps({ 'data-testid': 'approval-directory' }).findByType('bdi').children).toEqual(['workspace']);
     act(() => view.root.findByProps({ 'data-testid': 'approval-option-' + option }).props.onClick());
     expect(onDecide).toHaveBeenCalledExactlyOnceWith(run, callback, option);
   });
 
-  it.each([{ cwd: '' }, { network_target: 'https://example.invalid' }, { approval_id: 'retry' },
+  it.each([{ cwd: '' }, { cwd: '/home/example/.ssh' }, { cwd: 'one/../two' }, { cwd: 'one\u202etwo' },
+    { cwd: 'private=token' }, { cwd: 'https://example.invalid' }, { network_target: 'https://example.invalid' }, { approval_id: 'retry' },
     { kind: 'writeStdin' }, { command: 'x'.repeat(321) }, { session_scope: 'native_thread' }])(
     'excludes the local command grant when the scope is incomplete or changed %j', patch => {
       const request = event();

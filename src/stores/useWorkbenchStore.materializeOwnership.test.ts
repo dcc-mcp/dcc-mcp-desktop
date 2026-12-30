@@ -92,7 +92,7 @@ describe('materializeDraftThread concurrency ownership', () => {
     expect(state.navHistory).toEqual([{ railView: 'home', threadId: receipt.id }]);
   });
 
-  it('ignores a preview response after navigation without replacing either draft', async () => {
+  it.each([false, true])('ignores a preview response after navigation, including a return to the draft (%s)', async back => {
     const draft = draftThread('draft:lead');
     const next = draftThread('draft:other');
     vi.spyOn(cuemeshClient, 'createSession').mockResolvedValue({
@@ -102,12 +102,17 @@ describe('materializeDraftThread concurrency ownership', () => {
     const draftsByThreadId = { [draft.id]: 'first', [next.id]: 'second' };
     useWorkbenchStore.setState({ activeThreadId: draft.id, activeAgentId: draft.agentId, threads: [draft, next],
       modelCatalog: blankCatalog(), composerText: 'first', draftsByThreadId });
-    const pending = useWorkbenchStore.getState().materializeDraftThread(draft.id, { value: 'one', label: 'One' });
+    const model = { value: 'one', label: 'One' };
+    const owner = ownerKey(engineOwner(draft, draft.agentId, cuemeshClient.getConnectionRevision()));
+    useWorkbenchStore.setState({ pendingDestinationModel: { owner, model } });
+    const pending = useWorkbenchStore.getState().materializeDraftThread(draft.id, model);
     useWorkbenchStore.setState({ activeThreadId: next.id, composerText: 'second' });
+    if (back) useWorkbenchStore.setState({ activeThreadId: draft.id, composerText: 'first' });
     expect(await pending).toBeNull();
+    expect(cuemeshClient.createSession).toHaveBeenCalledOnce();
     expect(discover).not.toHaveBeenCalled();
     expect(useWorkbenchStore.getState()).toMatchObject({
-      activeThreadId: next.id, threads: [draft, next], draftsByThreadId, composerText: 'second',
+      activeThreadId: back ? draft.id : next.id, threads: [draft, next], draftsByThreadId, composerText: back ? 'first' : 'second',
     });
   });
 
@@ -130,7 +135,11 @@ describe('materializeDraftThread concurrency ownership', () => {
         leadAgentId: 'lead', activeAgentId: 'lead', activeThreadId: draft.id, threads: [draft, previous],
         modelCatalog: blankCatalog(), composerText: 'unsent', draftsByThreadId: { [draft.id]: 'unsent' }, showToast: vi.fn(),
       });
-      const id = await useWorkbenchStore.getState().materializeDraftThread(draft.id, { value: 'one', label: 'One' });
+      const model = { value: 'one', label: 'One' };
+      const owner = ownerKey(engineOwner(draft, draft.agentId, cuemeshClient.getConnectionRevision()));
+      useWorkbenchStore.setState({ pendingDestinationModel: { owner, model } });
+      const id = await useWorkbenchStore.getState().materializeDraftThread(draft.id, model);
+      expect(create).toHaveBeenCalledOnce();
       expect(id).toBeNull();
       expect(discover).not.toHaveBeenCalled();
       expect(useWorkbenchStore.getState()).toMatchObject({

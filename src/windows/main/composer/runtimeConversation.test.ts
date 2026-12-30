@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { CueMeshAgentProfile, CueMeshRuntimeEntry } from '../../../types/workbench';
 import { useWorkbenchStore } from '../../../stores/useWorkbenchStore';
 import { engineOwner } from '../../../stores/engineSelection';
-import { conversationTarget, openRuntimeConversation, pairedAgentId, runtimePeer } from './runtimeConversation';
+import { beforeFirstTurn, conversationTarget, openRuntimeConversation, pairedAgentId, runtimePeer } from './runtimeConversation';
 
 const agent: CueMeshAgentProfile = {
   id: 'codex', name: 'Code', provider: 'openai', avatar: null, model: null, description: '', instructions: '',
@@ -15,6 +15,17 @@ const directory = { agents: [agent], runtimes: [runtime] };
 const eligible = conversationTarget('codex', 'voxy-lead', directory, true)!;
 
 describe('dedicated runtime conversations', () => {
+  it('requires an empty history read for listed sessions regardless of the event cursor', () => {
+    const thread = { id: 'chat', cuemeshSessionId: 'chat', agentId: 'codex', running: false, title: '',
+      turns: [], eventCursor: -1, updatedAt: '' };
+    expect(beforeFirstTurn(undefined)).toBe(true);
+    expect(beforeFirstTurn({ ...thread, isDraft: true })).toBe(true);
+    expect(beforeFirstTurn(thread)).toBe(false);
+    for (const eventCursor of [-1, 0, 4]) {
+      expect(beforeFirstTurn({ ...thread, eventCursor, historyLoaded: false })).toBe(false);
+    }
+    expect(beforeFirstTurn({ ...thread, historyLoaded: true })).toBe(true);
+  });
   it('requires the agent and configured runtime to agree', () => {
     expect(eligible).toMatchObject({ agentId: 'codex', engine: 'codex', bound: true });
     expect(conversationTarget('codex', 'codex', directory, true)).toBeUndefined();

@@ -201,6 +201,24 @@ describe('scoped workbench dispatch', () => {
     expect(useSessionPolicyStore.getState().state.status).toBe('unavailable');
   });
 
+  it('retains the unsent original and its files when the user edits during an unsafe policy read', async () => {
+    select('work');
+    const file = { id: 'f', name: 'note', path: 'note', relativePath: 'note', ext: '', sizeBytes: 1, language: 'text' };
+    store.setState({ pendingFiles: [file] });
+    vi.mocked(client.getSessionPolicy).mockImplementationOnce(async () => {
+      get().setComposerText('a newer draft');
+      throw new SessionPolicyError('unsafe');
+    });
+    await get().sendPrompt();
+    expect(get().composerText).toBe('a newer draft');
+    expect(get().threads[0].turns).toHaveLength(1);
+    expect(get().threads[0].turns[0]).toMatchObject({
+      userText: 'original draft', localUnsent: true, streaming: false, fileRefs: [file],
+    });
+    expect(get().threads[0].running).toBe(false);
+    expect(client.startSessionRun).not.toHaveBeenCalled();
+  });
+
   it('preserves the draft on a revoked, unavailable, unsafe or unconfirmed policy', async () => {
     for (const change of [
       { revoked: true }, { sync_state: 'drift' }, { sync_state: 'pending' }, { sync_state: 'rejected' },

@@ -159,7 +159,7 @@ export function ComposerModelPicker({ engine, agentId, agentName, selected, live
   const bound = useWorkbenchStore(needsBoundRuntime);
   const runtimes = useWorkbenchStore(state => state.cuemeshRuntimes);
   // A text-only engine selection cannot carry a registered DCC target.
-  const beforeFirstMessage = beforeFirstTurn(thread);
+  const beforeFirstMessage = (!!thread || !threadId) && beforeFirstTurn(thread);
   const paired = !bound && !beforeFirstMessage && !catalog?.execution_required ? pairedAgentId(owner, tab.id) : undefined;
   const canSwitch = !!offered?.available && !live && !bound && !paired;
   const browseAgent = online && !live && !native && !canSwitch && tab.id !== shownEngine;
@@ -179,7 +179,7 @@ export function ComposerModelPicker({ engine, agentId, agentName, selected, live
   // A prior conversation on a different runtime does not make this
   // composer a continuation. Never resume a peer from a blank composer.
   const needsPreview = native && !live && !modelCatalog.models.length && online;
-  const blankPreview = needsPreview && beforeFirstMessage && (!!thread || !threadId) && !plan;
+  const blankPreview = needsPreview && beforeFirstMessage && !plan;
   const previewAgent = destinationId ?? pendingAgent ?? (needsPreview ? agentId : undefined);
   const directoryModels = useModelDirectory(connection, online ? previewAgent : undefined, tab.id);
   const confirming = !!destinationId && crossChoice?.agent === destinationId;
@@ -269,12 +269,13 @@ export function ComposerModelPicker({ engine, agentId, agentName, selected, live
         if (!id) throw new Error('Missing model destination');
         destination = { agentId, threadId: id, sessionId: id, connection };
       }
+      if (pendingFor(useWorkbenchStore.getState().pendingDestinationModel, destination) !== request) return;
       if (!useWorkbenchStore.getState().modelCatalog.models.length) throw new Error('No verified models');
-      if (!(await selectDestinationModel(destination, request.value))) throw new Error('Pending choice was not confirmed');
+      if (!(await selectDestinationModel(destination, request))) throw new Error('Pending choice was not confirmed');
       if (mounted.current) onClose();
     } catch {
       const now = useWorkbenchStore.getState();
-      if (connection === cuemeshClient.getConnectionRevision() &&
+      if (now.pendingDestinationModel?.model === request && connection === cuemeshClient.getConnectionRevision() &&
           (stillCurrent() || (destination.threadId === now.activeThreadId && destination.agentId === now.activeAgentId))) {
         now.showToast(t('runtimePicker.modelUnavailable'));
       }
@@ -302,7 +303,8 @@ export function ComposerModelPicker({ engine, agentId, agentName, selected, live
         () => mounted.current && stillCurrent(), {
           resume: peer || undefined, newChat: !peer, copyText, keepDraft: beforeFirstMessage, model: request,
         });
-      if (opened && picked && !(await selectDestinationModel(opened, picked.value)) &&
+      if (opened && request && !(await selectDestinationModel(opened, request)) &&
+          useWorkbenchStore.getState().pendingDestinationModel?.model === request &&
           useWorkbenchStore.getState().activeThreadId === opened.threadId && connection === cuemeshClient.getConnectionRevision()) {
         useWorkbenchStore.getState().showToast(t('runtimePicker.modelUnavailable'));
       }

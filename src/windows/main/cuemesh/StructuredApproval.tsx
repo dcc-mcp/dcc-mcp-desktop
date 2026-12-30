@@ -3,6 +3,7 @@ import {
   isNativeCommandApprovalContext,
   isPersistentGrantOption,
   isRejectApprovalOption,
+  approvalDirectoryLabel,
   nativeSessionOption,
   oneTimeApprovalLabel,
   resolveApprovalDescription,
@@ -139,6 +140,7 @@ export default function StructuredApproval({
   const offersSession = isNativeCommand && options.some(option =>
     nativeSessionOption(approval.command_execution, description.identified, option));
   const commandSession = offersSession && approval.command_execution?.session_scope === 'cuemesh_command';
+  const directory = commandSession ? approvalDirectoryLabel(approval.command_execution?.cwd) : undefined;
   const sessionLabel = commandSession
     ? t('approval.allowCommandSession', 'Allow this command for this session')
     : t('approval.allowSession', 'Allow for session');
@@ -198,6 +200,9 @@ export default function StructuredApproval({
       <div className="cm-structured-approval__copy">
         <h3>{title}</h3>
         {detail && <p>{detail}</p>}
+        {directory && <p data-testid="approval-directory" className="break-words">
+          {t('approval.directory', 'Working directory')} · <bdi>{directory}</bdi>
+        </p>}
         {offersSession && mode === 'live' && !expired && (
           <p className="cm-structured-approval__notice">
             {commandSession ? t('approval.commandSessionHint', 'Only this exact command in this directory is remembered until permissions change or the engine reconnects.')
@@ -242,7 +247,9 @@ export default function StructuredApproval({
           ? '这是一条历史审批记录，不能再次提交选择。'
           : expired
             ? '审批已经过期，请回到当前会话重新发起。'
-            : '选择只对当前会话生效，并会作为一次明确的单次授权提交。'}
+            : offersSession
+              ? t('approval.sessionFooter', 'Only an explicit session choice can apply to later requests.')
+              : t('approval.onceFooter', 'This decision applies only to the current request.')}
       </footer>
     </section>
   );

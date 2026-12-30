@@ -17,6 +17,7 @@ interface ConfirmedTurn {
   origin: string;
   fullAccess: NativeScope;
   content: string;
+  context: Record<string, unknown>;
   options: Record<string, unknown>;
   stillCurrent(): boolean;
 }
@@ -99,8 +100,12 @@ export function nativePolicyClient(call: NativeCall): ForegroundPolicyClient {
         },
       };
     },
-    async submit({ origin, fullAccess: scope, content, options, stillCurrent }) {
-      if (!stillCurrent() || Object.keys(options).some(k => !['model', 'effort', 'tier'].includes(k))) {
+    async submit({ origin, fullAccess: scope, content, context, options, stillCurrent }) {
+      const attrs = context?.attrs;
+      if (!stillCurrent() || context?.kind !== 'other' || context.app !== 'desktop' || context.origin_source !== 'desktop' ||
+          Object.keys(context).some(k => !['kind', 'app', 'origin_source', 'attrs'].includes(k)) ||
+          !attrs || typeof attrs !== 'object' || Array.isArray(attrs) || Object.keys(attrs).length ||
+          Object.keys(options).some(k => !['model', 'effort', 'tier'].includes(k))) {
         throw new SessionPolicyError('unsafe');
       }
       const reply = await request(origin, scope, { kind: 'submit', content, options });

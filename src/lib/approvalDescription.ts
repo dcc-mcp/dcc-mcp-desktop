@@ -167,6 +167,25 @@ export function parseCommandExecutionIdentity(value: unknown): CommandExecutionA
   return parsed;
 }
 
+/** A directory-specific decision needs a readable location. Never display
+ * credentials, home account names, control characters or ambiguous traversal. */
+export function approvalDirectoryLabel(path?: string | null): string | undefined {
+  if (typeof path !== 'string' || !path || path.length > 240 || path !== path.trim() ||
+      /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(path)) return;
+  const normalized = path.replaceAll('\\', '/');
+  if (normalized.startsWith('//') || normalized.includes('://')) return;
+  const home = /^(?:[a-z]:)?\/(?:users|home)\/[^/]+(?:\/|$)/i.exec(normalized);
+  const drive = /^[a-z]:\//i.exec(normalized);
+  const prefix = home ? '~' : drive ? drive[0].slice(0, 2) : normalized.startsWith('/') ? '/' : '';
+  const rest = normalized.slice(home?.[0].length ?? drive?.[0].length ?? prefix.length);
+  const parts = rest.replace(/\/$/, '').split('/');
+  if (parts.some(part => !part || part === '.' || part === '..' || part !== part.trim() ||
+      !/^[\p{L}\p{N}\p{M} _.()-]{1,88}$/u.test(part) || SENSITIVE_KEYS.test(part) ||
+      /^(?:\.env|\.ssh|\.aws|\.gnupg|gh[pousr]_|github_pat_|sk-)/i.test(part) ||
+      redactValue(part) !== part)) return;
+  return [prefix, ...parts].filter(Boolean).join(' › ');
+}
+
 /** Only the provider can offer an approval cached in a reusable, exact native thread. */
 export function nativeSessionOption(
   identity: CommandExecutionApprovalIdentity | undefined, identified: boolean, option: ApprovalOptionSummary,
@@ -177,7 +196,7 @@ export function nativeSessionOption(
     option.kind === 'allow_always' && (
       identity.session_scope === 'native_thread' && option.id === 'acceptForSession' ||
       identity.session_scope === 'cuemesh_command' && option.id === 'allowCommandForSession' &&
-        !!identity.cwd?.trim() && !identity.network_target && !identity.approval_id &&
+        !!approvalDirectoryLabel(identity.cwd) && !identity.network_target && !identity.approval_id &&
         Array.from(identity.command).length <= MAX_DETAIL_CHARS
     );
 }

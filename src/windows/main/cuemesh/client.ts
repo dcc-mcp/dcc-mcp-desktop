@@ -506,6 +506,7 @@ export interface PromptEvent extends SessionEventPosition {
 }
 
 export interface RunApproval {
+  requested_seq?: number;
   run_id: string;
   approval_id: string;
   title: string;

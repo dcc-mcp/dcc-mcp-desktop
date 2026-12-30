@@ -6,7 +6,7 @@ import { join, resolve } from 'node:path';
 import test from 'node:test';
 import { startDeterministicE2eFixture } from '../scripts/lib/e2e-fixture-server.mjs';
 
-test('workspace fixture filters metadata, previews known paths and rejects unknown paths', async t => {
+async function fixture(t) {
   const dist = await mkdtemp(join(tmpdir(), 'dcc-buddy-fixture-'));
   await writeFile(join(dist, 'index.html'), '<title>DCC Buddy</title>');
   const app = await startDeterministicE2eFixture(dist);
@@ -14,6 +14,31 @@ test('workspace fixture filters metadata, previews known paths and rejects unkno
     await app.close();
     await rm(dist, { recursive: true, force: true });
   });
+  return app;
+}
+
+test('approval decisions require the owning session and return the same receipt as the service', async t => {
+  const app = await fixture(t);
+  const post = (route, body) => fetch(new URL('/api/v1/' + route, app.origin), {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  });
+  const session = 'chat-a';
+  const run = await (await post('sessions/' + session + '/runs', { content: 'TRIGGER_APPROVAL' })).json();
+  const snapshot = await (await fetch(new URL('/api/v1/sessions/' + session + '/approvals', app.origin))).json();
+  const [request] = snapshot.approvals;
+  const route = 'runs/' + run.id + '/approvals/' + request.approval_id;
+  const decision = { session_id: session, option_id: 'allow_once' };
+  assert.equal((await post(route, { ...decision, session_id: 'chat-b' })).status, 409);
+  assert.equal((await post(route, { ...decision, option_id: 'unavailable' })).status, 409);
+  assert.deepEqual(await (await post(route, decision)).json(), {
+    ...decision, run_id: run.id, approval_id: request.approval_id, control: { outcome: 'resolved' }, status: 'resolved',
+  });
+  assert.equal((await post(route, decision)).status, 409);
+  assert.equal(app.state.approvalDecisions.length, 1);
+});
+
+test('workspace fixture filters metadata, previews known paths and rejects unknown paths', async t => {
+  const app = await fixture(t);
   const search = async query => {
     const url = new URL('/api/workspace/files', app.origin);
     url.searchParams.set('q', query);

@@ -1228,9 +1228,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
     });
   };
 
-  const currentModelObj =
-    modelCatalog.models.find((m) => m.value === modelCatalog.currentModel) ??
-    modelCatalog.models[0];
+  const currentModelObj = modelCatalog.models.find(m => m.value === modelCatalog.currentModel);
 
   const liveCallBusyRef = useRef(false);
   const toggleLiveCall = useCallback(async () => {
@@ -1314,8 +1312,13 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
   const runtimeLabel = getBuiltInRuntimeOption(selectedPlan?.engine ?? activeBackend)?.shortLabel || agentDisplayName;
   const declaredModel = cuemeshAgents.find(agent => agent.id === pickerAgent)?.model?.trim();
   const engineDefault = previewDefault || (declaredModel && declaredModel !== 'default' ? declaredModel : t('runtimePicker.defaultModel'));
-  const resolvedCurrentModelLabel = modelCatalog.unconfirmed || modelCatalog.source === 'default'
-    ? engineDefault : (currentModelObj?.label || modelCatalog.currentModel || engineDefault).replace(/\s*\(Default Alias\)/i, '');
+  const unverifiedChoice = modelCatalog.unconfirmed && !!modelCatalog.models.length;
+  const retainedChoice = unverifiedChoice && currentModelObj &&
+    cuemeshClient.isCurrentModelCatalog(modelCatalog, pickerAgent, owner.sessionId);
+  const resolvedCurrentModelLabel = unverifiedChoice && !retainedChoice
+    ? t('runtimePicker.needs_verification')
+    : modelCatalog.source === 'default' || (modelCatalog.unconfirmed && !retainedChoice)
+      ? engineDefault : (currentModelObj?.label || modelCatalog.currentModel || engineDefault).replace(/\s*\(Default Alias\)/i, '');
   const displayedModel = liveControls.ownsChat && liveControls.props.brainModelLabel ||
     pendingChoice?.label || selectedPlan?.label || resolvedCurrentModelLabel;
   const synchronizingModel = liveControls.ownsChat ? !!liveCall.pendingModel :
@@ -1325,7 +1328,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
     !liveControls.ownsChat && selectedPlan && selectedPlan.status !== 'confirmed'
     ? t('runtimePicker.' + (selectedPlan.status === 'admitted' ? 'waiting' :
       selectedPlan.status === 'selected' ? 'nextTurn' : 'unverified'))
-    : '';
+    : unverifiedChoice && !liveControls.ownsChat ? t('runtimePicker.unverified') : '';
   const displayedEffort = !pendingChoice && !selectedPlan && !liveControls.ownsChat && !modelCatalog.unconfirmed && modelCatalog.source !== 'default'
     ? effortLabel(modelCatalog.efforts.find(item => item.value === modelCatalog.currentEffort))
     : undefined;

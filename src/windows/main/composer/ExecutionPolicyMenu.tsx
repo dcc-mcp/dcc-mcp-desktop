@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Check, FolderPen, ListChecks, LockKeyhole, RotateCw, Settings2, ShieldAlert } from 'lucide-react';
-import { draftPermissionChoice, useWorkbenchStore } from '../../../stores/useWorkbenchStore';
+import { canInheritEnginePermissions, draftPermissionChoice, useWorkbenchStore } from '../../../stores/useWorkbenchStore';
 import {
   sameSessionPolicyScope, sessionPolicyScope, useSessionPolicyStore,
   type SessionPolicyChoice,
@@ -44,7 +44,8 @@ export function ExecutionPolicyMenu({ sessionId, agentId, busy, live, liveMode, 
   const saving = status === 'saving';
   const codex = record?.provider === 'codex-app-server';
   const locked = busy || live || saving;
-  const choices = local ? localChoices : (current?.choices ?? []).filter(value =>
+  const choices = local ? localChoices.filter(choice => choice !== 'inherit' || canInheritEnginePermissions()) :
+    (current?.choices ?? []).filter(value =>
     (!codex || value !== 'workspace-write') && (value !== 'scoped-read' || record?.configured?.sandbox === 'read-only'));
   const configured = local ? draftPermissionChoice(workbench) :
     record ? policySelection(record) : null;

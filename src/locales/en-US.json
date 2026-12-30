@@ -1,5 +1,7 @@
 {
   "accessReview": {
+    "textOnly": "Full access supports text only. Switch to a limited mode to include attachments, references or tools.",
+    "notSent": "Not sent. Your newer draft is still in the editor.",
     "disableContinuation": "Turn off Continue working to use full access. Each send requires confirmation on this device.",
     "title": "Full access",
     "subtitle": "Allow commands, file changes and network access on this computer",
@@ -1603,6 +1605,9 @@
     "allowOnce": "Allow once",
     "allowSession": "Allow for session",
     "allowCommandSession": "Allow this command for this session",
+    "directory": "Working directory",
+    "sessionFooter": "Only an explicit session choice can apply to later requests.",
+    "onceFooter": "This decision applies only to the current request.",
     "commandSessionHint": "CueMesh remembers only this command in this directory. Changing permissions or reconnecting clears it. No permanent rule is saved.",
     "sessionHint": "Session approval expires when the engine reconnects or permissions change.",
     "commandHint": "Choose an option here, or stop the task.",

@@ -255,6 +255,24 @@ describe('explicit foreground admission', () => {
     },
   );
 
+  it.each(['pendingFiles', 'pendingImages', 'pendingThreadRefs', 'pendingFeedRefs', 'pendingSkillIds',
+    'pendingScopedSkills', 'pendingDccRefs', 'quotedSelection', 'activeBoundDccId'] as const)(
+    'keeps unsupported %s in the editor before any confirmed send', async field => {
+      await confirm();
+      const attachment = field === 'quotedSelection' || field === 'activeBoundDccId' ? 'fixture' : ['fixture'];
+      store.setState({ [field]: attachment });
+      const upload = vi.spyOn(client, 'uploadSessionImage');
+      await sendForegroundPrompt();
+      expect(mock.start).not.toHaveBeenCalled();
+      expect(client.startSessionRun).not.toHaveBeenCalled();
+      expect(upload).not.toHaveBeenCalled();
+      expect(state().composerText).toBe('synthetic input');
+      expect(state()[field]).toBe(attachment);
+      expect(state().threads[0].turns).toEqual([]);
+      expect(state().showToast).toHaveBeenCalled();
+    },
+  );
+
   it('restores the draft without a failed turn when the local operator declines the final confirmation', async () => {
     await confirm();
     mock.start.mockRejectedValueOnce(new SessionPolicyError('cancelled'));
@@ -265,6 +283,21 @@ describe('explicit foreground admission', () => {
     expect(state().threads[0]).toMatchObject({ title: thread.title, running: false, turns: [] });
     expect(state().composerText).toBe('synthetic input');
     expect(fullAccessConfirmed(scope, policies().state.policy)).toBe(false);
+  });
+
+  it('keeps a copyable unsent turn when a new draft is typed during the native confirmation', async () => {
+    await confirm();
+    mock.start.mockImplementationOnce(async () => {
+      state().setComposerText('a newer draft');
+      throw new SessionPolicyError('cancelled');
+    });
+    await sendForegroundPrompt();
+    expect(state().composerText).toBe('a newer draft');
+    expect(state().threads[0].running).toBe(false);
+    expect(state().threads[0].turns).toHaveLength(1);
+    expect(state().threads[0].turns[0]).toMatchObject({ userText: 'synthetic input', localUnsent: true, streaming: false });
+    expect(state().threads[0].turns[0].errorText).toBeFalsy();
+    expect(client.startSessionRun).not.toHaveBeenCalled();
   });
 
   it('never reuses a captured composer gesture or downgrades a rejected dedicated request', async () => {

@@ -1,4 +1,4 @@
-import { SessionPolicyError, isManagedPolicy, policyChoices, scopedExecutionSandbox, type PolicyValues, type SessionPolicy } from './sessionPolicy';
+import { SessionPolicyError, isManagedPolicy, managedAcp, policyChoices, scopedExecutionSandbox, type PolicyValues, type SessionPolicy } from './sessionPolicy';
 
 export type LivePermission = 'read-only' | 'workspace-write';
 
@@ -36,11 +36,12 @@ function nativePermission(provider: SessionPolicy['provider'], value: PolicyValu
     if (value.permission_mode && value.permission_mode !== value.sandbox) throw new SessionPolicyError('unverified');
     if (value.sandbox === 'workspace-write' || value.sandbox === 'read-only') return value.sandbox;
   }
-  if (provider === 'claude-cli' && !value.sandbox && !value.approval_policy) {
+  if ((provider === 'claude-cli' || managedAcp(provider)) && !value.sandbox && !value.approval_policy) {
     if (value.permission_mode === 'plan') return 'read-only';
-    if (value.permission_mode === 'acceptEdits') return 'workspace-write';
-    // Claude default (Ask) would become acceptEdits through live approval.
+    if (value.permission_mode === (provider === 'antigravity-acp' ? 'accept-edits' : 'acceptEdits')) return 'workspace-write';
+    // A call must not promote Ask to automatic editing or inherit a bypass.
     if (value.permission_mode === 'default') throw new SessionPolicyError('unsupported');
+    if (managedAcp(provider)) throw new SessionPolicyError('unsafe');
   }
   throw new SessionPolicyError('unverified');
 }
@@ -49,6 +50,7 @@ function nativePermission(provider: SessionPolicy['provider'], value: PolicyValu
 export function liveSessionPermission(policy: SessionPolicy | null): LivePermission {
   if (!policy) return 'read-only';
   if (policy.revoked || policy.sync_state === 'revoked') throw new SessionPolicyError('revoked');
+  if (managedAcp(policy.provider) && policy.capabilities.provider !== policy.provider) throw new SessionPolicyError('unverified');
   if (!isManagedPolicy(policy)) {
     if (policy.sync_state === 'unsupported' && !policy.configured && !policy.desired && !policy.effective &&
         (policy.provider === 'generic-acp' || policy.provider === 'model-api')) return 'read-only';
@@ -69,11 +71,11 @@ export function liveSessionPermission(policy: SessionPolicy | null): LivePermiss
   const actual = effective && nativePermission(provider, effective);
   if (desired?.approval_policy && desired.approval_policy !== 'on-request') throw new SessionPolicyError('unsupported');
   if (desired?.sandbox === 'danger-full-access' ||
-      ['auto', 'bypassPermissions', 'danger-full-access'].includes(desired?.permission_mode ?? '')) {
+      ['auto', 'dontAsk', 'fullAccess', 'bypassPermissions', 'danger-full-access'].includes(desired?.permission_mode ?? '')) {
     throw new SessionPolicyError('unsafe');
   }
   const plan = desired?.sandbox === 'read-only' || ['read-only', 'plan'].includes(desired?.permission_mode ?? '');
-  const ask = provider === 'claude-cli' && ['approval', 'default'].includes(desired?.permission_mode ?? '');
+  const ask = (provider === 'claude-cli' || managedAcp(provider)) && ['approval', 'default'].includes(desired?.permission_mode ?? '');
   if (ask || (plan && saved !== 'read-only') || (configured && actual && actual !== saved)) {
     throw new SessionPolicyError('unverified');
   }

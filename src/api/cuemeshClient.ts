@@ -274,6 +274,7 @@ export interface CueMeshApprovalOption {
 }
 
 export interface CueMeshPendingApproval {
+  requested_seq?: number;
   approval_id: string;
   session_id: string;
   run_id: string;
@@ -486,7 +487,8 @@ export class CueMeshClient {
     const local = ['127.0.0.1', 'localhost', '[::1]'].includes(endpoint.hostname);
     let userId: string | null = 'local';
     if (this.bearerToken || !local) {
-      this.preferenceAccount ??= this.requestJson<{account_id?: string}>('/api/v1/accounts/me', { signal: AbortSignal.timeout(8000) })
+      this.preferenceAccount ??= withModelDeadline(8000, signal =>
+        this.requestJson<{account_id?: string}>('/api/v1/accounts/me', { signal }))
         .then(({data}) => data?.account_id ? 'account-' + data.account_id : null)
         .catch(() => null);
       const account = this.preferenceAccount;
@@ -665,10 +667,10 @@ export class CueMeshClient {
   async browseModels(agentId: string, refresh: boolean): Promise<unknown> {
     if (!agentId || agentId === '.' || agentId === '..') throw new Error('Missing model owner');
     const revision = this.endpointGeneration;
-    const { data } = await this.requestJson<unknown>(
+    const { data } = await withModelDeadline(20_000, signal => this.requestJson<unknown>(
       '/api/v1/agents/' + encodeURIComponent(agentId) + '/model-catalog' + (refresh ? '?refresh=true' : ''),
-      { signal: AbortSignal.timeout(20000), redirect: 'error', cache: 'no-store' },
-    );
+      { signal, redirect: 'error', cache: 'no-store' },
+    ));
     if (this.endpointGeneration !== revision) throw new Error('CueMesh endpoint changed');
     return data;
   }
@@ -1887,7 +1889,7 @@ export class CueMeshClient {
     approvalId: string,
     optionId: string,
     sessionId?: string,
-  ): Promise<{ session_id?: string; run_id: string; approval_id: string; option_id: string; status: string }> {
+  ): Promise<{ session_id?: string; run_id: string; approval_id: string; option_id: string; status: string } | null> {
     const revision = this.getConnectionRevision();
     const { data } = await this.requestJson<{
       session_id?: string;
