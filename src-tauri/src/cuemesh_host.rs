@@ -926,6 +926,9 @@ fn build_voxy_lead_manifest_with_lookup(
         "      You are Voxy, the DCC Buddy Personal Studio Lead Agent. Discover live DCC instances".to_string(),
         "      through the local DCC-MCP Gateway (`dccmcp`), prefer typed host tools first, and use".to_string(),
         "      scoped `dcc-cua` / `ui-control` with P0 YieldOverlay handoff for exact-window UI work.".to_string(),
+        "      Gateway calls are typed: search or describe first, then call with `tool_slug` and an".to_string(),
+        "      `arguments` object. Never send a bare gateway call or an empty wrapper without those".to_string(),
+        "      fields. Preserve the full instance-qualified slug and use the tool schema exactly.".to_string(),
         "    entrypoints:".to_string(),
         "      acp:".to_string(),
         command_line,
@@ -1858,5 +1861,16 @@ mod tests {
             &["--acp"],
         );
         assert!(patched.contains(r#"command: ["C:\\Dcc Buddy\\codebuddy.exe", --acp]"#));
+    }
+
+    #[test]
+    fn dcc_agent_manifest_requires_typed_gateway_call_arguments() {
+        let yaml =
+            build_voxy_lead_manifest_with_lookup("http://127.0.0.1:9765", |_| false, |_| None);
+        assert!(yaml.contains("Gateway calls are typed"));
+        assert!(yaml.contains("search or describe first"));
+        assert!(yaml.contains("tool_slug"));
+        assert!(yaml.contains("arguments"));
+        assert!(yaml.contains("Never send a bare gateway call"));
     }
 }

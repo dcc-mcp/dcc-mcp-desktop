@@ -301,11 +301,200 @@ pub async fn search_dcc_tools(
         .map_err(|error| error.to_string())
 }
 
+fn is_valid_gateway_segment(segment: &str) -> bool {
+    !segment.is_empty()
+        && segment
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+}
+
+fn validate_qualified_tool_slug(tool_slug: &str) -> Result<(), String> {
+    if tool_slug.is_empty()
+        || tool_slug.trim() != tool_slug
+        || tool_slug.chars().any(char::is_control)
+    {
+        return Err(
+            "Gateway tool_slug must be a non-empty instance-qualified '<dcc>.<instance>.<tool>' identifier"
+                .to_string(),
+        );
+    }
+    let mut parts = tool_slug.split('.');
+    let (Some(dcc_type), Some(instance_id), Some(tool_name), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return Err(format!(
+            "Bare or malformed gateway tool_slug '{tool_slug}' rejected; expected '<dcc>.<instance>.<tool>'"
+        ));
+    };
+    if !is_valid_gateway_segment(dcc_type)
+        || !is_valid_gateway_segment(instance_id)
+        || !is_valid_gateway_segment(tool_name)
+    {
+        return Err(format!(
+            "Gateway tool_slug '{tool_slug}' contains invalid characters; expected '<dcc>.<instance>.<tool>'"
+        ));
+    }
+    Ok(())
+}
+
+fn validate_gateway_call_envelope(
+    tool_slug: &str,
+    dcc_type: Option<&str>,
+    instance_id: Option<&str>,
+    arguments: Option<&serde_json::Value>,
+) -> Result<serde_json::Value, String> {
+    match (dcc_type, instance_id) {
+        (Some(dcc), Some(instance)) => {
+            if !is_valid_gateway_segment(dcc) || !is_valid_gateway_segment(instance) {
+                return Err(
+                    "Direct DCC tool calls require valid non-empty dcc_type and instance_id"
+                        .to_string(),
+                );
+            }
+            if !is_valid_gateway_segment(tool_slug) {
+                return Err(format!(
+                    "Direct DCC tool call rejected invalid tool name '{tool_slug}'"
+                ));
+            }
+        }
+        (None, None) => validate_qualified_tool_slug(tool_slug)?,
+        _ => {
+            return Err("Direct DCC tool calls require both dcc_type and instance_id".to_string());
+        }
+    }
+    match arguments {
+        Some(value @ serde_json::Value::Object(_)) => Ok(value.clone()),
+        Some(_) => Err(format!(
+            "Gateway call for '{tool_slug}' requires arguments to be a JSON object"
+        )),
+        None => Err(format!(
+            "Gateway call for '{tool_slug}' rejected empty wrapper: missing arguments object"
+        )),
+    }
+}
+
+fn extract_tool_input_schema(description: &serde_json::Value) -> Option<&serde_json::Value> {
+    description
+        .pointer("/tool/inputSchema")
+        .or_else(|| description.pointer("/tool/input_schema"))
+        .or_else(|| description.pointer("/inputSchema"))
+        .filter(|value| !value.is_null())
+}
+
+fn value_matches_json_type(value: &serde_json::Value, expected: &str) -> bool {
+    match expected {
+        "string" => value.is_string(),
+        "integer" => value.as_i64().is_some() || value.as_u64().is_some(),
+        "number" => value.is_number(),
+        "boolean" => value.is_boolean(),
+        "array" => value.is_array(),
+        "object" => value.is_object(),
+        "null" => value.is_null(),
+        _ => true,
+    }
+}
+
+fn validate_value_against_schema(
+    field_path: &str,
+    schema: &serde_json::Value,
+    value: &serde_json::Value,
+) -> Result<(), String> {
+    if let Some(expected_type) = schema.get("type") {
+        let matched = match expected_type {
+            serde_json::Value::String(kind) => value_matches_json_type(value, kind),
+            serde_json::Value::Array(kinds) => kinds
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .any(|kind| value_matches_json_type(value, kind)),
+            _ => true,
+        };
+        if !matched {
+            return Err(format!(
+                "Argument '{field_path}' does not match schema type {expected_type}"
+            ));
+        }
+    }
+    if let Some(allowed) = schema.get("enum").and_then(serde_json::Value::as_array) {
+        if !allowed.iter().any(|candidate| candidate == value) {
+            return Err(format!(
+                "Argument '{field_path}' is not one of the schema-allowed enum values"
+            ));
+        }
+    }
+    if let (Some(items_schema), Some(items)) = (schema.get("items"), value.as_array()) {
+        for (index, item) in items.iter().enumerate() {
+            validate_value_against_schema(&format!("{field_path}[{index}]"), items_schema, item)?;
+        }
+    }
+    Ok(())
+}
+
+fn validate_arguments_against_schema(
+    tool_slug: &str,
+    schema: &serde_json::Value,
+    arguments: &serde_json::Value,
+) -> Result<(), String> {
+    let Some(args) = arguments.as_object() else {
+        return Err(format!(
+            "Gateway call for '{tool_slug}' requires arguments to be a JSON object"
+        ));
+    };
+    let Some(schema_obj) = schema.as_object() else {
+        return Err(format!(
+            "Tool '{tool_slug}' returned an invalid non-object inputSchema"
+        ));
+    };
+    if let Some(schema_type) = schema_obj.get("type").and_then(serde_json::Value::as_str) {
+        if schema_type != "object" {
+            return Err(format!(
+                "Tool '{tool_slug}' inputSchema type must be 'object', got '{schema_type}'"
+            ));
+        }
+    }
+    if let Some(required) = schema_obj
+        .get("required")
+        .and_then(serde_json::Value::as_array)
+    {
+        for key in required.iter().filter_map(serde_json::Value::as_str) {
+            if !args.contains_key(key) {
+                return Err(format!(
+                    "Gateway call for '{tool_slug}' is missing required argument '{key}'"
+                ));
+            }
+        }
+    }
+    let properties = schema_obj
+        .get("properties")
+        .and_then(serde_json::Value::as_object);
+    if schema_obj
+        .get("additionalProperties")
+        .and_then(serde_json::Value::as_bool)
+        == Some(false)
+    {
+        for key in args.keys() {
+            if properties.is_none_or(|props| !props.contains_key(key)) {
+                return Err(format!(
+                    "Gateway call for '{tool_slug}' rejected unexpected argument '{key}'"
+                ));
+            }
+        }
+    }
+    if let Some(props) = properties {
+        for (key, value) in args {
+            if let Some(prop_schema) = props.get(key) {
+                validate_value_against_schema(key, prop_schema, value)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn describe_dcc_tool(
     app: AppHandle<Wry>,
     tool_slug: String,
 ) -> Result<serde_json::Value, String> {
+    validate_qualified_tool_slug(&tool_slug)?;
     let plane = control_plane_for(&app)?;
     plane
         .describe(tool_slug)
@@ -334,15 +523,24 @@ pub async fn call_dcc_tool(
     arguments: Option<serde_json::Value>,
     meta: Option<serde_json::Value>,
 ) -> Result<serde_json::Value, String> {
+    let validated_args = validate_gateway_call_envelope(
+        &tool_slug,
+        dcc_type.as_deref(),
+        instance_id.as_deref(),
+        arguments.as_ref(),
+    )?;
     let plane = control_plane_for(&app)?;
+    if dcc_type.is_none() && instance_id.is_none() {
+        let description = plane
+            .describe(tool_slug.clone())
+            .await
+            .map_err(|error| format!("Failed to describe '{tool_slug}' before call: {error}"))?;
+        let schema = extract_tool_input_schema(&description)
+            .ok_or_else(|| format!("Tool '{tool_slug}' description is missing inputSchema"))?;
+        validate_arguments_against_schema(&tool_slug, schema, &validated_args)?;
+    }
     plane
-        .call(
-            tool_slug,
-            dcc_type,
-            instance_id,
-            arguments.unwrap_or_else(|| serde_json::json!({})),
-            meta,
-        )
+        .call(tool_slug, dcc_type, instance_id, validated_args, meta)
         .await
         .map_err(|error| error.to_string())
 }
@@ -773,7 +971,10 @@ pub fn upsert_delegated_handoff(
 
 #[cfg(test)]
 mod cuemesh_quick_panel_tests {
-    use super::CueMeshOpenLocation;
+    use super::{
+        extract_tool_input_schema, validate_arguments_against_schema,
+        validate_gateway_call_envelope, validate_qualified_tool_slug, CueMeshOpenLocation,
+    };
 
     fn conversation(context_id: &str, agent_id: &str, session_id: &str) -> CueMeshOpenLocation {
         CueMeshOpenLocation::Conversation {
@@ -849,5 +1050,149 @@ mod cuemesh_quick_panel_tests {
         assert_eq!(back_to_local["mode"], "local");
 
         let _ = std::fs::remove_file(&temp_file);
+    }
+
+    #[test]
+    fn gateway_call_envelope_rejects_bare_and_empty_wrappers() {
+        let qualified = "maya.550e8400-e29b-41d4-a716-446655440000.maya_scene__list_objects";
+        let short_qualified = "maya.550e8400.maya_scene__list_objects";
+        let valid_args = serde_json::json!({ "object_type": "transform" });
+
+        assert!(validate_qualified_tool_slug(qualified).is_ok());
+        assert!(validate_qualified_tool_slug(short_qualified).is_ok());
+        assert!(validate_gateway_call_envelope(qualified, None, None, Some(&valid_args)).is_ok());
+        assert!(validate_gateway_call_envelope(
+            "maya_scene__list_objects",
+            Some("maya"),
+            Some("550e8400"),
+            Some(&valid_args),
+        )
+        .is_ok());
+
+        for bare_slug in [
+            "",
+            "list_objects",
+            "maya_scene__list_objects",
+            "maya.list_objects",
+            "maya..maya_scene__list_objects",
+            ".550e8400.maya_scene__list_objects",
+            "maya.550e8400.",
+            " maya.550e8400.maya_scene__list_objects",
+            "maya.550e8400.maya_scene__list_objects\n",
+            "maya.550e8400.extra.tool",
+        ] {
+            assert!(
+                validate_gateway_call_envelope(bare_slug, None, None, Some(&valid_args)).is_err(),
+                "expected bare/malformed slug to be rejected: {bare_slug:?}"
+            );
+        }
+
+        // Missing or non-object arguments must fail instead of defaulting to {}.
+        assert!(validate_gateway_call_envelope(qualified, None, None, None).is_err());
+        for bad_args in [
+            serde_json::json!(null),
+            serde_json::json!([]),
+            serde_json::json!("transform"),
+            serde_json::json!(42),
+            serde_json::json!(true),
+        ] {
+            assert!(
+                validate_gateway_call_envelope(qualified, None, None, Some(&bad_args)).is_err(),
+                "expected non-object arguments to be rejected: {bad_args}"
+            );
+        }
+
+        // Half-specified direct call routing must be rejected.
+        assert!(validate_gateway_call_envelope(
+            "maya_scene__list_objects",
+            Some("maya"),
+            None,
+            Some(&valid_args),
+        )
+        .is_err());
+        assert!(validate_gateway_call_envelope(
+            "maya_scene__list_objects",
+            None,
+            Some("550e8400"),
+            Some(&valid_args),
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn gateway_call_validates_arguments_against_described_input_schema() {
+        let slug = "maya.550e8400.maya_scene__set_selection";
+        let description = serde_json::json!({
+            "tool": {
+                "name": "maya_scene__set_selection",
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["objects"],
+                    "additionalProperties": false,
+                    "properties": {
+                        "objects": {
+                            "type": "array",
+                            "items": { "type": "string" }
+                        },
+                        "mode": {
+                            "type": "string",
+                            "enum": ["replace", "add"]
+                        },
+                        "limit": {
+                            "type": "integer"
+                        },
+                        "expected_scene_file": {
+                            "type": ["string", "null"]
+                        }
+                    }
+                }
+            }
+        });
+        let schema = extract_tool_input_schema(&description).expect("schema should exist");
+
+        assert!(validate_arguments_against_schema(
+            slug,
+            schema,
+            &serde_json::json!({
+                "objects": ["|pCube1"],
+                "mode": "replace",
+                "limit": 1,
+                "expected_scene_file": null
+            }),
+        )
+        .is_ok());
+
+        // Empty wrapper fails when required arguments are absent.
+        assert!(validate_arguments_against_schema(slug, schema, &serde_json::json!({})).is_err());
+        // Wrong item type in array fails.
+        assert!(validate_arguments_against_schema(
+            slug,
+            schema,
+            &serde_json::json!({ "objects": [123] }),
+        )
+        .is_err());
+        // Enum mismatch fails.
+        assert!(validate_arguments_against_schema(
+            slug,
+            schema,
+            &serde_json::json!({ "objects": ["|pCube1"], "mode": "clear" }),
+        )
+        .is_err());
+        // Integer rejects float.
+        assert!(validate_arguments_against_schema(
+            slug,
+            schema,
+            &serde_json::json!({ "objects": ["|pCube1"], "limit": 1.5 }),
+        )
+        .is_err());
+        // Unexpected argument rejected when additionalProperties is false.
+        assert!(validate_arguments_against_schema(
+            slug,
+            schema,
+            &serde_json::json!({ "objects": ["|pCube1"], "extra": true }),
+        )
+        .is_err());
+        // Missing schema is rejected by extractor.
+        assert!(extract_tool_input_schema(&serde_json::json!({ "tool": {} })).is_none());
     }
 }
