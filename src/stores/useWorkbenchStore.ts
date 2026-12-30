@@ -2901,13 +2901,24 @@ async function changeManagedChoice(kind: 'model' | 'effort', value: string) {
     read().activeThreadId === thread.id && read().activeAgentId === state.activeAgentId &&
     revision === cuemeshClient.getConnectionRevision() &&
     matchesInputOwner(owner, read().threads.find(row => row.id === thread.id));
+  const sameSession = () => {
+    const now = read();
+    return now.cuemeshOnline && now.activeThreadId === thread.id &&
+      now.activeAgentId === state.activeAgentId &&
+      revision === cuemeshClient.getConnectionRevision() &&
+      matchesInputOwner(owner, now.threads.find(row => row.id === thread.id));
+  };
   const fail = () => read().showToast(i18n.t(kind === 'model' ? 'composer.modelChangeFailed' : 'composerPanel.effortFailed'));
+  let superseded = false;
   write({ pendingModelWrite: thread.agentId, modelCatalogRequestId: request });
   try {
     const { catalog: receipt, resolvedDefault } = await cuemeshClient.changeSessionChoice(
       thread.agentId, session, config, value,
     );
-    if (!current()) return;
+    if (!current()) {
+      superseded = true;
+      return;
+    }
     const updated = { ...receipt, preferenceScope: catalog.preferenceScope };
     const matched = kind === 'model'
       ? updated.modelConfigId === config && updated.currentModel === value
@@ -2920,9 +2931,23 @@ async function changeManagedChoice(kind: 'model' | 'effort', value: string) {
     if (current()) {
       write({ modelCatalog: { ...catalog, unconfirmed: true } });
       fail();
+    } else {
+      superseded = true;
     }
   } finally {
     if (read().pendingModelWrite === thread.agentId) write({ pendingModelWrite: null });
+    if (superseded && sameSession()) {
+      const reloadId = read().modelCatalogRequestId + 1;
+      write({ modelCatalogRequestId: reloadId });
+      const backend = isWrapperAgentId(thread.agentId)
+        ? wrapperBackendOverride(read(), thread.agentId)
+        : runtimeIdForAgent(thread.agentId);
+      void cuemeshClient.discoverModelCatalog(thread.agentId, session, backend).then((fresh) => {
+        if (sameSession() && read().modelCatalogRequestId === reloadId) {
+          write({ modelCatalog: fresh });
+        }
+      }).catch(() => {});
+    }
   }
 }
 
@@ -2951,6 +2976,17 @@ function dispatchCatalog(
     }
     // Use the confirmed engine catalog for this turn, never overwrite the source agent's settings.
     return { ...pendingCatalog(), currentModel: plan.model };
+  }
+  // A session-managed local draft has no server session yet, so acp-options
+  // cannot be read until materialization. Let the draft materialize using
+  // CueMesh's authoritative defaults without sending any model override.
+  const isLocalDraft = !!thread && (thread.isDraft || isDraftThreadId(thread.cuemeshSessionId));
+  if (isLocalDraft && state.modelCatalog.sessionManaged && state.modelCatalog.unconfirmed) {
+    const runtime = state.cuemeshRuntimes.find(r => r.agent_id === recipient);
+    if (state.cuemeshOnline && profile?.enabled !== false && profile?.available !== false &&
+        runtime?.access_mode !== 'disabled' && runtime?.entrypoints?.acp?.configured !== false) {
+      return state.modelCatalog;
+    }
   }
   const catalog = resolveDispatchCatalog(state.modelCatalog, profile?.model);
   if (!catalog || !cuemeshClient.isCurrentModelCatalog(state.modelCatalog, recipient, thread?.cuemeshSessionId)) {
@@ -5080,15 +5116,35 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     recentThreadVisitOrder = touchRecentThreadOrder(recentThreadVisitOrder, resolvedId);
     sessionPrefetcher.cancel(thread.cuemeshSessionId);
     set((s) => {
-      const kept = thread.isDraft ? s.threads : s.threads.filter(t => keepThreadWithInput(s, t));
+      // Save unsent input from an empty workspace into a local draft before
+      // switching so resuming an existing conversation never discards it.
+      let source = s;
+      if (!s.activeThreadId && (s.composerText || s.composerVoiceMeta || hasDraftInputs(s))) {
+        const draftAgent = s.activeAgentId || s.leadAgentId;
+        const base = createDraftThreadId(draftAgent);
+        let key = base;
+        for (let i = 1; s.threads.some(t => t.id === key || t.cuemeshSessionId === key); i++) {
+          key = `${base}:${i}`;
+        }
+        const anonymousDraft: WorkbenchThread = {
+          id: key, cuemeshSessionId: key, agentId: draftAgent, title: i18n.t('sidebar.newConversation'),
+          isDraft: true, turns: [],
+          projectDir: s.draftProjectDir || undefined, gitBranch: s.draftGitBranch || undefined,
+          worktreePath: s.draftWorktreePath || undefined,
+          running: false, updatedAt: new Date().toISOString(), eventCursor: -1,
+        };
+        source = { ...s, activeThreadId: key, threads: [anonymousDraft, ...s.threads] };
+      }
+      const kept = thread.isDraft ? source.threads : source.threads.filter(t => keepThreadWithInput(source, t));
       const evictIds = selectEvictableThreadIds(kept, {
         activeThreadId: resolvedId,
         recentOrder: recentThreadVisitOrder,
       });
-      const nextNav = pushNavHistory(
-        { entries: s.navHistory, index: s.navHistoryIndex },
-        { railView: 'home', threadId: resolvedId },
-      );
+      const history = { entries: s.navHistory, index: s.navHistoryIndex };
+      const origin = source !== s && source.activeThreadId
+        ? pushNavHistory(history, { railView: 'home', threadId: source.activeThreadId })
+        : history;
+      const nextNav = pushNavHistory(origin, { railView: 'home', threadId: resolvedId });
       return {
         activeThreadId: resolvedId,
         newChatThreadId: thread.isDraft ? resolvedId : null,
@@ -5099,7 +5155,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         navHistory: nextNav.entries,
         navHistoryIndex: nextNav.index,
         ...(options?.focusComposer ? { composerFocusSeq: s.composerFocusSeq + 1 } : {}),
-        ...composerForThread(s, resolvedId, 'select'),
+        ...composerForThread(source, resolvedId, 'select'),
         // Discard abandoned blank New Chat drafts and release cached turns on stale inactive threads.
         threads:
           evictIds.size === 0
@@ -9330,6 +9386,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       // historical DOM nodes (especially <video> elements) NEVER re-render!
       if (
         active &&
+        !active.personalPlaceholder &&
         prevLaneKey === nextLaneKey &&
         activeLaneRunIds.size === 0 &&
         !active.running &&
@@ -9467,6 +9524,9 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
           return {
             ...updateThreadTurns(th, allTurns),
             historyLoaded: true,
+            ...(tl.session?.id === th.cuemeshSessionId && (!tl.session.agent_id || tl.session.agent_id === th.agentId)
+              ? { personalPlaceholder: false }
+              : {}),
             eventCursor: Math.max(th.eventCursor, tl.event_cursor),
             updatedAt: tl.session?.updated_at || th.updatedAt,
           };

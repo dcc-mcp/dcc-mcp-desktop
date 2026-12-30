@@ -26,6 +26,10 @@ export function useRuntimeRefresh(engine: string | undefined, connection: number
     setChecking(true);
     void readRuntimeDirectory(cuemeshClient, runtimeAgentIds(engine), current, forced).then(result => {
       if (!result || !current()) return;
+      // Clear the forced request before updating the store; the roster update
+      // disposes this effect before finally() runs.
+      setChecking(false);
+      setRequest(undefined);
       const { inventory } = result;
       useWorkbenchStore.setState({
         cuemeshAgents: result.agents, cuemeshRuntimes: inventory.runtimes,

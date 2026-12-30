@@ -27,20 +27,58 @@ type Discovery<T extends Inventory> = Pick<CueMeshClient, 'listAgents'> & {
   listRuntimes(refresh: boolean): Promise<T>;
 };
 
+const TIMEOUT = Symbol('runtime-discovery-timeout');
+
+async function withDeadline<R>(promise: Promise<R>, deadline: number): Promise<R | typeof TIMEOUT> {
+  const remaining = deadline - Date.now();
+  if (remaining <= 0) {
+    promise.catch(() => {});
+    return TIMEOUT;
+  }
+  let timedOut = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const guarded: Promise<R | typeof TIMEOUT> = promise.catch((err): typeof TIMEOUT => {
+    if (timedOut) return TIMEOUT;
+    throw err;
+  });
+  try {
+    return await Promise.race([
+      guarded,
+      new Promise<typeof TIMEOUT>(resolve => {
+        timer = setTimeout(() => {
+          timedOut = true;
+          resolve(TIMEOUT);
+        }, remaining);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
 // A runtime probe can expire between opening the menu and pressing Confirm.
 // Only re-read a pending target. Never retry a denial, a session creation or a configuration write.
 export async function readRuntimeDirectory<T extends Inventory>(
   client: Discovery<T>, ids: string[], current: () => boolean, refresh = false,
 ) {
-  if (refresh && current()) await client.listRuntimes(true);
   const deadline = Date.now() + 12_000;
+  if (refresh && current()) {
+    const refreshed = await withDeadline(client.listRuntimes(true), deadline);
+    if (refreshed === TIMEOUT) return;
+  }
   for (const pause of [0, 250, 500, 1000, 1500, 2000, 3000, 3500]) {
-    if (pause) await new Promise(resolve => setTimeout(resolve, pause));
+    if (pause) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) return;
+      await new Promise(resolve => setTimeout(resolve, Math.min(pause, remaining)));
+    }
     if (!current() || Date.now() >= deadline) return;
-    const [agents, inventory] = await Promise.all([
-      client.listAgents(AbortSignal.timeout(5000)), client.listRuntimes(false),
-    ]);
-    if (!current()) return;
+    const result = await withDeadline(
+      Promise.all([client.listAgents(AbortSignal.timeout(5000)), client.listRuntimes(false)]),
+      deadline,
+    );
+    if (result === TIMEOUT || !current()) return;
+    const [agents, inventory] = result;
     if (!checkingAgent(ids, agents, inventory.runtimes)) return { agents, inventory };
   }
 }
