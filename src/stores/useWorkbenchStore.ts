@@ -2904,9 +2904,13 @@ async function changeManagedChoice(kind: 'model' | 'effort', value: string) {
   const revision = cuemeshClient.getConnectionRevision();
   const request = state.modelCatalogRequestId + 1;
   const owner = inputOwner(thread);
-  const sameSession = () => read().activeThreadId === thread.id && read().activeAgentId === state.activeAgentId &&
-    revision === cuemeshClient.getConnectionRevision() &&
-    matchesInputOwner(owner, read().threads.find(row => row.id === thread.id));
+  const sameSession = () => {
+    const now = read();
+    return now.cuemeshOnline && now.activeThreadId === thread.id &&
+      now.activeAgentId === state.activeAgentId &&
+      revision === cuemeshClient.getConnectionRevision() &&
+      matchesInputOwner(owner, now.threads.find(row => row.id === thread.id));
+  };
   const current = () => sameSession() && read().modelCatalogRequestId === request && read().modelCatalog === catalog;
   let superseded = false;
   const fail = () => {
@@ -2918,7 +2922,10 @@ async function changeManagedChoice(kind: 'model' | 'effort', value: string) {
     const { catalog: receipt, resolvedDefault } = await cuemeshClient.changeSessionChoice(
       thread.agentId, session, config, value,
     );
-    if (!current()) { superseded = true; return; }
+    if (!current()) {
+      superseded = true;
+      return;
+    }
     const updated = { ...receipt, preferenceScope: catalog.preferenceScope };
     const matched = kind === 'model'
       ? updated.modelConfigId === config && updated.currentModel === value
@@ -2931,7 +2938,9 @@ async function changeManagedChoice(kind: 'model' | 'effort', value: string) {
     if (current()) {
       write({ modelCatalog: { ...catalog, unconfirmed: true } });
       fail();
-    } else superseded = true;
+    } else {
+      superseded = true;
+    }
   } finally {
     if (read().pendingModelWrite === thread.agentId) write({ pendingModelWrite: null });
     // A return visit can have read the session before the write committed.
@@ -4218,10 +4227,12 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       await before.materializeDraftThread(active.id);
       return;
     }
+    const revision = cuemeshClient.getConnectionRevision();
     const request = before.modelCatalogRequestId + 1;
     const owner = inputOwner(active);
-    const current = () => get().modelCatalogRequestId === request && get().activeThreadId === active.id &&
-      matchesInputOwner(owner, get().threads.find(row => row.id === active.id));
+    const current = () => get().cuemeshOnline && revision === cuemeshClient.getConnectionRevision() &&
+      get().activeAgentId === before.activeAgentId && get().modelCatalogRequestId === request &&
+      get().activeThreadId === active.id && matchesInputOwner(owner, get().threads.find(row => row.id === active.id));
     set({ modelCatalogRequestId: request, modelCatalog: pendingCatalog() });
     try {
       const modelCatalog = await cuemeshClient.discoverModelCatalog(active.agentId, active.cuemeshSessionId,

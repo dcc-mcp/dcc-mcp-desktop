@@ -81,3 +81,31 @@ it('rejects ambiguous or disabled inventory when checking for pending probes', (
   expect(checkingAgent(ids, [ready], [{ ...runtime, availability: 'checking' }])).toBe(true);
   expect(runtimeAgentIds('unknown')).toEqual([]);
 });
+
+it.each(['refresh', 'poll'] as const)(
+  'enforces the 12s deadline when %s requests stall indefinitely', async stage => {
+    vi.useFakeTimers();
+    const client = {
+      listRuntimes: vi.fn((refresh: boolean) =>
+        (stage === 'refresh' && refresh) || (stage === 'poll' && !refresh)
+          ? new Promise<{ runtimes: CueMeshRuntimeEntry[] }>(() => {})
+          : Promise.resolve({ runtimes: [runtime] }),
+      ),
+      listAgents: vi.fn(() =>
+        stage === 'poll'
+          ? new Promise<CueMeshAgentProfile[]>(() => {})
+          : Promise.resolve([checking]),
+      ),
+    };
+    let settled = false;
+    const read = readRuntimeDirectory(client, ids, () => true, stage === 'refresh').then(value => {
+      settled = true;
+      return value;
+    });
+    await vi.advanceTimersByTimeAsync(11_999);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(2);
+    await expect(read).resolves.toBeUndefined();
+    expect(settled).toBe(true);
+  },
+);

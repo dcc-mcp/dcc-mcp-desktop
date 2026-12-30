@@ -134,7 +134,7 @@ agent-session:
 
 # Offline client contracts. The live variant requires authenticated local providers.
 test-agent-session:
-    vx node node_modules/vitest/vitest.mjs run src/api/agentSession.test.ts src/lib/clientHealth.test.ts src/windows/main/composer/runtimeConversation.test.ts src/windows/main/composer/runtimeDiscovery.test.ts src/stores/useWorkbenchStore.modelCompatibility.test.ts src/stores/projectThread.test.ts src/api/sessionPolicy.test.ts
+    vx node node_modules/vitest/vitest.mjs run src/api/agentSession.test.ts src/lib/clientHealth.test.ts src/windows/main/composer/runtimeConversation.test.ts src/windows/main/composer/runtimeDiscovery.test.ts src/stores/useWorkbenchStore.modelCompatibility.test.ts src/stores/projectThread.test.ts src/api/sessionPolicy.test.ts src/stores/useWorkbenchStore.assistantSwitch.test.ts src/windows/main/composer/useRuntimeRefresh.test.ts src/windows/main/cuemesh/client.policy.test.ts src/stores/sessionPolicyDispatch.test.ts
 
 test-agent-session-live:
     vx node scripts/tests/run-agent-contract.mjs

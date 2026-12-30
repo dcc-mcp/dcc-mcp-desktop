@@ -29,6 +29,7 @@ export function useRuntimeRefresh(engine: string | undefined, connection: number
     setChecking(true);
     void readRuntimeDirectory(cuemeshClient, runtimeAgentIds(engine), current, forced).then(result => {
       if (!result || !current()) return;
+      setChecking(false);
       const { inventory } = result;
       useWorkbenchStore.setState({
         cuemeshAgents: result.agents, cuemeshRuntimes: inventory.runtimes,
