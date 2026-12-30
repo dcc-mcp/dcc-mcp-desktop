@@ -211,6 +211,34 @@ it('keeps an exiting drawer inert, handles rapid toggles and never changes prefe
   expect(find({ 'data-chat-drawer': true })).toHaveLength(0);
 });
 
+it('keeps exiting drawer inert and aria-hidden during repeated hide/show and compact/wide resizes', () => {
+  mount(1080);
+  for (let i = 0; i < 2; i += 1) {
+    click({ 'data-drawer-toggle': 'collapse' });
+    expect(chat).toMatchObject({ expanded: false, compactRail: true, leftWidth: 52 });
+    const exiting = view.root.findByProps({ 'data-chat-drawer': true });
+    expect(exiting.props.inert).toBe(true);
+    expect(exiting.props['aria-hidden']).toBe(true);
+    expect(find({ 'data-chat-rail': true })).toHaveLength(1);
+    act(() => { vi.advanceTimersByTime(260); });
+    expect(find({ 'data-chat-drawer': true })).toHaveLength(0);
+    click({ 'data-drawer-toggle': 'expand' });
+    expect(chat).toMatchObject({ expanded: true, compactRail: false });
+    const openDrawer = view.root.findByProps({ 'data-chat-drawer': true });
+    expect(openDrawer.props.inert).toBe(false);
+    expect(openDrawer.props['aria-hidden']).toBe(false);
+  }
+
+  // Collapse in compact-1080, resize down below compact threshold and back up to wide.
+  click({ 'data-drawer-toggle': 'collapse' });
+  expect(view.root.findByProps({ 'data-chat-drawer': true }).props.inert).toBe(true);
+  act(() => { view.update(h(Fixture, { width: 960 })); });
+  expect(chat).toMatchObject({ expanded: false, compactRail: true, leftWidth: 52 });
+  act(() => { view.update(h(Fixture, { width: 1440 })); vi.advanceTimersByTime(260); });
+  expect(find({ 'data-chat-drawer': true })).toHaveLength(0);
+  expect(find({ 'data-chat-rail': true })).toHaveLength(1);
+});
+
 it('preserves the editor focus on pointer toggles and keeps native controls when the header is hidden', async () => {
   const { CustomTitlebar } = await vi.importActual<typeof import('./TitlebarAndRail')>('./TitlebarAndRail');
   vi.spyOn(commands, 'isTauriRuntime').mockReturnValue(true);
