@@ -513,6 +513,20 @@ export async function prepareSessionFullAccess(
   return foregroundPolicyClient.prepare(Object.freeze({ ...selection }), policy);
 }
 
+// The first native readback advances the revision even when the operator's
+// selection is unchanged. This exception is for dispatch only, never a write.
+function confirmsObservedPolicy(before: SessionPolicy, after: SessionPolicy): boolean {
+  if (before.provider !== 'codex-app-server' || before.sync_state !== 'configured' || before.revoked ||
+      before.effective || !before.desired || !before.configured || before.revision < 1 ||
+      after.revision !== before.revision + 1 || after.sync_state !== 'effective' ||
+      after.last_source !== 'native_readback' || !after.effective ||
+      nativePolicyIssue(before) || nativePolicyIssue(after)) return false;
+  const fields = ['permission_mode', 'sandbox', 'approval_policy', 'model', 'effort'] as const;
+  return fields.every(key =>
+    before.desired?.[key] === after.desired?.[key] && before.configured?.[key] === after.configured?.[key] &&
+    (before.configured?.[key] === undefined || before.configured[key] === after.effective?.[key]));
+}
+
 /** Read-only admission. A single-turn native readback is evidence, never a saved selection. */
 export async function resolveBoundSessionPolicy({
   client, sessionId, agentId, permissionMode, provider, observed, isCurrent,
@@ -541,7 +555,9 @@ export async function resolveBoundSessionPolicy({
     throw new SessionPolicyError('stale');
   }
   if (policy.revoked || policy.sync_state === 'revoked') throw new SessionPolicyError('revoked');
-  if (expected && expected.revision !== policy.revision) throw new SessionPolicyError('conflict');
+  if (expected && expected.revision !== policy.revision && !confirmsObservedPolicy(expected, policy)) {
+    throw new SessionPolicyError('conflict');
+  }
   if (policy.provider === 'model-api' || policy.provider === 'generic-acp') {
     if (policy.sync_state !== 'unsupported' || policy.configured || policy.desired || policy.effective) {
       throw new SessionPolicyError('unverified');

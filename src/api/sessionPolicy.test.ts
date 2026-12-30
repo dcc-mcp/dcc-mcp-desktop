@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { resolveBoundSessionPolicy } from './sessionPolicy';
 import { CueMeshClient } from './cuemeshClient';
 
 const origin = 'https://cue.invalid';
@@ -128,6 +129,21 @@ describe('session policy transport', () => {
       await expect(client.updateSessionPolicy(scope, 'auto' as never, current, () => true)).rejects.toThrow();
       await expect(client.updateSessionPolicy(scope, 'plan', current, () => true)).rejects.toThrow();
       expect(transport.mock.calls.every(([, options]) => options.method === 'GET')).toBe(true);
+    }
+  });
+
+  it('accepts an unchanged native readback on follow-up and rejects real revision conflicts', async () => {
+    const readback = { ...policy, revision: 4, sync_state: 'effective', last_source: 'native_readback',
+      effective: { ...policy.configured, model: 'fixture' } };
+    for (const patch of [{}, { revision: 5 }, { last_source: 'http' }, { desired: { permission_mode: 'approval' } },
+      { effective: { ...readback.effective, sandbox: 'workspace-write' } }]) {
+      let reads = 0;
+      const { client } = fixture(() => Response.json(reads++ ? { ...readback, ...patch } : policy));
+      const observed = await client.getSessionPolicy(scope);
+      const result = resolveBoundSessionPolicy({ ...scope, client, permissionMode: 'approval', observed,
+        isCurrent: () => true });
+      if (Object.keys(patch).length) await expect(result).rejects.toMatchObject({ code: 'conflict' });
+      else await expect(result).resolves.toMatchObject({ source: 'session', policy: { revision: 4 } });
     }
   });
 
