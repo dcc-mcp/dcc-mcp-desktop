@@ -1,0 +1,15 @@
+{
+  "contract": "cuemesh.app-registry.v1",
+  "idempotency_key": "register-editor-1",
+  "action": {
+    "action": "register",
+    "definition": {
+      "name": "Private editor",
+      "aliases": ["editor"],
+      "tags": ["studio"],
+      "kind": "interactive",
+      "declared_capabilities": ["scene.inspect"],
+      "resolver_provider": "studio.resolve"
+    }
+  }
+}
