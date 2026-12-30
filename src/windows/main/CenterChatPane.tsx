@@ -122,6 +122,8 @@ import {
 } from '../../components/artifacts/ThreadOutputsAndIssueControls';
 import type { SubmitMode } from '../../platform/dockTheme';
 import { isProactiveTurn } from '../../lib/autonomy';
+import { modelChangesByTurn } from '../../stores/modelChanges';
+import { ModelChangeDivider } from '../../components/chat/ModelChangeDivider';
 import { classifyTurnFailure } from '../../lib/threadLifecycle';
 import { panelSendFailure } from '../../stores/panelSendFailure';
 
@@ -1328,6 +1330,11 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
     [activeThread?.turns],
   );
   const activeSessionId = activeThread?.cuemeshSessionId ?? '';
+  const connection = cuemeshClient.getConnectionRevision();
+  const changesByTurn = useMemo(
+    () => modelChangesByTurn(workbench.modelChanges, activeThread, connection),
+    [workbench.modelChanges, activeThread, connection],
+  );
   const pendingApprovals = useMemo(
     () => (activeSessionId ? (pendingApprovalsBySession[activeSessionId] ?? []) : []),
     [activeSessionId, pendingApprovalsBySession],
@@ -2186,6 +2193,8 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
                     outcome={turn === latestTurn && turn.runId && lastResult?.runId === turn.runId &&
                       lastResult.sessionId === activeSessionId ? lastResult.state : undefined} />
                 </TurnOutputScope>
+                {changesByTurn.get(turn.id)?.map((change, index) =>
+                  <ModelChangeDivider key={index} from={change.from} to={change.to} />)}
               </div>
             );
           })}

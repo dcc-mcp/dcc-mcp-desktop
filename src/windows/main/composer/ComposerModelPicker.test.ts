@@ -177,10 +177,7 @@ it('leaves the running model selected while a next-turn change is staged and can
       const row = view.root.findByProps({ 'data-model-value': 'opus' });
       expect(row.props.disabled).toBeFalsy();
       act(() => row.props.onClick());
-      const button = view.root.findByProps({ 'data-testid': 'composer-confirm-model' });
-      expect(button.props.disabled).toBeFalsy();
-      expect(button.children).toContain('runtimePicker.afterTurn');
-      click('composer-confirm-model');
+      expect(view.root.findAllByProps({ 'data-testid': 'model-switch-confirm' })).toHaveLength(0);
     };
     pick();
     expect(view.root.findByProps({ 'data-model-value': 'sonnet' }).props['aria-selected']).toBe(true);
@@ -210,7 +207,6 @@ it('keeps a staged next-turn choice visible and cancellable while an approval bl
   try {
     await act(async () => { view = create(h(ComposerModelPicker, props)); });
     act(() => view.root.findByProps({ 'data-model-value': 'opus' }).props.onClick());
-    click('composer-confirm-model');
     expect(nextChoices.get(scope)).toMatchObject({ value: 'opus', runId: 'run' });
     await act(async () => {
       useWorkbenchStore.setState({
@@ -224,20 +220,16 @@ it('keeps a staged next-turn choice visible and cancellable while an approval bl
   } finally { act(() => { release(); }); }
 });
 
-it('warns before changing a model with visible history and does not act on cancellation', async () => {
+it('chooses a model directly with visible history and closes the picker without a confirmation', () => {
   const state = useWorkbenchStore.getState();
   const thread = { id: 'original', cuemeshSessionId: 'original', title: 'Original',
     agentId: 'lead', running: false, eventCursor: 1, updatedAt: '', turns: [{ id: 'visible' }] };
   useWorkbenchStore.setState({ activeThreadId: thread.id, threads: [thread as typeof state.threads[number]] });
   show();
-  const open = () => act(() => view.root.findByProps({ 'data-model-value': 'opus' }).props.onClick());
-  open();
-  expect(view.root.findByProps({ children: 'runtimePicker.modelWarning' })).toBeDefined();
-  act(() => view.root.findByProps({ children: 'runtimePicker.cancel' }).props.onClick());
-  expect(props.onSelect).not.toHaveBeenCalled();
-  open();
-  click('composer-confirm-model');
+  act(() => view.root.findByProps({ 'data-model-value': 'opus' }).props.onClick());
+  expect(view.root.findAllByProps({ 'data-testid': 'model-switch-confirm' })).toHaveLength(0);
   expect(props.onSelect).toHaveBeenCalledExactlyOnceWith('opus');
+  expect(props.onClose).toHaveBeenCalledOnce();
 });
 
 it('checks only on an explicit refresh when a profile is missing and never starts a conversation', async () => {
@@ -586,6 +578,22 @@ it('keeps a staged change when a native row is disabled and clears it only on an
   expect(planFor(owner)).toBeUndefined();
   expect(props.onSelect).not.toHaveBeenCalled();
   expect(props.onClose).toHaveBeenCalledOnce();
+});
+
+it('changes only the model of an already bound engine without a second dialog or context grant', async () => {
+  const owner = selectOnlineThread();
+  const catalog: EngineOptions = { ...engineCatalog, current_engine: 'codex', execution_required: true,
+    engines: [{ ...engineCatalog.engines[0], models: [{ value: 'code-1', label: 'First' },
+      { value: 'code-2', label: 'Second' }] }] };
+  const staged = confirmedChoice(owner, catalog, 'codex', 'code-1', 'recent')!;
+  useEngineSelections.getState().select(staged);
+  vi.spyOn(cuemeshClient, 'getEngineOptions').mockResolvedValue(catalog);
+  await act(async () => { view = create(h(ComposerModelPicker, props)); });
+  act(() => view.root.findByProps({ 'data-model-value': 'code-2' }).props.onClick());
+  expect(planFor(owner)).toMatchObject({ context: 'none', model: 'code-2', status: 'selected' });
+  expect(view.root.findAllByProps({ 'data-testid': 'engine-confirm' })).toHaveLength(0);
+  expect(props.onClose).toHaveBeenCalledOnce();
+  expect(props.onSelect).not.toHaveBeenCalled();
 });
 
 it('requires new confirmation to return to a bound engine and refuses it while a run is active', async () => {

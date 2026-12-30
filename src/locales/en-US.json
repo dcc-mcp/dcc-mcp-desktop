@@ -229,7 +229,7 @@
     }
   },
   "runtimePicker": {
-    "afterTurn": "Switch after this turn",
+    "modelChanged": "Model changed from {{from}} to {{to}}",
     "nextModel": "Next turn · {{model}}",
     "cancelChange": "Cancel switch",
     "changeHint": "The switch takes effect when this turn completes successfully.",
@@ -237,7 +237,7 @@
     "sendDenied": "This connection cannot send to the conversation. Check your sign-in and conversation permissions.",
     "syncing": "Syncing models…",
     "changeAgent": "Switch assistants?",
-    "changeModel": "Switch models?",
+    "modelChangeInfo": "How switching models affects context",
     "confirmSwitch": "Switch",
     "switching": "Switching…",
     "newHint": "A separate chat will open. History, drafts, attachments and permissions stay here.",
@@ -246,7 +246,7 @@
     "fresh": "Start a separate chat",
     "resume": "Return to {{name}}",
     "copyDraft": "Copy unsent text to the new chat",
-    "modelWarning": "Responses may change and longer conversations may be condensed.",
+    "modelWarning": "Switching models during a chat may affect response quality. Longer context may be compressed.",
     "tryAgain": "Reload",
     "sessionRequired": "Connect this chat to read the available models and reasoning levels.",
     "connectSession": "Connect and load models",

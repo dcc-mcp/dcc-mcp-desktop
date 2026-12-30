@@ -229,7 +229,7 @@
     }
   },
   "runtimePicker": {
-    "afterTurn": "本轮结束后切换模型",
+    "modelChanged": "模型已从 {{from}} 切换到 {{to}}",
     "nextModel": "下一轮使用 {{model}}",
     "cancelChange": "取消切换",
     "changeHint": "当前任务正在运行，切换将在本轮成功完成后生效。",
@@ -237,7 +237,7 @@
     "sendDenied": "当前连接没有向此会话发送消息的权限。请检查登录状态和会话权限。",
     "syncing": "正在同步模型…",
     "changeAgent": "切换助手？",
-    "changeModel": "切换模型？",
+    "modelChangeInfo": "切换模型对上下文的影响",
     "confirmSwitch": "确认切换",
     "switching": "切换中…",
     "newHint": "将打开独立对话。历史、草稿和附件保留在这里，授权不会转移。",
@@ -246,7 +246,7 @@
     "fresh": "新建独立对话",
     "resume": "回到对话 · {{name}}",
     "copyDraft": "将未发送的文字复制到新对话",
-    "modelWarning": "切换后，回复风格可能变化，较长的上下文也可能被压缩。",
+    "modelWarning": "在对话中切换模型可能影响回复质量。较长的上下文可能会被压缩。",
     "tryAgain": "重新读取",
     "sessionRequired": "连接会话后才能读取该助手支持的模型和推理强度。",
     "connectSession": "连接并读取模型",

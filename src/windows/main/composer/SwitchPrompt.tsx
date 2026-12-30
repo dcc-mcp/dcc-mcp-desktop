@@ -4,12 +4,11 @@ import { useTranslation } from 'react-i18next';
 import type { WorkbenchThread } from '../../../types/workbench';
 
 interface Props {
-  kind: 'model' | 'resume' | 'new';
+  kind: 'resume' | 'new';
   from: string;
   to: string;
   blocked: boolean;
   disabled: boolean;
-  afterTurn?: boolean;
   switching?: boolean;
   offerText?: boolean;
   choices?: WorkbenchThread[];
@@ -20,16 +19,15 @@ interface Props {
   confirm(copyText: boolean): void;
 }
 
-/** The destination is a separate CueMesh conversation unless the owner is changing its own model. */
+/** Confirmation is reserved for moving to another conversation. */
 export function SwitchPrompt({
-  kind, afterTurn, from, to, blocked, disabled, switching, offerText, failure, cancel, confirm, choices, selected, choose,
+  kind, from, to, blocked, disabled, switching, offerText, failure, cancel, confirm, choices, selected, choose,
 }: Props) {
   const { t, i18n } = useTranslation();
   const [copy, setCopy] = useState(false);
-  const model = kind === 'model';
-  const title = t(afterTurn ? 'runtimePicker.afterTurn' : model ? 'runtimePicker.changeModel' : 'runtimePicker.changeAgent');
+  const title = t('runtimePicker.changeAgent');
   return <section className="dcc-engine-confirm dcc-scroll-thin" role="group" aria-label={title}
-    data-testid={model ? 'model-switch-confirm' : 'agent-switch-confirm'}>
+    data-testid="agent-switch-confirm">
     <strong>{title}</strong>
     <div className="dcc-engine-proposal">
       <span className="min-w-0 truncate" title={from}>{from}</span>
@@ -58,8 +56,7 @@ export function SwitchPrompt({
         </button>;
       })}
     </div>}
-    <p className="dcc-picker-note">{t(afterTurn ? 'runtimePicker.changeHint' : model ? 'runtimePicker.modelWarning'
-      : kind === 'resume' ? 'runtimePicker.restoreHint' : 'runtimePicker.newHint')}</p>
+    <p className="dcc-picker-note">{t(kind === 'resume' ? 'runtimePicker.restoreHint' : 'runtimePicker.newHint')}</p>
     {offerText && <label className="dcc-engine-context">
       <input type="checkbox" checked={copy} disabled={disabled}
         onChange={event => setCopy(event.currentTarget.checked)} />
@@ -70,8 +67,8 @@ export function SwitchPrompt({
       <button type="button" onClick={cancel} disabled={switching}>{t('runtimePicker.cancel')}</button>
       <button type="button" className="dcc-engine-accept" disabled={disabled || blocked} aria-busy={switching}
         onClick={() => confirm(copy && !!offerText)}
-        data-testid={model ? 'composer-confirm-model' : 'composer-runtime-new-chat'}>
-        {t(switching ? 'runtimePicker.switching' : afterTurn ? 'runtimePicker.afterTurn' : 'runtimePicker.confirmSwitch')}
+        data-testid="composer-runtime-new-chat">
+        {t(switching ? 'runtimePicker.switching' : 'runtimePicker.confirmSwitch')}
       </button>
     </footer>
   </section>;

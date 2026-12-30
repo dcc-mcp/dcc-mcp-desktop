@@ -49,7 +49,7 @@ export function ExecutionPolicyMenu({ sessionId, agentId, busy, live, liveMode, 
   const existingFull = includesFullAccess(record);
   const eligible = !!scope && !!record && supportsFullAccess(record);
   const full = !locked && eligible && canConfirmFullAccess(scope, record);
-  const unavailable = live ? 'inCall' : !scope ? 'draft' : eligible && persistentMode ? 'continuous' :
+  const unavailable = !scope ? 'draft' : eligible && persistentMode ? 'continuous' :
     existingFull || eligible ? 'unavailable' : 'noBridge';
   const confirmed = fullAccessConfirmed(scope, record);
   const pending = selection ?? configured;
@@ -96,8 +96,29 @@ export function ExecutionPolicyMenu({ sessionId, agentId, busy, live, liveMode, 
       ? t('accessReview.unavailable')
       : existingFull && !confirmed && full ? t('accessReview.reconfirm')
       : t('executionPolicy.status.' + message)}</p>
-    {!live && !busy && choices.length > 0 && (
+    {!live && !busy && status !== 'revoked' && (
       <div role="radiogroup" aria-label={t('executionPolicy.title')}>
+        <button type="button" className="dcc-policy-choice" data-policy-choice="full"
+          data-unavailable-access={full || saving ? undefined : unavailable}
+          role="radio" aria-haspopup={full ? 'dialog' : undefined} aria-checked={confirmed && !selection}
+          disabled={!full || confirmed || !!review}
+          onClick={() => {
+            if (!full || !scope || !record || review || confirmed) return;
+            const guard = captureFullAccessGuard(scope, record);
+            if (!guard()) {
+              setRejected(true);
+              return;
+            }
+            setSelection(null);
+            setReview({ scope, policy: record, current: guard });
+          }}>
+          <ShieldAlert size={16} aria-hidden />
+          <span className="min-w-0 flex-1">
+            <strong>{t('accessReview.title')}</strong>
+            <span>{t(full || saving ? 'accessReview.subtitle' : 'accessReview.' + unavailable)}</span>
+          </span>
+          {confirmed && <Check size={15} aria-hidden />}
+        </button>
         {choices.map(choice => {
           const Icon = icons[choice];
           const key = local && choice === 'workspace-write' ? 'workspaceDefault' :
@@ -113,36 +134,8 @@ export function ExecutionPolicyMenu({ sessionId, agentId, busy, live, liveMode, 
             {pending === choice && <Check size={15} aria-hidden />}
           </button>;
         })}
-        {full && scope && record && (
-          <button type="button" className="dcc-policy-choice" data-policy-choice="full"
-            role="radio" aria-haspopup="dialog" aria-checked={confirmed && !selection}
-            disabled={confirmed || !!review}
-            onClick={() => {
-              const guard = captureFullAccessGuard(scope, record);
-              if (!guard()) {
-                setRejected(true);
-                return;
-              }
-              setSelection(null);
-              setReview({ scope, policy: record, current: guard });
-            }}>
-            <ShieldAlert size={16} aria-hidden />
-            <span className="min-w-0 flex-1">
-              <strong>{t('accessReview.title')}</strong>
-              <span>{t('accessReview.subtitle')}</span>
-            </span>
-            {confirmed && <Check size={15} aria-hidden />}
-          </button>
-        )}
       </div>
     )}
-    {!full && <div className="dcc-policy-unavailable" data-unavailable-access={unavailable} aria-disabled="true">
-      <ShieldAlert size={16} aria-hidden />
-      <span className="min-w-0 flex-1">
-        <strong>{t('accessReview.title')}</strong>
-        <span>{t('accessReview.' + unavailable)}</span>
-      </span>
-    </div>}
     {review && <AccessReview request={review} close={result => {
       setReview(null);
       setRejected(result === 'unavailable');

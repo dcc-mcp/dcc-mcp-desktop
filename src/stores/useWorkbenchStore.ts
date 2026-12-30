@@ -74,6 +74,7 @@ import { buildRunOptions, localPermissionMode, resolveDispatchCatalog } from '..
 import { unavailableSessionModels, usesSessionModels } from '../lib/sessionModels';
 import { confirmsSessionChoice, sessionChoiceId } from '../api/sessionModelChoice';
 import { watchChoiceBoundary } from './nextSessionChoice';
+import { confirmedModelChange, type ModelChange } from './modelChanges';
 import type { SessionSwitch } from '../api/sessionSwitchQueue';
 import { captureSkill, resolveSkills, type ScopedSkill } from '../lib/skillSelection';
 import { homeSkillApi } from '../api/homeSkillPreferences';
@@ -1330,6 +1331,7 @@ export interface WorkbenchState {
   leadAgentId: string;
   activeAgentId: string;
   modelCatalog: SessionModelCatalog;
+  modelChanges: ModelChange[];
   pendingModelWrite: string | null;
   runtimeChangePending: boolean;
   modelCatalogRequestId: number;
@@ -2888,10 +2890,9 @@ async function refreshChatModel() {
     const agents = withAgentModel(state.cuemeshAgents, agentId, model);
     if (agents === state.cuemeshAgents && catalog.currentModel === model) return;
     // A new options array identifies discovery to subscribers. A picker click retains the array.
-    useWorkbenchStore.setState({
-      cuemeshAgents: agents,
-      modelCatalog: { ...catalog, models: [...catalog.models], currentModel: model },
-    });
+    const next = { ...catalog, models: [...catalog.models], currentModel: model };
+    useWorkbenchStore.setState({ cuemeshAgents: agents, modelCatalog: next,
+      ...confirmedModelChange(state, connection, catalog, next) });
   } catch {
     // A failed refresh cannot change the last confirmed selection.
   } finally {
@@ -2963,7 +2964,10 @@ async function changeManagedChoice(kind: 'model' | 'effort', value: string, queu
     }
     const updated = { ...receipt, preferenceScope: catalog.preferenceScope };
     const matched = confirmsSessionChoice(catalog, updated, kind, config, value, resolvedDefault);
-    write({ modelCatalog: updated });
+    write(s => ({
+      modelCatalog: updated,
+      ...(matched && kind === 'model' && confirmedModelChange(s, revision, catalog, updated)),
+    }));
     if (!matched) { fail(); return; }
     cuemeshClient.rememberModelSelection(updated, thread.agentId, session);
     confirmed = updated;
@@ -3294,6 +3298,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   leadAgentId: initialLeadId,
   activeAgentId: initialPrefs.activeAgentId ?? initialBootstrapCache.activeAgentId ?? 'voxy-lead',
   modelCatalog: { ...pendingCatalog(), source: 'default' },
+  modelChanges: [],
   modelCatalogRequestId: 0,
   pendingModelWrite: null,
   runtimeChangePending: false,
@@ -4250,7 +4255,10 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     try {
       const modelCatalog = await cuemeshClient.discoverModelCatalog(active.agentId, active.cuemeshSessionId,
         wrapperBackendOverride(before, active.agentId) ?? runtimeIdForAgent(active.agentId));
-      if (current()) set({ modelCatalog });
+      if (current()) set(s => ({
+        modelCatalog,
+        ...(retain && confirmedModelChange(s, revision, previous, modelCatalog)),
+      }));
     } catch {
       if (current()) set({ modelCatalog: previous.sessionManaged ? unavailableSessionModels() :
         { ...previous, unconfirmed: true } });
@@ -4264,7 +4272,9 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     const agentId = activeThread?.agentId || get().activeAgentId || get().leadAgentId;
     if (modelCatalog.preferenceScope && (!agentId ||
         !cuemeshClient.isCurrentModelCatalog(modelCatalog, agentId, activeThread?.cuemeshSessionId))) return;
-    if (!agentId || !modelCatalog.models.some(entry => entry.value === modelValue)) return;
+    if (!agentId || modelCatalog.unconfirmed || modelCatalog.modelReadOnly || modelCatalog.refreshing ||
+        modelCatalog.currentModel === modelValue ||
+        !modelCatalog.models.some(entry => entry.value === modelValue && !entry.disabled)) return;
     if (get().runtimeChangePending || get().pendingModelWrite) {
       get().showToast(i18n.t('composer.modelPending'));
       return;
@@ -4295,6 +4305,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       cuemeshClient.rememberModelSelection(updated, agentId, sessionId);
       set(state => ({
         modelCatalog: updated,
+        ...confirmedModelChange(state, connection, modelCatalog, updated),
         ...(modelCatalog.source !== 'acp_options' && {
           cuemeshAgents: withAgentModel(state.cuemeshAgents, agentId, modelValue),
         }),

@@ -49,16 +49,6 @@
 }
 .dcc-policy-sheet footer > span { padding-inline: 8px; color: var(--dcc-secondary); }
 .dcc-policy-sheet footer button { min-height: 30px; flex-shrink: 0; white-space: nowrap; }
-.dcc-policy-unavailable {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  padding: 6px 8px;
-  color: var(--dcc-secondary);
-}
-.dcc-policy-unavailable svg { margin-top: 3px; }
-.dcc-policy-unavailable strong { font-weight: 550; }
-.dcc-policy-unavailable span span { display: block; font-size: 12px; white-space: normal; }
 .dcc-policy-sheet [data-policy-apply] {
   padding-inline: 14px;
   background: var(--dcc-ink-btn);
@@ -74,12 +64,15 @@
 .dcc-policy-sheet .dcc-policy-choice > svg { margin-top: 3px; }
 .dcc-policy-sheet .dcc-policy-choice strong { font-size: 13.5px; font-weight: 550; }
 .dcc-policy-choice > span > span { white-space: normal; }
-.dcc-policy-sheet .dcc-policy-choice[data-policy-choice="full"] {
+.dcc-policy-sheet .dcc-policy-choice[data-policy-choice="full"]:enabled,
+.dcc-policy-sheet .dcc-policy-choice[data-policy-choice="full"][aria-checked="true"] {
   color: var(--dcc-failed);
 }
-.dcc-policy-sheet .dcc-policy-choice[data-policy-choice="full"] strong {
-  color: inherit;
+.dcc-policy-sheet [data-unavailable-access]:disabled {
+  color: var(--dcc-secondary);
+  opacity: 1;
 }
+.dcc-policy-sheet [data-policy-choice="full"] strong { color: inherit; }
 .dcc-access-review {
   color: var(--dcc-text);
   background: var(--dcc-popover);

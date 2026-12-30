@@ -67,7 +67,7 @@ describe('execution policy menu', () => {
     await mount();
     expect(choice('scoped').props['aria-checked']).toBe(true);
     expect(choice('approval').props['aria-checked']).toBe(false);
-    expect(view.root.findAllByProps({ 'data-policy-choice': 'full' })).toHaveLength(0);
+    expect(choice('full').props.disabled).toBe(true);
     select('approval');
     await act(async () => { apply().props.onClick(); });
     expect(choice('approval').props['aria-checked']).toBe(true);
@@ -152,16 +152,21 @@ it('only maps equivalent approval levels to visible choices', () => {
   expect(policySelection({ ...base, provider: 'model-api' })).toBeNull();
 });
 
-it('keeps full access discoverable without accepting a public permission hint', async () => {
+it('keeps full access in the permission picker but never writes it from an unsupported host', async () => {
   await mount();
-  expect(view.root.findAllByProps({ 'data-unavailable-access': 'noBridge' })).toHaveLength(1);
-  expect(view.root.findAllByProps({ 'data-policy-choice': 'full' })).toHaveLength(0);
+  const row = choice('full');
+  expect(row.props['data-unavailable-access']).toBe('noBridge');
+  expect(row.props.role).toBe('radio');
+  expect(row.props.disabled).toBe(true);
+  act(() => row.props.onClick());
+  expect(view.root.findAllByType('dialog')).toHaveLength(0);
   expect(cuemeshClient.updateSessionPolicy).not.toHaveBeenCalled();
 });
 
 it('uses the current call receipt without a second permission editor', async () => {
   await mount({ live: true, liveMode: 'workspace-write' });
-  expect(view.root.findAllByProps({ 'data-unavailable-access': 'inCall' })).toHaveLength(1);
+  expect(view.root.findAllByProps({ role: 'radiogroup' })).toHaveLength(0);
+  expect(view.root.findAllByProps({ 'data-unavailable-access': 'inCall' })).toHaveLength(0);
   expect(view.root.findAllByType('button')).toHaveLength(0);
   expect(cuemeshClient.getSessionPolicy).not.toHaveBeenCalled();
 });

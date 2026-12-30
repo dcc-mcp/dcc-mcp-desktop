@@ -26,7 +26,10 @@ function canAssignSession(previous: WorkbenchState, next: WorkbenchState) {
     session?.isDraft === false && session.cuemeshSessionId === to && session.agentId === draft.agentId &&
     !previous.threads.some(thread => thread.id === to || thread.cuemeshSessionId === to) &&
     !next.threads.some(thread => thread.id === from) &&
-    !next.composerRevision[to] && !next.draftsByThreadId[to] &&
+    !Object.hasOwn(previous.composerRevision, to) && !Object.hasOwn(previous.draftsByThreadId, to) &&
+    next.composerRevision[to] === previous.composerRevision[from] &&
+    next.draftsByThreadId[to] === previous.draftsByThreadId[from] &&
+    !Object.hasOwn(next.composerRevision, from) && !Object.hasOwn(next.draftsByThreadId, from) &&
     !useExternalSessionsStore.getState().draftKeyAliases[from];
 }
 
@@ -91,13 +94,13 @@ export function useComposerDictation(instanceHint: string) {
     const origin = threads.find(thread => thread.id === activeThreadId);
     let threadId = activeThreadId;
 
-    function sameInput(state: WorkbenchState) {
+    function sameInput(state: WorkbenchState, key = threadId) {
       const sameVoice = linked ? state.draftGeneration === draftGeneration && state.locale === locale
         : state.voiceEngine === voiceEngine && state.openAiApiKey === openAiApiKey;
       return cuemeshClient.getConnectionRevision() === connection && state.activeAgentId === activeAgentId &&
         sameVoice && state.railView === railView && state.workspaceMode === workspaceMode &&
         state.composerText === composerText &&
-        (!threadId || state.composerRevision[threadId] === composerRevision[threadId]);
+        (!key || (!!activeThreadId && state.composerRevision[key] === composerRevision[activeThreadId]));
     }
 
     function sameThread(state: WorkbenchState) {
@@ -123,16 +126,16 @@ export function useComposerDictation(instanceHint: string) {
       finishing: false,
       // Invalidate synchronously even when A -> B -> A happens between React renders.
       unsubscribe: useWorkbenchStore.subscribe((next, previous) => {
-        if (!sameInput(next)) return release(record);
         if (next.activeThreadId !== threadId) {
-          if (threadId !== activeThreadId || previous.activeThreadId !== threadId || !canAssignSession(previous, next)) {
+          if (threadId !== activeThreadId || previous.activeThreadId !== threadId || !sameInput(previous) ||
+              !canAssignSession(previous, next) || !sameInput(next, next.activeThreadId)) {
             return release(record);
           }
           threadId = next.activeThreadId;
           // materializeDraftThread publishes the exact draft alias just after this store update.
           // Check it before accepting any callback, and revoke even if no more events arrive.
           queueMicrotask(validateOwner);
-        } else if (next.threads !== previous.threads && !sameThread(next)) {
+        } else if (!sameInput(next) || (next.threads !== previous.threads && !sameThread(next))) {
           release(record);
         }
       }),

@@ -6,6 +6,7 @@ import { isIncompatibleModelBackendPair, resolveExecutionBackend } from '../../l
 import { resolveDispatchCatalog } from '../../lib/runOptions';
 import { liveAcpModel, type LiveAcpModel } from '../../stores/liveAcpModel';
 import { callModelChoices } from '../../stores/liveCallModels';
+import { confirmedModelChange } from '../../stores/modelChanges';
 import type { LiveCallPermission } from '../../stores/liveCallOptions';
 import { resolveSessionPolicyForDispatch, useSessionPolicyStore } from '../../stores/sessionPolicy';
 import { useLiveCallStore, type StartCallOptions } from '../../stores/useLiveCallStore';
@@ -235,7 +236,7 @@ export function bindLiveChatModels() {
     }
   }
 
-  function project() {
+  function project(previousModel?: string | null) {
     const call = useLiveCallStore.getState();
     const chat = useWorkbenchStore.getState();
     if (!call.activeSessionId || chat.pendingModelWrite || chat.runtimeChangePending) return;
@@ -263,7 +264,10 @@ export function bindLiveChatModels() {
     } else if (!call.modelFeedback) {
       cuemeshClient.rememberModelSelection(next, scope.agentId, scope.sessionId);
     }
-    useWorkbenchStore.setState({ modelCatalog: next });
+    useWorkbenchStore.setState({ modelCatalog: next,
+      ...(previousModel === catalog.currentModel && !call.pendingModel &&
+        confirmedModelChange(chat, cuemeshClient.getConnectionRevision(), catalog, next)),
+    });
   }
 
   const stopCall = useLiveCallStore.subscribe((next, previous) => {
@@ -273,7 +277,11 @@ export function bindLiveChatModels() {
     }
     if (next.liveModelRevision !== previous.liveModelRevision || next.activeModel !== previous.activeModel ||
         next.activeSessionId !== previous.activeSessionId ||
-        next.pendingModel !== previous.pendingModel || next.modelFeedback !== previous.modelFeedback) project();
+        next.pendingModel !== previous.pendingModel || next.modelFeedback !== previous.modelFeedback) {
+      const changed = next.activeSessionId === previous.activeSessionId && next.activeAgentId === previous.activeAgentId &&
+        !!previous.activeModel && next.activeModel !== previous.activeModel;
+      project(changed ? previous.activeModel : undefined);
+    }
   });
   const stopChat = useWorkbenchStore.subscribe((chat, previous) => {
     const call = useLiveCallStore.getState();

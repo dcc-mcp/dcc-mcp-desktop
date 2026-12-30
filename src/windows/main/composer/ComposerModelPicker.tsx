@@ -92,7 +92,6 @@ export function ComposerModelPicker({ engine, agentId, agentName, selected, live
   const [candidate, setCandidate] = useState<EngineSelection | null>(null);
   const [switching, setSwitching] = useState(false);
   const [switchFailed, setSwitchFailed] = useState(false);
-  const [modelCandidate, setModelCandidate] = useState<(ModelOptionItem & { afterRun?: string }) | null>(null);
   const [retry, setRetry] = useState(0);
   const switchingRef = useRef(false);
   const mounted = useRef(false);
@@ -104,7 +103,6 @@ export function ComposerModelPicker({ engine, agentId, agentName, selected, live
   const [failure, setFailure] = useState(false);
   const session = owner.sessionId;
   useEffect(() => {
-    setModelCandidate(null);
     setCandidate(null);
     setSwitchFailed(false);
     if (!online || live) {
@@ -209,16 +207,29 @@ export function ComposerModelPicker({ engine, agentId, agentName, selected, live
       onClick={() => {
         if (inactive || !stillCurrent()) return;
         if (!native && target) {
-          setCandidate(confirmedChoice(owner, target.catalog, target.offered.engine_id, model.value, 'none'));
+          const next = confirmedChoice(owner, target.catalog, target.offered.engine_id, model.value, 'none');
+          if (!next || useEngineSelections.getState().plans.get(key) !== plan) return;
+          const sameEngine = next.engine === shownEngine && target.catalog.current_engine === next.engine;
+          if (sameEngine && target.catalog.execution_required && (!plan ||
+              (plan.fingerprint === next.fingerprint && plan.engine === next.engine &&
+                plan.status !== 'unverified' && plan.status !== 'admitted'))) {
+            // The existing binding can take a model-only choice. Context sharing
+            // is a separate, single-use decision and must not follow another model.
+            if (plan?.model !== next.model) useEngineSelections.getState().select(next);
+            onClose();
+          } else {
+            setCandidate(next);
+          }
           return;
         }
-        if (!live && model.value !== selected && (thread?.turns.length || during)) {
-          setModelCandidate({ ...model, afterRun: during?.runId });
+        if (!live && useWorkbenchStore.getState().modelCatalog !== modelCatalog) return;
+        if (during && model.value !== selected) {
+          stageChoice(useWorkbenchStore.getState(), during.runId, 'model', model.value);
           return;
         }
         if (!live && plan) useEngineSelections.getState().replace(plan);
         if (model.value !== selected) onSelect(model.value);
-        if (!showEffort || model.value === selected) onClose();
+        if (thread?.turns.length || !showEffort || model.value === selected) onClose();
       }}>
       <ModelProviderLogo modelId={model.value} size={16} />
       <span className="dcc-picker-name">{model.label || model.value}</span>
@@ -227,26 +238,6 @@ export function ComposerModelPicker({ engine, agentId, agentName, selected, live
       {chosen && <Check size={16} />}
     </button>;
   }
-
-  const awaitingRun = !!modelCandidate?.afterRun;
-  const candidateBlocked = awaitingRun ? during?.runId !== modelCandidate?.afterRun : blocked;
-  if (modelCandidate && !live) return <SwitchPrompt
-    from={modelCatalog.models.find(item => item.value === selected)?.label || selected}
-    to={modelCandidate.label} kind="model" afterTurn={awaitingRun} disabled={busy || !!lookupFailed}
-    blocked={candidateBlocked} cancel={() => setModelCandidate(null)} confirm={() => {
-      if (busy || candidateBlocked || !stillCurrent() || lookupFailed || modelCatalog.unconfirmed || modelCatalog.modelReadOnly ||
-          !modelCatalog.models.some(row => row.value === modelCandidate.value && !row.disabled)) return;
-      if (modelCandidate.afterRun) {
-        if (stageChoice(useWorkbenchStore.getState(), modelCandidate.afterRun, 'model', modelCandidate.value)) {
-          setModelCandidate(null);
-        }
-        return;
-      }
-      if (externalBusy) return;
-      if (plan) useEngineSelections.getState().replace(plan);
-      onSelect(modelCandidate.value);
-      setModelCandidate(null);
-    }} />;
 
   if (candidate) return <EngineConfirmation name={name} from={configured} candidate={candidate}
     busy={externalBusy || failure} back={() => setCandidate(null)}
