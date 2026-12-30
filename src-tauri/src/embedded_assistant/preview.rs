@@ -53,6 +53,46 @@ pub fn register(builder: Builder<Wry>) -> Builder<Wry> {
     })
 }
 
+/// The embedded preview is an explicit, process-owned bridge. It can connect
+/// from Desktop's WebView child instead of the DCC process, but only when all
+/// four preview identity values are present and match the envelope exactly.
+pub(super) fn identity_matches(instance: &super::Instance) -> bool {
+    identity_matches_values(
+        instance,
+        std::env::var_os(ZIP_ENV)
+            .and_then(|value| value.into_string().ok())
+            .as_deref(),
+        std::env::var_os(TYPE_ENV)
+            .and_then(|value| value.into_string().ok())
+            .as_deref(),
+        std::env::var_os(INSTANCE_ENV)
+            .and_then(|value| value.into_string().ok())
+            .as_deref(),
+        std::env::var_os(PID_ENV)
+            .and_then(|value| value.into_string().ok())
+            .as_deref(),
+    )
+}
+
+fn identity_matches_values(
+    instance: &super::Instance,
+    zip: Option<&str>,
+    dcc_type: Option<&str>,
+    instance_id: Option<&str>,
+    pid: Option<&str>,
+) -> bool {
+    let Some(instance_id) = instance_id.and_then(|value| uuid::Uuid::parse_str(value).ok()) else {
+        return false;
+    };
+    let Some(pid) = pid.and_then(|value| value.parse::<u32>().ok()) else {
+        return false;
+    };
+    zip.is_some_and(|value| !value.is_empty())
+        && dcc_type == Some(instance.dcc_type.as_str())
+        && instance.instance_id == instance_id
+        && instance.pid == pid
+}
+
 // The preview label is omitted from Desktop's capability allowlist. Block app
 // commands as well, since unscoped Tauri app commands can otherwise be invoked.
 pub fn restrict_invoke(
@@ -883,6 +923,38 @@ window.addEventListener('pagehide', dispose, { once: true });
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_identity_bypass_requires_all_exact_bound_values() {
+        let id = Uuid::new_v4();
+        let instance = Instance {
+            dcc_type: "maya".into(),
+            instance_id: id,
+            pid: 105,
+        };
+        let id = id.to_string();
+        assert!(identity_matches_values(
+            &instance,
+            Some("preview.zip"),
+            Some("maya"),
+            Some(&id),
+            Some("105")
+        ));
+        assert!(!identity_matches_values(
+            &instance,
+            Some("preview.zip"),
+            Some("maya"),
+            Some(&id),
+            Some("106")
+        ));
+        assert!(!identity_matches_values(
+            &instance,
+            None,
+            Some("maya"),
+            Some(&id),
+            Some("105")
+        ));
+    }
     use std::time::{Duration, Instant};
 
     use axum::{routing::get, Json, Router};

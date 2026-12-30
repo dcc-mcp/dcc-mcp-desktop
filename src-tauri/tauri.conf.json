@@ -116,7 +116,7 @@
       },
       "nsis": {
         "installMode": "currentUser",
-        "displayLanguageSelector": true,
+        "displayLanguageSelector": false,
         "languages": [
           "English",
           "SimpChinese"

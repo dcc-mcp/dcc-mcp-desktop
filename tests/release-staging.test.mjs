@@ -11,6 +11,8 @@ import {
   stageRelease, verifyReconciledAssets,
 } from '../scripts/ci/release-draft.mjs';
 import { verifyAssets } from '../scripts/ci/verify-release-assets.mjs';
+import { verifyPublishedUpdates } from '../scripts/ci/verify-published-updates.mjs';
+import { assertUpgrade, checkPublishBinding, previousPublicInstaller, previousRelease, verifyInstaller } from '../scripts/ci/windows-upgrade.mjs';
 
 const version = '0.1.18';
 const tag = `v${version}`;
@@ -228,6 +230,27 @@ test('release workflow requires every build, private readback and a single promo
   assert.doesNotMatch(workflow, /action-gh-release|gh release (create|edit)/);
 });
 
+test('upgrades skip empty tags but never skip a partial release or allow a replay', () => {
+  const release = (tag_name, extra) => ({ tag_name, assets: [{ name: 'latest.json' }], ...extra });
+  const previous = release('v0.1.9');
+  assert.equal(previousRelease([
+    release('v0.1.10', { assets: [] }), release('v0.1.11'), release('v0.1.8'), previous,
+    release('v0.1.12', { prerelease: true }), release('v0.1.10', { draft: true }),
+  ], '0.1.11'), previous);
+  assert.throws(() => previousRelease([release('nightly')], '0.1.11'), /No earlier/);
+  const pages = [];
+  assert.equal(previousPublicInstaller('0.1.11', resource => {
+    pages.push(resource);
+    return pages.length === 1 ? Array(100).fill(release('nightly')) : [previous];
+  }), previous);
+  assert.deepEqual(pages, ['?per_page=100&page=1', '?per_page=100&page=2']);
+  const before = { version: '0.1.9', sha256: 'a' };
+  const after = { version: '0.1.10', sha256: 'b' };
+  assertUpgrade(before, after);
+  assert.throws(() => assertUpgrade(after, before), /increasing/);
+  assert.throws(() => assertUpgrade(before, { ...after, sha256: 'a' }), /distinct/);
+});
+
 test('all five signatures, two DMGs, DEB and complete checksums are required', t => {
   const dir = mkdtempSync(join(tmpdir(), 'release-assets-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -238,7 +261,7 @@ test('all five signatures, two DMGs, DEB and complete checksums are required', t
   const rawKey = Buffer.from(publicKey.export({ format: 'jwk' }).x, 'base64url');
   const key = b64('untrusted comment: fixture\n' + b64(Buffer.concat([header, rawKey])));
   const targets = {
-    'windows-x86_64': 'app_x64-setup.exe', 'windows-x86_64-msi': 'app_x64_en-US.msi',
+    'windows-x86_64': 'DCC.Buddy_' + version + '_x64-setup.exe', 'windows-x86_64-msi': 'app_x64_en-US.msi',
     'linux-x86_64': 'app_amd64.AppImage', 'darwin-aarch64': 'app_aarch64.app.tar.gz',
     'darwin-x86_64': 'app_x64.app.tar.gz',
   };
@@ -255,15 +278,38 @@ test('all five signatures, two DMGs, DEB and complete checksums are required', t
     const signature = b64(`untrusted comment: fixture\n${packet}\ntrusted comment: fixture\n${b64(global)}\n`);
     bundle(name, name);
     bundle(name + '.sig', signature);
-    platforms[target] = { signature, url: 'https://example.invalid/' + name };
+    platforms[target] = { signature, url: 'https://github.com/dcc-mcp/dcc-mcp-desktop/releases/download/' + tag + '/' + name };
   }
   for (const suffix of ['_aarch64.dmg', '_x64.dmg', '_amd64.deb']) bundle('app' + suffix, suffix);
   for (let i = 0; i < 4; i++) put(`SHA256SUMS-${i}.txt`, checksums.filter((_, j) => j % 4 === i).join('\n'));
   put('SHA256SUMS.txt', checksums.join('\n'));
-  const manifest = JSON.stringify({ platforms });
+  const manifest = JSON.stringify({ version, notes: 'Release notes', platforms });
   put('latest.json', manifest);
   const verify = () => verifyAssets(dir, 'latest.json', key);
   assert.equal(Object.keys(verify()).length, 19);
+  const hashes = verify();
+  const feed = Buffer.from(manifest);
+  const options = { version, channel: 'stable', sha256: hashes['latest.json'] };
+  const fetch = url => readFileSync(join(dir, new URL(url).pathname.split('/').pop()));
+  const packages = verifyPublishedUpdates(feed, options, hashes, key, fetch).packages;
+  assert.equal(Object.keys(packages).length, 5);
+  const installed = verifyInstaller(dir, version, key);
+  assert.equal(installed.sha256, packages['windows-x86_64'].sha256);
+  checkPublishBinding(JSON.parse(feed), hashes, installed.sha256);
+  assert.throws(() => checkPublishBinding(JSON.parse(feed), hashes, 'f'.repeat(64)), /exact installer/);
+  assert.throws(() => verifyPublishedUpdates(feed, options, hashes, key, () => Buffer.from('other')), /differs/);
+  assert.throws(() => verifyPublishedUpdates(feed, options, hashes, '', fetch), /signature/);
+  const platformSums = 'SHA256SUMS-x86_64-pc-windows-msvc.txt';
+  put(platformSums, checksums.filter(line => line.includes('setup.exe')).join('\n'));
+  assert.deepEqual(verifyInstaller(dir, version, key, false), installed);
+  put(platformSums, [...checksums, checksums[0]].join('\n'));
+  assert.throws(() => verifyInstaller(dir, version, key, false), /duplicate checksum/);
+  rmSync(join(dir, platformSums));
+  const wrong = JSON.parse(manifest);
+  wrong.platforms['windows-x86_64'].signature = 'mismatch';
+  put('latest.json', JSON.stringify(wrong));
+  assert.throws(() => verifyInstaller(dir, version, key), /signature/);
+  put('latest.json', manifest);
   delete platforms['darwin-x86_64'];
   put('latest.json', JSON.stringify({ platforms }));
   assert.throws(verify, /five signed/);

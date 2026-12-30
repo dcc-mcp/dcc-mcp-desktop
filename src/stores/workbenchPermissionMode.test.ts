@@ -4,6 +4,7 @@ import {
   WORKBENCH_PERMISSION_MODE_EVENT,
   loadWorkbenchPermissionMode,
   notifyWorkbenchPermissionMode,
+  readPermissionPreference,
   subscribeWorkbenchPermissionMode,
 } from './workbenchPermissionMode';
 
@@ -12,6 +13,18 @@ afterEach(() => {
 });
 
 describe('workbenchPermissionMode', () => {
+  it('negotiates only genuinely absent preferences, keeping invalid or unavailable settings interactive', () => {
+    for (const raw of [null, '{}', '{"theme":"dark"}']) {
+      vi.stubGlobal('localStorage', { getItem: () => raw });
+      expect(readPermissionPreference()).toBeUndefined();
+    }
+    for (const raw of ['[]', '{', 'null', '{"permissionMode":"other"}', '{"permissionMode":null}']) {
+      vi.stubGlobal('localStorage', { getItem: () => raw });
+      expect(readPermissionPreference()).toBe('approval');
+    }
+    vi.stubGlobal('localStorage', { getItem: () => { throw new Error('denied'); } });
+    expect(readPermissionPreference()).toBe('approval');
+  });
   it('preserves explicit preferences and defaults to Ask without rewriting storage', () => {
     vi.stubGlobal('localStorage', {
       getItem: vi.fn(() => JSON.stringify({ permissionMode: 'approval' })),

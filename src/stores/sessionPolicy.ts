@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import { cuemeshClient } from '../api/cuemeshClient';
 import {
-  isManagedPolicy, nativePolicyIssue, policyChoices, resolveBoundSessionPolicy, SessionPolicyError,
+  initializeNewChatPolicy, isManagedPolicy, nativePolicyIssue, policyChoices, resolveBoundSessionPolicy, SessionPolicyError,
   prepareSessionFullAccess, samePolicyPrincipal, type SessionFullAccess,
   type SessionPolicy, type SessionPolicyChoice, type SessionPolicyErrorCode,
   type SessionPolicyDispatch, type ResolvedSessionPolicy, type SessionPolicyScope,
@@ -54,6 +54,8 @@ function failure(scope: SessionPolicyScope, cause: unknown): SessionPolicyState 
 interface SessionPolicyStore {
   state: SessionPolicyState;
   load(scope: SessionPolicyScope | null): Promise<SessionPolicyState>;
+  initialize(scope: SessionPolicyScope, provider: SessionPolicy['provider'], choice: 'scoped' | 'approval',
+    stillCurrent: () => boolean): Promise<SessionPolicyState>;
   save(scope: SessionPolicyScope, choice: SessionPolicyChoice, expectedRevision: number): Promise<SessionPolicyState>;
   confirmFullAccess(scope: SessionPolicyScope, policy: SessionPolicy, stillCurrent: () => boolean): Promise<SessionPolicyState>;
   clear(): void;
@@ -122,6 +124,10 @@ export const useSessionPolicyStore = create<SessionPolicyStore>((set, get) => {
   return {
     state: empty(null, 'idle'),
     clear,
+    async initialize(scope, provider, choice, stillCurrent) {
+      return perform(scope, empty(scope, 'saving'), current =>
+        initializeNewChatPolicy(cuemeshClient, scope, provider, choice, () => current() && stillCurrent()));
+    },
     async load(scope) {
       if (!scope) {
         clear();

@@ -2,12 +2,13 @@ import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ArrowUpRight, Check, FolderPen, ListChecks, LockKeyhole, RotateCw, ShieldAlert } from 'lucide-react';
 import { useGuidanceStore } from '../../../stores/useGuidanceStore';
-import { useWorkbenchStore } from '../../../stores/useWorkbenchStore';
+import { draftPermissionChoice, useWorkbenchStore } from '../../../stores/useWorkbenchStore';
 import {
   sameSessionPolicyScope, sessionPolicyScope, useSessionPolicyStore,
-  type SessionPolicy, type SessionPolicyChoice,
+  type SessionPolicyChoice,
 } from '../../../stores/sessionPolicy';
 import type { SessionPolicyErrorCode } from '../../../api/sessionPolicy';
+import { policySelection } from './PermissionStatus';
 import { AccessReview, type AccessReviewRequest } from './AccessReview';
 import { fullAccessConfirmed, supportsFullAccess } from '../../../stores/sessionPolicy';
 import { canConfirmFullAccess, captureFullAccessGuard, includesFullAccess } from '../../../stores/foregroundPolicy';
@@ -23,27 +24,12 @@ interface Props {
 
 const localChoices: readonly SessionPolicyChoice[] = ['approval', 'workspace-write'];
 
-export function policySelection(policy: SessionPolicy): SessionPolicyChoice | null {
-  const values = policy.configured;
-  if (!values || policy.revoked) return null;
-  if (values.sandbox === 'danger-full-access' || values.approval_policy === 'never') return null;
-  if (policy.provider === 'codex-app-server') {
-    const sandbox = values.sandbox ?? values.permission_mode;
-    if (values.approval_policy !== 'on-request') return null;
-    return sandbox === 'read-only' ? 'plan' : sandbox === 'workspace-write' ? 'approval' : null;
-  }
-  if (policy.provider !== 'claude-cli') return null;
-  if (values.permission_mode === 'acceptEdits') return 'workspace-write';
-  if (values.permission_mode === 'default') return 'approval';
-  return values.permission_mode === 'plan' ? 'plan' : null;
-}
-
-const icons = { plan: LockKeyhole, approval: ListChecks, 'workspace-write': FolderPen };
+const icons = { plan: LockKeyhole, approval: ListChecks, 'workspace-write': FolderPen, scoped: FolderPen };
 
 export function ExecutionPolicyMenu({ sessionId, agentId, busy, live, onClose }: Props) {
   const { t } = useTranslation();
-  const { permissionMode, setPermissionMode, setPersistentMode, persistentMode, runCapabilities,
-    liveRosterRevision, setRailView } = useWorkbenchStore();
+  const workbench = useWorkbenchStore();
+  const { setPermissionMode, setPersistentMode, persistentMode, runCapabilities, liveRosterRevision, setRailView } = workbench;
   const { state, load, save } = useSessionPolicyStore();
   const scope = useMemo(() => sessionPolicyScope(sessionId, agentId), [sessionId, agentId, liveRosterRevision]);
   const [selection, setSelection] = useState<SessionPolicyChoice | null>(null);
@@ -58,7 +44,7 @@ export function ExecutionPolicyMenu({ sessionId, agentId, busy, live, onClose }:
   const codex = record?.provider === 'codex-app-server';
   const locked = busy || live || saving;
   const choices = local ? localChoices : (current?.choices ?? []).filter(value => !codex || value !== 'workspace-write');
-  const configured = local ? (permissionMode === 'auto' ? 'workspace-write' : 'approval') :
+  const configured = local ? draftPermissionChoice(workbench) :
     record ? policySelection(record) : null;
   const existingFull = includesFullAccess(record);
   const full = !locked && !!scope && !!record && supportsFullAccess(record) && canConfirmFullAccess(scope, record);
@@ -110,7 +96,8 @@ export function ExecutionPolicyMenu({ sessionId, agentId, busy, live, onClose }:
       <div role="radiogroup" aria-label={t('executionPolicy.title')}>
         {choices.map(choice => {
           const Icon = icons[choice];
-          const key = codex && choice === 'approval' ? 'codex' : choice;
+          const key = local && choice === 'workspace-write' ? 'workspaceDefault' :
+            codex && choice === 'approval' && !choices.includes('scoped') ? 'codex' : choice;
           return <button key={choice} type="button" role="radio" aria-checked={pending === choice}
             className="dcc-policy-choice" data-policy-choice={choice} disabled={saving}
             onClick={() => { setSelection(choice); setFailure(null); setRejected(false); }}>

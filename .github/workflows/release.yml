@@ -284,6 +284,18 @@ jobs:
           path: staged-release/${{ matrix.platform }}/*
           if-no-files-found: error
 
+  installed-upgrade:
+    name: Signed Windows release candidate
+    needs: [plan, prepare-notes, build]
+    if: success() && needs.plan.outputs.should_build == 'true' && (needs.plan.outputs.channel == 'stable' || needs.plan.outputs.channel == 'beta')
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/windows-upgrade.yml
+    with:
+      mode: candidate
+      source_commit: ${{ needs.prepare-notes.outputs.commit }}
+
   verify-preview:
     name: Verify private team Preview archives
     needs: [plan, prepare-notes, build]
@@ -342,8 +354,13 @@ jobs:
       MANIFEST: ${{ needs.plan.outputs.manifest_name }}
     outputs:
       manifest_sha256: ${{ steps.detect.outputs.published == 'true' && steps.restore-frozen.outputs.manifest_sha256 || steps.readback.outputs.manifest_sha256 }}
-    needs: [plan, prepare-notes, build]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.prepare-notes.result == 'success' && needs.build.result == 'success' && needs.plan.outputs.should_build == 'true' && needs.plan.outputs.channel != 'preview' }}
+      asset_hashes: ${{ steps.staged.outputs.asset_hashes }}
+    needs: [plan, prepare-notes, build, installed-upgrade]
+    if: >-
+      !cancelled() && needs.plan.result == 'success' && needs.prepare-notes.result == 'success' && needs.build.result == 'success' &&
+      needs.plan.outputs.should_build == 'true' &&
+      needs.plan.outputs.channel != 'preview' &&
+      (needs.installed-upgrade.result == 'success' || needs.plan.outputs.channel == 'nightly' || needs.plan.outputs.channel == 'dry-run')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -405,12 +422,19 @@ jobs:
             release-artifacts/SHA256SUMS.txt
           if-no-files-found: error
       - name: Check every staged checksum and signed updater target
+        id: staged
         run: |
           mkdir publish-flat
           find release-artifacts -maxdepth 2 -type f -exec cp -t publish-flat/ -- {} +
           test "$(find release-artifacts -type f | wc -l)" -eq "$(find publish-flat -type f | wc -l)"
           (cd publish-flat && sha256sum --check --strict SHA256SUMS.txt)
           node release-tools/scripts/ci/verify-release-assets.mjs "$MANIFEST"
+          echo "asset_hashes=$(jq -c . release-hashes.json)" >> "$GITHUB_OUTPUT"
+      - name: Bind the updater feed to the installer tested on Windows
+        if: needs.plan.outputs.channel == 'stable' || needs.plan.outputs.channel == 'beta'
+        env:
+          TESTED_INSTALLER_SHA256: ${{ needs.installed-upgrade.outputs.installer_sha256 }}
+        run: node release-tools/scripts/ci/windows-upgrade.mjs bind "$MANIFEST"
       - name: Detect an already-published Beta candidate before staging
         id: detect
         if: needs.plan.outputs.should_publish == 'true' && needs.plan.outputs.channel == 'beta'
@@ -538,8 +562,8 @@ jobs:
 
   mark-released:
     name: Mark the merged version PR as tagged
-    needs: [plan, publish]
-    if: ${{ always() && needs.publish.result == 'success' && needs.plan.outputs.should_publish == 'true' && needs.plan.outputs.channel != 'beta' && needs.plan.outputs.release_pr != '' }}
+    needs: [plan, publish, public-feed]
+    if: ${{ always() && needs.publish.result == 'success' && needs.public-feed.result == 'success' && needs.plan.outputs.should_publish == 'true' && needs.plan.outputs.channel != 'beta' && needs.plan.outputs.release_pr != '' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -557,7 +581,7 @@ jobs:
     needs: [plan, prepare-notes, publish]
     if: always() && needs.plan.result == 'success' && needs.prepare-notes.result == 'success' && needs.publish.result == 'success' && needs.plan.outputs.should_publish == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 3
+    timeout-minutes: 25
     permissions:
       contents: read
     steps:
@@ -565,18 +589,31 @@ jobs:
         with:
           ref: ${{ needs.prepare-notes.outputs.commit }}
           persist-credentials: false
-      - name: Compare the anonymous updater response with the verified release asset
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: release-tools
+          persist-credentials: false
+          sparse-checkout: scripts/ci
+      - name: Download and verify every public updater package against the staged bytes
         env:
           CHANNEL: ${{ needs.plan.outputs.channel }}
           EXPECTED_SHA256: ${{ needs.publish.outputs.manifest_sha256 }}
+          ASSET_HASHES: ${{ needs.publish.outputs.asset_hashes }}
         run: |
           set -euo pipefail
           version="$(node -p "require('./package.json').version")"
-          node scripts/ci/check-public-updater-feed.mjs "$CHANNEL" "$version" "$EXPECTED_SHA256" > public-feed-receipt.json
+          node release-tools/scripts/ci/verify-published-updates.mjs "$CHANNEL" "$version" "$EXPECTED_SHA256" > public-feed-receipt.json
           cat public-feed-receipt.json
           {
-            echo '### Public channel receipt (metadata only; no installer downloaded)'
+            echo '### Public updater packages verified against signed release files'
             echo '```json'
             cat public-feed-receipt.json
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: public-updater-receipt-${{ github.run_attempt }}
+          path: public-feed-receipt.json
+          if-no-files-found: error
+          retention-days: 14
