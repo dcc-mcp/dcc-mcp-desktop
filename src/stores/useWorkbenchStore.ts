@@ -2904,7 +2904,13 @@ async function changeManagedChoice(kind: 'model' | 'effort', value: string, queu
       catalog.unconfirmed || value === (kind === 'model' ? catalog.currentModel : catalog.currentEffort) ||
       !state.cuemeshOnline || state.pendingApprovalsBySession[session]?.length ||
       state.pendingModelWrite || state.runtimeChangePending ||
-      !cuemeshClient.isCurrentModelCatalog(catalog, thread.agentId, session)) return;
+      !cuemeshClient.isCurrentModelCatalog(catalog, thread.agentId, session)) {
+    if (queued && value !== (kind === 'model' ? catalog.currentModel : catalog.currentEffort)) {
+      logTelemetry({ category: 'thread', level: 'warn', action: 'agent.models', ok: false });
+      read().showToast(i18n.t(kind === 'model' ? 'composer.modelChangeFailed' : 'composerPanel.effortFailed'));
+    }
+    return;
+  }
   const revision = cuemeshClient.getConnectionRevision();
   const request = state.modelCatalogRequestId + 1;
   const owner = inputOwner(thread);
@@ -7137,13 +7143,24 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       }
 
       const requested = endChoice?.();
-      await policy.refreshAfterTurn();
-      if (requested && finalRun.status === 'completed') {
+      const applyRequested = Boolean(requested && finalRun.status === 'completed');
+      const heldWrite = applyRequested && !get().pendingModelWrite;
+      if (heldWrite) set({ pendingModelWrite: agentId });
+      try {
+        await policy.refreshAfterTurn();
+      } finally {
+        if (heldWrite && get().pendingModelWrite === agentId) set({ pendingModelWrite: null });
+      }
+      if (applyRequested && requested) {
         if (admission.stopped || finalRun.id !== requested.runId || finalRun.session_id !== sessionId ||
             finalRun.agent_id !== agentId || requested.connectionRevision !== cuemeshClient.getConnectionRevision() ||
             get().activeThreadId !== thread.id || get().activeAgentId !== agentId ||
             !get().threads.some(row => row.id === thread.id && row.cuemeshSessionId === sessionId) ||
-            displayedFullAccess(sessionId) || selectedEngine(get(), connection)) return;
+            displayedFullAccess(sessionId) || selectedEngine(get(), connection)) {
+          logTelemetry({ category: 'thread', level: 'warn', action: 'agent.models', ok: false });
+          get().showToast(i18n.t(requested.kind === 'model' ? 'composer.modelChangeFailed' : 'composerPanel.effortFailed'));
+          return;
+        }
         const updated = await changeManagedChoice(requested.kind, requested.value, requested);
         // A follow-up must never be sent on the previous model after a failed selection.
         if (!updated || get().modelCatalog !== updated) return;

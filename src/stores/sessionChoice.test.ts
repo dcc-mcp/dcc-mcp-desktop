@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { cuemeshClient } from '../api/cuemeshClient';
+import { nextChoiceOwner, nextChoiceScope, nextChoices, watchChoiceBoundary } from './nextSessionChoice';
 import { SessionChoice } from './sessionChoice';
 import { useWorkbenchStore, type WorkbenchState } from './useWorkbenchStore';
 
@@ -49,5 +51,29 @@ describe('a direct submit during a native model write', () => {
     choice.finish(reason === 'denial' ? undefined : receipt);
     expect(await pending).toBe(false);
     expect(before.composerText).toBe('unsent');
+  });
+});
+
+describe('next-turn choice owner during approval', () => {
+  it('keeps the staged choice owner readable and cancellable when an approval or review arrives', () => {
+    const scope = { agentId: 'assistant', sessionId: 'remote', connectionRevision: cuemeshClient.getConnectionRevision() };
+    const release = watchChoiceBoundary(scope, 'run-1');
+    const state: WorkbenchState = {
+      ...useWorkbenchStore.getInitialState(),
+      activeAgentId: 'assistant', activeThreadId: 'local', cuemeshOnline: true,
+      threads: [{ id: 'local', cuemeshSessionId: 'remote', agentId: 'assistant', title: 'Chat',
+        turns: [], running: true, activeRunId: 'run-1', updatedAt: '', eventCursor: 0 }],
+      pendingApprovalsBySession: { remote: [{ id: 'approval-1' } as never] },
+    };
+    try {
+      const staged = nextChoices.stage(scope, 'run-1', 'model', 'opus', 'sonnet', null);
+      expect(nextChoiceScope(state)).toBeUndefined();
+      const owner = nextChoiceOwner(state);
+      expect(owner).toMatchObject({ ...scope, runId: 'run-1' });
+      expect(nextChoices.cancel(owner!, staged.id)).toBe(true);
+      expect(nextChoices.get(scope)).toBeUndefined();
+    } finally {
+      release();
+    }
   });
 });

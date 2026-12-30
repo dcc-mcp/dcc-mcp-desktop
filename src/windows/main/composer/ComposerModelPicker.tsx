@@ -15,7 +15,7 @@ import { ModelProviderLogo } from '../../../components/ModelProviderLogo';
 import { BUILT_IN_RUNTIME_OPTIONS, resolveRuntimeStatus } from '../../../lib/runtimeCatalog';
 import { findDetectedAgent, hasLocalProgram } from '../../../lib/agentInstallViewModel';
 import { useWorkbenchStore } from '../../../stores/useWorkbenchStore';
-import { currentChoice, nextChoiceScope, nextChoices, stageChoice } from '../../../stores/nextSessionChoice';
+import { currentChoice, nextChoiceOwner, nextChoiceScope, nextChoices, stageChoice } from '../../../stores/nextSessionChoice';
 import type { ModelOptionItem, RuntimeAvailabilityStatus } from '../../../types/workbench';
 import { modelChoices } from './modelChoices';
 import {
@@ -156,8 +156,9 @@ export function ComposerModelPicker({ engine, agentId, agentName, selected, live
   const blocked = useWorkbenchStore(state => runtimeBusy(state) || !!(peer && runtimeBusy(state, peer.threadId)));
   const managed = native && !live && modelCatalog.sessionManaged;
   const during = managed && !plan && !bound ? nextChoiceScope(useWorkbenchStore.getState()) : undefined;
+  const queuedOwner = managed && !plan && !bound ? nextChoiceOwner(useWorkbenchStore.getState()) : undefined;
   const queued = useSyncExternalStore(nextChoices.subscribe,
-    () => during ? currentChoice(during, during.runId) : undefined, () => undefined);
+    () => queuedOwner ? currentChoice(queuedOwner, queuedOwner.runId) : undefined, () => undefined);
   const deferredLabel = queued && (queued.kind === 'model' ? modelCatalog.models : modelCatalog.efforts)
     .find(item => item.value === queued.value)?.label;
   const approval = useWorkbenchStore(state => !!(session && state.pendingApprovalsBySession[session]?.length));
@@ -318,11 +319,11 @@ export function ComposerModelPicker({ engine, agentId, agentName, selected, live
           </div>
           : offeredModels ? <>
           {managed && (busy || blocked || queued) && <div className="dcc-picker-pending" role="status">
-            {queued && during ? <>
+            {queued && queuedOwner ? <>
               <span className="min-w-0 flex-1 truncate" title={deferredLabel}>
                 {t('runtimePicker.nextModel', { model: deferredLabel || queued.value })}
               </span>
-              <button type="button" className="shrink-0 whitespace-nowrap" onClick={() => nextChoices.cancel(during, queued.id)}>
+              <button type="button" className="shrink-0 whitespace-nowrap" onClick={() => nextChoices.cancel(queuedOwner, queued.id)}>
                 {t('runtimePicker.cancelChange')}
               </button>
             </> : <span className="min-w-0">{t(busy ? 'runtimePicker.syncing' : during ? 'runtimePicker.changeHint'

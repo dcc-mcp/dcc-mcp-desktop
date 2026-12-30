@@ -197,6 +197,33 @@ it('leaves the running model selected while a next-turn change is staged and can
   } finally { act(() => { release(); }); }
 });
 
+it('keeps a staged next-turn choice visible and cancellable while an approval blocks new changes', async () => {
+  selectOnlineThread();
+  vi.spyOn(cuemeshClient, 'getEngineOptions').mockResolvedValue(null);
+  vi.spyOn(cuemeshClient, 'isCurrentModelCatalog').mockReturnValue(true);
+  const scope = { agentId: 'lead', sessionId: 'session', connectionRevision: cuemeshClient.getConnectionRevision() };
+  const release = watchChoiceBoundary(scope, 'run');
+  useWorkbenchStore.setState(state => ({
+    threads: state.threads.map(t => ({ ...t, running: true, activeRunId: 'run' })),
+    modelCatalog: { ...state.modelCatalog, source: 'acp_options', sessionManaged: true, modelConfigId: 'model' },
+  }));
+  try {
+    await act(async () => { view = create(h(ComposerModelPicker, props)); });
+    act(() => view.root.findByProps({ 'data-model-value': 'opus' }).props.onClick());
+    click('composer-confirm-model');
+    expect(nextChoices.get(scope)).toMatchObject({ value: 'opus', runId: 'run' });
+    await act(async () => {
+      useWorkbenchStore.setState({
+        pendingApprovalsBySession: { session: [{ id: 'approval-1' } as never] },
+      });
+    });
+    expect(view.root.findByProps({ 'data-model-value': 'opus' }).props.disabled).toBe(true);
+    expect(view.root.findByProps({ children: 'runtimePicker.nextTurn' })).toBeDefined();
+    act(() => view.root.findByProps({ children: 'runtimePicker.cancelChange' }).props.onClick());
+    expect(nextChoices.get(scope)).toBeUndefined();
+  } finally { act(() => { release(); }); }
+});
+
 it('warns before changing a model with visible history and does not act on cancellation', async () => {
   const state = useWorkbenchStore.getState();
   const thread = { id: 'original', cuemeshSessionId: 'original', title: 'Original',

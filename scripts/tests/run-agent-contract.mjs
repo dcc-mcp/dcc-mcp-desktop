@@ -66,7 +66,38 @@ const parent = realpathSync(tmpdir());
 const root = mkdtempSync(join(parent, 'dcc-buddy-contract-'));
 const secret = randomBytes(32).toString('hex');
 const nonce = echo ? randomBytes(12).toString('hex') : '';
-let host, closed;
+let host, client, closed, clientClosed, cleaning;
+async function cleanup(signal) {
+  if (cleaning) return cleaning;
+  cleaning = (async () => {
+    if (signal) process.exitCode = process.exitCode || 1;
+    if (client && client.exitCode === null && client.signalCode === null) {
+      client.kill();
+      if (clientClosed) {
+        const timer = setTimeout(() => client.kill('SIGKILL'), 3000);
+        await clientClosed;
+        clearTimeout(timer);
+      }
+    }
+    if (host && closed) {
+      try { writeFileSync(join(root, 'stop'), ''); } catch {}
+      const timer = setTimeout(() => host.kill(), 8000);
+      const status = await closed;
+      clearTimeout(timer);
+      if (status !== 0) process.exitCode = 1;
+    }
+    if (dirname(root) === parent && basename(root).startsWith('dcc-buddy-contract-') && realpathSync(root) === root) {
+      // Provider processes can release the workspace handle just after the host exits on Windows.
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 240 });
+    }
+  })();
+  return cleaning;
+}
+const onSignal = signal => {
+  void cleanup(signal).finally(() => process.exit(process.exitCode || 1));
+};
+process.once('SIGINT', onSignal);
+process.once('SIGTERM', onSignal);
 try {
   const path = [];
   if (windows) {
@@ -103,24 +134,16 @@ try {
   if (address.pid !== host.pid || !/^http:\/\/127\.0\.0\.1:\d+$/.test(address.origin) || !address.instance) {
     throw new Error('Could not bind the isolated service owner.');
   }
-  const client = spawn(process.execPath, [runner, 'scripts/tests/agent-contract.ts'], {
+  client = spawn(process.execPath, [runner, 'scripts/tests/agent-contract.ts'], {
     env: { ...env, DCC_BUDDY_CONTRACT_TOKEN: '', DCC_BUDDY_CONTRACT_ECHO: '', NODE_ENV: 'test' },
     windowsHide: true, timeout: 200_000, stdio: ['pipe', 'inherit', 'inherit'],
   });
-  const done = completed(client);
+  clientClosed = completed(client);
   client.stdin.on('error', () => {});
   client.stdin.end(JSON.stringify({ ...address, token: secret, nonce, codebuddy }));
-  if (await done !== 0) process.exitCode = 1;
+  if (await clientClosed !== 0) process.exitCode = 1;
 } finally {
-  if (host && closed) {
-    writeFileSync(join(root, 'stop'), '');
-    const timer = setTimeout(() => host.kill(), 8000);
-    const status = await closed;
-    clearTimeout(timer);
-    if (status !== 0) process.exitCode = 1;
-  }
-  if (dirname(root) === parent && basename(root).startsWith('dcc-buddy-contract-') && realpathSync(root) === root) {
-    // Provider processes can release the workspace handle just after the host exits on Windows.
-    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 240 });
-  }
+  process.removeListener('SIGINT', onSignal);
+  process.removeListener('SIGTERM', onSignal);
+  await cleanup();
 }

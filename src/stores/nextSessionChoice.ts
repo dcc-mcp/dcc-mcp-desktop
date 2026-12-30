@@ -18,18 +18,25 @@ export function watchChoiceBoundary(owner: SessionPolicyScope, runId: string) {
   };
 }
 
-export function nextChoiceScope(state: WorkbenchState) {
+export function nextChoiceOwner(state: WorkbenchState) {
   const thread = state.threads.find(item => item.id === state.activeThreadId);
   const runId = thread?.activeRunId;
   const scope = runId && watched.get(runId);
-  if (!runId || !scope || !thread.running || thread.isDraft || thread.runReview ||
-      state.pendingApprovalsBySession[scope.sessionId]?.length || state.activeBoundDccId ||
+  if (!runId || !scope || !thread.running || thread.isDraft ||
+      state.activeAgentId !== scope.agentId || thread.agentId !== scope.agentId ||
+      thread.cuemeshSessionId !== scope.sessionId ||
+      scope.connectionRevision !== cuemeshClient.getConnectionRevision()) return;
+  return { ...scope, runId };
+}
+
+export function nextChoiceScope(state: WorkbenchState) {
+  const owner = nextChoiceOwner(state);
+  if (!owner || state.threads.some(item => item.id === state.activeThreadId && item.runReview) ||
+      state.pendingApprovalsBySession[owner.sessionId]?.length || state.activeBoundDccId ||
       state.runtimeChangePending || state.pendingModelWrite || !state.cuemeshOnline ||
       !state.modelCatalog.sessionManaged || state.modelCatalog.unconfirmed || state.modelCatalog.refreshing ||
-      state.activeAgentId !== scope.agentId || thread.agentId !== scope.agentId ||
-      thread.cuemeshSessionId !== scope.sessionId || scope.connectionRevision !== cuemeshClient.getConnectionRevision() ||
-      !cuemeshClient.isCurrentModelCatalog(state.modelCatalog, scope.agentId, scope.sessionId)) return;
-  return { ...scope, runId };
+      !cuemeshClient.isCurrentModelCatalog(state.modelCatalog, owner.agentId, owner.sessionId)) return;
+  return owner;
 }
 
 export function stageChoice(state: WorkbenchState, runId: string, kind: ChoiceKind, value: string) {
