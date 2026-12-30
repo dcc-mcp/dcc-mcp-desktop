@@ -22,6 +22,50 @@ const interrupted = {
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 describe('interrupted session review', () => {
+  const owner = {
+    product: 'CueMesh', status: 'running', mode: 'local', pid: 41, owner_pid: 41,
+    instance_id: 'desktop', owner_authenticated: true, bind: '127.0.0.1:7474',
+  };
+  const localAck = { ok: true, session_id: session.id, run_id: 'run-one', acknowledged_runs: 1 };
+
+  it('reviews the displayed interruption from the embedded desktop page without Tauri IPC', async () => {
+    vi.spyOn(host, 'getCueMeshHostStatus').mockResolvedValue(null);
+    vi.stubGlobal('window', { location: { origin: endpoint } });
+    const request = vi.fn().mockResolvedValueOnce(Response.json(owner))
+      .mockResolvedValueOnce(Response.json(interrupted)).mockResolvedValueOnce(Response.json(localAck))
+      .mockResolvedValueOnce(Response.json(snapshot([])));
+    vi.stubGlobal('fetch', request);
+    expect(await confirm(client())).toEqual([]);
+    expect(request.mock.calls.map(([url]) => url)).toEqual([
+      endpoint + '/api/v1/daemon/status', base + '/resume', base + '/reconcile', base + '/resume',
+    ]);
+    expect(JSON.parse(request.mock.calls[2][1].body).run_id).toBe('run-one');
+  });
+
+  it('never treats a remote listener or a different owner as the embedded desktop', async () => {
+    vi.spyOn(host, 'getCueMeshHostStatus').mockResolvedValue(null);
+    vi.stubGlobal('window', { location: { origin: endpoint } });
+    for (const patch of [{ bind: '0.0.0.0:7474' }, { mode: 'remote' }, { owner_authenticated: false },
+      { owner_pid: 40 }, { instance_id: '' }, { status: 'draining' }]) {
+      const request = vi.fn().mockResolvedValueOnce(Response.json({ ...owner, ...patch }))
+        .mockResolvedValueOnce(Response.json(interrupted)).mockResolvedValueOnce(Response.json({}, { status: 401 }));
+      vi.stubGlobal('fetch', request);
+      await expect(confirm(client())).rejects.toThrow();
+      expect(request.mock.calls.map(([url]) => url)).toEqual([
+        endpoint + '/api/v1/daemon/status', base + '/resume', base + '/reconciliations/run-one',
+      ]);
+    }
+  });
+
+  it('rejects a local receipt naming another run and never sends a second write', async () => {
+    vi.spyOn(host, 'getCueMeshHostStatus').mockResolvedValue(managed);
+    const request = vi.fn().mockResolvedValueOnce(Response.json(interrupted))
+      .mockResolvedValueOnce(Response.json({ ...localAck, run_id: 'other' }));
+    vi.stubGlobal('fetch', request);
+    await expect(confirm(client())).rejects.toThrow('Unconfirmed review receipt');
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
   it('scopes the Desktop recovery operation to its own in-process listener', () => {
     expect(isLocalSessionReview(managed, endpoint)).toBe(true);
     expect(isLocalSessionReview(managed, 'http://localhost:7474')).toBe(false);

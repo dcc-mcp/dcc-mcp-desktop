@@ -30,7 +30,7 @@ import {
   type RunCommandsResult,
 } from '../lib/commandReceipts';
 import {
-  isLocalSessionReview, isRunReviewConflict, reviewRunIds, RunReviewRequired, SessionReviewBusy, singleReviewOnly, type RunResume,
+  isEmbeddedReviewHost, isLocalSessionReview, isRunReviewConflict, reviewRunIds, RunReviewRequired, SessionReviewBusy, singleReviewOnly, type RunResume,
 } from './runReview';
 import { AcpIdleWatchdog } from '../lib/acpTurnTiming';
 import {
@@ -1599,7 +1599,16 @@ export class CueMeshClient {
     if (!active()) throw new Error('Session changed');
     // Choose the host's documented operation before sending a write. Never
     // change routes in response to an authentication or permission failure.
-    const local = !this.bearerToken && isLocalSessionReview(await getCueMeshHostStatus(), this.baseUrl);
+    const host = this.bearerToken ? null : await getCueMeshHostStatus();
+    let local = isLocalSessionReview(host, this.baseUrl);
+    if (!host && !this.bearerToken && typeof window !== 'undefined' &&
+        window.location?.origin === this.baseUrl && /^http:\/\/127\.0\.0\.1:\d+$/.test(this.baseUrl)) {
+      if (!active()) throw new Error('Session changed');
+      const { data } = await this.requestJson<Record<string, unknown>>('/api/v1/daemon/status', {
+        redirect: 'error', signal: AbortSignal.timeout(5_000),
+      });
+      local = isEmbeddedReviewHost(data, this.baseUrl);
+    }
     if (!active()) throw new Error('Session changed');
     const { pending, snapshot } = await this.readSessionReview(sessionId, agentId);
     if (!active()) throw new Error('Session changed');
@@ -1609,10 +1618,11 @@ export class CueMeshClient {
     const options = { method: 'POST', redirect: 'error' as const, signal: AbortSignal.timeout(10_000) };
     if (local) {
       if (!singleReviewOnly(snapshot)) throw new SessionReviewBusy();
-      const { data } = await this.requestJson<{ ok: boolean; session_id: string; acknowledged_runs: number }>(
-        root + '/reconcile', { ...options, jsonBody: { note } },
+      const { data } = await this.requestJson<{ ok: boolean; session_id: string; run_id?: string; acknowledged_runs: number }>(
+        root + '/reconcile', { ...options, jsonBody: { note, run_id: runId } },
       );
-      if (!active() || data?.session_id !== sessionId || data.ok !== true || data.acknowledged_runs !== 1) {
+      if (!active() || data?.session_id !== sessionId || data.ok !== true || data.acknowledged_runs !== 1 ||
+          (data.run_id !== undefined && data.run_id !== runId)) {
         throw new Error('Unconfirmed review receipt');
       }
     } else {

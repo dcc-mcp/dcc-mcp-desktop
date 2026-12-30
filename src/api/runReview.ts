@@ -44,6 +44,15 @@ export function isLocalSessionReview(host: CueMeshHostStatus | null, base: strin
     host.bind === '127.0.0.1:' + host.port;
 }
 
+/** Embedded hosts have no Tauri IPC. Require the page to be served by the
+ * same loopback-only, owner-authenticated desktop process. */
+export function isEmbeddedReviewHost(status: Record<string, unknown> | null, base: string) {
+  return status?.product === 'CueMesh' && status.mode === 'local' && status.status === 'running' &&
+    status.owner_authenticated === true && typeof status.pid === 'number' && Number.isSafeInteger(status.pid) &&
+    status.pid > 0 && status.pid === status.owner_pid && typeof status.instance_id === 'string' &&
+    !!status.instance_id.trim() && status.bind === new URL(base).host;
+}
+
 /** The Desktop session action covers all outstanding runs. Its scope must equal the prompt. */
 export function singleReviewOnly(snapshot: RunResume) {
   return snapshot.unresolved_run_ids?.length === 1 && snapshot.truncated?.unresolved_run_ids === false &&
