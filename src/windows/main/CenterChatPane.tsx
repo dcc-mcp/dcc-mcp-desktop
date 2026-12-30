@@ -1029,7 +1029,15 @@ const TurnItem = memo(function TurnItem({
             <button
               type="button"
               onMouseDown={event => event.preventDefault()}
-              onClick={() => copyText(turn.replyMarkdown || turn.errorText || '', 'reply')}
+              onClick={() => copyText(
+                turn.replyMarkdown ||
+                  (classifiedFailure
+                    ? [t(classifiedFailure.titleKey, classifiedFailure.defaultTitle), classifiedFailure.rawDetail]
+                        .filter(Boolean)
+                        .join(': ')
+                    : ''),
+                'reply',
+              )}
               aria-label={copiedKind === 'reply' ? t('chat.copied') : t('chat.copyReply')}
               title={copiedKind === 'reply' ? t('chat.copied') : t('chat.copyReply')}
             >

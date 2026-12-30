@@ -128,6 +128,73 @@ function isAuthenticationFailure(low: string): boolean {
     /\b(?:failed to refresh oauth2? (?:session|token)|oauth2? token refresh failed)\b/.test(low);
 }
 
+const PUBLIC_FAILURE_CODES = [
+  'invalid_request_error',
+  'model_not_found',
+  'rate_limit_exceeded',
+  'context_length_exceeded',
+  'insufficient_quota',
+  'server_error',
+  'overloaded_error',
+  'needs_reconciliation',
+  'blocked_by_uncertain_predecessor',
+  'window_already_held_on_connection',
+  'window_already_held',
+  'queue_unavailable',
+  'target_minimized',
+  'foreground_activation_refused',
+] as const;
+
+const SAFE_INPUT_REJECTION_REASONS = new Set([
+  'selected model not supported',
+  'selected model is not supported',
+  'model not supported',
+  'attachment upload timed out',
+  'invalid model',
+  'unsupported attachment',
+]);
+
+function formatInputRejectedDetail(message: string): string {
+  const match = message.match(
+    /^(CueMesh HTTP 422|Invalid run input)(?:\s*\(([a-zA-Z][a-zA-Z0-9_.-]{0,63})\))?(?::\s*(.+))?$/,
+  );
+  if (!match) return 'Invalid run input';
+  const [, prefix, field, rawReason] = match;
+  if (field) return `${prefix} (${field})`;
+  const reason = rawReason?.trim();
+  if (reason && SAFE_INPUT_REJECTION_REASONS.has(reason.toLowerCase())) {
+    return `${prefix}: ${reason}`;
+  }
+  return prefix;
+}
+
+/**
+ * Project raw provider/runner errors to a closed, privacy-safe diagnostic string.
+ * Free-form text (paths, filenames, shell commands, arguments, tokens) must never
+ * reach user-visible technical details or copied failure summaries.
+ */
+function formatPublicFailureDetail(message: string): string {
+  const statusMatch = message.match(/\b(?:http\s*|status\s*[:=]?\s*)([45]\d\d)\b/i);
+  const low = message.toLowerCase();
+  const codes: string[] = [];
+  for (const code of PUBLIC_FAILURE_CODES) {
+    if (
+      new RegExp(`\\b${code}\\b`).test(low) &&
+      !codes.some((existing) => existing.includes(code))
+    ) {
+      codes.push(code);
+      if (codes.length >= 2) break;
+    }
+  }
+  if (statusMatch && codes.length > 0) {
+    return `HTTP ${statusMatch[1]} (${codes.join(', ')})`;
+  }
+  if (statusMatch) {
+    return `HTTP ${statusMatch[1]}`;
+  }
+  return codes.join(', ');
+}
+
 export function classifyTurnFailure(
   rawError: string,
   stageContext?: TimeoutStageContext,
@@ -135,11 +202,16 @@ export function classifyTurnFailure(
   const message = (rawError || '').trim();
   const low = message.toLowerCase();
   const auth = isAuthenticationFailure(low);
-  // Provider errors may include private diagnostics. Suppress them even when
-  // a higher-priority outcome (such as reconciliation) determines the card.
-  const detail = auth ? '' : message;
+  // Provider errors may include private diagnostics (paths, commands, arguments,
+  // tokens). Suppress them even when a higher-priority outcome determines the card.
+  const isInputRejected = /^(?:CueMesh HTTP 422|Invalid run input)\b/.test(message);
+  const detail = auth
+    ? ''
+    : isInputRejected
+      ? formatInputRejectedDetail(message)
+      : formatPublicFailureDetail(message);
 
-  if (/^(?:CueMesh HTTP 422|Invalid run input)\b/.test(message)) {
+  if (isInputRejected) {
     return {
       kind: 'input_rejected',
       titleKey: 'chat.failure.inputRejectedTitle',

@@ -371,4 +371,37 @@ describe('mobile conversation and live author', () => {
     expect(author()).toMatchObject({ width: 36, loading: 'lazy' });
     expect(view.root.findAllByType('canvas')).toHaveLength(0);
   });
+
+  it('renders only redacted technical details in expanded failure cards and history replay', () => {
+    const raw =
+      'HTTP 400 invalid_request_error: failed running pwsh Get-SynthSecret on C:\\synthetic\\dir\\payload.txt --custom-marker=LEAK_TOKEN_991';
+    const failedTurn = { ...turn('failed-live'), errorText: raw, failedAtMs: Date.now() };
+    update({ reasoningDisplayMode: 'hidden', threads: [thread([failedTurn])] });
+    mount();
+
+    const checkRendered = () => {
+      const card = view.root.findByProps({ 'data-testid': 'failed-turn-recovery-card' });
+      const details = card.findByType('details');
+      const preText = details.findByType('pre').children.join('');
+      expect(preText).toBe('HTTP 400 (invalid_request_error)');
+      const serialized = JSON.stringify(view.toJSON());
+      for (const marker of ['C:\\synthetic', 'payload.txt', 'pwsh', 'Get-SynthSecret', '--custom-marker', 'LEAK_TOKEN_991']) {
+        expect(serialized).not.toContain(marker);
+      }
+      expect(card.findAllByType('button').length).toBeGreaterThanOrEqual(2);
+    };
+
+    checkRendered();
+
+    // Simulate reloading/replaying the same historical prompt.failed payload from CueMesh
+    act(() => {
+      view.unmount();
+    });
+    update({
+      reasoningDisplayMode: 'hidden',
+      threads: [thread([{ ...turn('failed-replay'), errorText: raw, failedAtMs: Date.now() - 60_000 }])],
+    });
+    mount();
+    checkRendered();
+  });
 });
