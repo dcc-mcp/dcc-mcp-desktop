@@ -13,6 +13,7 @@ import { conversationTarget, openRuntimeConversation, runtimePeer } from '../../
 import { readRuntimeDirectory } from '../../src/windows/main/composer/runtimeDiscovery';
 import { effortScale } from '../../src/lib/effortScale';
 import { readClientHealth } from '../../src/lib/clientHealth';
+import { WORKBENCH_PREFS } from '../../src/lib/companionPreferences';
 import { useSessionPolicyStore as permissions } from '../../src/stores/sessionPolicy';
 import { nativePolicyIssue } from '../../src/api/sessionPolicy';
 
@@ -345,6 +346,64 @@ async function codeBuddy(input: { origin: string; token: string; instance: strin
   await echoOnce(side, 'Reply with exactly ' + marker + '. Plain text only. Do not use tools.', marker, proof);
 }
 
+/** Use a private preferences file and the application's real navigation and attachment actions. */
+async function exerciseDraftRoutes() {
+  const existing = await client.createSession('codex');
+  check(existing.id && existing.agent_id === 'codex', 'missing-destination');
+  let selected: Selected | undefined;
+  for (const route of ['picker', 'sidebar', 'sync', 'new-chat'] as const) {
+    stage = 'draft-' + route;
+    const preferences = { leadAgentId: 'codex', activeAgentId: 'workbuddy' };
+    localStorage.setItem(WORKBENCH_PREFS, JSON.stringify(preferences));
+    await read().bootstrapEcosystem();
+    check(read().activeThreadId === null && read().activeAgentId === 'workbuddy' && read().cuemeshOnline,
+      'expected-unassigned-composer');
+    const note = 'Unsent ' + route;
+    read().setComposerText(note);
+    await read().attachNativeFileList([new File(['Local note'], 'note.txt', { type: 'text/plain' })]);
+    const file = read().pendingFiles[0];
+    check(file && read().activeThreadId === null, 'missing-local-file');
+    if (route === 'picker') {
+      const before = read();
+      const candidate = conversationTarget('codex', before.activeAgentId, {
+        agents: before.cuemeshAgents, runtimes: before.cuemeshRuntimes,
+      }, false);
+      const target = before.threads.find(thread => thread.cuemeshSessionId === existing.id);
+      check(candidate && target, 'target-unavailable');
+      const revision = client.getConnectionRevision();
+      const resume = engineOwner(target, 'codex', revision);
+      check(await openRuntimeConversation(candidate, client, read,
+        () => revision === client.getConnectionRevision(), { resume }), 'unconfirmed-resume');
+    } else if (route === 'sidebar') {
+      await read().selectAgent('codex');
+    } else if (route === 'sync') {
+      localStorage.setItem(WORKBENCH_PREFS, JSON.stringify({ ...preferences, activeAgentId: 'codex' }));
+      await read().bootstrapEcosystem();
+    } else {
+      await read().createNewThread('workbuddy');
+    }
+    const destination = owner();
+    check(destination.sessionId && (route === 'new-chat'
+      ? destination.agentId === 'workbuddy' && destination.sessionId !== existing.id
+      : destination.agentId === 'codex' && destination.sessionId === existing.id), 'wrong-destination');
+    check(!read().composerText && !read().pendingFiles.length, 'input-crossed-session');
+    if (!selected || route === 'new-chat') selected = await select(route === 'new-chat' ? 'workbuddy' : 'codex');
+    stage = 'draft-' + route;
+    await read().navigateBack();
+    check(active()?.isDraft && active()?.agentId === 'workbuddy' && read().composerText === note &&
+      read().pendingFiles.length === 1 && read().pendingFiles[0].id === file.id, 'lost-local-input');
+    await read().navigateForward();
+    const catalog = read().modelCatalog;
+    check(owner().sessionId === destination.sessionId && !read().composerText && !read().pendingFiles.length &&
+      !catalog.unconfirmed && catalog.currentModel === selected.model && catalog.currentEffort === selected.effort,
+      'wrong-restored-target');
+    check(!(await client.getSessionMessages(destination.sessionId)).messages.length &&
+      !(await client.listRuns()).length && runRequests === 0, 'unexpected-send');
+    report({ stage, restored: true, attachmentRestored: true, modelConfirmed: true, submitted: 0 });
+  }
+  check((await client.listSessions()).length === 2, 'unexpected-session');
+}
+
 async function run() {
   const input = JSON.parse(readFileSync(0, 'utf8'));
   const { origin, token } = input;
@@ -394,6 +453,10 @@ async function run() {
       localCommand: registered?.entrypoints?.acp?.transport === 'command',
       localCodingProfile: actor === 'codebuddy' && registered?.provider === 'workbuddy' && registered.type === 'workbuddy' });
     check(selectable, actor + '-unavailable');
+  }
+  if (input.drafts) {
+    check(!input.nonce && !input.codebuddy, 'drafts-require-no-generation');
+    return exerciseDraftRoutes();
   }
   if (input.codebuddy) return codeBuddy(input);
   const initial = await client.createSession('workbuddy');

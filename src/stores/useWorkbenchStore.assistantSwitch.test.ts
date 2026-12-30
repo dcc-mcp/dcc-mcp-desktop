@@ -59,7 +59,7 @@ describe('assistant switch and session model regressions', () => {
     });
   });
 
-  it('preserves anonymous composer text and attachments into a local draft when selectThread switches', async () => {
+  it.each(['selectThread', 'selectAgent'])('keeps anonymous text and attachments with the source on %s', async route => {
     const existing: WorkbenchThread = {
       id: 'session-1',
       cuemeshSessionId: 'session-1',
@@ -76,7 +76,10 @@ describe('assistant switch and session model regressions', () => {
     vi.spyOn(cuemeshClient, 'listSessionApprovals').mockResolvedValue([]);
 
     useWorkbenchStore.setState({
-      threads: [existing],
+      threads: [
+        { ...existing, id: 'personal_codex', cuemeshSessionId: 'personal_codex', personalPlaceholder: true },
+        existing,
+      ],
       activeThreadId: null,
       activeAgentId: 'voxy-lead',
       composerText: 'unsent anonymous draft',
@@ -91,16 +94,41 @@ describe('assistant switch and session model regressions', () => {
       }],
     });
 
-    await useWorkbenchStore.getState().selectThread('session-1', { focusComposer: true });
+    const before = useWorkbenchStore.getState();
+    if (route === 'selectThread') await before.selectThread('session-1', { focusComposer: true });
+    else await before.selectAgent('codex');
 
     const after = useWorkbenchStore.getState();
     const savedDraft = after.threads.find(t => t.isDraft);
     expect(after.activeThreadId).toBe('session-1');
     expect(after.composerText).toBe('');
     expect(savedDraft).toBeDefined();
+    expect(savedDraft!.agentId).toBe('voxy-lead');
+    expect(after.pendingFiles).toHaveLength(0);
     expect(after.draftsByThreadId[savedDraft!.id]).toBe('unsent anonymous draft');
     expect(after.attachmentDrafts[savedDraft!.id]?.files).toHaveLength(1);
     expect(after.navHistory.some(entry => entry.threadId === savedDraft!.id)).toBe(true);
+    await after.navigateBack();
+    expect(useWorkbenchStore.getState().activeThreadId).toBe(savedDraft!.id);
+    expect(useWorkbenchStore.getState().composerText).toBe('unsent anonymous draft');
+    expect(useWorkbenchStore.getState().pendingFiles.map(file => file.id)).toEqual(['f1']);
+  });
+
+  it.each(['voxy-lead', 'codex'])('keeps the unassigned composer separate from a blank chat for %s', async target => {
+    vi.spyOn(cuemeshClient, 'discoverModelCatalog').mockResolvedValue(unavailableSessionModels());
+    vi.spyOn(Date, 'now').mockReturnValue(100);
+    useWorkbenchStore.setState({ cuemeshOnline: false, composerText: 'before a session exists',
+      pendingSkillIds: ['draft-skill'], draftProjectDir: 'project' });
+    const id = await useWorkbenchStore.getState().createNewThread(target);
+    const after = useWorkbenchStore.getState();
+    expect(after.composerText).toBe('');
+    expect(after.pendingSkillIds).toEqual([]);
+    expect(after.threads.filter(t => t.id === id)).toHaveLength(1);
+    const source = after.threads.find(t => t.id !== id && t.agentId === 'voxy-lead');
+    expect(source).toMatchObject({ isDraft: true, projectDir: 'project' });
+    await after.selectThread(source!.id);
+    expect(useWorkbenchStore.getState().composerText).toBe('before a session exists');
+    expect(useWorkbenchStore.getState().pendingSkillIds).toEqual(['draft-skill']);
   });
 
   it.each([true, false])('only dispatches a coding draft after its own catalog is confirmed (%s)', async confirmed => {

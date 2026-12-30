@@ -8,6 +8,7 @@ Use the workbench API for functional tests and automation. The client calls the 
 | --- | --- | --- |
 | `vx just test-agent-session` | Offline regression cases for session ownership, policy, approval, model and error handling | None |
 | `vx just test-agent-session-live` | A private instance of the linked CueMesh server, local authenticated providers, the actual workbench store and an independent command process | Discovery and configuration only |
+| `vx just test-agent-session-drafts` | An unassigned composer, the model picker, sidebar, refresh and new chat. Check text, a local attachment, both navigation directions and native model selection against the linked service. | No prompts or runs. The test owns two empty chats and a temporary Node.js 22 Web Storage file. |
 | `vx just test-agent-session-echo` | The same checks followed by one distinct random-marker turn per provider | Explicit opt-in, may consume quota |
 | `vx just test-codebuddy-switch` | Local coding assistant, native permission readback, two sends during one model write, and a model change from another process | The private route rejects every send before enqueue. Zero model turns. |
 | `vx just test-codebuddy-switch-echo` | Same coding assistant with one direct composer submission and a persisted reply check | Explicit opt-in, may consume quota |

@@ -147,6 +147,9 @@ test-agent-session:
 test-agent-session-live:
     vx node scripts/tests/run-agent-contract.mjs
 
+test-agent-session-drafts:
+    vx node scripts/tests/run-agent-contract.mjs --drafts
+
 # Check a separate local coding assistant through the production composer.
 test-codebuddy-switch:
     vx node scripts/tests/run-agent-contract.mjs --codebuddy

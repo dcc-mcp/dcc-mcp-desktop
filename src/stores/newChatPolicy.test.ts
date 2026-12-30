@@ -29,7 +29,9 @@ beforeEach(() => {
   current = fresh;
   writes = [];
   vi.spyOn(platform, 'usesManagedCueMeshOrigin').mockReturnValue(true);
-  vi.spyOn(client, 'createSession').mockResolvedValue({ id: sessionId, agent_id: agentId, updated_at: '' });
+  vi.spyOn(client, 'createSession').mockResolvedValue({
+    id: sessionId, agent_id: agentId, status: 'open', updated_at: '2026-12-30T00:00:00Z',
+  });
   vi.spyOn(client, 'discoverModelCatalog').mockResolvedValue(publishedCatalog('sample'));
   vi.spyOn(client, 'postTraceLog').mockResolvedValue(undefined);
   vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
@@ -89,6 +91,16 @@ describe('new desktop chats', () => {
     expect(writes).toHaveLength(1);
     expect(policies.getState().state.policy).toMatchObject({ revision: 3, proven_callable: true,
       effective: { sandbox: 'workspace-write', approval_policy: 'never' } });
+  });
+
+  it.each([undefined, 'closed'] as const)('retains the draft without policy writes for status %s', async status => {
+    vi.mocked(client.createSession).mockResolvedValueOnce({
+      id: sessionId, agent_id: agentId, status, updated_at: '2026-12-30T00:00:00Z',
+    });
+    const id = await store.getState().createNewThread();
+    expect(store.getState().threads.find(thread => thread.id === id)).toMatchObject({ isDraft: true, agentId });
+    expect(store.getState().threads.some(thread => thread.cuemeshSessionId === sessionId)).toBe(false);
+    expect(writes).toEqual([]);
   });
 
   it('keeps an explicit Ask decision even when it was the legacy fallback value', async () => {

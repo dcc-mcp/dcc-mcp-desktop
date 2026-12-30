@@ -144,6 +144,14 @@ function collides(state: WorkbenchState, id: string) {
     state.queuedPrompts.some(item => item.threadId === id);
 }
 
+/** Allocating a source draft and a new destination can share the same millisecond. */
+export function availableDraftId(state: WorkbenchState, agentId: string, incoming?: ReadonlyMap<string, WorkbenchThread>) {
+  const base = createDraftThreadId(agentId);
+  let id = base;
+  for (let i = 1; collides(state, id) || incoming?.has(id); i++) id = base + ':' + i;
+  return id;
+}
+
 /** When a public ID is reassigned, unsent input belongs to the original agent.
  * Keep it under a local draft ID, without carrying the old history or run into the new session. */
 export function preserveReassignedDrafts(
@@ -166,9 +174,7 @@ export function preserveReassignedDrafts(
     const { id, agentId } = old;
     const attachments = attachmentDrafts[id];
     if (!draftsByThreadId[id] && !attachments && !voiceDraftsByThreadId[id]) continue;
-    const base = createDraftThreadId(agentId);
-    let key = base;
-    for (let i = 1; collides(state, key) || owners.has(key); i++) key = base + ':' + i;
+    const key = availableDraftId(state, agentId, owners);
     const draft: WorkbenchThread = {
       id: key, cuemeshSessionId: key, agentId, title: old.title, isDraft: true,
       turns: [], running: false, eventCursor: -1, updatedAt: old.updatedAt,
@@ -215,9 +221,7 @@ export function preserveAnonymousComposer(
 ): WorkbenchState {
   if (state.activeThreadId || !(state.composerText || state.composerVoiceMeta || ops.hasInputs(state))) return state;
   const agentId = state.activeAgentId || state.leadAgentId;
-  const base = createDraftThreadId(agentId);
-  let key = base;
-  for (let i = 1; collides(state, key); i++) key = base + ':' + i;
+  const key = availableDraftId(state, agentId);
   const draft: WorkbenchThread = {
     id: key, cuemeshSessionId: key, agentId, title: ops.newTitle(), isDraft: true, turns: [],
     projectDir: state.draftProjectDir || undefined, gitBranch: state.draftGitBranch || undefined,

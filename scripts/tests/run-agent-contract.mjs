@@ -10,8 +10,10 @@ const windows = process.platform === 'win32';
 const test = 'cuemesh_host::agent_contract::live_session_contract';
 const echo = process.argv.includes('--echo');
 const codebuddy = process.argv.includes('--codebuddy');
-if (process.argv.slice(2).some(flag => !['--echo', '--codebuddy'].includes(flag))) {
-  throw new Error('Only --echo and --codebuddy are supported.');
+const drafts = process.argv.includes('--drafts');
+if ((drafts && (echo || codebuddy)) ||
+    process.argv.slice(2).some(flag => !['--echo', '--codebuddy', '--drafts'].includes(flag))) {
+  throw new Error('Use --drafts alone or a supported service check.');
 }
 const runner = resolve('node_modules/vite-node/vite-node.mjs');
 if (!existsSync(runner)) throw new Error('Prepare desktop dependencies before running the live contract.');
@@ -94,7 +96,8 @@ await runContract(async ({ root, launchHost, launchClient }) => {
   if (address.pid !== host.pid || !/^http:\/\/127\.0\.0\.1:\d+$/.test(address.origin) || !address.instance) {
     throw new Error('Could not bind the isolated service owner.');
   }
-  return launchClient(process.execPath, [runner, 'scripts/tests/agent-contract.ts'], {
+  const storage = drafts ? ['--experimental-webstorage', '--localstorage-file=' + join(root, 'preferences.db')] : [];
+  return launchClient(process.execPath, [...storage, runner, 'scripts/tests/agent-contract.ts'], {
     env: { ...env, DCC_BUDDY_CONTRACT_TOKEN: '', DCC_BUDDY_CONTRACT_ECHO: '', NODE_ENV: 'test' },
-  }, JSON.stringify({ ...address, token: secret, nonce, codebuddy }));
+  }, JSON.stringify({ ...address, token: secret, nonce, codebuddy, drafts }));
 });
