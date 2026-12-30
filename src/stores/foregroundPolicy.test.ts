@@ -255,6 +255,18 @@ describe('explicit foreground admission', () => {
     },
   );
 
+  it('restores the draft without a failed turn when the local operator declines the final confirmation', async () => {
+    await confirm();
+    mock.start.mockRejectedValueOnce(new SessionPolicyError('cancelled'));
+    await sendForegroundPrompt();
+    expect(mock.start).toHaveBeenCalledOnce();
+    expect(client.startSessionRun).not.toHaveBeenCalled();
+    expect(client.watchSessionRun).not.toHaveBeenCalled();
+    expect(state().threads[0]).toMatchObject({ title: thread.title, running: false, turns: [] });
+    expect(state().composerText).toBe('synthetic input');
+    expect(fullAccessConfirmed(scope, policies().state.policy)).toBe(false);
+  });
+
   it('never reuses a captured composer gesture or downgrades a rejected dedicated request', async () => {
     await confirm();
     const submit = vi.spyOn(state(), 'sendPrompt');

@@ -52,7 +52,9 @@ function transport(localCommand = false) {
       case 'scheduler': return Response.json({ product: 'CueMesh', instance_id: state.instance,
         status: state.stage, last_tick: new Date(1000000 + (state.heartbeat ? state.ticks++ : 0)).toISOString() });
       case 'accounts/me': return Response.json({ account_id: 'owner', subject_id: state.subject, roles: [state.role] });
-      case 'agents': return Response.json({ agents: [actor] });
+      case 'agents':
+      case 'agents?agent_id=' + encodeURIComponent(binding.agentId):
+        return Response.json({ agents: [actor] });
       case 'runtimes': return Response.json({ runtimes: state.registry });
       case 'sessions/ses_A/resume': return Response.json({
         session: state.session, needs_reconciliation: state.unresolved,
@@ -206,6 +208,48 @@ describe('agent session contract', () => {
     await expect(api.restrict(4)).rejects.toMatchObject({ code: 'forbidden' });
     expect(state.commands).toEqual(['sessions/ses_A/policy']);
   });
+
+  it('binds WorkBuddy Code to the session policy and waits for the provider before claiming verification', async () => {
+    const { api, state } = transport(true);
+    const plan = { permission_mode: 'plan' };
+    state.policy = { ...configured, provider: 'workbuddy-code', configured: plan, desired: plan,
+      execution_class: 'interactive_bounded', capabilities: {
+        ...configured.capabilities, provider: 'workbuddy-code', can_apply_sandbox: false, can_apply_approval_policy: false,
+        supported_permission_modes: ['plan', 'default', 'acceptEdits'], supported_sandboxes: [], supported_approval_policies: [],
+      } };
+    expect(await api.inspect()).toMatchObject({ nativeMode: null, policy: { configured: 'plan', verified: false } });
+    const checked = api.preflight(expected);
+    await vi.advanceTimersByTimeAsync(600);
+    await expect(checked).resolves.toMatchObject({
+      submitted: false, nativeMode: null, policy: { configured: 'plan', verified: false },
+    });
+    expect(state.commands).toEqual([]);
+    await expect(api.restrict(3, 'default')).rejects.toMatchObject({ code: 'conflict' });
+    await expect(api.restrict(3)).resolves.toMatchObject({ nativeMode: null, configured: 'plan', verified: false });
+    state.policy = { ...state.policy, effective: plan, proven_callable: true,
+      sync_state: 'effective', last_source: 'native_readback' };
+    expect((await api.inspect()).policy).toMatchObject({ effective: 'plan', verified: true });
+    expect(state.commands).toEqual(['sessions/ses_A/policy']);
+  });
+
+  it.each(['auto', 'dontAsk', 'acceptEdits', 'fullAccess'])(
+    'keeps the automated client from bypassing the approval flow in managed ACP mode %s', async mode => {
+      const { api, state } = transport(true);
+      const value = { permission_mode: mode };
+      state.policy = { ...configured, provider: 'workbuddy-code', configured: value, desired: value,
+        execution_class: mode === 'fullAccess' ? 'elevated_bypass' : 'interactive_bounded', capabilities: {
+          ...configured.capabilities, provider: 'workbuddy-code', can_apply_sandbox: false, can_apply_approval_policy: false,
+          supported_permission_modes: ['plan', 'default', mode], supported_sandboxes: [], supported_approval_policies: [],
+        } };
+      const preflight = api.preflight(expected).catch(error => error);
+      await vi.advanceTimersByTimeAsync(600);
+      expect(await preflight).toMatchObject({ code: 'unsafe' });
+      const outcome = api.submit('test', requestId, 'test', 3).catch(error => error);
+      await vi.advanceTimersByTimeAsync(600);
+      expect(await outcome).toMatchObject({ code: 'unsafe' });
+      expect(state.commands).toEqual([]);
+    },
+  );
 
   it('checks the selected ACP mode after writing without claiming sandbox enforcement', async () => {
     const { api, state } = transport(true);

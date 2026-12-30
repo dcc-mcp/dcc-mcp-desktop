@@ -6,6 +6,8 @@ import {
   isNativeCommandApprovalContext,
   isPersistentGrantOption,
   isRejectApprovalOption,
+  nativeSessionOption,
+  oneTimeApprovalLabel,
   resolveApprovalDescription,
 } from '../../lib/approvalDescription';
 
@@ -20,14 +22,16 @@ function resolveOptionLabel(
   t: (key: string, fallback: string) => string,
 ): string {
   const id = opt.id.toLowerCase();
+  if (opt.id === 'allowCommandForSession') return t('approval.allowCommandSession', 'Allow this command for this session');
   if (id === 'accept' || opt.kind === 'allow_once') {
-    return opt.label || t('approval.allowOnce', 'Allow once');
+    return oneTimeApprovalLabel(opt, t) || t('approval.allowOnce', 'Allow once');
   }
   if (id === 'acceptforsession' || id === 'session' || opt.kind === 'allow_always') {
+    if (id === 'acceptforsession') return t('approval.allowSession', 'Allow for session');
     return opt.label || t('approval.allowSession', 'Allow for session');
   }
   if (id === 'decline' || id === 'cancel' || opt.kind === 'reject_once') {
-    return opt.label || t('approval.decline', 'Decline');
+    return oneTimeApprovalLabel(opt, t) || t('approval.decline', 'Decline');
   }
   return opt.label;
 }
@@ -73,7 +77,8 @@ export const InlineApprovalCard = memo(function InlineApprovalCard({
     ? approval.options.filter(isRejectApprovalOption)
     : description.identified && !isNativeCommand
       ? approval.options
-      : approval.options.filter((opt) => !isPersistentGrantOption(opt));
+      : approval.options.filter((opt) => !isPersistentGrantOption(opt) ||
+        nativeSessionOption(approval.command_execution, description.identified, opt));
 
   return (
     <article
@@ -112,7 +117,13 @@ export const InlineApprovalCard = memo(function InlineApprovalCard({
       </div>
       <div className="flex w-full flex-wrap items-center justify-between gap-2">
         <span className="min-w-0 text-[11px] text-[var(--dcc-muted)]">
-          {t('approval.voiceHint', 'Click an option below or confirm by voice.')}
+          {isNativeCommand
+            ? options.some(opt => nativeSessionOption(approval.command_execution, description.identified, opt))
+              ? approval.command_execution?.session_scope === 'cuemesh_command'
+                ? t('approval.commandSessionHint', 'Only this exact command in this directory is remembered until permissions change or the engine reconnects.')
+                : t('approval.sessionHint', 'Session approval expires when the engine reconnects or permissions change.')
+              : t('approval.commandHint', 'Choose an option here, or stop the task.')
+            : t('approval.voiceHint', 'Click an option below or confirm by voice.')}
         </span>
         <div className="flex flex-wrap items-center gap-2">
           {options.map((opt, idx) => {

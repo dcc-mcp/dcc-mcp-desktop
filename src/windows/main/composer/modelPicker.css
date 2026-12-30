@@ -71,6 +71,16 @@
   width: 28px;
   color: var(--dcc-muted);
 }
+.dcc-model-picker .dcc-picker-heading [data-testid="refresh-model-catalog"] {
+  width: auto;
+  gap: 5px;
+  padding-inline: 7px;
+  font-weight: 500;
+  color: var(--dcc-secondary);
+}
+@container model-picker (max-width: 350px) {
+  .dcc-picker-heading [data-testid="refresh-model-catalog"] > span { display: none; }
+}
 .dcc-picker-body {
   display: grid;
   grid-template-columns: 132px minmax(0, 1fr);

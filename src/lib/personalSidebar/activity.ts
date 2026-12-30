@@ -1,4 +1,5 @@
 import type { WorkbenchState } from '../../stores/useWorkbenchStore';
+import { isDeciding } from '../approvalDecision';
 import type { WorkbenchThread } from '../../types/workbench';
 import { normalizeProjectKey } from '../projectAliases';
 import type { SidebarTrigger } from './contract';
@@ -28,7 +29,7 @@ function inScope(thread: WorkbenchThread, tab: SidebarTab, project: string | nul
 function actionable(state: SidebarActivity, session: string, now: number) {
   const pending = state.pendingApprovalsBySession[session];
   return Array.isArray(pending) ? pending.filter(item =>
-    item?.session_id === session && !!item.approval_id && !state.resolvingApprovalIds[item.approval_id]
+    item?.session_id === session && !!item.approval_id && !isDeciding(state.resolvingApprovalIds, item)
     && (!item.expires_at || Date.parse(item.expires_at) > now)) : [];
 }
 

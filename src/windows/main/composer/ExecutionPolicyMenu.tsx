@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Check, FolderPen, ListChecks, LockKeyhole, RotateCw, ShieldAlert } from 'lucide-react';
+import { Check, FolderPen, ListChecks, LockKeyhole, RotateCw, Settings2, ShieldAlert } from 'lucide-react';
 import { draftPermissionChoice, useWorkbenchStore } from '../../../stores/useWorkbenchStore';
 import {
   sameSessionPolicyScope, sessionPolicyScope, useSessionPolicyStore,
@@ -22,9 +22,10 @@ interface Props {
   onClose: () => void;
 }
 
-const localChoices: readonly SessionPolicyChoice[] = ['approval', 'workspace-write'];
+const localChoices: readonly SessionPolicyChoice[] = ['inherit', 'approval', 'workspace-write'];
 
-const icons = { plan: LockKeyhole, approval: ListChecks, 'workspace-write': FolderPen, scoped: FolderPen };
+const icons = { inherit: Settings2, plan: LockKeyhole, approval: ListChecks, 'workspace-write': FolderPen,
+  scoped: FolderPen, 'scoped-read': LockKeyhole, 'native-auto': Settings2, preapproved: ListChecks };
 
 export function ExecutionPolicyMenu({ sessionId, agentId, busy, live, liveMode, onClose }: Props) {
   const { t } = useTranslation();
@@ -43,7 +44,8 @@ export function ExecutionPolicyMenu({ sessionId, agentId, busy, live, liveMode, 
   const saving = status === 'saving';
   const codex = record?.provider === 'codex-app-server';
   const locked = busy || live || saving;
-  const choices = local ? localChoices : (current?.choices ?? []).filter(value => !codex || value !== 'workspace-write');
+  const choices = local ? localChoices : (current?.choices ?? []).filter(value =>
+    (!codex || value !== 'workspace-write') && (value !== 'scoped-read' || record?.configured?.sandbox === 'read-only'));
   const configured = local ? draftPermissionChoice(workbench) :
     record ? policySelection(record) : null;
   const existingFull = includesFullAccess(record);
@@ -55,7 +57,11 @@ export function ExecutionPolicyMenu({ sessionId, agentId, busy, live, liveMode, 
   const pending = selection ?? configured;
   const changed = pending !== configured && pending !== null && choices.includes(pending);
   const canSave = !locked && changed && (local || current?.canSave);
-  const message = live ? 'live' : busy ? 'busy' : failure ?? current?.error ??
+  const awaitingDefault = record?.sync_state === 'declared' && record.revision === 0;
+  const message = live ? 'live' : busy ? 'busy' : saving ? 'saving' : changed ? 'pendingApply' : failure ?? current?.error ??
+    (awaitingDefault && record.native_default === 'full' ? full ? 'confirmDefault' : 'unavailableDefault' :
+      awaitingDefault && record.native_default === 'unavailable' ? 'unavailableDefault' :
+      null) ??
     (status !== 'ready' ? status : record?.configured ? record.sync_state : 'inherited');
 
   useEffect(() => {
@@ -76,7 +82,7 @@ export function ExecutionPolicyMenu({ sessionId, agentId, busy, live, liveMode, 
   async function apply() {
     if (!canSave || !pending) return;
     if (!scope) {
-      setPermissionMode(pending === 'workspace-write' ? 'auto' : 'approval');
+      setPermissionMode(pending === 'inherit' ? 'inherit' : pending === 'workspace-write' ? 'auto' : 'approval');
       onClose();
       return;
     }
@@ -92,9 +98,11 @@ export function ExecutionPolicyMenu({ sessionId, agentId, busy, live, liveMode, 
       <span>{live && liveMode ? t(liveMode === 'read-only' ? 'executionPolicy.callRead' : 'executionPolicy.callWorkspace')
         : t(local ? 'executionPolicy.draft' : 'executionPolicy.conversation')}</span>
     </header>
-    <p role="status">{rejected || (existingFull && !full && !busy && !live && !saving)
+    <p role="status">{!locked && persistentMode && supportsFullAccess(record) && !full && !changed
+      ? t('accessReview.disableContinuation')
+      : rejected || (existingFull && !full && !busy && !live && !saving && !changed)
       ? t('accessReview.unavailable')
-      : existingFull && !confirmed && full ? t('accessReview.reconfirm')
+      : existingFull && !confirmed && full && !changed ? t('accessReview.reconfirm')
       : t('executionPolicy.status.' + message)}</p>
     {!live && !busy && status !== 'revoked' && (
       <div role="radiogroup" aria-label={t('executionPolicy.title')}>

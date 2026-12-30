@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import type { EngineExecution, EngineId, EngineOptions } from '../api/engineOptions';
 import { isDraftThreadId } from '../lib/threadLifecycle';
-import type { WorkbenchThread } from '../types/workbench';
+import type { ModelOptionItem, WorkbenchThread } from '../types/workbench';
 
 export type EngineContext = EngineExecution['context'];
 
@@ -37,6 +37,16 @@ export function engineOwner(thread: ThreadIdentity | undefined, agentId: string,
 
 export function ownerKey(owner: EngineOwner) {
   return JSON.stringify([owner.connection, owner.agentId, owner.threadId, owner.sessionId]);
+}
+
+/** A label for the pending UI only. It cannot authorize a model or a run. */
+export interface PendingModel {
+  owner: string;
+  model: ModelOptionItem;
+}
+
+export function pendingFor(pending: PendingModel | undefined, owner: EngineOwner) {
+  return pending?.owner === ownerKey(owner) ? pending.model : undefined;
 }
 
 export function confirmedChoice(

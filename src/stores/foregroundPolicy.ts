@@ -1,5 +1,6 @@
 import { isLiveCallActive } from '@dcc-mcp/live-call/types';
 import { cuemeshClient, type CueMeshRunRecord } from '../api/cuemeshClient';
+import { foregroundPolicyClient, hasPrivateRegistration } from '../api/foregroundPolicyClient';
 import type { CueMeshRunCapabilities } from '../api/runAdmission';
 import { fullAccessTransition, policyRequiresElevation, SessionPolicyError, type SessionPolicy, type SessionPolicyScope } from '../api/sessionPolicy';
 import i18n from '../i18n';
@@ -30,11 +31,12 @@ interface ForegroundRequest {
 }
 
 interface ConfirmedRequest extends ForegroundRequest {
+  origin: string;
   fullAccess: {
     session_id: string;
     agent_id: string;
     account_id: string;
-    provider: 'codex-app-server' | 'claude-cli';
+    provider: 'codex-app-server' | 'claude-cli' | 'antigravity-acp' | 'workbuddy-code';
     expected_revision: number;
   };
 }
@@ -43,7 +45,7 @@ interface ConfirmedRequest extends ForegroundRequest {
 function confirmedTransport() {
   return (cuemeshClient as typeof cuemeshClient & {
     startConfirmedSessionRun?: (params: ConfirmedRequest) => Promise<CueMeshRunRecord>;
-  }).startConfirmedSessionRun;
+  }).startConfirmedSessionRun ?? foregroundPolicyClient?.submit;
 }
 
 export function includesFullAccess(policy?: SessionPolicy | null): boolean {
@@ -67,14 +69,15 @@ function nativeRuntime(state: WorkbenchState, scope: SessionPolicyScope, policy:
   const runtime = runtimes[0];
   const entry = runtime.entrypoints?.acp;
   const provider = resolveRuntimeProvider(runtime as AgentRuntime);
-  if (!entry || entry.protocol !== policy.provider || entry.available !== true || entry.configured === false ||
+  const privateCommand = !provider && entry?.transport === 'command' && hasPrivateRegistration(policy);
+  if (!entry || (entry.permission_provider ?? entry.protocol) !== policy.provider || entry.available !== true || entry.configured === false ||
       runtime.available === false || (runtime.availability && runtime.availability !== 'available') ||
-      agent.can_chat !== true || agent.available === false || agent.available_pending ||
-      provider?.execution !== 'native' || provider.kind !== 'agent' ||
-      runtimeProviderSupportsChat(runtime as AgentRuntime, agent as Agent) !== true) return false;
+      agent.can_chat === false || agent.available === false || agent.available_pending ||
+      (!privateCommand && (agent.can_chat !== true || provider?.execution !== 'native' || provider.kind !== 'agent' ||
+      runtimeProviderSupportsChat(runtime as AgentRuntime, agent as Agent) !== true))) return false;
   // Offline fixtures must not acquire a real grant even if they report a native-shaped roster.
   const labels = [agent.id, agent.name, agent.profile, agent.provider, agent.model, agent.type, ...(agent.tags ?? []),
-    runtime.name, runtime.provider, runtime.type, provider.id, entry.transport, state.runtimeConfig?.agentName,
+    runtime.name, runtime.provider, runtime.type, provider?.id, entry.transport, state.runtimeConfig?.agentName,
     state.modelCatalog.currentModel, scope.sessionId];
   return !labels.some(value => value && synthetic.test(value));
 }
@@ -169,7 +172,8 @@ export async function sendForegroundPrompt(): Promise<void> {
   const current = (turnId?: string) => fullAccessConfirmed(scope, policy) && guard(turnId);
   const start = confirmedTransport();
   const provider = policy.provider;
-  if (!current() || !start || (provider !== 'codex-app-server' && provider !== 'claude-cli')) {
+  if (!current() || !start || (provider !== 'codex-app-server' && provider !== 'claude-cli' &&
+      provider !== 'antigravity-acp' && provider !== 'workbuddy-code')) {
     state.showToast(blockedFullAccessMessage());
     return;
   }
@@ -187,7 +191,7 @@ export async function sendForegroundPrompt(): Promise<void> {
       consumed = true;
       try {
         const run = await start.call(cuemeshClient, {
-          ...request, stillCurrent, fullAccess: {
+          ...request, origin: cuemeshClient.getBaseUrl(), stillCurrent, fullAccess: {
             session_id: scope.sessionId, agent_id: scope.agentId, account_id: policy.account_id,
             provider, expected_revision: policy.revision,
           },

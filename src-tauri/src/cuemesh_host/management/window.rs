@@ -101,6 +101,20 @@ pub(in crate::cuemesh_host) fn verified_lead(
     super::mark_lead(set)
 }
 
+pub(super) fn still_foreground(main: usize) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindowVisible};
+    let mut pid = 0;
+    // SAFETY: the live HWND is checked against the current process on every use.
+    unsafe {
+        main != 0
+            && GetForegroundWindow() as usize == main
+            && GetWindowThreadProcessId(main as _, &mut pid) != 0
+            && pid == std::process::id()
+            && IsWindowVisible(main as _) != 0
+            && IsIconic(main as _) == 0
+    }
+}
+
 pub(super) fn caller(webview: &Webview, bridge: &Bridge) -> Result<usize, &'static str> {
     if webview.label() != "main" || webview.window().label() != "main" {
         return Err(DENIED);

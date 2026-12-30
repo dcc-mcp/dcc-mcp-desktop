@@ -30,7 +30,21 @@ export interface ApprovalToolUpdate {
 
 export type ApprovalDescriptionTranslate = (key: string, fallback: string) => string;
 
+/** Translate only the canonical single-use decisions. A custom action's
+ * provider-supplied description may carry a different or narrower scope. */
+export function oneTimeApprovalLabel(option: ApprovalOptionSummary, t: ApprovalDescriptionTranslate) {
+  if (option.kind === 'allow_once' && option.label === 'Allow once') {
+    return t('approval.allowOnce', option.label);
+  }
+  if (option.kind === 'reject_once' && option.label === 'Decline') {
+    return t('approval.decline', option.label);
+  }
+  return option.label;
+}
+
 export interface CommandExecutionApprovalIdentity {
+  session_scope?: string | null;
+  network_target?: string | null;
   thread_id?: string | null;
   turn_id?: string | null;
   item_id?: string | null;
@@ -131,6 +145,8 @@ export function parseCommandExecutionIdentity(value: unknown): CommandExecutionA
   if (!isRecord(value)) return undefined;
   const parsed: CommandExecutionApprovalIdentity = {};
   for (const key of [
+    'session_scope',
+    'network_target',
     'thread_id',
     'turn_id',
     'item_id',
@@ -143,9 +159,27 @@ export function parseCommandExecutionIdentity(value: unknown): CommandExecutionA
     'identity_source',
   ] as const) {
     const str = optionalCleanString(value[key]);
+    if (key === 'network_target' && str && !/^(?:https?|socks5Tcp|socks5Udp):\/\/[a-zA-Z0-9.:[\]-]{1,253}$/.test(str)) {
+      return { identity_source: 'unidentified' };
+    }
     if (str !== undefined) parsed[key] = str;
   }
   return parsed;
+}
+
+/** Only the provider can offer an approval cached in a reusable, exact native thread. */
+export function nativeSessionOption(
+  identity: CommandExecutionApprovalIdentity | undefined, identified: boolean, option: ApprovalOptionSummary,
+): boolean {
+  return identified && !!identity && identity.kind === 'command' &&
+    VALID_COMMAND_IDENTITY_SOURCES.has(identity.identity_source ?? '') && !!identity.command?.trim() &&
+    !!identity.thread_id?.trim() && !!identity.turn_id?.trim() && !!identity.item_id?.trim() &&
+    option.kind === 'allow_always' && (
+      identity.session_scope === 'native_thread' && option.id === 'acceptForSession' ||
+      identity.session_scope === 'cuemesh_command' && option.id === 'allowCommandForSession' &&
+        !!identity.cwd?.trim() && !identity.network_target && !identity.approval_id &&
+        Array.from(identity.command).length <= MAX_DETAIL_CHARS
+    );
 }
 
 export function isNativeCommandApprovalContext(input: {
@@ -834,13 +868,16 @@ export function resolveApprovalDescription(
       : receiptIdentified
         ? receiptCommand
         : preResolvedCommand;
+    const network = cmdExecIdentified && cmdExec?.network_target ? cmdExec.network_target + '\n' : '';
+    const shownCommand = preResolvedIdentified && !cmdExecIdentified && !receiptIdentified
+      ? cleanText(input.detail) || resolvedCommand : resolvedCommand;
     // No persistent grant can be derived from a display command, identity metadata, or receipt.
     return {
       title: identified
         ? 'Run command: ' + clip(redactValue(resolvedCommand), MAX_TITLE_CHARS - 13)
         : t('approval.unidentifiedTitle', 'Unidentified runtime action'),
       detail: identified
-        ? clip(redactValue(preResolvedIdentified && !cmdExecIdentified && !receiptIdentified ? (cleanText(input.detail) || resolvedCommand) : resolvedCommand), MAX_DETAIL_CHARS)
+        ? clip(network + redactValue(shownCommand), MAX_DETAIL_CHARS)
         : t('approval.unidentifiedCommandDetail', 'Command identity is unavailable. Reject this request or stop the run, then inspect the runtime trace.'),
       identified,
       hasResolvedDetail: identified,

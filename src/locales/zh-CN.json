@@ -1,5 +1,6 @@
 {
   "accessReview": {
+    "disableContinuation": "如需完全访问，请先关闭持续执行。完全访问只用于你在本机确认发送的请求。",
     "title": "完全访问",
     "subtitle": "允许在本机运行命令、读写文件并联网",
     "heading": "为当前对话开启完全访问权限？",
@@ -176,6 +177,14 @@
     "preview": "调整预览宽度"
   },
   "executionPolicy": {
+    "native-auto": "引擎自动模式",
+    "native-autoHint": "由引擎检查操作并决定何时询问，文件访问范围以引擎的规则为准。",
+    "preapproved": "仅执行已授权操作",
+    "preapprovedHint": "WorkBuddy 会直接拒绝其他操作，不再弹出询问。",
+    "inherit": "跟随引擎配置",
+    "inheritHint": "优先使用你的引擎权限设置。未设置时，优先在工作区内自动执行。",
+    "scoped-read": "仅读取，无需确认",
+    "scoped-readHint": "只允许读取，不编辑文件，也不申请额外权限。",
     "continueUnsupported": "当前 CueMesh 不支持持续执行。",
     "title": "执行权限",
     "draft": "新对话默认值",
@@ -202,6 +211,10 @@
     "on": "开启",
     "off": "关闭",
     "status": {
+      "confirmDefault": "当前引擎默认使用完全访问。请在本机确认，或为本会话选择受限模式。",
+      "pendingApply": "已选择新权限。点击“应用”保存，当前设置仍然有效。",
+      "cancelled": "已取消确认，未授予新权限。",
+      "unavailableDefault": "无法安全应用引擎默认权限。请为本会话选择可用模式。",
       "local": "此处设置新对话的默认权限，不覆盖已有会话。",
       "busy": "等待当前任务完成后再更改权限。",
       "live": "通话中使用会话权限。挂断后可更改。",
@@ -251,6 +264,13 @@
     "sessionRequired": "连接会话后才能读取该助手支持的模型和推理强度。",
     "connectSession": "连接并读取模型",
     "refreshAgents": "刷新连接",
+    "refreshModels": "刷新模型",
+    "refreshShort": "刷新",
+    "defaultModel": "引擎默认模型",
+    "defaultBadge": "默认",
+    "refreshFailed": "刷新未成功，保留上次的模型列表。",
+    "modelsUnavailable": "暂时无法读取模型，请检查登录状态后刷新。",
+    "modelUnavailable": "目标会话未确认所选模型，请刷新后重新选择。",
     "open": "切换引擎与模型，当前为 {{model}}",
     "models": "选择模型",
     "search": "搜索模型",
@@ -1574,6 +1594,7 @@
     "searchInsertRef": "引用"
   },
   "approval": {
+    "unconfirmed": "CueMesh 未确认这次决定，请检查当前请求后再试。",
     "title": "需要你的授权确认",
     "subtitle": "智能体在执行该操作前已暂停，等待你批准或拒绝。",
     "voiceHint": "可直接点击下方按钮，或在通话中口头说「同意 / 拒绝」。",
@@ -1581,6 +1602,10 @@
     "failedToast": "提交授权决定失败",
     "allowOnce": "仅本次允许",
     "allowSession": "本次会话允许",
+    "allowCommandSession": "本会话允许此命令",
+    "commandSessionHint": "CueMesh 只记住当前目录中的这条命令。更改权限或重新连接后需再次确认，不会写入长期规则。",
+    "sessionHint": "会话授权仅限当前引擎会话。重新连接或更改权限后需再次确认。",
+    "commandHint": "请选择下方操作，也可以停止任务。",
     "decline": "拒绝",
     "pendingBadge": "待授权",
     "unidentifiedTitle": "无法识别的操作",

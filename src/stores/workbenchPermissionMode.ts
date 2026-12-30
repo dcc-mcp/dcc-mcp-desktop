@@ -22,7 +22,7 @@ export function readPermissionPreference(): ComposerPermissionMode | undefined {
     const prefs = JSON.parse(raw);
     if (!prefs || typeof prefs !== 'object' || Array.isArray(prefs)) return 'approval';
     const mode = prefs.permissionMode;
-    if (mode === undefined) return undefined;
+    if (mode === undefined || mode === 'inherit') return undefined;
     return mode === 'auto' ? 'auto' : 'approval';
   } catch {
     return 'approval';

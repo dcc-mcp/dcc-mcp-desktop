@@ -4,6 +4,12 @@ Use the workbench API for functional tests and automation. The client calls the 
 
 ## Checks
 
+The desktop shows the registered engine and model in the composer. Opening the picker or refreshing a list does not create a CueMesh conversation. Before the first message, a model choice preserves unsent text and local attachments. A separate runtime has its own session, uploads and permissions. The client confirms the selected model against that session before sending.
+
+An explicit session permission takes priority. For a new local chat, the desktop inherits supported provider preferences and uses bounded workspace execution if no preference is configured. Conflicting or unrestricted defaults require an operator decision. Full access requires a verified local Windows installation and direct confirmation in a private chat. This command interface cannot confirm it.
+
+An approval belongs to a session, run, request and offered option. When a runtime only supports one-time decisions, the local operator can allow the exact command for the current session. CueMesh sends a one-time decision to the runtime. A change of command, directory, permission revision or session requires another decision. Restarting the service discards the in-memory grant.
+
 | Command | Scope | Model traffic |
 | --- | --- | --- |
 | `vx just test-agent-session` | Offline regression cases for session ownership, policy, approval, model and error handling | None |
@@ -58,7 +64,7 @@ A queue acknowledgement does not mean the provider received a message. Poll `obs
 
 Use the values returned by `inspect` for every mutation. A pending approval, active task, incomplete activity snapshot or unresolved previous run blocks changes and sends. A revoked policy, changed revision, mismatched model or ambiguous identity also stops the operation. Sending requires successive scheduler ticks on the expected instance.
 
-`policy.verified` requires an effective execution receipt. A configured sandbox alone provides no execution proof. A local command adapter may expose a separate ACP `nativeMode` while the service policy remains unsupported. Pass its exact `current` value as `expectedMode`. The command only tightens the selection to an advertised `plan` or `read-only` mode and preserves either if already set. Automatic submission refuses edit or unrestricted modes. A confirmed native selection does not certify a sandbox.
+`policy.verified` requires an effective execution receipt. A configured sandbox alone provides no execution proof. A managed local WorkBuddy Code or Antigravity adapter reports its mode through the session policy. For these adapters, automatic submission requires a saved `plan` or `default` mode. A legacy adapter may expose a separate ACP `nativeMode` while the service policy remains unsupported. Pass its exact `current` value as `expectedMode` only on that route. The command only tightens the selection to an advertised `plan` or `read-only` mode and preserves either if already set. A confirmed native selection does not certify a sandbox.
 
 The ACP endpoint has no atomic revision check. The client checks the owner and the current selection immediately before one write, verifies the reply and reads the selection back. Avoid concurrent writers. After an unconfirmed outcome, inspect the same session again. No operation approves tools, restores revoked grants or switches to another conversation.
 

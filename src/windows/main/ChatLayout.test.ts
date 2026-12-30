@@ -89,9 +89,11 @@ it('uses the same local default in setup and the composer and preserves an expli
   useGuidanceStore.setState({ wizardOpen: true, wizardStep: 4 });
   act(() => { view = create(h(OnboardingWizardModal)); });
   const choice = (mode: string) => view.root.findByProps({ 'data-permission-choice': mode });
-  expect(choice('auto').props['aria-pressed']).toBe(true);
+  expect(choice('inherit').props['aria-pressed']).toBe(true);
+  expect(choice('auto').props['aria-pressed']).toBe(false);
   expect(choice('approval').props['aria-pressed']).toBe(false);
   act(() => choice('approval').props.onClick());
+  expect(choice('inherit').props['aria-pressed']).toBe(false);
   expect(choice('auto').props['aria-pressed']).toBe(false);
   expect(choice('approval').props['aria-pressed']).toBe(true);
   expect(JSON.parse(saved.get(WORKBENCH_PREFS)!)).toMatchObject({ permissionMode: 'approval' });

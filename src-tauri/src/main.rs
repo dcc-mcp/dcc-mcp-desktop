@@ -1552,6 +1552,8 @@ fn run() {
             cuemesh_host::get_cuemesh_host_status,
             #[cfg(windows)]
             cuemesh_host::management::desktop_management,
+            #[cfg(windows)]
+            cuemesh_host::foreground_review::host::desktop_foreground_policy,
             cuemesh_host::verify_live_call_target,
             cuemesh_host::get_local_cuemesh_origin,
             cuemesh_host::set_cuemesh_lan_access,

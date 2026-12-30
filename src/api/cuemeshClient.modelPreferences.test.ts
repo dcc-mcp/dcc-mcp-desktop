@@ -80,6 +80,23 @@ describe('CueMeshClient model catalog recovery', () => {
     expect((await fresh).currentModel).toBe('art');
   });
 
+  it('checks just the selected registration even on hosts returning a full directory', async () => {
+    const origin = 'http://127.0.0.1:7474';
+    const client = new CueMeshClient(origin, origin);
+    const agent = 'local+assistant';
+    mockFetch.mockImplementation(async (url: string) => {
+      if (url === origin + '/api/v1/agents?agent_id=local%2Bassistant') {
+        return jsonResponse({ agents: [{ id: 'peer' }, { id: agent }] });
+      }
+      if (url === origin + '/api/v1/runtimes?agent_id=local%2Bassistant') {
+        return jsonResponse({ runtimes: [{ agent_id: agent }, { agent_id: 'peer' }] });
+      }
+      throw new Error('Unexpected roster lookup');
+    });
+    expect((await client.listAgents(undefined, agent)).map(row => row.id)).toEqual([agent]);
+    expect((await client.listRuntimes(false, undefined, agent)).runtimes).toEqual([{ agent_id: agent }]);
+  });
+
   it('keeps a session catalog private to its connection, account, agent and thread', async () => {
     const origin = 'http://127.0.0.1:7474';
     const client = new CueMeshClient(origin, origin);

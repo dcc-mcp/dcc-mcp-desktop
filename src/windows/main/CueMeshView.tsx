@@ -4,6 +4,7 @@ import { MessageNotSentError } from '@assistant-ui/react';
 import { Blocks, Bot, ChevronDown, Circle, ListChecks, PanelRight, Settings2, UsersRound, Waypoints } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import CueMeshReports from './cuemesh/Reports';
+import { approvalKey, matchesApprovalReceipt, pendingDecision } from '../../lib/approvalDecision';
 import { bindCommandReview, confirmReviewTarget, workspaceLink, type WorkspaceLink } from './remote/workspaceClient';
 import type { ReviewRequest } from '../../lib/workspaceReceipts';
 import AgentAvatar from './cuemesh/Avatar';
@@ -120,7 +121,9 @@ function observedMode(policy?: SessionPolicy | null) {
   switch (values?.sandbox ?? values?.permission_mode) {
     case 'read-only': case 'plan': return 'plan';
     case 'default': return 'approval';
-    case 'workspace-write': case 'acceptEdits': return 'workspace-write';
+    case 'workspace-write': case 'acceptEdits': case 'accept-edits': return 'workspace-write';
+    case 'auto': return 'native-auto';
+    case 'dontAsk': return 'preapproved';
   }
 }
 
@@ -360,7 +363,11 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
   const [activeRun, setActiveRun] = useState<string>();
   const [reconnectingRun, setReconnectingRun] = useState(false);
   const [runApproval, setRunApproval] = useState<RunApproval>();
+  const activeApproval = useRef('');
+  const activeApprovalKey = runApproval ? approvalKey({ ...runApproval, session_id: sessionId }) : '';
+  activeApproval.current = activeApprovalKey;
   const [approvalPending, setApprovalPending] = useState(false);
+  useEffect(() => setApprovalPending(false), [activeApprovalKey]);
   const [runningAgents, setRunningAgents] = useState<string[]>([]);
   const [liveRuns, setLiveRuns] = useState<Run[]>([]);
   const [runsLoaded, setRunsLoaded] = useState(false);
@@ -510,7 +517,8 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
     matchesAcpOptionMutation(mutation, connection, agentId, sessionId));
   const acpOptionsBusy = !!currentAcpMutation;
   const nativePermissionModeSupported = !enterprise && !remoteProvider && !isSubagentSession &&
-    !workbuddyLocal && isLocalWorkBuddy(agent, agentRuntime);
+    !workbuddyLocal && policyProviderForRuntime(agent, agentRuntime) === 'generic-acp' &&
+    isLocalWorkBuddy(agent, agentRuntime);
   const policyReader = useMemo(() => connection && connectionPolicyReader(connection, () =>
     currentConnection.current === connection && currentScopeKey.current === connectionScopeKey),
   [connection, connectionScopeKey]);
@@ -2128,19 +2136,26 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
 
   async function decideApproval(decision: StructuredApprovalDecision) {
     const approval = runApproval;
-    const option = approval?.options.find(({ id }) => id === decision.option_id);
-    if (!connection || !approval || approvalPending || decision.kind !== 'decide_run_approval'
-      || decision.run_id !== approval.run_id || decision.approval_id !== approval.approval_id
-      || !option) return;
+    const choice = { ...decision, session_id: sessionId };
+    const current = () => currentConnection.current === connection && currentScopeKey.current === connectionScopeKey &&
+      activeApproval.current === activeApprovalKey;
+    if (!connection || !sessionId || !approval || approvalPending || !current() || decision.kind !== 'decide_run_approval' ||
+        !pendingDecision([{ ...approval, session_id: sessionId }], choice)) {
+      throw new Error(t('approval.failedToast'));
+    }
     setApprovalPending(true);
     setError('');
     try {
-      await read(connection, { kind: 'decide_run_approval', run_id: approval.run_id,
-        approval_id: approval.approval_id, option_id: option.id });
-    } catch (cause) {
-      setError(errorMessage(cause));
-      setApprovalPending(false);
-      throw cause;
+      const receipt = await read(connection, choice);
+      if (!current()) return;
+      if (!matchesApprovalReceipt(receipt, choice)) throw new Error(t('approval.unconfirmed'));
+      setRunApproval(undefined);
+    } catch {
+      if (!current()) return;
+      setError(t('approval.unconfirmed'));
+      throw new Error(t('approval.unconfirmed'));
+    } finally {
+      if (current()) setApprovalPending(false);
     }
   }
 

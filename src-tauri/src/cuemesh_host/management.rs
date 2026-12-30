@@ -239,6 +239,21 @@ fn current(
 }
 
 #[cfg(windows)]
+pub(super) fn foreground_caller(
+    host: &super::CueMeshHostManager,
+    webview: &tauri::Webview,
+    origin: &str,
+) -> Result<(usize, String, impl Fn() -> bool + Send + Sync + 'static), &'static str> {
+    let bridge = current(host, webview, &host.snapshot())?;
+    bridge.check(origin, bridge.main)?;
+    let main = bridge.main;
+    let instance = bridge.instance.clone();
+    Ok((main, instance, move || {
+        !bridge.revoked.load(Ordering::Acquire) && window::still_foreground(main)
+    }))
+}
+
+#[cfg(windows)]
 pub(super) fn available(
     host: &super::CueMeshHostManager,
     webview: &tauri::Webview,

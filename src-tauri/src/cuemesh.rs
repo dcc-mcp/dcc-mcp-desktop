@@ -207,6 +207,8 @@ pub enum Request {
         id: String,
     },
     DecideRunApproval {
+        #[serde(default)]
+        session_id: Option<String>,
         run_id: String,
         approval_id: String,
         option_id: String,
@@ -3845,13 +3847,17 @@ pub async fn cuemesh_request(
         ),
         Request::Options { id } => (Method::GET, vec!["agents", id, "run-options"], None),
         Request::DecideRunApproval {
+            session_id,
             run_id,
             approval_id,
             option_id,
         } => (
             Method::POST,
             vec!["runs", run_id, "approvals", approval_id],
-            Some(json!({"option_id": option_id})),
+            Some(match session_id {
+                Some(session) => json!({"session_id":session, "option_id":option_id}),
+                None => json!({"option_id":option_id}),
+            }),
         ),
         Request::DccInstances => (Method::GET, vec!["dcc", "instances"], None),
         Request::DccContext { .. } => (Method::GET, vec!["dcc", "context"], None),

@@ -1,10 +1,14 @@
 //! Host-only engine enrollment. The server still owns authentication, policy,
 //! consent, per-session revisions and the isolated launch at confirmed send.
 mod local;
+mod policy_program;
 mod signature;
 mod trust;
 
-use super::{build_voxy_lead_manifest_with_lookup, DesktopSeed, ManifestSet, TEMPLATE_MAIN};
+use super::{
+    apply_managed_command, build_voxy_lead_manifest_with_lookup, DesktopSeed, ManifestSet,
+    TEMPLATE_ANTIGRAVITY, TEMPLATE_CODEBUDDY, TEMPLATE_CODEX, TEMPLATE_MAIN,
+};
 use cuemesh_server::DesktopEngine;
 use local::Pinned;
 use serde::Deserialize;
@@ -24,12 +28,17 @@ pub(super) struct Scope {
     profile: PathBuf,
     managed: Vec<(String, PathBuf)>,
     agents: Vec<String>,
+    policy_agents: Vec<(String, Engine)>,
+    acp_agents: Vec<&'static str>,
 }
+
+pub(super) type PolicyProgram = (String, &'static str, PathBuf, Option<PathBuf>);
 
 pub(super) struct Registration {
     pub agents: Vec<String>,
     pub engines: Vec<DesktopEngine>,
     pub pins: Vec<Pinned>,
+    pub policy_programs: Vec<PolicyProgram>,
 }
 
 impl Sources {
@@ -61,11 +70,36 @@ impl Sources {
         let dir = home.join("manifests");
         let mut manifests = Vec::new();
         let main = TEMPLATE_MAIN.replace("__DCC_MCP_GATEWAY_URL__", &format!("{gateway}/mcp"));
+        let codex = TEMPLATE_CODEX.replace("__DCC_MCP_GATEWAY_URL__", &format!("{gateway}/mcp"));
+        let managed_codex = seed
+            .managed
+            .iter()
+            .find(|(id, _)| id == "codex")
+            .and_then(|(_, program)| program.to_str());
+        let managed = apply_managed_command(
+            &codex,
+            "[codex, app-server]",
+            managed_codex,
+            &["app-server"],
+        );
         let native = |program: &str| {
             build_voxy_lead_manifest_with_lookup(gateway, |name| name == program, |_| None)
         };
         for (id, name, templates) in [
             ("dcc-main", "desktop.cuemesh.yaml", vec![main]),
+            ("codex", "desktop-codex.cuemesh.yaml", vec![codex, managed]),
+            (
+                "antigravity",
+                "desktop-antigravity.cuemesh.yaml",
+                vec![TEMPLATE_ANTIGRAVITY
+                    .replace("__DCC_MCP_GATEWAY_URL__", &format!("{gateway}/mcp"))],
+            ),
+            (
+                "codebuddy",
+                "desktop-codebuddy.cuemesh.yaml",
+                vec![TEMPLATE_CODEBUDDY
+                    .replace("__DCC_MCP_GATEWAY_URL__", &format!("{gateway}/mcp"))],
+            ),
             (
                 "voxy-lead",
                 "desktop-voxy-lead.cuemesh.yaml",
@@ -97,26 +131,53 @@ impl Sources {
             return None;
         }
         let mut agents = Vec::new();
+        let mut policy_agents = Vec::new();
+        let mut acp_agents = Vec::new();
         for (id, _pin) in self.manifests {
             let owners = set.manifests_for(id);
             let [owner] = owners.as_slice() else { continue };
-            if trust::source_matches(id, &owner.id, &owner.path, &owner.agent_ids)
-                && set
-                    .team
-                    .agents
-                    .iter()
-                    .filter(|agent| agent.id == id)
-                    .count()
-                    == 1
-            {
+            let mut matching = set.team.agents.iter().filter(|agent| agent.id == id);
+            let Some(agent) = matching.next() else {
+                continue;
+            };
+            if matching.next().is_some() || agent.enabled == Some(false) {
+                continue;
+            }
+            if trust::source_matches(id, &owner.id, &owner.path, &owner.agent_ids) {
                 agents.push(id.to_owned());
+            } else if !matches!(id, "codex" | "antigravity" | "codebuddy")
+                || owner.id != format!("dcc-desktop-{id}")
+                || owner.path != format!("desktop-{id}.cuemesh.yaml")
+                || owner.agent_ids.as_slice() != [id]
+            {
+                continue;
+            }
+            if let Some(entry) = agent
+                .entrypoints
+                .get("acp")
+                .filter(|e| e.endpoint.is_none())
+            {
+                if matches!(id, "antigravity" | "codebuddy") {
+                    acp_agents.push(id);
+                    continue;
+                }
+                let engine = match entry.extra.get("protocol").and_then(|value| value.as_str()) {
+                    Some("codex-app-server") => Engine::Codex,
+                    Some("claude-cli") => Engine::Claude,
+                    _ => continue,
+                };
+                policy_agents.push((id.to_owned(), engine));
             }
         }
-        (!agents.is_empty()).then_some(Scope {
-            profile: self.profile,
-            managed: self.managed,
-            agents,
-        })
+        (!agents.is_empty() || !policy_agents.is_empty() || !acp_agents.is_empty()).then_some(
+            Scope {
+                profile: self.profile,
+                managed: self.managed,
+                agents,
+                policy_agents,
+                acp_agents,
+            },
+        )
     }
 }
 
@@ -124,7 +185,45 @@ impl Scope {
     pub(super) fn discover(self) -> Option<Registration> {
         let mut engines = Vec::new();
         let mut pins = Vec::new();
+        let mut policy_programs = Vec::new();
+        for id in self.acp_agents {
+            match id {
+                "antigravity" => {
+                    if let Some((program, pin)) = policy_program::antigravity(&self.profile) {
+                        policy_programs.push((id.to_owned(), "antigravity-acp", program, None));
+                        pins.push(pin);
+                    }
+                }
+                "codebuddy" => {
+                    if let Some((node, script, files)) = policy_program::workbuddy() {
+                        policy_programs.push((id.to_owned(), "workbuddy-code", node, Some(script)));
+                        pins.extend(files);
+                    }
+                }
+                _ => {}
+            }
+        }
         for engine in [Engine::Claude, Engine::Codex] {
+            if self
+                .policy_agents
+                .iter()
+                .any(|(_, family)| *family == engine)
+            {
+                if let Some((program, pin)) =
+                    policy_program::resolve(engine, &self.profile, &self.managed)
+                {
+                    let provider = match engine {
+                        Engine::Claude => "claude-cli",
+                        Engine::Codex => "codex-app-server",
+                    };
+                    for (id, family) in &self.policy_agents {
+                        if *family == engine {
+                            policy_programs.push((id.clone(), provider, program.clone(), None));
+                        }
+                    }
+                    pins.push(pin);
+                }
+            }
             let Some((binding, executable)) = trusted_engine(engine, &self.profile, &self.managed)
             else {
                 crate::startup_milestone(match engine {
@@ -138,10 +237,11 @@ impl Scope {
             engines.push(binding);
             pins.push(executable);
         }
-        (!engines.is_empty()).then_some(Registration {
+        (!engines.is_empty() || !policy_programs.is_empty()).then_some(Registration {
             agents: self.agents,
             engines,
             pins,
+            policy_programs,
         })
     }
 }

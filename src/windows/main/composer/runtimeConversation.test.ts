@@ -100,7 +100,8 @@ describe('dedicated runtime conversations', () => {
       listAgents: async () => live.agents, getSessionMeta: vi.fn().mockResolvedValue(meta),
       getDisplayAccountScope: vi.fn(), listRuntimes: async () => live,
     };
-    expect(await openRuntimeConversation(target, client, read, () => true, { copyText: true })).toBe(true);
+    expect(await openRuntimeConversation(target, client, read, () => true, { copyText: true }))
+      .toEqual(engineOwner(next, agent.id, revision));
     expect(setText).toHaveBeenCalledExactlyOnceWith('draft');
     const owner = engineOwner(next, agent.id, revision);
     const peer = runtimePeer(owner, back);
@@ -118,7 +119,7 @@ describe('dedicated runtime conversations', () => {
     expect(await openRuntimeConversation(back, client, read, () => true, { resume: peer })).toBe(false);
     first.running = false;
     expect(select).not.toHaveBeenCalled();
-    expect(await openRuntimeConversation(back, client, read, () => true, { resume: peer })).toBe(true);
+    expect(await openRuntimeConversation(back, client, read, () => true, { resume: peer })).toEqual(peer);
     expect(select).toHaveBeenCalledExactlyOnceWith(first.id, { focusComposer: true });
     expect(create).toHaveBeenCalledOnce();
     expect(setText).toHaveBeenCalledOnce();
@@ -134,6 +135,7 @@ describe('dedicated runtime conversations', () => {
         snapshot.threads.push({ id: 'new', agentId: id!, cuemeshSessionId: 'new', isDraft: change === 'draft',
           running: false, title: '', eventCursor: -1, updatedAt: '', turns: [] });
         snapshot.activeThreadId = 'new';
+        snapshot.activeAgentId = id!;
         return 'new';
       });
       const client = {
@@ -148,7 +150,7 @@ describe('dedicated runtime conversations', () => {
         }),
       };
       const opened = await openRuntimeConversation(eligible, client, () => ({ ...snapshot, createRuntimeThread: create }), () => current);
-      expect(opened).toBe(change === 'success');
+      expect(Boolean(opened)).toBe(change === 'success');
       if (change === 'success' || change === 'draft') expect(create).toHaveBeenCalledWith('codex', 1, expect.any(Function));
       else expect(create).not.toHaveBeenCalled();
     },

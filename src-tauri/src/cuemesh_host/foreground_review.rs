@@ -2,10 +2,12 @@
 
 use cuemesh_server::AppState;
 
-/// Apply the same restrictions to every embedded configuration, including LAN
-/// and development. Neither the engine picker nor the WebView independently
-/// proves the active thread, the direct gesture and the exact native launch.
-/// Keep the allowlist empty and drop the sole request-binding handle here.
+#[cfg(windows)]
+pub(crate) mod host;
+#[cfg(windows)]
+pub(crate) use host::{attach, Host};
+
+/// Non-production, remote and unverifiable hosts install a deny-only guard.
 pub(super) fn protect(state: AppState) -> Result<AppState, String> {
     let (protected, _) = state
         .with_desktop_foreground_policy(&[])

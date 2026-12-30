@@ -22,14 +22,17 @@ function canAssignSession(previous: WorkbenchState, next: WorkbenchState) {
   if (!from || !to || !isDraftThreadId(from) || isDraftThreadId(to)) return false;
   const draft = previous.threads.find(thread => thread.id === from);
   const session = next.threads.find(thread => thread.id === to);
+  // Session creation moves the existing input. Never adopt a different
+  // editor's text or a previously occupied destination, even on the same agent.
+  const moved = (before: Record<string, unknown>, after: Record<string, unknown>) =>
+    !Object.hasOwn(before, to) && !Object.hasOwn(after, from) && before[from] === after[to];
   return draft?.isDraft && draft.cuemeshSessionId === from && draft.agentId === next.activeAgentId &&
     session?.isDraft === false && session.cuemeshSessionId === to && session.agentId === draft.agentId &&
     !previous.threads.some(thread => thread.id === to || thread.cuemeshSessionId === to) &&
     !next.threads.some(thread => thread.id === from) &&
-    !Object.hasOwn(previous.composerRevision, to) && !Object.hasOwn(previous.draftsByThreadId, to) &&
-    next.composerRevision[to] === previous.composerRevision[from] &&
-    next.draftsByThreadId[to] === previous.draftsByThreadId[from] &&
-    !Object.hasOwn(next.composerRevision, from) && !Object.hasOwn(next.draftsByThreadId, from) &&
+    moved(previous.composerRevision, next.composerRevision) &&
+    moved(previous.draftsByThreadId, next.draftsByThreadId) &&
+    moved(previous.voiceDraftsByThreadId, next.voiceDraftsByThreadId) &&
     !useExternalSessionsStore.getState().draftKeyAliases[from];
 }
 

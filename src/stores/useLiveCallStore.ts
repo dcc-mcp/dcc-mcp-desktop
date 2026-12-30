@@ -1423,6 +1423,7 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
                 new CustomEvent('dcc:live-approval-resolved', {
                   detail: {
                     sessionId: get().activeSessionId,
+                    runId: ev.data.runId ?? ev.data.run_id,
                     ...(approvalId && { approvalId }),
                   },
                 }),

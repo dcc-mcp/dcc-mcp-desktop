@@ -31,7 +31,8 @@ const confirmed: SessionPolicy = {
   last_source: 'native_readback', proven_callable: true,
 };
 
-function transport(response: SessionPolicy = saved, initial = fresh, session = {}, principal = {}) {
+function transport(response: SessionPolicy = saved, initial = fresh, session = {}, principal = {}, after = response,
+  preference?: unknown) {
   const client = new CueMeshClient(origin, origin, 'fixture');
   let policy = initial;
   const writes: unknown[] = [];
@@ -45,15 +46,59 @@ function transport(response: SessionPolicy = saved, initial = fresh, session = {
     expect(url).toBe(origin + '/api/v1/sessions/new-chat/policy');
     if (init.method === 'PUT') {
       writes.push(JSON.parse(String(init.body)));
+      policy = after;
       return Response.json(response);
     }
-    return Response.json(policy);
+    return Response.json({ ...policy, native_default: preference });
   }));
   return { client, writes, setPolicy: (next: SessionPolicy) => { policy = next; } };
 }
 afterEach(() => { vi.unstubAllGlobals(); });
 
 describe('bounded execution policy contract', () => {
+  it.each(['untrusted', 'on-failure'])('preserves %s and the exact native sandbox on readback', async approval_policy => {
+    for (const sandbox of ['workspace-write', 'read-only']) {
+      const pair = { sandbox, approval_policy };
+      const start = { ...fresh, capabilities: { ...fresh.capabilities,
+        supported_approval_policies: ['never', 'on-request', 'untrusted', 'on-failure'] } };
+      const result: SessionPolicy = {
+        ...start, sync_state: 'configured', execution_class: 'interactive_bounded', revision: 1,
+        desired: pair, configured: { ...pair, permission_mode: sandbox },
+      };
+      const { client, writes } = transport(result, start, {}, {}, result, { state: 'configured', values: pair });
+      const received = await initializeNewChatPolicy(client, scope, start.provider, 'inherit', () => true);
+      expect(received.configured).toEqual(result.configured);
+      expect(writes).toEqual([{ session_id: scope.sessionId, account_id: 'default', expected_revision: 0, ...pair }]);
+      expect(nativePolicyIssue(received)).toBeNull();
+    }
+  });
+
+  it.each([['plan', 'plan'], ['default', 'approval'], ['acceptEdits', 'workspace-write'], [null, 'workspace-write']])(
+    'negotiates the Claude CLI default %s without Codex fields', async (mode, choice) => {
+      const start: SessionPolicy = { ...fresh, provider: 'claude-cli', capabilities: {
+        ...fresh.capabilities, provider: 'claude-cli', can_apply_sandbox: false, can_apply_approval_policy: false,
+        can_apply_scoped_non_interactive: false, supported_sandboxes: [], supported_approval_policies: [],
+        supported_scoped_non_interactive_sandboxes: [], supported_permission_modes: ['plan', 'default', 'acceptEdits', 'bypassPermissions'],
+      } };
+      const result: SessionPolicy = { ...start, revision: 1, sync_state: 'configured', execution_class: 'interactive_bounded',
+        desired: { permission_mode: choice! }, configured: { permission_mode: mode ?? 'acceptEdits' } };
+      const { client, writes } = transport(result, start, {}, {}, result, mode
+        ? { state: 'configured', values: { permission_mode: mode } } : { state: 'unset' });
+      const received = await initializeNewChatPolicy(client, scope, start.provider, 'inherit', () => true);
+      expect(received.configured).toEqual(result.configured);
+      expect(writes).toEqual([{ session_id: scope.sessionId, account_id: 'default', expected_revision: 0, permission_mode: choice }]);
+    });
+  it('does not report a successful click if the session still returns its previous choice', async () => {
+    const { client, writes } = transport(saved, fresh, {}, {}, fresh);
+    const original = await client.getSessionPolicy(scope);
+    await expect(client.updateSessionPolicy(scope, 'scoped', original, () => true)).rejects.toMatchObject({ code: 'conflict' });
+    expect(writes).toHaveLength(1);
+  });
+  it('verifies the exact configured mode on readback even if the revision matches', async () => {
+    const { client } = transport(saved, fresh, {}, {}, { ...saved, configured: { ...configured, approval_policy: 'on-request' } });
+    const original = await client.getSessionPolicy(scope);
+    await expect(client.updateSessionPolicy(scope, 'scoped', original, () => true)).rejects.toMatchObject({ code: 'unverified' });
+  });
   it('initializes only a new local chat, preserving explicit Ask with a separate wire value', async () => {
     const ask: SessionPolicy = {
       ...saved, execution_class: 'interactive_bounded', desired: { permission_mode: 'approval' },

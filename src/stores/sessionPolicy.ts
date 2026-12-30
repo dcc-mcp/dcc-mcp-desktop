@@ -53,8 +53,11 @@ function failure(scope: SessionPolicyScope, cause: unknown): SessionPolicyState 
 
 interface SessionPolicyStore {
   state: SessionPolicyState;
+  reviewRequest: SessionPolicyScope | null;
+  requestReview(scope: SessionPolicyScope): void;
+  dismissReview(request: SessionPolicyScope): void;
   load(scope: SessionPolicyScope | null): Promise<SessionPolicyState>;
-  initialize(scope: SessionPolicyScope, provider: SessionPolicy['provider'], choice: 'scoped' | 'approval',
+  initialize(scope: SessionPolicyScope, provider: SessionPolicy['provider'], choice: 'inherit' | 'workspace-write' | 'approval',
     stillCurrent: () => boolean): Promise<SessionPolicyState>;
   save(scope: SessionPolicyScope, choice: SessionPolicyChoice, expectedRevision: number): Promise<SessionPolicyState>;
   confirmFullAccess(scope: SessionPolicyScope, policy: SessionPolicy, stillCurrent: () => boolean): Promise<SessionPolicyState>;
@@ -83,7 +86,7 @@ export function fullAccessConfirmed(
 export const useSessionPolicyStore = create<SessionPolicyStore>((set, get) => {
   const clear = () => {
     selection = undefined;
-    set({ state: empty(null, 'idle') });
+    set({ state: empty(null, 'idle'), reviewRequest: null });
   };
   async function perform(
     scope: SessionPolicyScope, pending: SessionPolicyState, action: (current: () => boolean) => Promise<SessionPolicy>,
@@ -123,6 +126,13 @@ export const useSessionPolicyStore = create<SessionPolicyStore>((set, get) => {
   }
   return {
     state: empty(null, 'idle'),
+    reviewRequest: null,
+    requestReview(scope) {
+      if (scope.connectionRevision === cuemeshClient.getConnectionRevision()) set({ reviewRequest: { ...scope } });
+    },
+    dismissReview(request) {
+      if (get().reviewRequest === request) set({ reviewRequest: null });
+    },
     clear,
     async initialize(scope, provider, choice, stillCurrent) {
       return perform(scope, empty(scope, 'saving'), current =>
@@ -146,8 +156,10 @@ export const useSessionPolicyStore = create<SessionPolicyStore>((set, get) => {
       }
       if (!supportsFullAccess(policy)) return empty(scope, 'unavailable', 'forbidden');
       const { access } = selection;
-      return perform(scope, { ...previous, status: 'saving', canSave: false },
+      const result = await perform(scope, { ...previous, status: 'saving', canSave: false },
         current => access.confirm(current), { stillCurrent });
+      if (result.error === 'cancelled' && get().state === result) await get().load(scope);
+      return result;
     },
     async save(scope, choice, expectedRevision) {
       const previous = get().state;

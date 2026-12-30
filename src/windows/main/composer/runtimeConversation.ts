@@ -4,7 +4,7 @@ import { captureDccBinding } from '../../../lib/dccRunTarget';
 import { getBuiltInRuntimeOption } from '../../../lib/runtimeCatalog';
 import { currentLinkedDcc, linkedDcc } from '../../../platform/linkedDcc';
 import type { WorkbenchState } from '../../../stores/useWorkbenchStore';
-import type { CueMeshAgentProfile, CueMeshRuntimeEntry, WorkbenchThread } from '../../../types/workbench';
+import type { CueMeshAgentProfile, CueMeshRuntimeEntry, ModelOptionItem, WorkbenchThread } from '../../../types/workbench';
 import { engineOwner, ownerKey, type EngineOwner } from '../../../stores/engineSelection';
 import { validSessionIndex } from '../../../stores/projectThread';
 import { readRuntimeDirectory, runtimeAgentIds } from './runtimeDiscovery';
@@ -44,7 +44,7 @@ export function conversationTarget(
 type Target = NonNullable<ReturnType<typeof conversationTarget>>;
 type Client = Pick<CueMeshClient, 'listAgents' | 'getBaseUrl' | 'getConnectionRevision' | 'getAuthHeaders' |
   'getSessionMeta' | 'getDisplayAccountScope'> & {
-  listRuntimes(refresh: boolean): Promise<Pick<Directory, 'runtimes'>>;
+  listRuntimes(refresh: boolean, signal?: AbortSignal, onlyAgent?: string): Promise<Pick<Directory, 'runtimes'>>;
 };
 
 // Only return to a conversation paired by an explicit switch on this connection.
@@ -76,6 +76,14 @@ export function resumableThread(thread: WorkbenchThread, agentId: string) {
     !thread.importSource && thread.threadKind !== 'voice' && !('archived' in thread && thread.archived);
 }
 
+/** A server ID or an unsent draft is not evidence of conversation history. */
+export function beforeFirstTurn(thread: WorkbenchThread | undefined): boolean {
+  return !thread?.turns.length && !thread?.running && !thread?.activeRunId &&
+    !thread?.runReview && !thread?.sourceChannel && !thread?.scheduledJobId && !thread?.dispatchedFromThreadId &&
+    !thread?.importSource && !thread?.forkedFrom && thread?.threadKind !== 'voice' &&
+    !(thread?.historyLoaded === false && !thread.isDraft && thread.eventCursor > 0);
+}
+
 export function runtimeBusy(state: WorkbenchState, threadId = state.activeThreadId) {
   const thread = state.threads.find(row => row.id === threadId);
   return !!(thread?.running || thread?.activeRunId || thread?.runReview ||
@@ -90,8 +98,8 @@ export function needsBoundRuntime(state: WorkbenchState) {
 
 export async function openRuntimeConversation(
   target: Target, client: Client, state: () => WorkbenchState, current: () => boolean,
-  selection: { resume?: EngineOwner; copyText?: boolean; newChat?: boolean } = {},
-): Promise<boolean> {
+  selection: { resume?: EngineOwner; copyText?: boolean; newChat?: boolean; keepDraft?: boolean; model?: ModelOptionItem } = {},
+): Promise<EngineOwner | false> {
   const { resume: previous, copyText } = selection;
   const panel = linkedDcc();
   const revision = client.getConnectionRevision();
@@ -110,6 +118,8 @@ export async function openRuntimeConversation(
       if (!live || live.app !== binding.app || live.pid !== binding.pid || live.launchId !== binding.launchId) return false;
     }
     const live = now.threads.find(row => row.id === now.activeThreadId);
+    if (selection.keepDraft && (previous || !beforeFirstTurn(live) || now.pendingFiles !== snapshot.pendingFiles ||
+        now.pendingImages !== snapshot.pendingImages || now.composerVoiceMeta !== snapshot.composerVoiceMeta)) return false;
     return now.cuemeshOnline && !now.pendingModelWrite && !now.runtimeChangePending &&
       !runtimeBusy(now) && now.activeAgentId === snapshot.activeAgentId &&
       now.draftGeneration === snapshot.draftGeneration && now.composerText === snapshot.composerText &&
@@ -119,7 +129,10 @@ export async function openRuntimeConversation(
       (panel === undefined || (!!panel && currentLinkedDcc(panel, client.getBaseUrl()))) && current();
   };
   if (!owns()) return false;
-  const directory = await readRuntimeDirectory(client, [target.agentId], owns);
+  const directory = await readRuntimeDirectory({
+    listAgents: signal => client.listAgents(signal, target.agentId),
+    listRuntimes: (refresh, signal) => client.listRuntimes(refresh, signal, target.agentId),
+  }, [target.agentId], owns);
   if (!directory || !owns()) return false;
   const candidate = conversationTarget(target.engine, from, {
     agents: directory.agents, runtimes: directory.inventory.runtimes,
@@ -144,10 +157,13 @@ export async function openRuntimeConversation(
     await state().selectThread(id, { focusComposer: true });
   } else {
     if (!selection.newChat && runtimePeer(source, candidate)) return false;
-    id = await state().createRuntimeThread(candidate.agentId, revision, owns);
+    const keepDraft = !!selection.keepDraft && !target.bound;
+    id = keepDraft || selection.model
+      ? await state().createRuntimeThread(candidate.agentId, revision, owns, { keepDraft, model: selection.model })
+      : await state().createRuntimeThread(candidate.agentId, revision, owns);
   }
   const thread = state().threads.find(item => item.id === id);
-  if (!thread || thread.isDraft || thread.agentId !== candidate.agentId ||
+  if (!thread || thread.isDraft || thread.agentId !== candidate.agentId || state().activeAgentId !== candidate.agentId ||
       state().activeThreadId !== id || revision !== client.getConnectionRevision()) return false;
   if (previous && (state().activeAgentId !== candidate.agentId ||
       ownerKey(engineOwner(thread, thread.agentId, revision)) !== ownerKey(previous))) return false;
@@ -160,5 +176,5 @@ export async function openRuntimeConversation(
     link(source, destination);
     link(destination, source);
   }
-  return true;
+  return engineOwner(thread, thread.agentId, revision);
 }

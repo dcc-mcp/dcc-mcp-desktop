@@ -14,19 +14,23 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 use tower::ServiceExt;
 
-const SESSION: &str = "ses_foreground_fixture";
-const AGENT: &str = "fixture-native";
-const POLICY: &str = "/api/v1/sessions/ses_foreground_fixture/policy";
+pub(super) const SESSION: &str = "ses_foreground_fixture";
+pub(super) const AGENT: &str = "fixture-native";
+pub(super) const POLICY: &str = "/api/v1/sessions/ses_foreground_fixture/policy";
 const RUNS: &str = "/api/v1/sessions/ses_foreground_fixture/runs";
 const MODE: &str = "danger-full-access";
 
-struct Fixture {
-    state: AppState,
+pub(super) struct Fixture {
+    pub(super) state: AppState,
     store: Arc<SqliteStore>,
 }
 
 impl Fixture {
     async fn new(lan: bool) -> Self {
+        Self::with_provider(lan, "codex-app-server").await
+    }
+
+    pub(super) async fn with_provider(lan: bool, provider: &str) -> Self {
         // AppState::new reads optional operator files and adapters. Refuse
         // ambient configuration without mutating the shared test environment.
         for key in [
@@ -52,7 +56,7 @@ impl Fixture {
             team: serde_json::from_value(json!({
                 "apiVersion":"cuemesh.dev/v1", "kind":"Team", "metadata":{"name":"fixture"},
                 "agents":[{"id":AGENT, "type":"generic","entrypoints":{
-                    "acp":{"protocol":"codex-app-server","command":["nonexistent-fixture-only"]}
+                    "acp":{"protocol":provider,"command":["nonexistent-fixture-only"]}
                 }}]
             }))
             .unwrap(),
@@ -87,14 +91,19 @@ impl Fixture {
         }
     }
 
-    async fn assert_no_turn(&self) {
+    pub(super) async fn assert_no_turn(&self) {
         assert!(self.store.list_tasks().await.unwrap().is_empty());
         assert!(self.store.list_runs().await.unwrap().is_empty());
         assert!(self.store.list_messages(SESSION).await.unwrap().is_empty());
     }
 }
 
-async fn request(state: &AppState, method: Method, path: &str, body: Value) -> (StatusCode, Value) {
+pub(super) async fn request(
+    state: &AppState,
+    method: Method,
+    path: &str,
+    body: Value,
+) -> (StatusCode, Value) {
     let mut builder = Request::builder()
         .method(method)
         .uri(path)

@@ -617,9 +617,15 @@ export function OnboardingWizardModal() {
                 </p>
               </div>
 
-              <div className="grid gap-3 sm:grid-cols-2">
+              <div className="grid gap-3 sm:grid-cols-3">
                 {(
                   [
+                    {
+                      id: 'inherit' as const,
+                      title: t('executionPolicy.inherit'),
+                      badge: t('guidance.common.recommended'),
+                      desc: t('executionPolicy.inheritHint'),
+                    },
                     {
                       id: 'approval' as const,
                       title: t('guidance.wizard.permApprovalTitle'),
@@ -629,12 +635,13 @@ export function OnboardingWizardModal() {
                     {
                       id: 'auto' as const,
                       title: t('executionPolicy.workspaceDefault'),
-                      badge: t('guidance.common.recommended'),
+                      badge: '',
                       desc: t('executionPolicy.workspaceDefaultHint'),
                     },
                   ] as const
                 ).map((opt) => {
-                  const active = (draftPermissionChoice(workbench) === 'workspace-write' ? 'auto' : 'approval') === opt.id;
+                  const choice = draftPermissionChoice(workbench);
+                  const active = (choice === 'workspace-write' ? 'auto' : choice) === opt.id;
                   return (
                     <button
                       key={opt.id}

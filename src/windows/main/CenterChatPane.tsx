@@ -1,4 +1,5 @@
 import { cuemeshClient } from '../../api/cuemeshClient';
+import { approvalKey, isDeciding } from '../../lib/approvalDecision';
 import { requestDetails } from '../../lib/turnReceipt';
 import { copyTextToClipboard } from '../../lib/copyTextToClipboard';
 import { isBusyActivity } from '../../lib/assistantExecution';
@@ -2211,9 +2212,9 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
             <div id="pending-approvals-anchor" className="space-y-2.5 pt-1">
               {pendingApprovals.map((approval) => (
                 <InlineApprovalCard
-                  key={approval.approval_id}
+                  key={approvalKey(approval)}
                   approval={approval}
-                  resolving={Boolean(resolvingApprovalIds[approval.approval_id])}
+                  resolving={isDeciding(resolvingApprovalIds, approval)}
                   onDecide={(runId, approvalId, optionId) => {
                     void resolvePendingApproval(activeSessionId, runId, approvalId, optionId);
                   }}

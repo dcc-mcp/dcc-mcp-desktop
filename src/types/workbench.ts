@@ -160,6 +160,7 @@ export interface CueMeshRuntimeEntry {
       configured?: boolean;
       transport?: string;
       protocol?: string;
+      permission_provider?: string;
       controls?: {
         model?: string;
         effort?: string;

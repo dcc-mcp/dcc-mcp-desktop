@@ -17,7 +17,13 @@ pub(crate) struct Pinned {
     parents: Vec<File>,
 }
 
-fn open(path: &Path, directory: bool) -> Option<File> {
+fn info(file: &File) -> Option<BY_HANDLE_FILE_INFORMATION> {
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: the open file and output storage outlive the query.
+    (unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } != 0).then_some(info)
+}
+
+fn open(path: &Path, directory: bool, links: u32) -> Option<File> {
     let (access, share) = if directory {
         (
             FILE_TRAVERSE | FILE_READ_ATTRIBUTES,
@@ -32,12 +38,10 @@ fn open(path: &Path, directory: bool) -> Option<File> {
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
         .open(path)
         .ok()?;
-    let mut info = BY_HANDLE_FILE_INFORMATION::default();
-    // SAFETY: both the file and the writable information buffer outlive this call.
-    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0
-        || info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    let info = info(&file)?;
+    if info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
         || (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0) != directory
-        || (!directory && (info.nNumberOfLinks != 1 || !file.metadata().ok()?.is_file()))
+        || (!directory && (info.nNumberOfLinks != links || !file.metadata().ok()?.is_file()))
     {
         return None;
     }
@@ -46,6 +50,34 @@ fn open(path: &Path, directory: bool) -> Option<File> {
 
 impl Pinned {
     pub(super) fn open(path: &Path) -> Option<Self> {
+        Self::with_links(path, 1)
+    }
+
+    // npm can link a package's launcher to its native dependency. Require
+    // both exact paths, both pins, and no third name for the same file.
+    pub(super) fn package_pair(path: &Path, dependency: &Path) -> Option<Self> {
+        if path == dependency {
+            return None;
+        }
+        let mut primary = Self::with_links(path, 2)?;
+        let peer = Self::with_links(dependency, 2)?;
+        let identity = |file: &File| {
+            let meta = info(file)?;
+            Some((
+                meta.dwVolumeSerialNumber,
+                meta.nFileIndexHigh,
+                meta.nFileIndexLow,
+            ))
+        };
+        if identity(&primary.file)? != identity(&peer.file)? {
+            return None;
+        }
+        primary.parents.extend(peer.parents);
+        primary.parents.push(peer.file);
+        Some(primary)
+    }
+
+    fn with_links(path: &Path, links: u32) -> Option<Self> {
         if !local_path(path) {
             return None;
         }
@@ -63,9 +95,9 @@ impl Pinned {
         let mut parents = Vec::new();
         let ancestors = path.parent()?.ancestors().collect::<Vec<_>>();
         for directory in ancestors.into_iter().rev().skip(1) {
-            parents.push(open(directory, true)?);
+            parents.push(open(directory, true, 0)?);
         }
-        let file = open(path, false)?;
+        let file = open(path, false, links)?;
         if !canonical_match(path, &path.canonicalize().ok()?) {
             return None;
         }
