@@ -1551,6 +1551,7 @@
     "pendingBadge": "待授权",
     "unidentifiedTitle": "无法识别的操作",
     "unidentifiedDetail": "运行时未提供本次请求的操作、目标或参数。",
+    "unidentifiedCommandDetail": "无法确认命令身份。请拒绝本次请求或停止运行，再检查运行时追踪。",
     "unidentifiedHint": "运行时未识别请求的操作或参数，批准前请检查运行时追踪。"
   },
   "voiceSettings": {

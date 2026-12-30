@@ -1551,6 +1551,7 @@
     "pendingBadge": "Needs approval",
     "unidentifiedTitle": "Unidentified runtime action",
     "unidentifiedDetail": "The runtime did not identify the requested operation, target, or arguments.",
+    "unidentifiedCommandDetail": "Command identity is unavailable. Reject this request or stop the run, then inspect the runtime trace.",
     "unidentifiedHint": "The runtime did not identify the requested operation or arguments. Review the runtime trace before allowing."
   },
   "voiceSettings": {

@@ -2,8 +2,11 @@ import { describe, expect, it } from 'vitest';
 import {
   createApprovalToolContext,
   isGenericApprovalTitle,
+  isNativeCommandApprovalContext,
   isPersistentGrantOption,
+  isRejectApprovalOption,
   mergeApprovalSnapshotDescriptions,
+  parseCommandExecutionIdentity,
   resolveApprovalDescription,
 } from './approvalDescription';
 
@@ -208,5 +211,53 @@ describe('approvalDescription', () => {
     const merged = mergeApprovalSnapshotDescriptions(snapshots, current);
     expect(merged[0]).toMatchObject({ title: slug, call_id: callId });
     expect(merged[1]).toMatchObject({ title: 'Explicit title', detail: 'Explicit detail' });
+  });
+
+  it('preserves native_command_identified on snapshot merge and ignores unidentified command fallbacks', () => {
+    const cmdExec = parseCommandExecutionIdentity({
+      thread_id: 'thr-1',
+      turn_id: 'turn-1',
+      item_id: 'item-1',
+      approval_id: 'retry-1',
+      command: 'rg TODO src/',
+      identity_source: 'correlated_item',
+    });
+    expect(isNativeCommandApprovalContext({ approvalKind: 'command_execution' })).toBe(true);
+    expect(isRejectApprovalOption({ id: 'decline', label: 'Decline', kind: 'reject_once' })).toBe(true);
+    expect(isRejectApprovalOption({ id: 'accept', label: 'Allow once', kind: 'allow_once' })).toBe(false);
+    expect(isRejectApprovalOption({ id: 'cancel', label: 'Cancel request' })).toBe(true);
+    expect(isRejectApprovalOption({ id: 'allow', label: 'Allow once' })).toBe(false);
+
+    const [mergedIdentified] = mergeApprovalSnapshotDescriptions(
+      [{ approval_id: 'a-cmd', session_id: 's1', run_id: 'r1', title: 'Approve command execution', detail: '' }],
+      [{
+        approval_id: 'a-cmd',
+        session_id: 's1',
+        run_id: 'r1',
+        call_id: 'item-1',
+        title: 'Run command: rg TODO src/',
+        detail: 'rg TODO src/',
+        native_command_identified: true,
+        approval_kind: 'command_execution',
+        command_execution: cmdExec,
+      }],
+    );
+    expect(mergedIdentified.native_command_identified).toBe(true);
+    expect(mergedIdentified.approval_kind).toBe('command_execution');
+    expect(mergedIdentified.command_execution?.approval_id).toBe('retry-1');
+
+    const [mergedSnapshotOnly] = mergeApprovalSnapshotDescriptions(
+      [{ approval_id: 'a-cmd', session_id: 's1', run_id: 'r1', title: 'Approve command execution', detail: '' }],
+      [{
+        approval_id: 'a-cmd',
+        session_id: 's1',
+        run_id: 'r1',
+        title: 'Unidentified runtime action',
+        detail: 'Command identity is unavailable. Reject this request or stop the run, then inspect the runtime trace.',
+        native_command_identified: true,
+      }],
+    );
+    expect(mergedSnapshotOnly.native_command_identified).toBeUndefined();
+    expect(mergedSnapshotOnly.title).toBe('Approve command execution');
   });
 });

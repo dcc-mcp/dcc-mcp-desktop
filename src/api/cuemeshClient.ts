@@ -15,7 +15,13 @@ import type { PublishedImage } from '../vendor/conversation/images';
 import type { TranscriptBlock } from '../vendor/conversation/transcript-types';
 import { eventPageLimit, readEventPage, type SessionEventPosition } from '../lib/cueMeshCursor';
 import { isAssistantSnapshot, sessionMessages } from '../lib/chatTranscript';
-import { resolveApprovalDescription, type ApprovalToolContext } from '../lib/approvalDescription';
+import {
+  isNativeCommandApprovalTitle,
+  parseCommandExecutionIdentity,
+  resolveApprovalDescription,
+  type ApprovalToolContext,
+  type CommandExecutionApprovalIdentity,
+} from '../lib/approvalDescription';
 import i18n from '../i18n';
 import { assertRunOwner, belongsToRun, withLiveExecution, type LiveRunOptions, type ToolEventData } from '../lib/assistantExecution';
 import {
@@ -272,6 +278,9 @@ export interface CueMeshPendingApproval {
   expires_at?: string;
   options: CueMeshApprovalOption[];
   call_id?: string;
+  approval_kind?: string;
+  command_execution?: CommandExecutionApprovalIdentity;
+  native_command_identified?: boolean;
 }
 
 export interface CueMeshRunRecord {
@@ -321,6 +330,8 @@ export interface CueMeshPromptEvent extends SessionEventPosition {
     error?: string | null;
     title?: string;
     detail?: string;
+    approval_kind?: string;
+    command_execution?: CommandExecutionApprovalIdentity;
     summary?: string;
     layers?: Record<string, unknown>;
     option_id?: string;
@@ -1692,18 +1703,27 @@ export class CueMeshClient {
     );
     const approvals = Array.isArray(data?.approvals) ? data.approvals : [];
     return approvals.map((approval) => {
+      const { native_command_identified: _untrustedNativeCommandIdentified, ...safeApproval } = approval;
+      const commandExecution = parseCommandExecutionIdentity(safeApproval.command_execution);
       const description = resolveApprovalDescription({
-        title: approval.title,
-        detail: approval.detail,
-        callId: approval.call_id,
+        title: safeApproval.title,
+        detail: safeApproval.detail,
+        callId: safeApproval.call_id,
         events: toolContext?.snapshot(),
-        runId: approval.run_id,
+        runId: safeApproval.run_id,
+        sessionId: safeApproval.session_id || sessionId,
+        approvalKind: safeApproval.approval_kind,
+        commandExecution,
         t: (key, fallback) => i18n.t(key, fallback),
-      }, approval.options);
+      }, safeApproval.options);
       return {
-        ...approval,
+        ...safeApproval,
+        ...(commandExecution ? { command_execution: commandExecution } : {}),
         title: description.title,
         detail: description.detail,
+        ...(isNativeCommandApprovalTitle(description.title) && description.identified
+          ? { native_command_identified: true }
+          : {}),
       };
     });
   }

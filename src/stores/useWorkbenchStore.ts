@@ -91,6 +91,7 @@ import {
 import { boundedWorkBuddyMode, confirmWorkBuddyMode, isLocalWorkBuddy, policyProviderForRuntime, type Agent, type AgentRuntime } from '../windows/main/cuemesh/client';
 import { permissionModeSyncBlocksDispatch, syncPermissionMode } from '../windows/main/cuemesh/permissionModeSync';
 import { notifyWorkbenchPermissionMode } from './workbenchPermissionMode';
+import { loadContinuousExecution } from '../lib/continuousExecutionPrefs';
 
 /**
  * The legacy Workspace choice can select bounded native edits, never ACP Auto.
@@ -138,7 +139,13 @@ async function syncWorkbenchPermissionMode(params: {
   return actual === selectNativePermissionMode(bounded, params.desired) && flattenPermissionOptionValues(bounded).includes(actual);
 }
 
-import { createApprovalToolContext, mergeApprovalSnapshotDescriptions, resolveApprovalDescription } from '../lib/approvalDescription';
+import {
+  createApprovalToolContext,
+  isNativeCommandApprovalTitle,
+  mergeApprovalSnapshotDescriptions,
+  parseCommandExecutionIdentity,
+  resolveApprovalDescription,
+} from '../lib/approvalDescription';
 import { deferToIdle, runStages } from '../lib/stagedRefresh';
 import { endSpan, logTelemetry, startSpan } from '../lib/telemetryLogger';
 import { RunLatencyTracker, resolveRunStageFromEvents } from '../lib/runLatencyTracker';
@@ -2265,11 +2272,17 @@ function applyApprovalEventsToMap(
               Boolean(opt && typeof opt.id === 'string' && typeof opt.label === 'string'),
           )
         : [];
+      const approvalKind = typeof ev.data.approval_kind === 'string' && ev.data.approval_kind.trim()
+        ? ev.data.approval_kind.trim()
+        : undefined;
+      const commandExecution = parseCommandExecutionIdentity(ev.data.command_execution);
       const description = resolveApprovalDescription({
         title: ev.data.title,
         detail: ev.data.detail,
         sessionId,
         callId: ev.data.call_id ?? ev.data.tool_call_id,
+        approvalKind,
+        commandExecution,
         events: toolContext.snapshot(),
         runId,
         t: (key, fallback) => i18n.t(key, fallback),
@@ -2283,6 +2296,11 @@ function applyApprovalEventsToMap(
         expires_at: ev.data.expires_at,
         options,
         ...(ev.data.call_id ?? ev.data.tool_call_id ? { call_id: ev.data.call_id ?? ev.data.tool_call_id } : {}),
+        ...(approvalKind ? { approval_kind: approvalKind } : {}),
+        ...(commandExecution ? { command_execution: commandExecution } : {}),
+        ...(isNativeCommandApprovalTitle(description.title) && description.identified
+          ? { native_command_identified: true }
+          : {}),
       };
       const list = ensureList().filter((a) => a.approval_id !== approvalId);
       list.push(item);
@@ -3136,17 +3154,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   pendingModelWrite: null,
   runtimeChangePending: false,
   permissionMode: initialPrefs.permissionMode === 'auto' ? 'auto' : 'approval',
-  persistentMode: (() => {
-    try {
-      return (
-        typeof window !== 'undefined' &&
-        (window.localStorage.getItem('dcc.execution.continuous') === '1' ||
-          window.localStorage.getItem('dcc.codex.continuous') === '1')
-      );
-    } catch {
-      return false;
-    }
-  })(),
+  persistentMode: loadContinuousExecution(),
   composerStatusOpen: false,
   runCapabilities: { persistent: false },
 
