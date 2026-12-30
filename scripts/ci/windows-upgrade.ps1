@@ -9,6 +9,8 @@ if ((Get-Process -Name 'dcc-mcp-desktop' -ErrorAction SilentlyContinue) -or (Tes
     throw 'Refusing to replace an existing installation'
 }
 $spec = Get-Content -Raw -LiteralPath 'upgrade-inputs.json' | ConvertFrom-Json
+$targetConfig = Get-Content -Raw -LiteralPath 'src-tauri/tauri.conf.json' | ConvertFrom-Json
+$targetDisplaysLanguageSelector = [bool]$targetConfig.bundle.windows.nsis.displayLanguageSelector
 $root = Join-Path $env:RUNNER_TEMP ('buddy-upgrade-' + [Guid]::NewGuid().ToString('N'))
 $install = Join-Path $root 'installed'
 $data = Join-Path $root 'data'
@@ -140,13 +142,15 @@ $key = Get-Item -LiteralPath $productKey
 if ($key.GetValue('') -ne $install) { throw 'Unexpected registered install location' }
 $languagePreference = $key.GetValue('Installer Language')
 # Legacy releases prompt for a language even on /P when the original installation
-# was silent. Exercise their normal, previously selected language. A new candidate
-# must also upgrade the harder case with no saved language and no user interaction.
-if ($spec.mode -eq 'published' -and [version]$spec.to.version -le [version]'0.1.19') {
+# was silent. Exercise their normal, previously selected language. A target built
+# with the selector enabled needs the same saved preference, even in candidate mode.
+# A target with the selector disabled must upgrade with no saved language and no
+# user interaction.
+if (($spec.mode -eq 'published' -and [version]$spec.to.version -le [version]'0.1.19') -or $targetDisplaysLanguageSelector) {
     if (!$languagePreference) {
         New-ItemProperty -LiteralPath $productKey -Name 'Installer Language' -PropertyType String -Value '1033' | Out-Null
     }
-    $languageState = 'saved'
+    $languageState = if ($targetDisplaysLanguageSelector) { 'saved-target-config' } else { 'saved' }
 } else {
     if ($null -ne $languagePreference) {
         Remove-ItemProperty -LiteralPath $productKey -Name 'Installer Language'

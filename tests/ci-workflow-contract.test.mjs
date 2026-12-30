@@ -178,6 +178,10 @@ test('the passive Windows updater cannot be blocked by a language selection dial
   assert.equal(config.bundle.windows.nsis.displayLanguageSelector, false);
   assert.ok(config.bundle.windows.nsis.languages.includes('English'));
   assert.ok(config.bundle.windows.nsis.languages.includes('SimpChinese'));
+  const upgrade = fs.readFileSync(new URL('../scripts/ci/windows-upgrade.ps1', import.meta.url), 'utf8');
+  assert.match(upgrade, /targetConfig\s*=\s*Get-Content[\s\S]*tauri\.conf\.json/);
+  assert.match(upgrade, /targetDisplaysLanguageSelector/);
+  assert.match(upgrade, /saved-target-config/);
 });
 
 test('ci.yml result job enforces installed upgrades and required macOS checks', () => {
