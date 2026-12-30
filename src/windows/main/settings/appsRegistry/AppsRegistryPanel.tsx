@@ -254,7 +254,6 @@ function AppLibrary({ applications }: { applications: readonly AppsRegistryRow[]
                 <button
                   type="button"
                   className="apps-registry-row"
-                  aria-label={`Inspect ${app.name}`}
                   aria-pressed={wide ? selected?.id === app.id : undefined}
                   aria-expanded={wide ? undefined : selected?.id === app.id}
                   onClick={() => setSelectedId(!wide && selectedId === app.id ? null : app.id)}

@@ -55,6 +55,16 @@ const markup = () => JSON.stringify(view.toJSON());
 const button = (label: string) => view.root.findAllByType('button').find(
   b => b.props['aria-label'] === label,
 )!;
+const rowButton = (name: string) => view.root.findAllByType('button').find(
+  b => b.props.className === 'apps-registry-row'
+    && b.findAll(n => n.props.className === 'apps-registry-name' && n.children.includes(name)).length > 0,
+)!;
+const textOf = (node: unknown): string => {
+  if (typeof node === 'string' || typeof node === 'number') return String(node);
+  if (!node || typeof node !== 'object') return '';
+  const children = (node as { children?: unknown[] }).children ?? [];
+  return children.map(textOf).join('');
+};
 
 describe('Apps settings projection fixture', () => {
   it.each(['unsupported', 'disconnected', 'loading', 'error'] as const)('is fail-closed for %s', kind => {
@@ -71,9 +81,28 @@ describe('Apps settings projection fixture', () => {
     expect(markup()).toContain('Private Editor');
     expect(markup()).toContain('Authorization: Denied');
     expect(markup()).toContain('Capability: Not confirmed');
-    act(() => button('Inspect Preview Job').props.onClick());
+    act(() => rowButton('Preview Job').props.onClick());
     expect(markup()).toContain('Connection: Not required');
     expect(button('Register app').props.disabled).toBe(true);
+  });
+
+  it('keeps row source and evidence cues accessible instead of overriding button text', () => {
+    mount(ready, 380);
+    const editorRow = rowButton('Private Editor');
+    expect(editorRow.props['aria-label']).toBeUndefined();
+    const editorText = textOf(editorRow);
+    expect(editorText).toContain('Private Editor');
+    expect(editorText).toContain('Owner registration');
+    expect(editorText).toContain('Installed');
+    expect(editorText).toContain('Access denied');
+
+    const jobRow = rowButton('Preview Job');
+    expect(jobRow.props['aria-label']).toBeUndefined();
+    const jobText = textOf(jobRow);
+    expect(jobText).toContain('Preview Job');
+    expect(jobText).toContain('Provider inventory');
+    expect(jobText).toContain('Install unknown');
+    expect(jobText).toContain('Access unknown');
   });
 
   it('filters the supplied view only and supports alias search', () => {
@@ -93,11 +122,11 @@ describe('Apps settings projection fixture', () => {
 
   it('opens the selected application evidence without changing authority or invoking actions', () => {
     mount(ready);
-    expect(button('Inspect Private Editor').props['aria-pressed']).toBe(true);
-    expect(button('Inspect Preview Job').props['aria-pressed']).toBe(false);
-    act(() => button('Inspect Preview Job').props.onClick());
-    expect(button('Inspect Private Editor').props['aria-pressed']).toBe(false);
-    expect(button('Inspect Preview Job').props['aria-pressed']).toBe(true);
+    expect(rowButton('Private Editor').props['aria-pressed']).toBe(true);
+    expect(rowButton('Preview Job').props['aria-pressed']).toBe(false);
+    act(() => rowButton('Preview Job').props.onClick());
+    expect(rowButton('Private Editor').props['aria-pressed']).toBe(false);
+    expect(rowButton('Preview Job').props['aria-pressed']).toBe(true);
     expect(markup()).toContain('Connection: Not required');
     expect(markup()).toContain('Capability: Not confirmed');
     expect(markup()).not.toContain('Authorization: Denied');
@@ -107,27 +136,27 @@ describe('Apps settings projection fixture', () => {
 
   it('keeps the selected evidence in the visible filtered list, with a safe empty state and clear search', () => {
     mount(ready);
-    act(() => button('Inspect Preview Job').props.onClick());
+    act(() => rowButton('Preview Job').props.onClick());
     act(() => button('Installed').props.onClick());
     expect(markup()).not.toContain('Preview Job');
-    expect(button('Inspect Private Editor').props['aria-pressed']).toBe(true);
+    expect(rowButton('Private Editor').props['aria-pressed']).toBe(true);
     act(() => view.root.findByType('input').props.onChange({ target: { value: 'not-a-match' } }));
     expect(markup()).toContain('No matching applications.');
     expect(markup()).not.toContain('Authorization: Denied');
     act(() => button('Clear search').props.onClick());
     expect(view.root.findByType('input').props.value).toBe('');
-    expect(button('Inspect Private Editor').props['aria-pressed']).toBe(true);
+    expect(rowButton('Private Editor').props['aria-pressed']).toBe(true);
   });
 
   it('never keeps evidence for a removed selection or for a prior disconnected snapshot', () => {
     mount(ready);
-    act(() => button('Inspect Preview Job').props.onClick());
+    act(() => rowButton('Preview Job').props.onClick());
     if (ready.kind !== 'ready') throw Error('Invalid fixture');
     act(() => view.update(createElement(AppsRegistryPanel, {
       state: { ...ready, applications: ready.applications.slice(0, 1) }, onRefresh,
     })));
     expect(markup()).not.toContain('Preview Job');
-    expect(button('Inspect Private Editor').props['aria-pressed']).toBe(true);
+    expect(rowButton('Private Editor').props['aria-pressed']).toBe(true);
     act(() => view.update(createElement(AppsRegistryPanel, { state: { kind: 'unsupported' }, onRefresh })));
     expect(markup()).not.toContain('Private Editor');
     expect(markup()).not.toContain('Authorization: Denied');
@@ -135,18 +164,18 @@ describe('Apps settings projection fixture', () => {
 
   it('restores focus and closes all compact evidence without selecting another row', () => {
     mount(ready, 380);
-    expect(button('Inspect Private Editor').props['aria-expanded']).toBe(false);
-    expect(button('Inspect Preview Job').props['aria-expanded']).toBe(false);
+    expect(rowButton('Private Editor').props['aria-expanded']).toBe(false);
+    expect(rowButton('Preview Job').props['aria-expanded']).toBe(false);
     expect(markup()).not.toContain('Authorization: Denied');
-    act(() => button('Inspect Preview Job').props.onClick());
+    act(() => rowButton('Preview Job').props.onClick());
     const focus = vi.fn();
     act(() => button('Close details').props.onClick({
       currentTarget: { closest: () => ({ querySelector: () => ({ focus }) }) },
     }));
     expect(focus).toHaveBeenCalledOnce();
-    expect(button('Inspect Private Editor').props['aria-expanded']).toBe(false);
-    expect(button('Inspect Preview Job').props['aria-expanded']).toBe(false);
-    expect(button('Inspect Private Editor').props['aria-pressed']).toBeUndefined();
+    expect(rowButton('Private Editor').props['aria-expanded']).toBe(false);
+    expect(rowButton('Preview Job').props['aria-expanded']).toBe(false);
+    expect(rowButton('Private Editor').props['aria-pressed']).toBeUndefined();
     expect(markup()).not.toContain('Capability: Not confirmed');
     expect(view.root.findAllByType('button').some(b => b.props['aria-label'] === 'Close details')).toBe(false);
     expect(onRefresh).not.toHaveBeenCalled();
@@ -154,24 +183,23 @@ describe('Apps settings projection fixture', () => {
 
   it('keeps responsive selection truthful across the container breakpoint', () => {
     mount(ready, 779);
-    const job = 'Inspect Preview Job';
-    expect(button(job).props['aria-expanded']).toBe(false);
+    expect(rowButton('Preview Job').props['aria-expanded']).toBe(false);
     resize(780);
-    expect(button('Inspect Private Editor').props['aria-pressed']).toBe(true);
-    expect(button(job).props['aria-expanded']).toBeUndefined();
+    expect(rowButton('Private Editor').props['aria-pressed']).toBe(true);
+    expect(rowButton('Preview Job').props['aria-expanded']).toBeUndefined();
     resize(779);
-    expect(button('Inspect Private Editor').props['aria-expanded']).toBe(false);
-    act(() => button(job).props.onClick());
-    expect(button(job).props['aria-expanded']).toBe(true);
+    expect(rowButton('Private Editor').props['aria-expanded']).toBe(false);
+    act(() => rowButton('Preview Job').props.onClick());
+    expect(rowButton('Preview Job').props['aria-expanded']).toBe(true);
     expect(markup()).toContain('Connection: Not required');
     resize(780);
-    expect(button(job).props['aria-pressed']).toBe(true);
+    expect(rowButton('Preview Job').props['aria-pressed']).toBe(true);
     expect(markup()).not.toContain('Close details');
     resize(779);
-    expect(button(job).props['aria-expanded']).toBe(true);
+    expect(rowButton('Preview Job').props['aria-expanded']).toBe(true);
     expect(markup()).toContain('Close details');
-    act(() => button(job).props.onClick());
-    expect(button(job).props['aria-expanded']).toBe(false);
+    act(() => rowButton('Preview Job').props.onClick());
+    expect(rowButton('Preview Job').props['aria-expanded']).toBe(false);
     expect(markup()).not.toContain('Connection: Not required');
     act(() => view.update(createElement(AppsRegistryPanel, { state: { kind: 'disconnected' }, onRefresh })));
     expect(disconnect).toHaveBeenCalledOnce();
