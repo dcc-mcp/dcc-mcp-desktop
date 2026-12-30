@@ -7,8 +7,16 @@ import { nativeSessionMode } from './nativeSessionMode';
 import { logTelemetry } from '../lib/telemetryLogger';
 import { confirmsSessionChoice, validateSelection, type SessionSelection } from './sessionModelChoice';
 
-export type SessionOperation = 'inspect' | 'restrict' | 'submit' | 'observe' | 'select';
-type Failure = SessionPolicyErrorCode | 'scheduler_unavailable' | 'busy' | 'unknown_delivery' | 'needs_reconciliation';
+export type SessionOperation = 'inspect' | 'restrict' | 'preflight' | 'submit' | 'observe' | 'select';
+type Failure = SessionPolicyErrorCode | 'scheduler_unavailable' | 'busy' | 'unknown_delivery' |
+  'needs_reconciliation' | 'awaiting_approval' | 'selection_changed';
+
+interface SubmissionCheck {
+  expectedModel: string;
+  expectedEffort: string | null;
+  expectedRevision: number;
+  expectedMode?: string;
+}
 export class SessionOperationError extends Error {
   constructor(readonly operation: SessionOperation, readonly code: Failure) {
     super(code);
@@ -100,10 +108,12 @@ export function agentSession(client: CueMeshClient, binding: SessionPolicyScope,
   const { sessionId, agentId, connectionRevision } = scope;
   const current = () => connectionRevision === client.getConnectionRevision();
   const native = nativeSessionMode(client, scope);
-  async function requireIdle(operation: 'restrict' | 'submit' | 'select') {
+  async function requireIdle(operation: 'restrict' | 'preflight' | 'submit' | 'select') {
     const activity = await client.sessionActivityState(sessionId, agentId);
     if (!current()) throw new SessionPolicyError('stale');
-    if (activity === 'needs_reconciliation') throw new SessionOperationError(operation, activity);
+    if (activity === 'needs_reconciliation' || activity === 'awaiting_approval') {
+      throw new SessionOperationError(operation, activity);
+    }
     if (activity === 'unverified') throw new SessionPolicyError('unverified');
     if (activity !== 'idle') throw new SessionOperationError(operation, 'busy');
   }
@@ -130,7 +140,55 @@ export function agentSession(client: CueMeshClient, binding: SessionPolicyScope,
     return client.getSessionPolicy(scope);
   }
 
+  // This check never posts a run or changes an option. A later submission must run it again.
+  async function checkSubmission(operation: 'preflight' | 'submit',
+    { expectedModel, expectedEffort, expectedRevision, expectedMode }: Omit<SubmissionCheck, 'expectedEffort'> & {
+      expectedEffort?: string | null;
+    }) {
+    if (!expectedModel || !Number.isSafeInteger(expectedRevision) || expectedRevision < 0 ||
+        (operation === 'preflight' && expectedEffort === undefined)) throw new SessionPolicyError('invalid');
+    const scheduler = await checkScheduler(client, instanceId);
+    if (!current()) throw new SessionPolicyError('stale');
+    const before = await policy();
+    if (before.revoked || before.sync_state === 'revoked') throw new SessionPolicyError('revoked');
+    if (before.revision !== expectedRevision) throw new SessionPolicyError('conflict');
+    const [catalog, pending, mode, agents] = await Promise.all([
+      client.discoverModelCatalog(agentId, sessionId), client.listSessionApprovals(sessionId), native.read(before),
+      client.listAgents(AbortSignal.timeout(5000)),
+    ]);
+    if (!current()) throw new SessionPolicyError('stale');
+    const matches = agents.filter(agent => agent.id === agentId);
+    if (matches.length !== 1) throw new SessionPolicyError('stale');
+    if (matches[0].enabled === false || matches[0].can_chat !== true) throw new SessionPolicyError('forbidden');
+    if (matches[0].available !== true || matches[0].available_pending) throw new SessionPolicyError('unavailable');
+    if (pending.length) throw new SessionOperationError(operation, 'awaiting_approval');
+    await requireIdle(operation);
+    if (!catalog.sessionManaged || catalog.unconfirmed ||
+        !client.isCurrentModelCatalog(catalog, agentId, sessionId) ||
+        !catalog.models.some(m => m.value === catalog.currentModel && !m.disabled)) throw new SessionPolicyError('unverified');
+    const effort = catalog.currentEffort || null;
+    if (catalog.currentModel !== expectedModel || (expectedEffort !== undefined && effort !== expectedEffort)) {
+      throw new SessionOperationError(operation, 'selection_changed');
+    }
+    const checked = await resolveBoundSessionPolicy({
+      client, sessionId, agentId, permissionMode: 'approval', observed: before, isCurrent: current,
+    });
+    if (checked.source === 'unsupported') {
+      if (!mode) throw new SessionPolicyError('unsupported');
+      if (mode.current !== expectedMode) throw new SessionPolicyError('conflict');
+      if (!mode.allowsApprovalFlow) throw new SessionPolicyError('unsafe');
+    } else if (checked.source !== 'session' || expectedMode !== undefined) {
+      throw new SessionPolicyError('unsupported');
+    }
+    if (!current() || !checked.policy) throw new SessionPolicyError('stale');
+    return {
+      sessionId, agentId, model: catalog.currentModel, effort, scheduler: scheduler.state,
+      policy: projectPolicy(checked.policy), nativeMode: mode?.current ?? null, submitted: false as const,
+    };
+  }
+
   return {
+    preflight: (input: SubmissionCheck) => perform('preflight', () => checkSubmission('preflight', input)),
     inspect: () => perform('inspect', async () => {
       const before = await policy();
       const [catalog, approvals, nativeMode, activity] = await Promise.all([
@@ -217,33 +275,13 @@ export function agentSession(client: CueMeshClient, binding: SessionPolicyScope,
           nativePolicyIssue(readback)) throw new SessionPolicyError('unverified');
       return { ...projectPolicy(readback), nativeMode: null };
     }),
-    submit: (text: string, requestId: string, expectedModel: string, revision: number, expectedMode?: string) =>
+    submit: (text: string, requestId: string, expectedModel: string, revision: number,
+      expectedMode?: string, expectedEffort?: string | null) =>
       perform('submit', async () => {
         if (!text?.trim() || text.length > 16_384 || !/^[a-zA-Z0-9_-]{16,96}$/.test(requestId)) {
           throw new SessionOperationError('submit', 'invalid');
         }
-        await checkScheduler(client, instanceId);
-        if (!current()) throw new SessionPolicyError('stale');
-        const before = await policy();
-        if (before.revision !== revision) throw new SessionPolicyError('conflict');
-        const [catalog, pending, mode] = await Promise.all([
-          client.discoverModelCatalog(agentId, sessionId), client.listSessionApprovals(sessionId), native.read(before),
-        ]);
-        if (pending.length) throw new SessionOperationError('submit', 'busy');
-        await requireIdle('submit');
-        if (!current() || !catalog.sessionManaged || catalog.unconfirmed || !expectedModel ||
-            !client.isCurrentModelCatalog(catalog, agentId, sessionId) || catalog.currentModel !== expectedModel ||
-            !catalog.models.some(m => m.value === expectedModel && !m.disabled)) throw new SessionPolicyError('unverified');
-        const checked = await resolveBoundSessionPolicy({
-          client, sessionId, agentId, permissionMode: 'approval', observed: before, isCurrent: current,
-        });
-        if (checked.source === 'unsupported') {
-          if (!mode) throw new SessionPolicyError('unsupported');
-          if (mode.current !== expectedMode) throw new SessionPolicyError('conflict');
-          if (!mode.allowsApprovalFlow) throw new SessionPolicyError('unsafe');
-        } else if (checked.source !== 'session' || expectedMode !== undefined) {
-          throw new SessionPolicyError('unsupported');
-        }
+        await checkSubmission('submit', { expectedModel, expectedEffort, expectedMode, expectedRevision: revision });
         if (!current()) throw new SessionPolicyError('stale');
         try {
           const run = await client.startSessionRun({ sessionId, agentId, content: text, requestId });

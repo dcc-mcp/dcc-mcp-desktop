@@ -150,7 +150,7 @@ async function echoOnce(side: Selected, prompt: string, marker: string, proof: A
   report(entry);
   const accepted = side.actor === 'codebuddy'
     ? await throughComposer(side, prompt)
-    : await api.submit(prompt, requestId, side.model, proof.revision, proof.expectedMode);
+    : await api.submit(prompt, requestId, side.model, proof.revision, proof.expectedMode, side.effort || null);
   entry.submitted = true;
   entry.receipt = accepted.status;
   console.error(JSON.stringify({ stage, receipt: accepted.status }));
@@ -193,18 +193,28 @@ async function echoOnce(side: Selected, prompt: string, marker: string, proof: A
   throw new ContractError('receipt-timeout');
 }
 
-function inspectFromAgent(input: { origin: string; instance: string; token: string }, side: Selected) {
+function inspectFromAgent(input: { origin: string; instance: string; token: string }, side: Selected,
+  proof: Awaited<ReturnType<typeof preflight>>) {
   stage = 'agent-cli-' + side.actor;
-  const run = spawnSync(process.execPath, ['node_modules/vite-node/vite-node.mjs', 'scripts/agent-session.ts'], {
-    windowsHide: true, encoding: 'utf8', timeout: 30_000,
-    input: JSON.stringify({ origin: input.origin, token: input.token, instanceId: input.instance,
-      sessionId: side.session, agentId: side.actor, operation: 'inspect' }),
+  const binding = { sessionId: side.session, agentId: side.actor };
+  const expected = { ...binding, operation: 'preflight', expectedModel: side.model, expectedEffort: side.effort || null,
+    expectedRevision: proof.revision, expectedMode: proof.expectedMode };
+  const requests = [
+    { ...binding, origin: input.origin, token: input.token, instanceId: input.instance, operation: 'inspect' },
+    { ...expected, expectedModel: 'unselected-' + randomUUID() },
+    expected,
+  ];
+  const run = spawnSync(process.execPath, ['node_modules/vite-node/vite-node.mjs', 'scripts/agent-session.ts', '--stream'], {
+    windowsHide: true, encoding: 'utf8', timeout: 45_000,
+    input: requests.map(request => JSON.stringify(request)).join('\n') + '\n',
   });
   if (run.error || run.signal) {
     const code = (run.error as NodeJS.ErrnoException | undefined)?.code;
     throw new ContractError('inspect-' + (code ?? run.signal));
   }
-  const result = JSON.parse(run.stdout?.trim().split('\n').at(-1) || '{}');
+  const replies = run.stdout.trim().split(/\r?\n/).map(line => JSON.parse(line));
+  check(replies.length === requests.length, 'preflight-receipt-count');
+  const [result, conflict, checked] = replies;
   check(run.status === 0 && result.ok, 'inspect-' + (result.code ?? ('exit-' + run.status)));
   check(result.result.sessionId === side.session && result.result.agentId === side.actor &&
     result.result.model === side.model && result.result.scheduler === 'advancing' &&
@@ -212,8 +222,14 @@ function inspectFromAgent(input: { origin: string; instance: string; token: stri
   check(result.result.activity === 'idle' && (side.actor !== 'codex'
     ? ['plan', 'read-only'].includes(result.result.nativeMode?.current)
     : result.result.policy?.configured === 'read-only'), 'permission-mismatch');
+  check(!conflict.ok && conflict.code === 'selection_changed', 'preflight-accepted-stale-model');
+  check(checked.ok && checked.result.submitted === false && checked.result.model === side.model &&
+    checked.result.effort === expected.expectedEffort && checked.result.policy.revision === proof.revision &&
+    checked.result.sessionId === side.session && checked.result.agentId === side.actor &&
+    checked.result.scheduler === 'advancing' && checked.result.nativeMode === (proof.expectedMode ?? null),
+    'preflight-' + (checked.code || 'mismatch'));
   report({ stage, confirmed: true, models: result.result.models.length,
-    nativeMode: result.result.nativeMode?.current ?? null });
+    nativeMode: result.result.nativeMode?.current ?? null, staleRejected: true, preflight: true, submitted: 0 });
 }
 
 function exerciseControl(input: { origin: string; instance: string; token: string; nonce: string },
@@ -307,7 +323,7 @@ async function codeBuddy(input: { origin: string; token: string; instance: strin
   const side = await select('codebuddy');
   const proof = await preflight(side);
   check((await client.getSessionMessages(initial.id)).messages.length === 0, 'unexpected-history');
-  inspectFromAgent(input, side);
+  inspectFromAgent(input, side, proof);
   await checkScheduler(client, input.instance);
   if (!input.nonce) {
     stage = 'preflight-codebuddy';
@@ -407,7 +423,7 @@ async function run() {
   const plans = [];
   for (const side of [left, right]) plans.push({ side, proof: await preflight(side) });
   if (!input.nonce) {
-    for (const side of [left, right]) inspectFromAgent(input, side);
+    for (const { side, proof } of plans) inspectFromAgent(input, side, proof);
     exerciseControl(input, [left, right, left]);
   }
   if (input.nonce) {

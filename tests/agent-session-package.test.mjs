@@ -27,6 +27,8 @@ test('the agent command runs outside the project with no dependency tree or save
     const contract = { operation: 'describe' };
     const [description] = run(contract);
     assert.equal(description.result.commands.select.scope, 'session');
+    assert.equal(description.result.commands.preflight.readOnly, true);
+    assert.equal(description.result.commands.preflight.mayConsumeQuota, false);
     assert.equal(description.result.commands.submit.mayConsumeQuota, true);
     assert.equal(description.result.commands.switch.streamOnly, true);
     const replies = run(contract, { origin: 'https://invalid.example', token: 'private-marker', operation: 'targets' }, contract);

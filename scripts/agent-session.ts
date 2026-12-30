@@ -53,8 +53,10 @@ const contract = {
     cancel: { scope: 'session', streamOnly: true, required: ['id'], target: 'pending-selection' },
     reconcile: { scope: 'session', streamOnly: true, required: ['id'], target: 'pending-selection' },
     restrict: { scope: 'session', required: ['expectedRevision'], ifNative: ['expectedMode'] },
+    preflight: { scope: 'session', required: ['expectedModel', 'expectedEffort', 'expectedRevision'],
+      ifNative: ['expectedMode'], mayConsumeQuota: false, readOnly: true },
     submit: { scope: 'session', required: ['text', 'requestId', 'expectedModel', 'expectedRevision'],
-      ifNative: ['expectedMode'], mayConsumeQuota: true },
+      optional: ['expectedEffort'], ifNative: ['expectedMode'], mayConsumeQuota: true },
     observe: { scope: 'session', required: ['runId'] },
     diagnostics: { scope: 'process', required: ['pid'], optional: ['since'], singleOnly: true },
   },
@@ -124,10 +126,16 @@ async function connect(request: Request) {
             (afterRunId && !stream)) throw new RequestError('invalid_input');
         return await active.select({ kind, expectedModel, expectedEffort, expectedRevision, value }, afterRunId);
       }
-      if (operation === 'submit' && valid(entry.text) && valid(entry.requestId) && valid(entry.expectedModel) &&
-          typeof expectedRevision === 'number') {
+      if ((operation === 'preflight' || operation === 'submit') &&
+          valid(entry.expectedModel) && typeof expectedRevision === 'number') {
         if (active.hasPending()) throw new RequestError('busy');
-        return await api.submit(entry.text, entry.requestId, entry.expectedModel, expectedRevision, expectedMode);
+        const expectedEffort = entry.expectedEffort === null ? null : optionalText(entry.expectedEffort);
+        if (operation === 'preflight') {
+          if ('text' in entry || 'requestId' in entry || expectedEffort === undefined) throw new RequestError('invalid_input');
+          return await api.preflight({ expectedModel: entry.expectedModel, expectedEffort, expectedRevision, expectedMode });
+        }
+        if (!valid(entry.text) || !valid(entry.requestId)) throw new RequestError('invalid_input');
+        return await api.submit(entry.text, entry.requestId, entry.expectedModel, expectedRevision, expectedMode, expectedEffort);
       }
       throw new RequestError('invalid_input');
     } catch (error) {

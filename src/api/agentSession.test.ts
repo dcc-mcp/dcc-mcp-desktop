@@ -31,7 +31,7 @@ function transport(localCommand = false) {
     acp: { transport: 'command', protocol: 'acp', available: true, configured: true },
   } };
   const state = {
-    commands: [] as string[], ticks: 0, heartbeat: true, instance: 'local', stage: 'running',
+    actor, commands: [] as string[], ticks: 0, heartbeat: true, instance: 'local', stage: 'running',
     session: { ...session, agent_id: actor.id },
     policy: (localCommand ? {
       ...configured, provider: 'generic-acp', desired: null, configured: null, sync_state: 'unsupported',
@@ -313,6 +313,71 @@ describe('agent session contract', () => {
     const result = await api.observe(run.id);
     expect(result).toMatchObject({ failure: code, reply: null, terminal: true });
     expect(JSON.stringify(result)).not.toContain('private-marker');
+  });
+
+  const expected = { expectedModel: 'test', expectedEffort: 'high', expectedRevision: 3 };
+
+  it.each([true, false])('checks the live selection without sending or granting access (native %s)', async local => {
+    const { api, state } = transport(local);
+    const outcome = api.preflight({ ...expected, ...(local ? { expectedMode: 'default' } : {}) });
+    await vi.advanceTimersByTimeAsync(600);
+    await expect(outcome).resolves.toMatchObject({
+      submitted: false, scheduler: 'advancing', model: expected.expectedModel, effort: expected.expectedEffort,
+      nativeMode: local ? 'default' : null, policy: { verified: false, revision: 3 },
+    });
+    expect(state.commands).toEqual([]);
+    expect(state.lastKey).toBe('');
+  });
+
+  it.each([
+    ['model', 'selection_changed'], ['effort', 'selection_changed'], ['active', 'busy'],
+    ['approval', 'awaiting_approval'], ['revoked', 'revoked'], ['revision', 'conflict'],
+    ['incomplete', 'unverified'], ['unresolved', 'needs_reconciliation'], ['stopped', 'scheduler_unavailable'],
+    ['blocked', 'forbidden'], ['unavailable', 'unavailable'], ['mode', 'conflict'], ['elevated', 'unsafe'],
+  ] as const)('returns an actionable failure for %s before dispatch', async (scenario, code) => {
+    const native = scenario === 'mode' || scenario === 'elevated';
+    const { api, state } = transport(native);
+    const input = { ...expected, expectedMode: native ? 'default' : undefined };
+    switch (scenario) {
+      case 'model': input.expectedModel = 'previous'; break;
+      case 'effort': input.expectedEffort = 'low'; break;
+      case 'active': state.active = true; break;
+      case 'approval': state.approvals.push({
+        session_id: scope.sessionId, run_id: run.id, approval_id: 'ours', options: [],
+      }); break;
+      case 'revoked': state.policy.revoked = true; break;
+      case 'revision': state.policy.revision = 4; break;
+      case 'incomplete': state.truncated = true; break;
+      case 'unresolved': state.unresolved = true; break;
+      case 'stopped': state.heartbeat = false; break;
+      case 'blocked': state.actor.can_chat = false; break;
+      case 'unavailable': state.actor.available = false; break;
+      case 'mode': state.currentMode = 'plan'; break;
+      case 'elevated': input.expectedMode = state.currentMode = 'acceptEdits'; break;
+    }
+    const outcome = api.preflight(input).catch(error => error);
+    await vi.advanceTimersByTimeAsync(6100);
+    expect(await outcome).toMatchObject({ operation: 'preflight', code });
+    expect(state.commands).toEqual([]);
+  });
+
+  it('checks the actual effort and approvals again after an earlier success', async () => {
+    const { api, state } = transport();
+    const outcome = api.preflight(expected);
+    await vi.advanceTimersByTimeAsync(600);
+    await expect(outcome).resolves.toMatchObject({ submitted: false });
+    state.allowChange = true;
+    state.effort = 'low';
+    const submit = () => api.submit('private-prompt', requestId, 'test', 3, undefined, 'high').catch(err => err);
+    const stale = submit();
+    await vi.advanceTimersByTimeAsync(600);
+    expect(await stale).toMatchObject({ code: 'selection_changed' });
+    state.effort = 'high';
+    state.approvals.push({ session_id: scope.sessionId, run_id: run.id, approval_id: 'ours', options: [] });
+    const blocked = submit();
+    await vi.advanceTimersByTimeAsync(600);
+    expect(await blocked).toMatchObject({ code: 'awaiting_approval' });
+    expect(state.commands).toEqual([]);
   });
 
   it.each([0, 403, 409, 503])('preserves one submission key without automatic replay for %i', async code => {

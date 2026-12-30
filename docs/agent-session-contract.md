@@ -39,8 +39,19 @@ Send `{"operation":"describe"}` to discover supported commands without opening a
 | `cancel` | `id`, stream only | Discard a pending model or effort change without cancelling the underlying run. |
 | `reconcile` | `id`, stream only | Check the original run and apply the pending choice once after successful completion. |
 | `restrict` | `expectedRevision`, plus `expectedMode` when a native mode is present | Request a bounded plan or read-only selection. Check the authenticated revision and read back the selection. |
-| `submit` | `text`, `requestId`, `expectedModel`, `expectedRevision`, plus `expectedMode` for native mode | Submit one text turn to the exact session-managed destination. Use a fresh UUID per intent. The result identifies the accepted run. |
+| `preflight` | `expectedModel`, `expectedEffort`, `expectedRevision`, plus `expectedMode` for native mode | Check the live submission conditions without a prompt or a run. Pass null for a missing effort. |
+| `submit` | `text`, `requestId`, `expectedModel`, `expectedRevision`, plus `expectedMode` for native mode | Submit one text turn to the exact session-managed destination. Include `expectedEffort` to reject an intervening effort change. Use a fresh UUID per intent. The result identifies the accepted run. |
 | `observe` | `runId` | Check the owning session and run, terminal state, pending approvals, reply, persistence and permission proof. |
+
+Run `preflight` with the values read from `inspect`. It accepts neither text nor a request ID. Success returns `submitted: false` with the checked selection, scheduler state and permission evidence. A successful check neither reserves the model nor guarantees provider admission. Every `submit` checks current conditions again.
+
+| Result | Next step |
+| --- | --- |
+| `selection_changed` or `conflict` | Read the current model, effort, permission revision and native mode again. |
+| `awaiting_approval` | Inspect the pending references and hand the decision to the operator. |
+| `busy` or `needs_reconciliation` | Observe the existing run or review its result before attempting any new work. |
+| `scheduler_unavailable` | Check the linked scheduler and instance identity. |
+| `forbidden`, `revoked`, `unsafe`, `unverified` or `unsupported` | Check the authenticated assistant and its permission evidence. Never grant access automatically. |
 
 A queue acknowledgement does not mean the provider received a message. Poll `observe` for that run ID. On `unknown_delivery`, inspect the original conversation before deciding whether to retry. Do not create a replacement chat or generate a new request ID to recover an uncertain submission. An approval ID is only an observation. The caller cannot approve a request through this interface.
 
