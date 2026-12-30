@@ -10,6 +10,7 @@ import { WORKBENCH_PREFS } from '../../lib/companionPreferences';
 import { OnboardingWizardModal } from '../../components/guidance/OnboardingWizardModal';
 import { ChatNavigation } from './ChatNavigation';
 import { LayoutMore } from './LayoutMore';
+import { CustomTitlebar } from './TitlebarAndRail';
 import { chatDimensions, isNewChat, useChatLayout, type ChatLayout } from './useChatLayout';
 
 vi.mock('./HybridComposer', () => ({ CHAT_SKIN_PRESETS: [], skinLabel: () => '' }));
@@ -20,7 +21,8 @@ vi.mock('./WorkspaceModeSidebar', () => ({
   WorkspaceModeSidebar: ({ collapsed, onToggle }) =>
     h('button', { 'data-drawer-toggle': collapsed ? 'expand' : 'collapse', onClick: onToggle }),
 }));
-vi.mock('./TitlebarAndRail', () => ({
+vi.mock('./TitlebarAndRail', async original => ({
+  ...await original<typeof import('./TitlebarAndRail')>(),
   ActivityRail: ({ onToggle }) => h('button', { 'data-activity-toggle': true, onClick: onToggle }),
 }));
 vi.mock('react-i18next', async original => ({
@@ -185,8 +187,7 @@ it('keeps a restore target after a manual fold without adding chrome to a fresh 
   expect(chat).toMatchObject({ expanded: false, leftWidth: 0 });
 });
 
-it('recovers a folded rail from the title bar in a stacked desktop window', async () => {
-  const { CustomTitlebar } = await vi.importActual<typeof import('./TitlebarAndRail')>('./TitlebarAndRail');
+it('recovers a folded rail from the title bar in a stacked desktop window', () => {
   function Surface() {
     chat = useChatLayout({ state: useWorkbenchStore(), width: 380, active: true, widePreview: false, leaveWidePreview: () => {} });
     return h('div', {}, h(CustomTitlebar, { chat }), h(ChatNavigation, { chat }));
@@ -254,8 +255,7 @@ it('keeps exiting drawer inert and aria-hidden during repeated hide/show and com
   expect(find({ 'data-chat-rail': true })).toHaveLength(1);
 });
 
-it('preserves the editor focus on pointer toggles and keeps native controls when the header is hidden', async () => {
-  const { CustomTitlebar } = await vi.importActual<typeof import('./TitlebarAndRail')>('./TitlebarAndRail');
+it('preserves the editor focus on pointer toggles and keeps native controls when the header is hidden', () => {
   vi.spyOn(commands, 'isTauriRuntime').mockReturnValue(true);
   vi.spyOn(commands, 'subscribeWindowMaximized').mockResolvedValue(() => {});
   class Editor {
