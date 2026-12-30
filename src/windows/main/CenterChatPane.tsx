@@ -123,7 +123,7 @@ import {
 import type { SubmitMode } from '../../platform/dockTheme';
 import { isProactiveTurn } from '../../lib/autonomy';
 import { modelChangesByTurn } from '../../stores/modelChanges';
-import { ModelChangeDivider } from '../../components/chat/ModelChangeDivider';
+import { ModelChangeAnnouncer, ModelChangeDivider } from '../../components/chat/ModelChangeDivider';
 import { classifyTurnFailure } from '../../lib/threadLifecycle';
 import { panelSendFailure } from '../../stores/panelSendFailure';
 
@@ -1331,6 +1331,9 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
   );
   const activeSessionId = activeThread?.cuemeshSessionId ?? '';
   const connection = cuemeshClient.getConnectionRevision();
+  const lastChange = workbench.modelChanges?.at(-1);
+  const announcement = lastChange && lastChange.connection === connection &&
+    lastChange.session === activeSessionId && lastChange.agent === activeThread?.agentId ? lastChange : undefined;
   const changesByTurn = useMemo(
     () => modelChangesByTurn(workbench.modelChanges, activeThread, connection),
     [workbench.modelChanges, activeThread, connection],
@@ -2063,6 +2066,8 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
         </header>
       )}
 
+      <ModelChangeAnnouncer key={JSON.stringify([connection, activeSessionId, activeThread?.agentId])}
+        latest={announcement} />
       {/* Keep the same transcript, composer and input nodes through all layout changes. */}
       <FocusChat chatTextSize={!embedded && !mobile ? chatTextSize : undefined}
         backdrop={landing && !chat.minimal &&
@@ -2193,8 +2198,8 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
                     outcome={turn === latestTurn && turn.runId && lastResult?.runId === turn.runId &&
                       lastResult.sessionId === activeSessionId ? lastResult.state : undefined} />
                 </TurnOutputScope>
-                {changesByTurn.get(turn.id)?.map((change, index) =>
-                  <ModelChangeDivider key={index} from={change.from} to={change.to} />)}
+                {changesByTurn.get(turn.id)?.map(change =>
+                  <ModelChangeDivider key={change.sequence} from={change.from} to={change.to} />)}
               </div>
             );
           })}

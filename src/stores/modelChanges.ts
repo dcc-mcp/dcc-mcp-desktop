@@ -3,6 +3,7 @@ import { isProactiveTurn } from '../lib/autonomy';
 import type { WorkbenchState } from './useWorkbenchStore';
 
 export interface ModelChange {
+  sequence: number;
   connection: number;
   session: string;
   agent: string;
@@ -31,11 +32,22 @@ export function confirmedModelChange(state: Source, connection: number,
   const from = before.models.find(item => item.value === prior)?.label || prior;
   const to = after.models.find(item => item.value === current)?.label || current;
   const entry: ModelChange = {
+    sequence: (state.modelChanges.at(-1)?.sequence ?? 0) + 1,
     connection, session: thread.cuemeshSessionId, agent: thread.agentId, turn: anchor.id,
     run: anchor.runId || undefined, from: from === to ? prior : from, to: from === to ? current : to,
   };
   const recent = state.modelChanges.filter(item => item.connection === connection).slice(-127);
   return { modelChanges: [...recent, entry] };
+}
+
+/** Bind an optimistic anchor only after admission to the same session and agent. */
+export function bindModelChangeRun(events: ModelChange[], connection: number, session: string,
+  agent: string, turn: string, receipt: { id: string; session_id?: string | null; agent_id?: string | null }) {
+  if (!events.length || !receipt.id || receipt.session_id !== session || receipt.agent_id !== agent) return events;
+  const matches = (event: ModelChange) => !event.run && event.connection === connection &&
+    event.session === session && event.agent === agent && event.turn === turn;
+  if (!events.some(matches)) return events;
+  return events.map(event => matches(event) ? { ...event, run: receipt.id } : event);
 }
 
 /** Server history can replace an optimistic turn ID. Its native run ID stays stable. */

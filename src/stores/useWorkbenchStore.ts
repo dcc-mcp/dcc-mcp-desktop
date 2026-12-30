@@ -74,7 +74,7 @@ import { buildRunOptions, localPermissionMode, resolveDispatchCatalog } from '..
 import { unavailableSessionModels, usesSessionModels } from '../lib/sessionModels';
 import { confirmsSessionChoice, sessionChoiceId } from '../api/sessionModelChoice';
 import { watchChoiceBoundary } from './nextSessionChoice';
-import { confirmedModelChange, type ModelChange } from './modelChanges';
+import { bindModelChangeRun, confirmedModelChange, type ModelChange } from './modelChanges';
 import type { SessionSwitch } from '../api/sessionSwitchQueue';
 import { captureSkill, resolveSkills, type ScopedSkill } from '../lib/skillSelection';
 import { homeSkillApi } from '../api/homeSkillPreferences';
@@ -6886,6 +6886,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
           return;
         }
         set(s => ({
+          modelChanges: bindModelChangeRun(s.modelChanges, connection, sessionId, agentId, turnId, run),
           threads: s.threads.map(t => t.id !== admission.threadId || t.cuemeshSessionId !== sessionId ? t :
             { ...t, turns: t.turns.map(tr => tr.id === turnId ? { ...tr, runId: run.id } : tr) }),
         }));
@@ -6901,6 +6902,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       }
 
       set((s) => ({
+        modelChanges: bindModelChangeRun(s.modelChanges, connection, sessionId, agentId, turnId, run),
         oraPhase: 'reason',
         threads: s.threads.map((t) =>
           t.id === thread!.id
@@ -7571,6 +7573,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
     const personalId = activeThread.id;
     const personalSession = activeThread.cuemeshSessionId!;
+    const steerConnection = cuemeshClient.getConnectionRevision();
     if (effectiveMode === 'preempt') suspendRun(targetRunId, personalSession);
 
     const turnId = `turn_steer_${Date.now()}`;
@@ -7672,6 +7675,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       void get().refreshActiveLanes();
 
       set((s) => ({
+        modelChanges: bindModelChangeRun(s.modelChanges, steerConnection, personalSession, steerAgentId, turnId, steeredRun),
         threads: s.threads.map((t) =>
           t.id === personalId
             ? {

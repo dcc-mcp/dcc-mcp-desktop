@@ -29,6 +29,7 @@ import {
   ImagePlus,
   Infinity as InfinityIcon,
   ListPlus,
+  LoaderCircle,
   MessageSquare,
   Mic,
   Minimize2,
@@ -1308,8 +1309,10 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
     ? effortLabel(modelCatalog.efforts.find(item => item.value === modelCatalog.currentEffort))
     : undefined;
   const displayedTone = effortTone(effortScale(modelCatalog.efforts).levels, modelCatalog.currentEffort);
+  const synchronizingModel = liveControls.ownsChat ? !!liveCall.pendingModel :
+    workbench.pendingModelWrite === pickerAgent || !!modelCatalog.refreshing;
   const modelTriggerName = t('runtimePicker.open', { model: [displayedModel, displayedEffort].filter(Boolean).join(' · ') })
-    + (modelStatus ? ' · ' + modelStatus : '');
+    + (synchronizingModel ? ' · ' + t('runtimePicker.syncing') : modelStatus ? ' · ' + modelStatus : '');
   const sendTitle = submitMode
     ? `${t(isRunning ? 'composer.parallel' : 'composer.send')} (${submitShortcut(submitMode)})`
     : isRunning ? t('composer.parallel') : t('composer.sendTooltip');
@@ -2723,7 +2726,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
                     setModelPopoverOpen((v) => !v);
                     setPlusMenuOpen(false);
                   }}
-                  aria-busy={liveControls.ownsChat && !!liveCall.pendingModel}
+                  aria-busy={synchronizingModel}
                   title={liveControls.ownsChat && liveCall.pendingModelLabel
                     ? t('liveCall.model.pending', { model: liveCall.pendingModelLabel }) : modelTriggerName}
                   className={`inline-flex h-[30px] max-w-full min-w-0 items-center gap-2 whitespace-nowrap rounded-full border px-2 text-[12px] transition-colors active:scale-[0.98] ${
@@ -2753,8 +2756,10 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
                     data-motion="system" data-tone={displayedTone} data-peak={displayedTone === 'peak' || undefined}>
                     {displayedEffort}
                   </span>}
-                  {modelStatus && <span aria-hidden="true" className="dcc-model-pending" />}
-                  <ChevronDown size={11.5} className="shrink-0 opacity-70" />
+                  {modelStatus && !synchronizingModel && <span aria-hidden="true" className="dcc-model-pending" />}
+                  {synchronizingModel
+                    ? <LoaderCircle size={12} data-model-syncing aria-hidden className="shrink-0 motion-safe:animate-spin" />
+                    : <ChevronDown size={11.5} className="shrink-0 opacity-70" />}
                 </button>
 
                 <AnchoredPopover

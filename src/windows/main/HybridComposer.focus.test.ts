@@ -305,6 +305,22 @@ describe('Muse draft composer focus', () => {
     expect(useWorkbenchStore.getState().composerText).toBe('Safe');
   });
 
+  it('keeps the confirmed model visible while waiting for its own selection receipt', () => {
+    const current = { ...initial.modelCatalog, currentModel: 'current', source: 'run_options' as const,
+      models: [{ value: 'current', label: 'Current model' }, { value: 'next', label: 'New model' }] };
+    useWorkbenchStore.setState({ modelCatalog: current, pendingModelWrite: 'fixture' });
+    mountComposer(vi.fn());
+    const trigger = () => view!.root.findByProps({ 'data-tour-anchor': 'model' });
+    expect(trigger().props['aria-busy']).toBe(true);
+    expect(trigger().findAllByProps({ children: 'Current model' })).toHaveLength(1);
+    expect(trigger().findAllByProps({ 'data-model-syncing': true }).length).toBeGreaterThan(0);
+    act(() => useWorkbenchStore.setState({ pendingModelWrite: null, modelCatalog: { ...current, currentModel: 'next' } }));
+    expect(trigger().props['aria-busy']).toBe(false);
+    expect(trigger().findAllByProps({ children: 'New model' })).toHaveLength(1);
+    act(() => useWorkbenchStore.setState({ pendingModelWrite: 'other' }));
+    expect(trigger().findAllByProps({ 'data-model-syncing': true })).toHaveLength(0);
+  });
+
   it('keeps picker popovers unclipped in the leading row and send in the trailing row', () => {
     mountComposer(vi.fn());
     const box = view!.root.findByProps({ 'data-dcc-slot': 'composer' });

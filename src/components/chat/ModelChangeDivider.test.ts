@@ -2,10 +2,10 @@ import { act, createElement as h } from 'react';
 import { create, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cuemeshClient } from '../../api/cuemeshClient';
-import { modelChangesByTurn, confirmedModelChange } from '../../stores/modelChanges';
+import { bindModelChangeRun, modelChangesByTurn, confirmedModelChange } from '../../stores/modelChanges';
 import { useWorkbenchStore as store } from '../../stores/useWorkbenchStore';
 import type { ChatTurn, SessionModelCatalog, WorkbenchThread } from '../../types/workbench';
-import { ModelChangeDivider } from './ModelChangeDivider';
+import { ModelChangeAnnouncer, ModelChangeDivider } from './ModelChangeDivider';
 
 const initial = store.getState();
 const catalog: SessionModelCatalog = {
@@ -90,6 +90,39 @@ describe('conversation model changes', () => {
     expect(result.modelChanges?.[0].turn).toBe('local');
   });
 
+  it('retains a switch made before admission when history replaces its optimistic turn', () => {
+    const source = { ...thread, turns: [{ ...turn, runId: undefined }] };
+    const events = confirmedModelChange({ ...store.getState(), threads: [source] }, 8, catalog, selected).modelChanges!;
+    const run = { id: 'run-1', session_id: 'session', agent_id: 'agent' };
+    const bind = (revision: number, receipt = run) =>
+      bindModelChangeRun(events, revision, 'session', 'agent', 'local', receipt);
+    expect(bind(9)).toBe(events);
+    expect(bind(8, { ...run, session_id: 'other' })).toBe(events);
+    expect(bind(8, { ...run, agent_id: 'other' })).toBe(events);
+    const saved = bind(8);
+    expect(saved[0].sequence).toBe(events[0].sequence);
+    expect(bindModelChangeRun(saved, 8, 'session', 'agent', 'local', { ...run, id: 'replacement' })).toBe(saved);
+    const history = { ...thread, turns: [{ ...turn, id: 'persisted' }] };
+    expect([...modelChangesByTurn(saved, history, 8).keys()]).toEqual(['persisted']);
+  });
+
+  it('announces only a new confirmation and stays quiet on navigation or admission', () => {
+    let view!: ReactTestRenderer;
+    const first = confirmedModelChange(store.getState(), 1, catalog, selected).modelChanges![0];
+    const next = { ...first, sequence: first.sequence + 1, from: 'Bravo', to: 'Alpha' };
+    act(() => { view = create(h(ModelChangeAnnouncer, { key: 'chat', latest: first })); });
+    try {
+      const status = () => view.root.findByProps({ 'aria-live': 'polite' });
+      expect(status().children).toEqual([]);
+      act(() => view.update(h(ModelChangeAnnouncer, { key: 'chat', latest: { ...first, run: 'late' } })));
+      expect(status().children).toEqual([]);
+      act(() => view.update(h(ModelChangeAnnouncer, { key: 'chat', latest: next })));
+      expect(status().children).toHaveLength(1);
+      act(() => view.update(h(ModelChangeAnnouncer, { key: 'other', latest: first })));
+      expect(status().children).toEqual([]);
+    } finally { act(() => view.unmount()); }
+  });
+
   it('shows the context note on hover, focus and touch, and dismisses it on Escape', () => {
     let view!: ReactTestRenderer;
     act(() => { view = create(h(ModelChangeDivider, { from: 'Alpha', to: 'Bravo' })); });
@@ -104,9 +137,13 @@ describe('conversation model changes', () => {
       expect(tip.props.hidden).toBe(true);
       act(() => button.props.onFocus());
       expect(tip.props.hidden).toBe(false);
-      act(() => button.props.onKeyDown({ key: 'Escape' }));
+      act(() => { button.props.onPointerEnter(); button.props.onPointerLeave(); });
+      expect(tip.props.hidden).toBe(false);
+      act(() => { button.props.onPointerEnter(); button.props.onBlur(); });
+      expect(tip.props.hidden).toBe(false);
+      act(() => button.props.onKeyDown({ key: 'Escape', stopPropagation: vi.fn() }));
       expect(tip.props.hidden).toBe(true);
-      act(() => button.props.onClick());
+      act(() => { button.props.onPointerLeave(); button.props.onClick({ currentTarget: { focus: vi.fn() } }); });
       expect(tip.props.hidden).toBe(false);
       act(() => button.props.onBlur());
       expect(tip.props.hidden).toBe(true);
