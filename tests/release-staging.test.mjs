@@ -33,6 +33,9 @@ test('only a merged pending version PR can start a tagless main build', () => {
   const event = { ...main, GITHUB_SHA: 'b'.repeat(40) };
   assert.equal(pendingRelease([merged], tag), merged);
   assert.equal(pendingRelease([merged], 'v0.1.17'), undefined);
+  const pending = { ...merged, labels: [{ name: 'autorelease: pending' }] };
+  assert.equal(pendingRelease([pending], tag), pending);
+  assert.equal(pendingRelease([{ ...merged, labels: [{ name: 'autorelease: tagged' }] }], tag), undefined);
   for (const invalid of [{ isCrossRepository: true }, { mergedAt: null }, { headRefName: 'unrelated' }]) {
     assert.equal(pendingRelease([{ ...merged, ...invalid }], tag), undefined);
   }

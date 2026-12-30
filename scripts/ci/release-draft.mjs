@@ -11,11 +11,12 @@ import { previewPlan } from './release-preview.mjs';
 const sha = /^[a-f0-9]{40}$/;
 const positiveId = /^[1-9]\d*$/;
 
-// Query merged, pending PRs against main. Never infer a release from a version edit alone.
+// Query merged, unreleased PRs against main. Never infer a release from a version edit alone.
 export function pendingRelease(pulls, tag) {
   const matches = pulls.filter(pr => pr.isCrossRepository === false && pr.mergedAt &&
     pr.headRefName === 'release-please--branches--main--components--dcc-mcp-desktop' &&
-    pr.title === `chore(main): release ${releaseVersion(tag)}`);
+    pr.title === `chore(main): release ${releaseVersion(tag)}` &&
+    !(pr.labels ?? []).some(label => (typeof label === 'string' ? label : label?.name) === 'autorelease: tagged'));
   if (matches.length > 1) throw new Error('Ambiguous pending release PRs');
   const pr = matches[0];
   if (pr && (!sha.test(pr.mergeCommit?.oid) || !positiveId.test(pr.number))) {
@@ -482,8 +483,8 @@ export function github(repo) {
     get: path => JSON.parse(gh(['api', 'repos/' + repo + path])),
     list: path => JSON.parse(gh(['api', '--paginate', '--slurp', 'repos/' + repo + path])).flat(),
     pending: tag => pendingRelease(JSON.parse(gh([
-      'pr', 'list', '--repo', repo, '--state', 'merged', '--base', 'main', '--label', 'autorelease: pending',
-      '--json', 'number,title,headRefName,mergedAt,mergeCommit,isCrossRepository',
+      'pr', 'list', '--repo', repo, '--state', 'merged', '--base', 'main', '--limit', '100',
+      '--json', 'number,title,headRefName,mergedAt,mergeCommit,isCrossRepository,labels',
     ])), tag),
     // GET /releases/tags/... does not reliably find a draft with a pending tag.
     find: tag => selectRelease(JSON.parse(gh(['api', '--paginate', '--slurp', `${releases}?per_page=100`])).flat(), tag),
