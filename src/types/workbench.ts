@@ -146,6 +146,7 @@ export interface CueMeshAgentProfile extends CueMeshAgentAdmission {
 
 export interface CueMeshRuntimeEntry {
   agent_id: string;
+  access_mode?: string;
   model?: string | null;
   name?: string;
   provider?: string;
@@ -158,7 +159,7 @@ export interface CueMeshRuntimeEntry {
       available?: boolean;
       configured?: boolean;
       transport?: string;
-        protocol?: string;
+      protocol?: string;
       controls?: {
         model?: string;
         effort?: string;
@@ -192,9 +193,14 @@ export interface RuntimeDiscoveryEntry {
 export interface ModelOptionItem {
   value: string;
   label: string;
+  disabled?: boolean;
 }
 
 export interface SessionModelCatalog {
+  sessionManaged?: boolean;
+  modelReadOnly?: boolean;
+  effortReadOnly?: boolean;
+  unconfirmed?: boolean;
   preferenceScope?: ModelPreferenceScope;
   source: 'acp_options' | 'run_options' | 'default';
   models: ModelOptionItem[];
@@ -493,6 +499,8 @@ export interface WorkbenchThread {
   cuemeshSessionId: string;
   /** Ephemeral review prompt after CueMesh explicitly refused a new submission. */
   runReview?: ChatInputOwner;
+  /** A local home surface has no verified server session to return to yet. */
+  personalPlaceholder?: boolean;
   /** True for an unmaterialized blank New Chat draft (never shown as an empty sidebar row). */
   isDraft?: boolean;
   /** True when the server-reported title was missing or a raw internal `ses_...` ID before display normalization. */

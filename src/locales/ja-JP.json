@@ -133,6 +133,7 @@
     "includeReview": "コードレビューを表示"
   },
   "composerPanel": {
+    "effortPeak": "最高レベル · {{level}}",
     "hideProject": "プロジェクト設定を閉じる",
     "editProject": "プロジェクトとブランチ",
     "effort": "推論レベル",
@@ -217,6 +218,21 @@
     }
   },
   "runtimePicker": {
+    "changeAgent": "アシスタントを切り替えますか？",
+    "changeModel": "モデルを切り替えますか？",
+    "confirmSwitch": "切り替える",
+    "switching": "切り替え中…",
+    "newHint": "別の会話を開きます。履歴、下書き、添付ファイル、権限は元の会話に残ります。",
+    "restoreHint": "選択した会話に戻り、下書き、モデル、推論強度を復元します。",
+    "destination": "切り替え先",
+    "fresh": "新しい会話を開始",
+    "resume": "会話に戻る · {{name}}",
+    "copyDraft": "未送信のテキストを新しい会話にコピー",
+    "modelWarning": "回答の傾向が変わったり、長い履歴が要約されたりすることがあります。",
+    "tryAgain": "再読み込み",
+    "sessionRequired": "会話に接続すると、利用可能なモデルと推論レベルを取得できます。",
+    "connectSession": "接続してモデルを取得",
+    "refreshAgents": "接続を更新",
     "open": "エンジンとモデルを変更。現在は {{model}}",
     "models": "モデルを選択",
     "search": "モデルを検索",
@@ -240,7 +256,7 @@
     "separateHint": "この会話では実行環境を直接変更できません。元の会話、下書き、添付ファイルを残したまま、新しい会話でモデルを選べます。",
     "newChat": "{{engine}} で新しい会話",
     "hostUnavailable": "現在のシーンへの接続を確認できません。Desktop とプラグインをご確認ください。元の会話は保持されます。",
-    "switchFailed": "新しい会話を確認できません。元の会話と下書きは保持されます。",
+    "switchFailed": "切り替えを確認できません。接続先を確認してください。元の会話と下書きは保持されています。",
     "confirmFor": "{{name}} のモデルを変更",
     "confirmHint": "現在のアシスタントと会話を維持し、次の送信で新しいエンジンを使用します。",
     "includeRecent": "今回のみ直近の会話を含める",

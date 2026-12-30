@@ -133,6 +133,7 @@
     "includeReview": "启用代码审查入口"
   },
   "composerPanel": {
+    "effortPeak": "切到最高档 · {{level}}",
     "hideProject": "收起项目设置",
     "editProject": "项目与分支",
     "effort": "推理强度",
@@ -217,6 +218,21 @@
     }
   },
   "runtimePicker": {
+    "changeAgent": "切换助手？",
+    "changeModel": "切换模型？",
+    "confirmSwitch": "确认切换",
+    "switching": "切换中…",
+    "newHint": "将打开独立对话。历史、草稿和附件保留在这里，授权不会转移。",
+    "restoreHint": "将回到选中的对话，恢复它的草稿、模型和推理强度。",
+    "destination": "目标对话",
+    "fresh": "新建独立对话",
+    "resume": "回到对话 · {{name}}",
+    "copyDraft": "将未发送的文字复制到新对话",
+    "modelWarning": "切换后，回复风格可能变化，较长的上下文也可能被压缩。",
+    "tryAgain": "重新读取",
+    "sessionRequired": "连接会话后才能读取该助手支持的模型和推理强度。",
+    "connectSession": "连接并读取模型",
+    "refreshAgents": "刷新连接",
     "open": "切换引擎与模型，当前为 {{model}}",
     "models": "选择模型",
     "search": "搜索模型",
@@ -240,7 +256,7 @@
     "separateHint": "当前对话不能直接更换运行时。原对话、草稿和附件会保留，新对话中可以选择模型。",
     "newChat": "用 {{engine}} 新建对话",
     "hostUnavailable": "未能核对运行时与当前场景的连接。请检查客户端和插件，原对话已保留。",
-    "switchFailed": "未能确认新会话，已保留原对话和草稿。",
+    "switchFailed": "未能确认切换。原对话和草稿已保留，请检查目标助手的连接。",
     "confirmFor": "为 {{name}} 更换模型",
     "confirmHint": "保留当前助手和会话。下一次发送时才会使用新引擎。",
     "includeRecent": "仅这次附带最近的对话",

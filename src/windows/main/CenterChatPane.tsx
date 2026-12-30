@@ -1344,11 +1344,8 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
   });
   const museStatus = resolveMuseMicroStatus(appearance.state, isSideChat ? 0 : activeLanes.length);
   const agentDisplayName = resolveAgentDisplayName({
-    runtimeConfig,
-    personalMemory,
-    cuemeshAgents,
-    leadAgentId,
-  });
+    runtimeConfig, personalMemory, cuemeshAgents, leadAgentId,
+  }, chatAgentId);
   const activeBotEmblem = useMemo(
     () => resolveBotEmblemStyle(activeAgentObj?.id || activeAgentId || leadAgentId),
     [activeAgentObj?.id, activeAgentId, leadAgentId],

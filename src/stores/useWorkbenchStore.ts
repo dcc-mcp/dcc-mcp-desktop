@@ -849,9 +849,11 @@ export function resolveAgentDisplayName(state: {
   personalMemory?: PersonalMemoryOverview | null;
   cuemeshAgents?: CueMeshAgentProfile[];
   leadAgentId?: string;
-}): string {
+}, agentId?: string): string {
   const leadId = state.leadAgentId || 'voxy-lead';
-  const catalog = state.cuemeshAgents?.find((agent) => agent.id === leadId);
+  const id = agentId || leadId;
+  const catalog = state.cuemeshAgents?.find(agent => agent.id === id);
+  if (id !== leadId) return catalog?.name?.trim() || id;
   for (const value of [state.runtimeConfig?.agentName, state.personalMemory?.identity_name, catalog?.name]) {
     const name = buddyName(value);
     if (name !== BUDDY_NAME) return name;
@@ -1536,6 +1538,7 @@ export interface WorkbenchState {
   selectAgent: (agentId: string) => Promise<void>;
   setLeadAgent: (agentId: string) => Promise<void>;
   selectRuntime: (runtimeId: PersonalAgentBackend) => Promise<void>;
+  reloadActiveModels: () => Promise<void>;
   selectModelOption: (modelValue: string) => Promise<void>;
   selectEffortOption: (effortValue: string) => Promise<void>;
   selectTierOption: (tierValue: 'standard' | 'fast') => Promise<void>;
@@ -2665,6 +2668,14 @@ export function captureDraftGuard(state: WorkbenchState) {
     matchesInputOwner(owner, current.threads.find(thread => thread.id === id));
 }
 
+function keepThreadWithInput(state: WorkbenchState, thread: WorkbenchThread): boolean {
+  if (!thread.isDraft) return true;
+  if (thread.id === state.activeThreadId) {
+    return Boolean(state.composerText || state.composerVoiceMeta || hasDraftInputs(state));
+  }
+  return Boolean(state.draftsByThreadId[thread.id] || state.attachmentDrafts[thread.id] || state.voiceDraftsByThreadId[thread.id]);
+}
+
 /** Keep local File handles in memory and scoped to their originating draft. */
 function composerForThread(
   s: WorkbenchState, next: string | null, mode: 'voice' | 'select' | 'discard' = 'voice',
@@ -2862,6 +2873,54 @@ async function refreshChatModel() {
     // A failed refresh cannot change the last confirmed selection.
   } finally {
     refreshingModels.delete(catalog);
+  }
+}
+
+/** Session changes are acknowledged by the owning CueMesh adapter, including any dependent options. */
+async function changeManagedChoice(kind: 'model' | 'effort', value: string) {
+  const { getState: read, setState: write } = useWorkbenchStore;
+  const state = read();
+  const catalog = state.modelCatalog;
+  const thread = state.threads.find(row => row.id === state.activeThreadId);
+  const session = thread?.cuemeshSessionId;
+  const config = kind === 'model' ? catalog.modelConfigId : catalog.effortConfigId;
+  const rows = kind === 'model' ? catalog.models : catalog.efforts;
+  if (!thread || !session || !config || thread.isDraft || thread.running || thread.activeRunId || thread.runReview ||
+      catalog.unconfirmed || value === (kind === 'model' ? catalog.currentModel : catalog.currentEffort) ||
+      !state.cuemeshOnline || state.pendingApprovalsBySession[session]?.length ||
+      state.pendingModelWrite || state.runtimeChangePending ||
+      (kind === 'model' ? catalog.modelReadOnly : catalog.effortReadOnly) ||
+      !rows.some(row => row.value === value && !row.disabled) ||
+      !cuemeshClient.isCurrentModelCatalog(catalog, thread.agentId, session)) return;
+  const revision = cuemeshClient.getConnectionRevision();
+  const request = state.modelCatalogRequestId + 1;
+  const owner = inputOwner(thread);
+  const current = () => read().modelCatalogRequestId === request && read().modelCatalog === catalog &&
+    read().activeThreadId === thread.id && read().activeAgentId === state.activeAgentId &&
+    revision === cuemeshClient.getConnectionRevision() &&
+    matchesInputOwner(owner, read().threads.find(row => row.id === thread.id));
+  const fail = () => read().showToast(i18n.t(kind === 'model' ? 'composer.modelChangeFailed' : 'composerPanel.effortFailed'));
+  write({ pendingModelWrite: thread.agentId, modelCatalogRequestId: request });
+  try {
+    const { catalog: receipt, resolvedDefault } = await cuemeshClient.changeSessionChoice(
+      thread.agentId, session, config, value,
+    );
+    if (!current()) return;
+    const updated = { ...receipt, preferenceScope: catalog.preferenceScope };
+    const matched = kind === 'model'
+      ? updated.modelConfigId === config && updated.currentModel === value
+      : updated.currentModel === catalog.currentModel && updated.effortConfigId === config &&
+        (updated.currentEffort === value || resolvedDefault);
+    write({ modelCatalog: updated });
+    if (!matched) { fail(); return; }
+    cuemeshClient.rememberModelSelection(updated, thread.agentId, session);
+  } catch {
+    if (current()) {
+      write({ modelCatalog: { ...catalog, unconfirmed: true } });
+      fail();
+    }
+  } finally {
+    if (read().pendingModelWrite === thread.agentId) write({ pendingModelWrite: null });
   }
 }
 
@@ -3767,6 +3826,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         id: personalSessionId,
         cuemeshSessionId: personalSessionId,
         agentId: preferredLead,
+        ...(!personalTl && !personalRow && { personalPlaceholder: true }),
         title:
           personalTl?.identity_name ||
           agents.find((a) => a.id === preferredLead)?.name ||
@@ -4112,8 +4172,32 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     await get().selectAgent(agentId);
   },
 
+  reloadActiveModels: async () => {
+    const before = get();
+    const active = before.threads.find(row => row.id === before.activeThreadId);
+    if (!active || !before.cuemeshOnline || active.running || active.activeRunId || active.runReview || before.pendingModelWrite ||
+        before.runtimeChangePending || before.pendingApprovalsBySession[active.cuemeshSessionId]?.length) return;
+    if (active.isDraft) {
+      await before.materializeDraftThread(active.id);
+      return;
+    }
+    const request = before.modelCatalogRequestId + 1;
+    const owner = inputOwner(active);
+    const current = () => get().modelCatalogRequestId === request && get().activeThreadId === active.id &&
+      matchesInputOwner(owner, get().threads.find(row => row.id === active.id));
+    set({ modelCatalogRequestId: request, modelCatalog: pendingCatalog() });
+    try {
+      const modelCatalog = await cuemeshClient.discoverModelCatalog(active.agentId, active.cuemeshSessionId,
+        wrapperBackendOverride(before, active.agentId) ?? runtimeIdForAgent(active.agentId));
+      if (current()) set({ modelCatalog });
+    } catch {
+      if (current()) set({ modelCatalog: { ...before.modelCatalog, unconfirmed: true } });
+    }
+  },
+
   selectModelOption: async (modelValue) => {
     const { modelCatalog, activeThreadId, activeAgentId, threads } = get();
+    if (modelCatalog.sessionManaged) return changeManagedChoice('model', modelValue);
     const activeThread = threads.find((t) => t.id === activeThreadId);
     const agentId = activeThread?.agentId || get().activeAgentId || get().leadAgentId;
     if (modelCatalog.preferenceScope && (!agentId ||
@@ -4171,6 +4255,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
   selectEffortOption: async (effortValue) => {
     const { modelCatalog, activeThreadId, threads } = get();
+    if (modelCatalog.sessionManaged) return changeManagedChoice('effort', effortValue);
     const activeThread = threads.find((t) => t.id === activeThreadId);
     const agentId = activeThread?.agentId || get().activeAgentId || get().leadAgentId;
     if (modelCatalog.preferenceScope && (!agentId ||
@@ -4392,12 +4477,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       activeAgentId: agentId,
       threads: [
         draft,
-        ...s.threads.filter(
-          (thread) =>
-            !thread.isDraft ||
-            Boolean(s.draftsByThreadId[thread.id] || s.attachmentDrafts[thread.id] || s.voiceDraftsByThreadId[thread.id]) ||
-            (thread.id === existingActive?.id && Boolean(s.composerText || s.composerVoiceMeta || hasDraftInputs(s))),
-        ),
+        ...s.threads.filter(thread => keepThreadWithInput(s, thread)),
       ],
       ...composerForThread(s, draftId),
       activeThreadId: draftId,
@@ -4960,9 +5040,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     recentThreadVisitOrder = touchRecentThreadOrder(recentThreadVisitOrder, resolvedId);
     sessionPrefetcher.cancel(thread.cuemeshSessionId);
     set((s) => {
-      const kept = thread.isDraft
-        ? s.threads
-        : s.threads.filter((t) => !t.isDraft || t.id === resolvedId);
+      const kept = thread.isDraft ? s.threads : s.threads.filter(t => keepThreadWithInput(s, t));
       const evictIds = selectEvictableThreadIds(kept, {
         activeThreadId: resolvedId,
         recentOrder: recentThreadVisitOrder,

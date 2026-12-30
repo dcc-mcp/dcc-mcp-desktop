@@ -13,6 +13,8 @@ export function currentRuntime(
   );
   const sources = BUILT_IN_RUNTIME_OPTIONS.filter(item => item.protocol === entry?.protocol);
   if (sources.length === 1) return sources[0].id;
+  if (agentId === 'workbuddy' || agentId === 'workbuddy-code') return 'workbuddy';
+  if (agentId === 'codebuddy') return 'codebuddy';
   const named = BUILT_IN_RUNTIME_OPTIONS.find(item => item.id === runtime?.provider);
   if (named) return named.id;
   if (isWrapperAgentId(agentId)) return catalogBackend || wrapperDefault || runtimeIdForAgent(agentId) || 'current';
