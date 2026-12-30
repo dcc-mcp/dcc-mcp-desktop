@@ -1,7 +1,9 @@
 //! Opt-in, process-isolated integration test for the real desktop client.
 //! This module and its listener are excluded from shipped builds.
 
-use super::{foreground_review, local_runtimes, TEMPLATE_CODEX, TEMPLATE_WORKBUDDY_ACP};
+use super::{
+    foreground_review, local_runtimes, TEMPLATE_CODEBUDDY, TEMPLATE_CODEX, TEMPLATE_WORKBUDDY_ACP,
+};
 use axum::body::{to_bytes, Body};
 use axum::extract::Request;
 use axum::http::StatusCode;
@@ -19,6 +21,7 @@ use std::{env, fs, time::Duration};
 
 struct Boundary {
     echo: Option<String>,
+    codebuddy: bool,
     store: Arc<SqliteStore>,
     created: Mutex<HashSet<String>>,
     submitted: Mutex<HashSet<String>>,
@@ -47,10 +50,12 @@ async fn restrict(
             | ["accounts", "me"]
             | ["daemon", "status"]
             | ["settings", "preferences"] => true,
-            ["agents", "codex" | "workbuddy", "run-options" | "engine-options"] => true,
+            ["agents", "codex" | "workbuddy" | "codebuddy", "run-options" | "engine-options"] => {
+                true
+            }
             ["sessions", s]
-            | ["sessions", s, "acp-options" | "policy" | "messages" | "approvals" | "resume" | "provenance"
-            | "runs"] => id(s) && s.starts_with("ses_"),
+            | ["sessions", s, "events.json" | "acp-options" | "policy" | "messages" | "approvals" | "resume"
+            | "provenance" | "runs"] => id(s) && s.starts_with("ses_"),
             ["runs", r] | ["runs", r, "events" | "commands"] => id(r),
             _ => false,
         };
@@ -72,8 +77,12 @@ async fn restrict(
         ("POST", ["sessions"]) => {
             fields.len() == 1
                 && obj["agent_id"].as_str().is_some_and(|agent| {
-                    matches!(agent, "codex" | "workbuddy")
-                        && boundary.created.lock().unwrap().insert(agent.to_owned())
+                    let allowed = if boundary.codebuddy {
+                        agent == "codebuddy"
+                    } else {
+                        matches!(agent, "codex" | "workbuddy")
+                    };
+                    allowed && boundary.created.lock().unwrap().insert(agent.to_owned())
                 })
         }
         ("PUT", ["sessions", s, "acp-options"]) => {
@@ -85,7 +94,7 @@ async fn restrict(
                     !v.is_empty() && v.len() <= 256 && !v.chars().any(char::is_control)
                 }),
                 Some("mode") if matches!(obj["value"].as_str(), Some("plan" | "read-only")) => {
-                    matches!(boundary.store.get_session(s).await, Ok(Some(row)) if row.agent_id == "workbuddy")
+                    matches!(boundary.store.get_session(s).await, Ok(Some(row)) if matches!(row.agent_id.as_str(), "workbuddy" | "codebuddy"))
                 }
                 _ => false,
             }
@@ -100,21 +109,33 @@ async fn restrict(
                 && obj["account_id"].is_string()
         }
         ("POST", ["sessions", s, "runs"]) => {
-            let Some(nonce) = &boundary.echo else {
-                return denied();
-            };
-            if !id(s) || !s.starts_with("ses_") || fields.len() != 2 || obj["options"] != json!({})
-            {
+            if !id(s) || !s.starts_with("ses_") || obj["options"] != json!({}) {
                 return denied();
             }
             let Ok(Some(session)) = boundary.store.get_session(s).await else {
                 return denied();
             };
             let agent = &session.agent_id;
+            let destination = if boundary.codebuddy {
+                let context =
+                    json!({"kind":"other","app":"desktop","origin_source":"desktop","attrs":{}});
+                let plain = agent == "codebuddy" && fields.len() == 3 && obj["context"] == context;
+                if plain && boundary.echo.is_none() && obj["content"] == "DCC_PREFLIGHT" {
+                    // A real denied request proves the composer reached this boundary.
+                    // It cannot reach the run handler or scheduler without explicit opt-in.
+                    let _ = fs::write("preflight", "blocked-before-enqueue");
+                }
+                plain
+            } else {
+                fields.len() == 2 && matches!(agent.as_str(), "codex" | "workbuddy")
+            };
+            let Some(nonce) = &boundary.echo else {
+                return denied();
+            };
             let message = format!(
                 "Reply with exactly DCC_{nonce}_{agent}. Plain text only. Do not use tools."
             );
-            matches!(agent.as_str(), "codex" | "workbuddy")
+            destination
                 && obj["content"] == message
                 && boundary.submitted.lock().unwrap().insert(agent.clone())
         }
@@ -151,10 +172,16 @@ async fn live_session_contract() {
     for path in [&manifests, &workspace] {
         fs::create_dir(path).unwrap();
     }
-    for (name, source) in [
-        ("codex", TEMPLATE_CODEX),
-        ("workbuddy-acp", TEMPLATE_WORKBUDDY_ACP),
-    ] {
+    let codebuddy = env::var("DCC_BUDDY_CONTRACT_AGENT").as_deref() == Ok("codebuddy");
+    let templates = if codebuddy {
+        vec![("codebuddy", TEMPLATE_CODEBUDDY)]
+    } else {
+        vec![
+            ("codex", TEMPLATE_CODEX),
+            ("workbuddy-acp", TEMPLATE_WORKBUDDY_ACP),
+        ]
+    };
+    for (name, source) in &templates {
         fs::write(
             manifests.join(format!("desktop-{name}.cuemesh.yaml")),
             source.replace("__DCC_MCP_GATEWAY_URL__", "http://127.0.0.1:1/mcp"),
@@ -162,11 +189,26 @@ async fn live_session_contract() {
         .unwrap();
     }
     let mut set = ManifestSet::load(&manifests).unwrap();
-    assert_eq!(set.team.agents.len(), 2);
+    assert_eq!(set.team.agents.len(), templates.len());
     for agent in &mut set.team.agents {
         agent.mcp_servers.items.clear();
         let acp = agent.entrypoints.get_mut("acp").unwrap();
         acp.extra.insert("automation_tools".into(), false.into());
+        if agent.id == "codebuddy" {
+            let command = acp.command.as_mut().unwrap();
+            assert_eq!(command.as_slice(), ["codebuddy", "--acp"]);
+            command.extend(
+                [
+                    "--no-session-persistence",
+                    "--tools",
+                    "",
+                    "--strict-mcp-config",
+                    "--mcp-config",
+                    r#"{"mcpServers":{}}"#,
+                ]
+                .map(str::to_owned),
+            );
+        }
         if agent.id == "codex" {
             let command = acp.command.as_mut().unwrap();
             for feature in [
@@ -219,6 +261,7 @@ async fn live_session_contract() {
         env::remove_var("DCC_BUDDY_CONTRACT_TOKEN");
         env::remove_var("DCC_BUDDY_CONTRACT_ECHO");
         env::remove_var("DCC_BUDDY_CONTRACT_FALLBACK");
+        env::remove_var("DCC_BUDDY_CONTRACT_AGENT");
         if env::var_os("WORKBUDDY_CODE_BIN").is_none() {
             if let Some(file) = fallback.filter(|file| file.is_absolute() && file.is_file()) {
                 env::set_var("WORKBUDDY_CODE_BIN", file);
@@ -228,13 +271,13 @@ async fn live_session_contract() {
     }
     let mut state = local_runtimes::configure(state, workspace, true);
     let mut scoped = state.directory.set().clone();
-    let workbuddy = scoped
+    let assistant = scoped
         .team
         .agents
         .iter_mut()
-        .find(|a| a.id == "workbuddy")
+        .find(|a| a.id == if codebuddy { "codebuddy" } else { "workbuddy" })
         .unwrap();
-    let driver = workbuddy.entrypoints.get_mut("acp").unwrap();
+    let driver = assistant.entrypoints.get_mut("acp").unwrap();
     driver.extra.insert("automation_tools".into(), false.into());
     assert!(driver
         .command
@@ -247,6 +290,7 @@ async fn live_session_contract() {
     let identity = json!({"origin":format!("http://{addr}"),"instance":state.instance_id,"pid":std::process::id()});
     let gate = Arc::new(Boundary {
         echo,
+        codebuddy,
         store,
         created: Mutex::new(HashSet::new()),
         submitted: Mutex::new(HashSet::new()),

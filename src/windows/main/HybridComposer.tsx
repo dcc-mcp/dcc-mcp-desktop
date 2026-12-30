@@ -1315,7 +1315,8 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
     : isRunning ? t('composer.parallel') : t('composer.sendTooltip');
   const policySession = activeThread?.isDraft || activeThread?.id !== activeThreadId
     ? null : activeThread?.cuemeshSessionId ?? null;
-  const permission = usePermissionStatus(policySession, pickerAgent, liveControls.ownsChat || !!selectedPlan);
+  const permission = usePermissionStatus(policySession, pickerAgent, liveControls.ownsChat || !!selectedPlan,
+    liveControls.activePermission);
   const permissionTitle = [permission.title, permission.label].filter(Boolean).join(' · ');
   const layered = (!embedded || home) && !minimal && !bottomDock;
   const existingThread = Boolean(
@@ -2823,8 +2824,9 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
                       key={activeThreadId || activeAgentId}
                       sessionId={policySession}
                       agentId={activeThread?.agentId || activeAgentId || leadAgentId}
-                      busy={isRunning || workbench.runtimeChangePending || !!selectedPlan}
+                      busy={isRunning || workbench.runtimeChangePending || !!workbench.pendingModelWrite || !!selectedPlan}
                       live={liveControls.ownsChat}
+                      liveMode={liveControls.activePermission}
                       onClose={() => setPolicyOpen(false)} />
                   </Suspense>
                 </AnchoredPopover>

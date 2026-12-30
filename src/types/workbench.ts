@@ -197,6 +197,8 @@ export interface ModelOptionItem {
 }
 
 export interface SessionModelCatalog {
+  /** A previously confirmed list retained for display only during a fresh read. */
+  refreshing?: boolean;
   sessionManaged?: boolean;
   modelReadOnly?: boolean;
   effortReadOnly?: boolean;

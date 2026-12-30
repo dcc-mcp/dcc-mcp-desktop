@@ -11,7 +11,10 @@ import { setTimeout as delay } from 'node:timers/promises';
 const windows = process.platform === 'win32';
 const test = 'cuemesh_host::agent_contract::live_session_contract';
 const echo = process.argv.includes('--echo');
-if (process.argv.slice(2).some(flag => flag !== '--echo')) throw new Error('Only --echo is supported.');
+const codebuddy = process.argv.includes('--codebuddy');
+if (process.argv.slice(2).some(flag => !['--echo', '--codebuddy'].includes(flag))) {
+  throw new Error('Only --echo and --codebuddy are supported.');
+}
 const runner = resolve('node_modules/vite-node/vite-node.mjs');
 if (!existsSync(runner)) throw new Error('Prepare desktop dependencies before running the live contract.');
 
@@ -57,7 +60,7 @@ function completed(child) {
   });
 }
 
-const codex = codexBin();
+const codex = codebuddy ? null : codexBin();
 const binary = testBinary();
 const parent = realpathSync(tmpdir());
 const root = mkdtempSync(join(parent, 'dcc-buddy-contract-'));
@@ -67,11 +70,12 @@ let host, closed;
 try {
   const path = [];
   if (windows) {
-    path.push(dirname(codex), join(process.env.SystemRoot, 'System32'), process.env.SystemRoot);
+    if (codex) path.push(dirname(codex));
+    path.push(join(process.env.SystemRoot, 'System32'), process.env.SystemRoot);
   } else {
     const bin = join(root, 'bin');
     mkdirSync(bin);
-    symlinkSync(codex, join(bin, 'codex'));
+    if (codex) symlinkSync(codex, join(bin, 'codex'));
     symlinkSync(process.execPath, join(bin, 'node'));
     path.push(bin, '/usr/bin', '/bin');
   }
@@ -85,6 +89,7 @@ try {
     CUEMESH_AUTO_UPGRADE: 'false', DCC_MCP_DISABLE_UPDATE_CHECK: '1', DISABLE_AUTOUPDATER: '1',
     TEMP: root, TMP: root, TMPDIR: root, DCC_BUDDY_CONTRACT_PATH: path.join(delimiter),
     DCC_BUDDY_CONTRACT_TOKEN: secret, DCC_BUDDY_CONTRACT_FALLBACK: find('codebuddy') || find('workbuddy-code') || '',
+    ...(codebuddy && { DCC_BUDDY_CONTRACT_AGENT: 'codebuddy' }),
     ...(echo && { DCC_BUDDY_CONTRACT_ECHO: nonce }),
   });
   host = spawn(binary, ['--ignored', '--exact', test, '--test-threads=1'], {
@@ -104,7 +109,7 @@ try {
   });
   const done = completed(client);
   client.stdin.on('error', () => {});
-  client.stdin.end(JSON.stringify({ ...address, token: secret, nonce }));
+  client.stdin.end(JSON.stringify({ ...address, token: secret, nonce, codebuddy }));
   if (await done !== 0) process.exitCode = 1;
 } finally {
   if (host && closed) {

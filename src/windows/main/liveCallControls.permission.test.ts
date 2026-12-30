@@ -118,6 +118,22 @@ describe('live call permissions', () => {
     expect(call()).toMatchObject({ phase: 'live', activePermissionMode: mode });
   });
 
+  it.each(['workspace-write', 'read-only'] as const)('inherits only the verified %s sandbox from scoped execution', async sandbox => {
+    const saved = policy({
+      execution_class: 'scoped_non_interactive',
+      desired: { sandbox, approval_policy: 'never' },
+      configured: { sandbox, permission_mode: sandbox, approval_policy: 'never' },
+      capabilities: { ...policy().capabilities, can_apply_scoped_non_interactive: true,
+        supported_scoped_non_interactive_sandboxes: [sandbox] },
+    });
+    const f = fixture(saved);
+    await f.dial();
+    expect(f.writes).toEqual([{ method: 'POST', mode: sandbox, touchesApproval: false }]);
+    expect(call().activePermissionMode).toBe(sandbox);
+    expect(() => liveSessionPermission({ ...saved, configured: workspace })).toThrow();
+    if (sandbox === 'workspace-write') expect(() => liveSessionPermission({ ...saved, can_write: false })).toThrow();
+  });
+
   it.each([
     claude('default'), claude('bypassPermissions'), policy({ revoked: true }),
     policy({ sync_state: 'pending' }), policy({ sync_state: 'drift' }),

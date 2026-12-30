@@ -1,6 +1,6 @@
 import { acceptedAgentRequest } from '../lib/turnReceipt';
 import { isWorkspaceDocument, previewDocumentForPane } from './workspaceDocument';
-import { RunInputError } from '../api/runAdmission';
+import { RunAdmissionDenied, RunInputError } from '../api/runAdmission';
 import { RunInputUnsupportedError } from '../api/cuemeshClient';
 import { mergePublicProgressSteps } from '../lib/publicProgress';
 import { RunReviewRequired } from '../api/runReview';
@@ -71,6 +71,10 @@ import {
   type CueMeshRunCapabilities,
 } from '../api/runAdmission';
 import { buildRunOptions, localPermissionMode, resolveDispatchCatalog } from '../lib/runOptions';
+import { unavailableSessionModels, usesSessionModels } from '../lib/sessionModels';
+import { confirmsSessionChoice, sessionChoiceId } from '../api/sessionModelChoice';
+import { watchChoiceBoundary } from './nextSessionChoice';
+import type { SessionSwitch } from '../api/sessionSwitchQueue';
 import { captureSkill, resolveSkills, type ScopedSkill } from '../lib/skillSelection';
 import { homeSkillApi } from '../api/homeSkillPreferences';
 import { SessionPolicyError } from '../api/sessionPolicy';
@@ -179,6 +183,7 @@ import {
 import { ThreadPrefetchManager } from '../lib/threadPrefetch';
 import { useExternalSessionsStore } from './useExternalSessionsStore';
 import { consumeDirectText } from './directText';
+import { SessionChoice } from './sessionChoice';
 import {
   captureRegistration, materializeRegistration, registerFinishedTurn, registrationScope,
 } from './libraryRegistration';
@@ -2885,21 +2890,20 @@ async function refreshChatModel() {
   }
 }
 
+let changingSessionChoice: SessionChoice | undefined;
+
 /** Session changes are acknowledged by the owning CueMesh adapter, including any dependent options. */
-async function changeManagedChoice(kind: 'model' | 'effort', value: string) {
+async function changeManagedChoice(kind: 'model' | 'effort', value: string, queued?: SessionSwitch) {
   const { getState: read, setState: write } = useWorkbenchStore;
   const state = read();
   const catalog = state.modelCatalog;
   const thread = state.threads.find(row => row.id === state.activeThreadId);
   const session = thread?.cuemeshSessionId;
-  const config = kind === 'model' ? catalog.modelConfigId : catalog.effortConfigId;
-  const rows = kind === 'model' ? catalog.models : catalog.efforts;
+  const config = sessionChoiceId(catalog, kind, value);
   if (!thread || !session || !config || thread.isDraft || thread.running || thread.activeRunId || thread.runReview ||
       catalog.unconfirmed || value === (kind === 'model' ? catalog.currentModel : catalog.currentEffort) ||
       !state.cuemeshOnline || state.pendingApprovalsBySession[session]?.length ||
       state.pendingModelWrite || state.runtimeChangePending ||
-      (kind === 'model' ? catalog.modelReadOnly : catalog.effortReadOnly) ||
-      !rows.some(row => row.value === value && !row.disabled) ||
       !cuemeshClient.isCurrentModelCatalog(catalog, thread.agentId, session)) return;
   const revision = cuemeshClient.getConnectionRevision();
   const request = state.modelCatalogRequestId + 1;
@@ -2917,8 +2921,24 @@ async function changeManagedChoice(kind: 'model' | 'effort', value: string) {
     logTelemetry({ category: 'thread', level: 'warn', action: 'agent.models', ok: false });
     read().showToast(i18n.t(kind === 'model' ? 'composer.modelChangeFailed' : 'composerPanel.effortFailed'));
   };
+  const pending = new SessionChoice(request, thread.id, session, thread.agentId);
+  changingSessionChoice = pending;
+  let confirmed: SessionModelCatalog | undefined;
+  const started = performance.now();
   write({ pendingModelWrite: thread.agentId, modelCatalogRequestId: request });
   try {
+    if (queued) {
+      const fresh = await cuemeshClient.discoverModelCatalog(thread.agentId, session);
+      if (!current()) { superseded = true; return; }
+      if (queued.expectedModel !== fresh.currentModel || queued.expectedEffort !== (fresh.currentEffort || null) ||
+          sessionChoiceId(fresh, kind, value) !== config || !cuemeshClient.isCurrentModelCatalog(fresh, thread.agentId, session) ||
+          read().pendingApprovalsBySession[session]?.length || read().runtimeChangePending ||
+          read().threads.some(row => row.id === thread.id && (row.running || row.runReview || row.activeRunId))) {
+        write({ modelCatalog: fresh });
+        fail();
+        return;
+      }
+    }
     const { catalog: receipt, resolvedDefault } = await cuemeshClient.changeSessionChoice(
       thread.agentId, session, config, value,
     );
@@ -2927,13 +2947,11 @@ async function changeManagedChoice(kind: 'model' | 'effort', value: string) {
       return;
     }
     const updated = { ...receipt, preferenceScope: catalog.preferenceScope };
-    const matched = kind === 'model'
-      ? updated.modelConfigId === config && updated.currentModel === value
-      : updated.currentModel === catalog.currentModel && updated.effortConfigId === config &&
-        (updated.currentEffort === value || resolvedDefault);
+    const matched = confirmsSessionChoice(catalog, updated, kind, config, value, resolvedDefault);
     write({ modelCatalog: updated });
     if (!matched) { fail(); return; }
     cuemeshClient.rememberModelSelection(updated, thread.agentId, session);
+    confirmed = updated;
   } catch {
     if (current()) {
       write({ modelCatalog: { ...catalog, unconfirmed: true } });
@@ -2942,11 +2960,18 @@ async function changeManagedChoice(kind: 'model' | 'effort', value: string) {
       superseded = true;
     }
   } finally {
-    if (read().pendingModelWrite === thread.agentId) write({ pendingModelWrite: null });
+    if (changingSessionChoice === pending) {
+      changingSessionChoice = undefined;
+      if (read().pendingModelWrite === thread.agentId) write({ pendingModelWrite: null });
+    }
+    pending.finish(confirmed);
+    logTelemetry({ category: 'thread', action: 'agent.models.write', ok: !!confirmed || superseded,
+      durationMs: performance.now() - started, meta: { kind, superseded } });
     // A return visit can have read the session before the write committed.
     // Refresh only that session, without repeating the original mutation.
     if (superseded && sameSession()) await read().reloadActiveModels();
   }
+  return confirmed;
 }
 
 function pendingCatalog(): SessionModelCatalog {
@@ -2963,7 +2988,7 @@ function dispatchCatalog(
     state.showToast(i18n.t('composer.chatUnsupported'));
     return null;
   }
-  if (state.runtimeChangePending || state.pendingModelWrite === recipient) {
+  if (state.runtimeChangePending || state.pendingModelWrite === recipient || state.modelCatalog.refreshing) {
     state.showToast(i18n.t('composer.modelPending'));
     return null;
   }
@@ -4233,19 +4258,25 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     const current = () => get().cuemeshOnline && revision === cuemeshClient.getConnectionRevision() &&
       get().activeAgentId === before.activeAgentId && get().modelCatalogRequestId === request &&
       get().activeThreadId === active.id && matchesInputOwner(owner, get().threads.find(row => row.id === active.id));
-    set({ modelCatalogRequestId: request, modelCatalog: pendingCatalog() });
+    const previous = before.modelCatalog;
+    const retain = previous.sessionManaged && !previous.unconfirmed && previous.models.length &&
+      cuemeshClient.isCurrentModelCatalog(previous, active.agentId, active.cuemeshSessionId);
+    set({ modelCatalogRequestId: request, modelCatalog: retain
+      ? { ...previous, refreshing: true, modelReadOnly: true, effortReadOnly: true }
+      : pendingCatalog() });
     try {
       const modelCatalog = await cuemeshClient.discoverModelCatalog(active.agentId, active.cuemeshSessionId,
         wrapperBackendOverride(before, active.agentId) ?? runtimeIdForAgent(active.agentId));
       if (current()) set({ modelCatalog });
     } catch {
-      if (current()) set({ modelCatalog: { ...before.modelCatalog, unconfirmed: true } });
+      if (current()) set({ modelCatalog: previous.sessionManaged ? unavailableSessionModels() :
+        { ...previous, unconfirmed: true } });
     }
   },
 
   selectModelOption: async (modelValue) => {
     const { modelCatalog, activeThreadId, activeAgentId, threads } = get();
-    if (modelCatalog.sessionManaged) return changeManagedChoice('model', modelValue);
+    if (modelCatalog.sessionManaged) { await changeManagedChoice('model', modelValue); return; }
     const activeThread = threads.find((t) => t.id === activeThreadId);
     const agentId = activeThread?.agentId || get().activeAgentId || get().leadAgentId;
     if (modelCatalog.preferenceScope && (!agentId ||
@@ -4303,7 +4334,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
   selectEffortOption: async (effortValue) => {
     const { modelCatalog, activeThreadId, threads } = get();
-    if (modelCatalog.sessionManaged) return changeManagedChoice('effort', effortValue);
+    if (modelCatalog.sessionManaged) { await changeManagedChoice('effort', effortValue); return; }
     const activeThread = threads.find((t) => t.id === activeThreadId);
     const agentId = activeThread?.agentId || get().activeAgentId || get().leadAgentId;
     if (modelCatalog.preferenceScope && (!agentId ||
@@ -5183,6 +5214,17 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     }
     const prefetched = sessionPrefetcher.consume(thread.cuemeshSessionId);
     const personal = resolvedId === 'personal_voxy-lead' && get().personalEarliestSeq != null;
+    const runtime = get().cuemeshRuntimes.find(row => row.agent_id === thread.agentId);
+    const managed = !personal && usesSessionModels(thread.agentId, runtime);
+    const modelOwner = inputOwner(thread);
+    const selected = () => get().activeThreadId === resolvedId && get().activeAgentId === thread.agentId &&
+      connection === cuemeshClient.getConnectionRevision() && get().modelCatalogRequestId === threadCatalogRequestId &&
+      matchesInputOwner(modelOwner, get().threads.find(row => row.id === resolvedId));
+    const readModels = () => cuemeshClient.discoverModelCatalog(thread.agentId, thread.cuemeshSessionId,
+      isWrapperAgentId(thread.agentId) ? wrapperBackendOverride(get(), thread.agentId) : runtimeIdForAgent(thread.agentId));
+    // Start the destination's process while its history is loading. Only the
+    // selected session may publish the result, even on an away-and-back visit.
+    const opening = managed && selected() ? readModels().catch(() => unavailableSessionModels()) : null;
     if (personal) await get().syncPersonalTimeline();
     const hist = personal ? null :
       (prefetched?.connection === connection ? prefetched.hist : null) ??
@@ -5218,17 +5260,10 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         ),
       }));
     }
-    // An old history read may populate its own thread, but must not replace the active catalog.
-    if (get().activeThreadId !== resolvedId || get().modelCatalogRequestId !== threadCatalogRequestId) return;
-    const catalog = await cuemeshClient.discoverModelCatalog(
-      thread.agentId,
-      thread.cuemeshSessionId,
-      isWrapperAgentId(thread.agentId) ? wrapperBackendOverride(get(), thread.agentId) : runtimeIdForAgent(thread.agentId),
-    );
-    if (get().activeThreadId === resolvedId && get().modelCatalogRequestId === threadCatalogRequestId) {
-      set({ modelCatalog: catalog });
-    }
+    if (!selected()) return;
     void get().refreshSessionApprovals(thread.cuemeshSessionId);
+    const catalog = await (opening ?? readModels());
+    if (selected()) set({ modelCatalog: catalog });
   },
 
   refreshSessionApprovals: async (sessionId) => {
@@ -6097,10 +6132,22 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   },
 
   sendPrompt: async (overrideText, retryPayload, opts) => {
-    const state = get();
+    let state = get();
     const foreground = takeForegroundSend(opts);
     const direct = consumeDirectText(opts);
     const connection = cuemeshClient.getConnectionRevision();
+    if (direct && !foreground && changingSessionChoice && state.pendingModelWrite === state.activeAgentId &&
+        linkedDcc() === undefined && !state.activeBoundDccId && !state.pendingDccRefs.length &&
+        !state.composerVoiceMeta && !selectedEngine(state, connection) && !overrideText && !retryPayload &&
+        !opts?.queuedDccRun && !opts?.preservePendingInputs) {
+      const draft = captureDraftGuard(state);
+      const policy = useSessionPolicyStore.getState().state;
+      const owns = () => connection === cuemeshClient.getConnectionRevision() && draft(get()) &&
+        useSessionPolicyStore.getState().state === policy && linkedDcc() === undefined &&
+        !selectedEngine(get(), connection);
+      if (!(await changingSessionChoice.wait(state, get, owns)) || !owns()) return;
+      state = get();
+    }
     const isExplicitRetry = Boolean(retryPayload);
     const useOwnInputs = isExplicitRetry || Boolean(opts?.preservePendingInputs);
     const panel = linkedDcc();
@@ -6277,6 +6324,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     const turnStartedAtMs = Date.now();
     const turnId = `turn_${Date.now()}_${++nextLocalTurn}`;
     const admission: PendingTurn = { threadId: thread.id, sessionId, submitted: false, stopped: false };
+    let endChoice: ReturnType<typeof watchChoiceBoundary> | undefined;
     const policy = captureDispatchPolicy(state, thread, connection, draft, foreground && {
       verify: current => foreground.verify(turnId, () => !admission.stopped && current()),
     });
@@ -6850,6 +6898,10 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       }
       void get().refreshActiveLanes();
       latency.markAdmitted(run.id);
+      if (currentCatalog.sessionManaged && !panel && !foreground && !engineTurn && !isCanonicalPersonal &&
+          !voiceMeta && !dccRun.target && run.session_id === sessionId && run.agent_id === agentId && run.id) {
+        endChoice = watchChoiceBoundary({ sessionId, agentId, connectionRevision: connection }, run.id);
+      }
 
       set((s) => ({
         oraPhase: 'reason',
@@ -7084,7 +7136,18 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         void get().refreshTraceLogs(get().traceLogCategory);
       }
 
+      const requested = endChoice?.();
       await policy.refreshAfterTurn();
+      if (requested && finalRun.status === 'completed') {
+        if (admission.stopped || finalRun.id !== requested.runId || finalRun.session_id !== sessionId ||
+            finalRun.agent_id !== agentId || requested.connectionRevision !== cuemeshClient.getConnectionRevision() ||
+            get().activeThreadId !== thread.id || get().activeAgentId !== agentId ||
+            !get().threads.some(row => row.id === thread.id && row.cuemeshSessionId === sessionId) ||
+            displayedFullAccess(sessionId) || selectedEngine(get(), connection)) return;
+        const updated = await changeManagedChoice(requested.kind, requested.value, requested);
+        // A follow-up must never be sent on the previous model after a failed selection.
+        if (!updated || get().modelCatalog !== updated) return;
+      }
       // Drain next queued prompt scoped strictly to THIS thread so prompts never leak across threads!
       const active = get().threads.find(t => t.id === get().activeThreadId);
       const nextQueued = get().queuedPrompts.find(item => queuedForThread(item, active));
@@ -7123,7 +7186,14 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       }
       const panelAttempt = panel && admitting.get(turnId) === admission;
       const review = err instanceof RunReviewRequired && admitting.has(turnId);
-      const unconfirmed = panelAttempt && admission.submitted && !review && !(err instanceof RunInputError);
+      const refused = err instanceof RunAdmissionDenied && admission.submitted && admitting.has(turnId);
+      if (refused || err instanceof SessionPolicyError || review) {
+        logTelemetry({ category: 'thread', ok: false,
+          action: err instanceof SessionPolicyError ? 'agent.permission' : 'agent.submit',
+          status: refused ? err.status : undefined,
+          meta: { code: review ? 'needs_reconciliation' : refused ? 'forbidden' : 'unverified' } });
+      }
+      const unconfirmed = panelAttempt && admission.submitted && !refused && !review && !(err instanceof RunInputError);
       // The response body can echo a prompt or a private path. Keep only the status.
       const status = unconfirmed && err instanceof Error && /^CueMesh HTTP [45]\d{2}\b/.exec(err.message)?.[0];
       const message = unconfirmed ? [i18n.t('chat.failure.panelUnconfirmedTitle'), status].filter(Boolean).join(' · ')
@@ -7148,7 +7218,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         return;
       }
       const uploadRejected = images.some(image => image.uploadState === 'failed');
-      const restore = (panelAttempt || err instanceof RunInputError || err instanceof SessionPolicyError ||
+      const restore = (refused || panelAttempt || err instanceof RunInputError || err instanceof SessionPolicyError ||
         err instanceof EngineSelectionError || uploadRejected || review) && admitting.has(turnId) &&
         overrideText === undefined && !useOwnInputs && cuemeshClient.getConnectionRevision() === connection;
       const recovered = restore ? recoverRejectedInput(get(), { ...state, pendingImages: images }, thread!, inputRevision) : {};
@@ -7180,7 +7250,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         settleOraPhase();
         return;
       }
-      const errorText = err instanceof EngineSelectionError
+      const errorText = refused ? i18n.t('runtimePicker.sendDenied') : err instanceof EngineSelectionError
         ? i18n.t('runtimePicker.' + (err.code === 'not-confirmed' ? 'uncertain' : err.code))
         : err instanceof SessionPolicyError ? policyFailureMessage(err) : message;
       set(s => ({
@@ -7199,6 +7269,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       }));
       settleOraPhase();
     } finally {
+      endChoice?.();
       if (admission.stopped) engineTurn?.finish(false);
       admitting.delete(turnId);
       if (admission.stopped && !admission.submitted) {

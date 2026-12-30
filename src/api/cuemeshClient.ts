@@ -53,6 +53,7 @@ import { sessionModelCatalog, unavailableSessionModels, usesSessionModels } from
 import {
   cueMeshRunOptions,
   resolveRunCapabilities,
+  RunAdmissionDenied,
   RunInputError,
   type CueMeshRunCapabilities,
 } from './runAdmission';
@@ -459,6 +460,10 @@ export class CueMeshClient {
   private readonly profileModels = new Map<string, { model: string | null; order: number; revision?: number }>();
   private modelOrder = 0;
   private readonly modelRuntimes = new Map<string, CueMeshRuntimeEntry>();
+  private readonly catalogReads = new Map<string, {
+    identity: string;
+    request: Promise<SessionModelCatalog>;
+  }>();
   private runtimeOrder = 0;
   private endpointGeneration = 0;
   private htmlBridgeGeneration = 0;
@@ -517,6 +522,7 @@ export class CueMeshClient {
   isCurrentModelCatalog(
     catalog: SessionModelCatalog, agentId: string, sessionId?: string | null,
   ): boolean {
+    if (catalog.refreshing) return false;
     const scope = catalog.preferenceScope;
     // Unscoped catalogs are usable in memory only. A scoped catalog must have
     // been issued by this client since the last credential or endpoint change.
@@ -550,6 +556,7 @@ export class CueMeshClient {
       this.currentPreferenceScopes = new WeakSet();
       this.profileModels.clear();
       this.modelRuntimes.clear();
+      this.catalogReads.clear();
       this.runtimeOrder++;
     }
     this.baseUrl = clean;
@@ -609,6 +616,8 @@ export class CueMeshClient {
       signal: init?.signal,
     });
     if (!resp.ok) {
+      if ((resp.status === 401 || resp.status === 403) && init?.method === 'POST' &&
+          /^\/api\/v1\/(?:sessions|personal)\/[^/]+\/runs$/.test(path)) throw new RunAdmissionDenied(resp.status);
       if (resp.status === 422 && init?.method === 'POST' && /\/runs(?:\/[^/]+\/steer)?$/.test(path)) {
         throw await RunInputError.fromResponse(resp);
       }
@@ -1236,6 +1245,28 @@ export class CueMeshClient {
     sessionId?: string,
     backendOverride?: PersonalAgentBackend,
   ): Promise<SessionModelCatalog> {
+    const runtime = this.modelRuntimes.get(agentId);
+    if (!sessionId || !usesSessionModels(agentId, runtime)) {
+      return this.queryModelCatalog(agentId, sessionId, backendOverride);
+    }
+    // A warm-up may take seconds. Share only concurrent reads, never results
+    // from a different account, runtime or an earlier point in a write.
+    const identity = JSON.stringify([agentId, backendOverride, runtime?.provider,
+      runtime?.access_mode, runtime?.type, runtime?.entrypoints?.acp]);
+    const existing = this.catalogReads.get(sessionId);
+    if (existing?.identity === identity) return existing.request;
+    const request = this.queryModelCatalog(agentId, sessionId, backendOverride);
+    this.catalogReads.set(sessionId, { identity, request });
+    try {
+      return await request;
+    } finally {
+      if (this.catalogReads.get(sessionId)?.request === request) this.catalogReads.delete(sessionId);
+    }
+  }
+
+  private async queryModelCatalog(
+    agentId: string, sessionId?: string, backendOverride?: PersonalAgentBackend,
+  ): Promise<SessionModelCatalog> {
     const generation = this.endpointGeneration;
     const managed = usesSessionModels(agentId, this.modelRuntimes.get(agentId));
     const controller = new AbortController();
@@ -1506,12 +1537,23 @@ export class CueMeshClient {
     };
   }
 
+  private async writeSessionOption<T>(session: string, write: () => Promise<T>): Promise<T> {
+    this.catalogReads.delete(session);
+    try {
+      return await write();
+    } finally {
+      this.catalogReads.delete(session);
+    }
+  }
+
   async setSessionAcpOption(sessionId: string, configId: string, value: string): Promise<unknown> {
-    const { data } = await withModelDeadline(12000, signal => this.requestJson(
-      `/api/v1/sessions/${encodeURIComponent(sessionId)}/acp-options`, {
-        method: 'PUT', signal, redirect: 'error', jsonBody: { configId, value },
-      }));
-    return data;
+    return this.writeSessionOption(sessionId, async () => {
+      const { data } = await withModelDeadline(12_000, signal => this.requestJson(
+        `/api/v1/sessions/${encodeURIComponent(sessionId)}/acp-options`, {
+          method: 'PUT', signal, redirect: 'error', jsonBody: { configId, value },
+        }));
+      return data;
+    });
   }
 
   /** A lost response can be reconciled with a single read. Never replay the mutation. */
@@ -1567,11 +1609,13 @@ export class CueMeshClient {
       const { data } = await requestJson<T>(path, init);
       return data;
     }
-    const { data } = await requestJson<T>(path, {
-      ...init, method: 'PUT',
-      jsonBody: { configId: operation.config_id, value: operation.value },
+    return this.writeSessionOption(operation.session_id, async () => {
+      const { data } = await requestJson<T>(path, {
+        ...init, method: 'PUT',
+        jsonBody: { configId: operation.config_id, value: operation.value },
+      });
+      return data;
     });
-    return data;
   }
 
   async getSessionImage(sessionId: string, id: string, signal: AbortSignal): Promise<SessionImage> {
@@ -1649,13 +1693,20 @@ export class CueMeshClient {
   }
 
   async sessionActivityState(sessionId: string, agentId: string) {
+    return (await this.sessionActivity(sessionId, agentId)).state;
+  }
+
+  async sessionActivity(sessionId: string, agentId: string) {
     const { snapshot, pending } = await this.readSessionReview(sessionId, agentId);
-    if (pending.length) return 'needs_reconciliation' as const;
+    if (pending.length) return { state: 'needs_reconciliation' as const, runId: null };
     if (!Array.isArray(snapshot.active_tasks) || !Array.isArray(snapshot.pending_approval_ids) ||
         snapshot.truncated?.unresolved_run_ids !== false || snapshot.truncated.active_tasks !== false ||
-        snapshot.truncated.pending_approval_ids !== false) return 'unverified' as const;
-    if (snapshot.pending_approval_ids.length) return 'awaiting_approval' as const;
-    return snapshot.active_tasks.length ? 'busy' as const : 'idle' as const;
+        snapshot.truncated.pending_approval_ids !== false) return { state: 'unverified' as const, runId: null };
+    if (snapshot.pending_approval_ids.length) return { state: 'awaiting_approval' as const, runId: null };
+    const [task] = snapshot.active_tasks as Array<{ id?: unknown; status?: string; kind?: string }>;
+    const runId = snapshot.active_tasks.length === 1 && task?.status === 'running' &&
+      task.kind === 'prompt' && typeof task.id === 'string' && /^[\w-]{1,160}$/.test(task.id) ? task.id : null;
+    return { state: snapshot.active_tasks.length ? 'busy' as const : 'idle' as const, runId };
   }
 
   /** Only the interruption the user reviewed may be acknowledged. Never resubmit a prompt here. */

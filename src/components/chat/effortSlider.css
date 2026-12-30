@@ -39,7 +39,7 @@
   color: var(--effort-label, var(--dcc-pr-merged-fg));
   font-weight: 500;
 }
-.dcc-effort-range[hidden] { display: none; }
+.dcc-picker-effort .dcc-effort-range[hidden] { display: none; }
 .dcc-effort-caption {
   display: flex;
   align-items: center;

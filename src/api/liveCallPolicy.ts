@@ -1,4 +1,4 @@
-import { SessionPolicyError, isManagedPolicy, policyChoices, type PolicyValues, type SessionPolicy } from './sessionPolicy';
+import { SessionPolicyError, isManagedPolicy, policyChoices, scopedExecutionSandbox, type PolicyValues, type SessionPolicy } from './sessionPolicy';
 
 export type LivePermission = 'read-only' | 'workspace-write';
 
@@ -53,6 +53,13 @@ export function liveSessionPermission(policy: SessionPolicy | null): LivePermiss
     if (policy.sync_state === 'unsupported' && !policy.configured && !policy.desired && !policy.effective &&
         (policy.provider === 'generic-acp' || policy.provider === 'model-api')) return 'read-only';
     throw new SessionPolicyError('unsupported');
+  }
+  // Send the verified sandbox, never the raw "never" approval flag. The
+  // legacy call wire can require another confirmation inside that scope.
+  const scoped = scopedExecutionSandbox(policy);
+  if (scoped) {
+    if (scoped === 'workspace-write' && policy.can_write !== true) throw new SessionPolicyError('forbidden');
+    return scoped;
   }
   const { provider, configured, desired, effective, sync_state: status } = policy;
   if (!['declared', 'configured', 'effective'].includes(status) ||

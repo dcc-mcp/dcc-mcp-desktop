@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { agentSession, checkScheduler, replyForRun } from './agentSession';
 import { CueMeshClient } from './cuemeshClient';
+import { AgentControl, agentDirectory } from './agentControl';
 import { clearTelemetryLogs, getTelemetryLogs } from '../lib/telemetryLogger';
 
 // Offline rejection and receipt-shape tests. The live contract exercises the
@@ -39,6 +40,7 @@ function transport(localCommand = false) {
     modes: ['default', 'acceptEdits', 'plan'], currentMode: 'default', modeReads: 0,
     beforeModeRead: (_index: number) => {}, persistMode: true, subject: 'local-owner',
     registry: [runtime], active: false, truncated: false, unresolved: false,
+    model: 'test', effort: 'high', allowChange: false, ignoreChange: false,
     reply: { ...reply }, approvals: [] as Record<string, unknown>[], submitCode: 0,
     run: { ...run, error: '', output: 'echo' }, role: 'owner', lastKey: '',
   };
@@ -54,7 +56,8 @@ function transport(localCommand = false) {
       case 'runtimes': return Response.json({ runtimes: state.registry });
       case 'sessions/ses_A/resume': return Response.json({
         session: state.session, needs_reconciliation: state.unresolved,
-        unresolved_run_ids: state.unresolved ? [run.id] : [], active_tasks: state.active ? [run] : [],
+        unresolved_run_ids: state.unresolved ? [run.id] : [],
+        active_tasks: state.active ? [{ ...state.run, kind: 'prompt' }] : [],
         pending_approval_ids: state.approvals.map(row => row.approval_id),
         truncated: { unresolved_run_ids: false, active_tasks: state.truncated, pending_approval_ids: false },
       });
@@ -71,17 +74,27 @@ function transport(localCommand = false) {
         const selector = (currentValue: string) => ({
           type: 'select', id: 'mode', category: 'mode', currentValue, options: state.modes.map(value => ({ value })),
         });
+        const options = (model: string, effort: string) => ({ configOptions: [
+          { id: 'model', category: 'model', currentValue: model,
+            options: [{ value: 'test' }, { value: 'old', disabled: true }, ...(state.allowChange ? [{ value: 'selected' }] : [])] },
+          { id: 'level', category: 'thought_level', currentValue: effort,
+            options: [{ value: 'high' }, ...(state.allowChange ? [{ value: 'low' }] : [])] },
+          ...(localCommand ? [selector(state.currentMode)] : []),
+        ] });
         if (mutation) {
-          expect(JSON.parse(String(init.body))).toEqual({ configId: 'mode', value: 'plan' });
+          const update = JSON.parse(String(init.body));
+          if (update.configId !== 'mode') {
+            const model = update.configId === 'model' ? update.value : state.model;
+            const effort = update.configId === 'level' ? update.value : state.effort;
+            if (!state.ignoreChange) Object.assign(state, { model, effort });
+            return Response.json(options(model, effort));
+          }
+          expect(update).toEqual({ configId: 'mode', value: 'plan' });
           if (state.persistMode) state.currentMode = 'plan';
           return Response.json({ configOptions: [selector('plan')] });
         }
         state.beforeModeRead(++state.modeReads);
-        return Response.json({ configOptions: [
-            { id: 'model', category: 'model', currentValue: 'test', options: [{ value: 'test' }, { value: 'old', disabled: true }] },
-            { id: 'level', category: 'thought_level', currentValue: 'high', options: [{ value: 'high' }] },
-          ...(localCommand ? [selector(state.currentMode)] : []),
-        ] });
+        return Response.json(options(state.model, state.effort));
       }
       case 'sessions/ses_A/runs':
         state.lastKey = new Headers(init.headers).get('Idempotency-Key') ?? '';
@@ -106,6 +119,76 @@ describe('agent session contract', () => {
       expect(replyForRun({ ...reply, ...patch }, scope.sessionId, run.id)).toBe(false);
     }
   });
+
+  const switchInput = { kind: 'model' as const, value: 'selected', expectedModel: 'test', expectedEffort: 'high',
+    expectedRevision: 3 };
+
+  it('selects an advertised model and effort through the verified session only', async () => {
+    const { client, state } = transport();
+    state.allowChange = true;
+    const api = new AgentControl(client, scope.agentId, scope.sessionId, 'local');
+    expect(await agentDirectory(client)).toEqual([expect.objectContaining({ agentId: 'codex', sessionIds: ['ses_A'] })]);
+    await expect(api.switchTo('other', 'ses_A')).rejects.toMatchObject({ code: 'forbidden' });
+    expect(api.owns('codex', 'ses_A')).toBe(true);
+    expect((await api.switchTo('codex', 'ses_A')).model).toBe('test');
+    expect(await api.select(switchInput)).toMatchObject({ changed: true, model: 'selected', status: 'confirmed' });
+    await expect(api.select(switchInput)).rejects.toMatchObject({ code: 'conflict' });
+    const selected = { ...switchInput, expectedModel: 'selected' };
+    expect(await api.select(selected)).toMatchObject({ changed: false });
+    await expect(api.select({ ...selected, value: 'old' })).rejects.toMatchObject({ code: 'unsupported' });
+    expect(await api.select({ ...selected, kind: 'effort', value: 'low' })).toMatchObject({ effort: 'low' });
+    expect(state.commands).toEqual(['sessions/ses_A/acp-options', 'sessions/ses_A/acp-options']);
+    client.setEndpoint('http://127.0.0.1:7475');
+    await expect(api.select(selected)).rejects.toMatchObject({ code: 'stale' });
+  });
+
+  it('rejects mismatched, revoked and ineffective writes', async () => {
+    const { api, state } = transport();
+    state.allowChange = true;
+    state.ignoreChange = true;
+    await expect(api.select({ ...switchInput, expectedRevision: 2 })).rejects.toMatchObject({ code: 'conflict' });
+    await expect(api.select(switchInput, () => false)).rejects.toMatchObject({ code: 'stale' });
+    await expect(api.select(switchInput)).rejects.toMatchObject({ code: 'unverified' });
+    state.role = 'viewer';
+    await expect(api.select(switchInput)).rejects.toMatchObject({ code: 'forbidden' });
+    state.role = 'owner';
+    state.policy.revoked = true;
+    await expect(api.select(switchInput)).rejects.toMatchObject({ code: 'revoked' });
+    expect(state.commands).toEqual(['sessions/ses_A/acp-options']);
+  });
+
+  it.each(['completed', 'failed', 'cancel', 'owner', 'permission'] as const)(
+    'reconciles a deferred change once against the original run (%s)', async scenario => {
+      const { client, state } = transport();
+      const api = new AgentControl(client, scope.agentId, scope.sessionId, 'local');
+      state.active = state.allowChange = true;
+      await expect(api.select(switchInput, 'another')).rejects.toMatchObject({ code: 'busy' });
+      const queued = await api.select(switchInput, run.id);
+      if (queued.status !== 'waiting_for_run') throw new Error('No pending choice');
+      const { id } = queued.pending;
+      expect(api.hasPending()).toBe(true);
+      expect((await api.inspect()).pending?.value).toBe(switchInput.value);
+      expect(() => api.cancel('wrong')).toThrow();
+      await expect(api.switchTo(scope.agentId, scope.sessionId)).rejects.toMatchObject({ code: 'busy' });
+      await expect(api.select(switchInput)).rejects.toMatchObject({ code: 'busy' });
+      expect(await api.reconcile(id)).toMatchObject({ status: 'waiting_for_run' });
+      expect(state.commands).toEqual([]);
+      state.active = false;
+      state.run.status = scenario === 'failed' ? 'failed' : 'completed';
+      if (scenario === 'cancel') {
+        expect(api.cancel(id)).toMatchObject({ status: 'cancelled' });
+        await expect(api.reconcile(id)).rejects.toMatchObject({ code: 'stale' });
+      } else if (scenario === 'owner' || scenario === 'permission') {
+        if (scenario === 'owner') state.subject = 'other';
+        else state.policy.revision = 5;
+        await expect(api.reconcile(id)).rejects.toMatchObject({ code: 'conflict' });
+      } else {
+        expect(await api.reconcile(id)).toMatchObject({ status: scenario === 'completed' ? 'confirmed' : 'cancelled' });
+      }
+      expect(state.commands).toHaveLength(scenario === 'completed' ? 1 : 0);
+      expect(api.hasPending()).toBe(false);
+    },
+  );
 
   it('distinguishes configuration from an effective permission receipt', async () => {
     const { api, state } = transport();
@@ -136,6 +219,27 @@ describe('agent session contract', () => {
     await expect(api.restrict(3, 'plan')).resolves.toMatchObject({ nativeMode: { current: 'plan' } });
     expect(state.commands).toEqual(['sessions/ses_A/acp-options']);
   });
+
+  it.each(['auto', 'bypassPermissions', 'fullAccess', 'dontAsk'])(
+    'can narrow an inherited %s setting but will not select or submit under it', async mode => {
+      const { api, state } = transport(true);
+      state.currentMode = mode;
+      state.modes.push(mode);
+      const snapshot = await api.inspect();
+      expect(snapshot.nativeMode).toMatchObject({
+        current: mode, canRestrict: true, restriction: 'plan', allowsApprovalFlow: false,
+      });
+      expect(snapshot.nativeMode?.choices).not.toContain(mode);
+      const outcome = api.submit('test', requestId, 'test', 3, mode).catch(error => error);
+      await vi.advanceTimersByTimeAsync(600);
+      expect(await outcome).toMatchObject({ code: 'unsafe' });
+      expect(state.commands).toEqual([]);
+      await expect(api.restrict(3, mode)).resolves.toMatchObject({
+        nativeMode: { current: 'plan', allowsApprovalFlow: true },
+      });
+      expect(state.commands).toEqual(['sessions/ses_A/acp-options']);
+    },
+  );
 
   it('rejects an acknowledged but ineffective native mode write without replay', async () => {
     const { api, state } = transport(true);

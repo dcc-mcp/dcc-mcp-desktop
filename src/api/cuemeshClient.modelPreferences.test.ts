@@ -49,6 +49,37 @@ describe('CueMeshClient model catalog recovery', () => {
     { category: 'thought_level', id: 'level', currentValue, options: [{ value: 'high' }, { value: 'enabled' }] },
   ] });
 
+  it('shares concurrent lookups only until the next connection or native write', async () => {
+    const base = 'http://127.0.0.1:7474';
+    const client = new CueMeshClient(base, base);
+    const release: Array<() => void> = [];
+    mockFetch.mockImplementation(async (_url: string, init: RequestInit) => {
+      if (init.method === 'PUT') return jsonResponse(options('high'));
+      await new Promise<void>(resolve => release.push(resolve));
+      return jsonResponse(options('high'));
+    });
+    const read = () => client.discoverModelCatalog('codebuddy', 's1');
+    const before = [read(), read()];
+    await vi.waitFor(() => expect(release).toHaveLength(1));
+    await client.setSessionAcpOption('s1', 'level', 'high');
+    const after = [read(), read()];
+    await vi.waitFor(() => expect(release).toHaveLength(2));
+    release[0]();
+    await Promise.all(before);
+    after.push(read());
+    release[1]();
+    await Promise.all(after);
+    expect(release).toHaveLength(2);
+    const obsolete = read().catch(() => null);
+    await vi.waitFor(() => expect(release).toHaveLength(3));
+    client.setEndpoint('http://127.0.0.1:7475');
+    const fresh = read();
+    await vi.waitFor(() => expect(release).toHaveLength(4));
+    release.slice(2).forEach(resolve => resolve());
+    expect(await obsolete).toBeNull();
+    expect((await fresh).currentModel).toBe('art');
+  });
+
   it('keeps a session catalog private to its connection, account, agent and thread', async () => {
     const origin = 'http://127.0.0.1:7474';
     const client = new CueMeshClient(origin, origin);

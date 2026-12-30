@@ -187,7 +187,8 @@ describe('assistant switch and session model regressions', () => {
     await Promise.resolve();
     await Promise.resolve();
 
-    expect(discoverSpy).toHaveBeenCalledWith('codex', 's-managed', expect.anything());
+    expect(discoverSpy.mock.calls.map(([agent, session, backend]) => [agent, session, backend]))
+      .toEqual([['codex', 's-managed', 'codex']]);
     expect(useWorkbenchStore.getState().modelCatalog.currentModel).toBe('gpt-5-mini');
   });
 

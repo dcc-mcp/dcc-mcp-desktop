@@ -16,6 +16,19 @@ type Props = {
 /** Drag changes the local preview only. Persist the release once, even in WebView2. */
 export function EffortSlider(props: Props) {
   const { levels, modes } = effortScale(props.options);
+  if (levels.length <= 1 && modes.length) {
+    // Binary and default toggles have no ordered range. Show each advertised option only once.
+    const options = props.options.filter(item => !item.disabled);
+    return <fieldset className="dcc-picker-effort" aria-label={props.label} disabled={props.disabled}>
+      <div className="dcc-effort-caption">
+        <Zap size={14} aria-hidden />
+        <span className="min-w-0 flex-1 truncate">{props.label}</span>
+        {options.map(item => <button type="button" key={item.value} aria-pressed={item.value === props.value}
+          disabled={props.disabled || item.value === props.value} onClick={() => props.onCommit(item.value)}
+          title={item.label}><span className="min-w-0 truncate">{effortLabel(item)}</span></button>)}
+      </div>
+    </fieldset>;
+  }
   const identity = JSON.stringify(props.options.map(option => option.value));
   return levels.length || modes.length ? <Range key={identity} {...props} options={levels} modes={modes} /> : null;
 }
@@ -71,7 +84,7 @@ function Range({ options, modes, value, label, disabled, onCommit }: Props & { m
         <Zap size={14} fill="currentColor" aria-hidden />
       </button> : <Zap size={14} fill="currentColor" aria-hidden />}
       <span className="min-w-0 truncate">{label}</span>
-      <output className="min-w-0 truncate tabular-nums" aria-live="off">{name}</output>
+      {index >= 0 && <output className="min-w-0 truncate tabular-nums" aria-live="off">{name}</output>}
       {last > 0 && index >= 0 && <span aria-hidden className="dcc-effort-count tabular-nums">{index + 1}/{last + 1}</span>}
       {modes.map(item => <button key={item.value} type="button" aria-pressed={item.value === value}
         disabled={disabled || item.value === value} title={item.label} onClick={() => onCommit(item.value)}>

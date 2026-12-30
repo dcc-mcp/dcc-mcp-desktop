@@ -132,12 +132,23 @@ test-cuemesh-acp-hook-contract cuemesh:
 agent-session:
     @vx node node_modules/vite-node/vite-node.mjs scripts/agent-session.ts
 
+# A single authenticated connection for ordered, line-delimited agent requests.
+agent-session-stream:
+    @vx node node_modules/vite-node/vite-node.mjs scripts/agent-session.ts --stream
+
 # Offline client contracts. The live variant requires authenticated local providers.
 test-agent-session:
-    vx node node_modules/vitest/vitest.mjs run src/api/agentSession.test.ts src/lib/clientHealth.test.ts src/windows/main/composer/runtimeConversation.test.ts src/windows/main/composer/runtimeDiscovery.test.ts src/stores/useWorkbenchStore.modelCompatibility.test.ts src/stores/projectThread.test.ts src/api/sessionPolicy.test.ts src/stores/useWorkbenchStore.assistantSwitch.test.ts src/windows/main/composer/useRuntimeRefresh.test.ts src/windows/main/cuemesh/client.policy.test.ts src/stores/sessionPolicyDispatch.test.ts
+    vx node node_modules/vitest/vitest.mjs run src/api/agentSession.test.ts src/lib/clientHealth.test.ts src/windows/main/composer/runtimeConversation.test.ts src/windows/main/composer/runtimeDiscovery.test.ts src/stores/useWorkbenchStore.modelCompatibility.test.ts src/stores/projectThread.test.ts src/api/sessionPolicy.test.ts src/stores/useWorkbenchStore.assistantSwitch.test.ts src/windows/main/composer/useRuntimeRefresh.test.ts src/windows/main/cuemesh/client.policy.test.ts src/stores/sessionPolicyDispatch.test.ts src/stores/sessionChoice.test.ts src/api/cuemeshClient.modelPreferences.test.ts src/components/chat/EffortSlider.test.ts
 
 test-agent-session-live:
     vx node scripts/tests/run-agent-contract.mjs
+
+# Check a separate local coding assistant through the production composer.
+test-codebuddy-switch:
+    vx node scripts/tests/run-agent-contract.mjs --codebuddy
+
+test-codebuddy-switch-echo:
+    vx node scripts/tests/run-agent-contract.mjs --codebuddy --echo
 
 # Explicitly consume at most one short, tool-free echo per provider.
 test-agent-session-echo:

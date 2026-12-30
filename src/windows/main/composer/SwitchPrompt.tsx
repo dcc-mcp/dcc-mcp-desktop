@@ -9,6 +9,7 @@ interface Props {
   to: string;
   blocked: boolean;
   disabled: boolean;
+  afterTurn?: boolean;
   switching?: boolean;
   offerText?: boolean;
   choices?: WorkbenchThread[];
@@ -21,12 +22,12 @@ interface Props {
 
 /** The destination is a separate CueMesh conversation unless the owner is changing its own model. */
 export function SwitchPrompt({
-  kind, from, to, blocked, disabled, switching, offerText, failure, cancel, confirm, choices, selected, choose,
+  kind, afterTurn, from, to, blocked, disabled, switching, offerText, failure, cancel, confirm, choices, selected, choose,
 }: Props) {
   const { t, i18n } = useTranslation();
   const [copy, setCopy] = useState(false);
   const model = kind === 'model';
-  const title = t(model ? 'runtimePicker.changeModel' : 'runtimePicker.changeAgent');
+  const title = t(afterTurn ? 'runtimePicker.afterTurn' : model ? 'runtimePicker.changeModel' : 'runtimePicker.changeAgent');
   return <section className="dcc-engine-confirm dcc-scroll-thin" role="group" aria-label={title}
     data-testid={model ? 'model-switch-confirm' : 'agent-switch-confirm'}>
     <strong>{title}</strong>
@@ -57,7 +58,7 @@ export function SwitchPrompt({
         </button>;
       })}
     </div>}
-    <p className="dcc-picker-note">{t(model ? 'runtimePicker.modelWarning'
+    <p className="dcc-picker-note">{t(afterTurn ? 'runtimePicker.changeHint' : model ? 'runtimePicker.modelWarning'
       : kind === 'resume' ? 'runtimePicker.restoreHint' : 'runtimePicker.newHint')}</p>
     {offerText && <label className="dcc-engine-context">
       <input type="checkbox" checked={copy} disabled={disabled}
@@ -70,7 +71,7 @@ export function SwitchPrompt({
       <button type="button" className="dcc-engine-accept" disabled={disabled || blocked} aria-busy={switching}
         onClick={() => confirm(copy && !!offerText)}
         data-testid={model ? 'composer-confirm-model' : 'composer-runtime-new-chat'}>
-        {t(switching ? 'runtimePicker.switching' : 'runtimePicker.confirmSwitch')}
+        {t(switching ? 'runtimePicker.switching' : afterTurn ? 'runtimePicker.afterTurn' : 'runtimePicker.confirmSwitch')}
       </button>
     </footer>
   </section>;

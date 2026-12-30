@@ -2,19 +2,21 @@
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { agentSession, checkScheduler, replyForRun, SessionOperationError } from '../../src/api/agentSession';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import { cuemeshClient as client } from '../../src/api/cuemeshClient';
 import { useWorkbenchStore as store } from '../../src/stores/useWorkbenchStore';
+import { sendForegroundPrompt } from '../../src/stores/foregroundPolicy';
 import { engineOwner } from '../../src/stores/engineSelection';
 import { conversationTarget, openRuntimeConversation, runtimePeer } from '../../src/windows/main/composer/runtimeConversation';
 import { readRuntimeDirectory } from '../../src/windows/main/composer/runtimeDiscovery';
 import { effortScale } from '../../src/lib/effortScale';
+import { readClientHealth } from '../../src/lib/clientHealth';
 import { useSessionPolicyStore as permissions } from '../../src/stores/sessionPolicy';
 import { nativePolicyIssue } from '../../src/api/sessionPolicy';
 
-type Actor = 'workbuddy' | 'codex';
-const actors: Actor[] = ['workbuddy', 'codex'];
+type Actor = 'workbuddy' | 'codex' | 'codebuddy';
 const read = store.getState;
 const results: Record<string, unknown>[] = [];
 let stage = 'start';
@@ -60,17 +62,28 @@ async function select(actor: Actor) {
     /(?:^|\/)(?:hunyuan|hy)[-.\d]*-?flash$/i.test(item.value));
   check(matches.length === 1, 'missing-or-ambiguous-flash-model');
   const model = matches[0].value;
-  if (model !== catalog.currentModel) await read().selectModelOption(model);
+  if (actor === 'codebuddy' && model === catalog.currentModel) {
+    const other = catalog.models.find(row => !row.disabled && row.value !== model);
+    check(other, 'no-alternative-model');
+    await read().selectModelOption(other.value);
+    check(read().modelCatalog.currentModel === other.value, 'initial-choice-unconfirmed');
+  }
+  const changing = read().modelCatalog.currentModel !== model;
+  const start = performance.now();
+  if (changing) await read().selectModelOption(model);
+  const selected = performance.now();
   const next = read().modelCatalog;
   check(!next.unconfirmed && next.currentModel === model, 'model-not-confirmed');
   const { levels } = effortScale(next.efforts);
   const choice = levels.find(row => row.value !== next.currentEffort);
   if (choice && !next.effortReadOnly) await read().selectEffortOption(choice.value);
+  const readStart = performance.now();
   const confirmed = await client.discoverModelCatalog(actor, session);
   check(!confirmed.unconfirmed && confirmed.currentModel === model &&
     confirmed.currentEffort === read().modelCatalog.currentEffort &&
     (!choice || next.effortReadOnly || confirmed.currentEffort === choice.value), 'provider-mismatch');
-  report({ stage, models: confirmed.models.length, levels: levels.length, confirmed: true });
+  report({ stage, models: confirmed.models.length, levels: levels.length, confirmed: true,
+    changed: changing, selectionMs: Math.round(selected - start), readbackMs: Math.round(performance.now() - readStart) });
   return { session, actor, model, effort: confirmed.currentEffort };
 }
 
@@ -80,7 +93,7 @@ async function checkPolicy(actor: Actor) {
   const state = await permissions.getState().load(scope);
   check(state.policy, 'policy-' + (state.error ?? state.status));
   if (state.policy.sync_state === 'unsupported') {
-    check(actor === 'workbuddy' && !state.canSave && !state.choices.length, 'unavailable-policy');
+    check(actor !== 'codex' && !state.canSave && !state.choices.length, 'unavailable-policy');
     const api = agentSession(client, scope);
     const result = await api.inspect();
     const selector = result.nativeMode;
@@ -135,7 +148,9 @@ async function echoOnce(side: Selected, prompt: string, marker: string, proof: A
     storedUser: 0, storedReply: 0, policy: '', effective: '', verified: false, nativeReplyMatched: false,
     replyBound: false, modelRetained: false, failure: null as string | null };
   report(entry);
-  const accepted = await api.submit(prompt, requestId, side.model, proof.revision, proof.expectedMode);
+  const accepted = side.actor === 'codebuddy'
+    ? await throughComposer(side, prompt)
+    : await api.submit(prompt, requestId, side.model, proof.revision, proof.expectedMode);
   entry.submitted = true;
   entry.receipt = accepted.status;
   console.error(JSON.stringify({ stage, receipt: accepted.status }));
@@ -167,6 +182,10 @@ async function echoOnce(side: Selected, prompt: string, marker: string, proof: A
       check(entry.markerMatched && entry.nativeReplyMatched, 'marker-mismatch');
       check(entry.modelRetained, 'model-drift');
       if (side.actor === 'codex') check(entry.verified && entry.effective === 'read-only', 'policy-unverified');
+      if (side.actor === 'codebuddy') {
+        const turn = active()?.turns.find(row => row.runId === accepted.runId);
+        check(!turn?.errorText && turn?.replyMarkdown?.trim() === marker, 'workbench-reply-mismatch');
+      }
       return;
     }
     await wait(1000);
@@ -190,17 +209,150 @@ function inspectFromAgent(input: { origin: string; instance: string; token: stri
   check(result.result.sessionId === side.session && result.result.agentId === side.actor &&
     result.result.model === side.model && result.result.scheduler === 'advancing' &&
     result.result.effort === (side.effort || null), 'inspect-mismatch');
-  check(result.result.activity === 'idle' && (side.actor === 'workbuddy'
+  check(result.result.activity === 'idle' && (side.actor !== 'codex'
     ? ['plan', 'read-only'].includes(result.result.nativeMode?.current)
     : result.result.policy?.configured === 'read-only'), 'permission-mismatch');
   report({ stage, confirmed: true, models: result.result.models.length,
     nativeMode: result.result.nativeMode?.current ?? null });
 }
 
+function exerciseControl(input: { origin: string; instance: string; token: string; nonce: string },
+  sides: Selected[], choice?: { value: string; expectedModel: string; expectedEffort: string | null; expectedRevision: number }) {
+  stage = 'agent-stream';
+  check(!input.nonce, 'stream-requires-no-generation');
+  const requests: Record<string, unknown>[] = [
+    { operation: 'targets', origin: input.origin, token: input.token, instanceId: input.instance },
+    ...sides.map(side => ({ operation: 'switch', sessionId: side.session, agentId: side.actor })),
+  ];
+  const last = sides.at(-1)!;
+  const binding = { sessionId: last.session, agentId: last.actor };
+  if (choice) requests.push({ operation: 'select', kind: 'model', ...binding, ...choice });
+  requests.push({ operation: 'inspect', ...binding });
+  const run = spawnSync(process.execPath, ['node_modules/vite-node/vite-node.mjs', 'scripts/agent-session.ts', '--stream'], {
+    windowsHide: true, encoding: 'utf8', timeout: 45_000,
+    input: requests.map(row => JSON.stringify(row)).join('\n') + '\n',
+  });
+  check(run.status === 0 && !run.error && !run.signal, 'control-process-failed');
+  const replies = run.stdout.trim().split(/\r?\n/).map(line => JSON.parse(line));
+  check(replies.length === requests.length, 'receipt-count');
+  for (const [i, receipt] of replies.entries()) {
+    check(receipt.ok, 'control-' + requests[i].operation + '-' + receipt.code);
+  }
+  for (const [i, side] of sides.entries()) {
+    const directory = replies[0].result.agents as { agentId: string; available: boolean; sessionIds: string[] }[];
+    check(directory.some(row => row.agentId === side.actor && row.available && row.sessionIds.includes(side.session)),
+      'directory-missing-session');
+    const result = replies[i + 1].result;
+    check(result.agentId === side.actor && result.sessionId === side.session, 'control-ownership');
+  }
+  if (choice) check(replies.at(-2).result.changed && replies.at(-2).result.model === choice.value, 'control-no-change');
+  const confirmed = replies.at(-1).result;
+  check(confirmed.model === last.model && confirmed.activity === 'idle', 'control-readback');
+  report({ stage, switches: sides.length, changed: !!choice, confirmed: true, submitted: 0 });
+}
+
+let runRequests = 0;
+async function throughComposer(side: Selected, text: string) {
+  const start = performance.now();
+  const cursor = readClientHealth().cursor;
+  const s = read();
+  check(owner().sessionId === side.session && s.activeAgentId === side.actor &&
+    s.modelCatalog.currentModel === side.model && !s.modelCatalog.unconfirmed &&
+    !s.pendingModelWrite && !s.runtimeChangePending && !s.pendingImages.length && !s.pendingFiles.length &&
+    !s.pendingDccRefs.length && !s.pendingThreadRefs.length && !s.pendingFeedRefs.length && !s.pendingSkillIds.length &&
+    !s.composerVoiceMeta && !s.quotedSelection && s.permissionMode === 'approval' && !s.persistentMode, 'unsafe-input');
+  s.setComposerText(text);
+  if (text === 'DCC_PREFLIGHT') {
+    // Press Send twice during an actual native model change. The isolated
+    // boundary rejects even the first attempt before the run handler.
+    const other = s.modelCatalog.models.find(row => !row.disabled && row.value !== side.model);
+    check(other, 'alternative-unavailable');
+    await read().selectModelOption(other.value);
+    check(read().modelCatalog.currentModel === other.value, 'other-unconfirmed');
+    const changing = read().selectModelOption(side.model);
+    check(read().pendingModelWrite === side.actor, 'not-in-flight');
+    await Promise.all([changing, sendForegroundPrompt(), sendForegroundPrompt()]);
+    check(!read().pendingModelWrite && read().modelCatalog.currentModel === side.model, 'lost-confirmation');
+  } else {
+    await sendForegroundPrompt();
+  }
+  const turn = active()?.turns.at(-1);
+  const proofFile = join(process.env.CUEMESH_HOME!, 'preflight');
+  const stopped = existsSync(proofFile) && readFileSync(proofFile, 'utf8') === 'blocked-before-enqueue';
+  report({ stage, runRequests, elapsedMs: Math.round(performance.now() - start), admitted: !!turn?.runId,
+    stoppedBeforeEnqueue: stopped, failed: !!turn?.errorText });
+  if (text === 'DCC_PREFLIGHT') {
+    check(stopped && !turn?.runId && !(await client.listRuns()).length && runRequests === 1, 'preflight-not-confirmed');
+    check(read().composerText === text, 'draft-not-restored');
+    const incidents = readClientHealth(cursor).incidents;
+    check(incidents.some(issue => issue.kind === 'delivery' && issue.status === 403), 'undetected-denial');
+    check(!JSON.stringify(incidents).includes(text), 'unsafe-diagnostics');
+    report({ stage: 'denial-readback', status: 403, draftRecovered: true, detected: true });
+    return { runId: '', status: 'blocked_before_enqueue' };
+  }
+  check(turn?.runId && !stopped, 'workbench-not-admitted');
+  return { runId: turn.runId, status: 'admitted' };
+}
+
+async function codeBuddy(input: { origin: string; token: string; instance: string; nonce: string }) {
+  stage = 'bootstrap-codebuddy';
+  const initial = await client.createSession('codebuddy');
+  const start = performance.now();
+  await read().bootstrapEcosystem();
+  const loaded = performance.now();
+  await read().selectThread(initial.id);
+  check(read().cuemeshOnline && owner().sessionId === initial.id && owner().agentId === 'codebuddy', 'wrong-owner');
+  report({ stage, bootstrapMs: Math.round(loaded - start), openMs: Math.round(performance.now() - loaded) });
+  await checkPolicy('codebuddy');
+  const side = await select('codebuddy');
+  const proof = await preflight(side);
+  check((await client.getSessionMessages(initial.id)).messages.length === 0, 'unexpected-history');
+  inspectFromAgent(input, side);
+  await checkScheduler(client, input.instance);
+  if (!input.nonce) {
+    stage = 'preflight-codebuddy';
+    await throughComposer(side, 'DCC_PREFLIGHT');
+    const next = read().modelCatalog.models.find(option => !option.disabled && option.value !== side.model);
+    check(next, 'control-alternative');
+    await read().selectModelOption(next.value);
+    const target = await sessionFor(side).inspect();
+    check(target.model === next.value && target.nativeMode?.current === proof.expectedMode, 'control-selection');
+    exerciseControl(input, [side], { expectedModel: target.model, expectedEffort: target.effort,
+      expectedRevision: target.policy.revision, value: side.model });
+    await read().reloadActiveModels();
+    check(read().modelCatalog.currentModel === side.model, 'workbench-stale');
+    check((await client.getSessionMessages(initial.id)).messages.length === 0, 'unexpected-submit');
+    return;
+  }
+  check(/^[a-f0-9]{24}$/.test(input.nonce), 'invalid-echo');
+  const marker = 'DCC_' + input.nonce + '_codebuddy';
+  await echoOnce(side, 'Reply with exactly ' + marker + '. Plain text only. Do not use tools.', marker, proof);
+}
+
 async function run() {
   const input = JSON.parse(readFileSync(0, 'utf8'));
   const { origin, token } = input;
   check(/^http:\/\/127\.0\.0\.1:\d+$/.test(origin) && /^[a-f0-9]{64}$/.test(token), 'invalid-endpoint');
+  // Refuse ambient service discovery. All permitted HTTP requests go to the real bound router.
+  const transport = globalThis.fetch;
+  globalThis.fetch = async (request, init) => {
+    const url = new URL(request instanceof Request ? request.url : String(request));
+    if (url.origin !== origin) throw new ContractError('outside-test-instance');
+    if (init?.method === 'POST' && url.pathname.endsWith('/runs')) {
+      runRequests++;
+      if (input.codebuddy && (runRequests > 1 || read().pendingModelWrite || read().modelCatalog.unconfirmed)) {
+        throw new ContractError('unexpected-dispatch');
+      }
+    }
+    const t = performance.now();
+    const response = await transport(request, { ...init, redirect: 'error' });
+    if (input.codebuddy && (url.pathname.endsWith('/acp-options') ||
+        (init?.method === 'POST' && url.pathname.endsWith('/runs')))) {
+      console.error(JSON.stringify({ stage, route: url.pathname.endsWith('/runs') ? 'run' : 'options',
+        method: init?.method ?? 'GET', status: response.status, elapsedMs: Math.round(performance.now() - t) }));
+    }
+    return response;
+  };
   const identity = await fetch(origin + '/api/v1/daemon/status', {
     headers: { Authorization: 'Bearer ' + token }, redirect: 'error', signal: AbortSignal.timeout(5000),
   }).then(r => r.json());
@@ -211,6 +363,7 @@ async function run() {
   report({ stage, state: health.state });
   stage = 'service';
   check((await client.listSessions()).length === 0, 'not-isolated');
+  const actors: Actor[] = input.codebuddy ? ['codebuddy'] : ['workbuddy', 'codex'];
   const directory = await readRuntimeDirectory(client, actors, () => true);
   check(directory, 'probe-timeout');
   for (const actor of actors) {
@@ -221,9 +374,12 @@ async function run() {
       rows[0].enabled !== false && registered?.entrypoints?.acp?.available === true &&
       registered.access_mode !== 'disabled';
     report({ stage: 'connect-' + actor, registered: !!registered, available: !!selectable,
-      state: capability?.availability ?? 'unknown', pending: !!rows[0]?.available_pending });
+      state: capability?.availability ?? 'unknown', pending: !!rows[0]?.available_pending,
+      localCommand: registered?.entrypoints?.acp?.transport === 'command',
+      localCodingProfile: actor === 'codebuddy' && registered?.provider === 'workbuddy' && registered.type === 'workbuddy' });
     check(selectable, actor + '-unavailable');
   }
+  if (input.codebuddy) return codeBuddy(input);
   const initial = await client.createSession('workbuddy');
   stage = 'bootstrap';
   await read().bootstrapEcosystem();
@@ -250,7 +406,10 @@ async function run() {
   report({ stage: 'roundtrip', restored: true, submitted: 0 });
   const plans = [];
   for (const side of [left, right]) plans.push({ side, proof: await preflight(side) });
-  if (!input.nonce) for (const side of [left, right]) inspectFromAgent(input, side);
+  if (!input.nonce) {
+    for (const side of [left, right]) inspectFromAgent(input, side);
+    exerciseControl(input, [left, right, left]);
+  }
   if (input.nonce) {
     check(/^[a-f0-9]{24}$/.test(input.nonce), 'invalid-echo');
     const failures = [];

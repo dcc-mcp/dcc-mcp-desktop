@@ -9,6 +9,8 @@ Use the workbench API for functional tests and automation. The client calls the 
 | `vx just test-agent-session` | Offline regression cases for session ownership, policy, approval, model and error handling | None |
 | `vx just test-agent-session-live` | A private instance of the linked CueMesh server, local authenticated providers, the actual workbench store and an independent command process | Discovery and configuration only |
 | `vx just test-agent-session-echo` | The same checks followed by one distinct random-marker turn per provider | Explicit opt-in, may consume quota |
+| `vx just test-codebuddy-switch` | Local coding assistant, native permission readback, two sends during one model write, and a model change from another process | The private route rejects every send before enqueue. Zero model turns. |
+| `vx just test-codebuddy-switch-echo` | Same coding assistant with one direct composer submission and a persisted reply check | Explicit opt-in, may consume quota |
 
 Use the repository's normal desktop build prerequisites, installed sidecars and locked Node dependencies. The live recipes compile the desktop test target and run a single ignored test binary with its own temporary home, empty workspace, database and credentials for the test service. Provider login stays with the existing local provider installations. On Windows the native executable can be specified with `DCC_BUDDY_TEST_CODEX_BIN`. The standard provider override `WORKBUDDY_CODE_BIN` is honored. The checks never install a missing provider.
 
@@ -20,11 +22,16 @@ The standard project checks do not require live credentials or billable calls. K
 
 `vx just agent-session` reads one JSON object from standard input and writes one result. Pass a credential through a protected input stream, never as a command argument. Obtain the loopback origin, instance ID and session identity from the operator-authorized connection. There is no fallback to a guessed port, last-used agent or another account.
 
-All service operations take `origin`, `instanceId`, `token`, `sessionId`, `agentId` and `operation`. Use a local HTTP loopback origin with an explicit port. The result has either `ok: true` and a `result`, or `ok: false` and a stable `code`.
+Send `{"operation":"describe"}` to discover supported commands without opening a connection. All service operations need `origin`, `instanceId` and `token`. Use a local HTTP loopback origin with an explicit port. All session operations also need `agentId` and `sessionId`. The result has either `ok: true` and a `result`, or `ok: false` and a stable `code`.
 
 | Operation | Additional fields | Meaning |
 | --- | --- | --- |
+| `targets` | None | List visible registrations, availability, protocol and existing chat IDs without loading messages. |
 | `inspect` | None | Read the selected model, available choices, effort, scheduler, activity, service policy, native mode and pending approval references. |
+| `select` | `kind`, `value`, `expectedModel`, `expectedEffort`, `expectedRevision` | Set one advertised `model` or `effort` choice in the selected session. Match the write receipt and an independent read. |
+| `switch` | Target session fields, stream only | Change this controller's destination to an existing chat. Keeps desktop focus, permissions and drafts unchanged. |
+| `cancel` | `id`, stream only | Discard a pending model or effort change without cancelling the underlying run. |
+| `reconcile` | `id`, stream only | Check the original run and apply the pending choice once after successful completion. |
 | `restrict` | `expectedRevision`, plus `expectedMode` when a native mode is present | Request a bounded plan or read-only selection. Check the authenticated revision and read back the selection. |
 | `submit` | `text`, `requestId`, `expectedModel`, `expectedRevision`, plus `expectedMode` for native mode | Submit one text turn to the exact session-managed destination. Use a fresh UUID per intent. The result identifies the accepted run. |
 | `observe` | `runId` | Check the owning session and run, terminal state, pending approvals, reply, persistence and permission proof. |
@@ -36,6 +43,14 @@ Use the values returned by `inspect` for every mutation. A pending approval, act
 `policy.verified` requires an effective execution receipt. A configured sandbox alone provides no execution proof. A local command adapter may expose a separate ACP `nativeMode` while the service policy remains unsupported. Pass its exact `current` value as `expectedMode`. The command only tightens the selection to an advertised `plan` or `read-only` mode and preserves either if already set. Automatic submission refuses edit or unrestricted modes. A confirmed native selection does not certify a sandbox.
 
 The ACP endpoint has no atomic revision check. The client checks the owner and the current selection immediately before one write, verifies the reply and reads the selection back. Avoid concurrent writers. After an unconfirmed outcome, inspect the same session again. No operation approves tools, restores revoked grants or switches to another conversation.
+
+## Ordered requests
+
+Use `vx just agent-session-stream` for multiple requests. Write one JSON object per line and wait for the response before the next line. Include the connection fields only on the first service request. The client rechecks instance identity on every command. Each session operation repeats its agent and session IDs. To change targets use `switch`. The controller never creates a chat or injects previous history.
+
+Use `inspect` to obtain the exact model, effort (possibly null), permission revision and any single active run ID. A stream `select` can include that ID as `afterRunId`. A `waiting_for_run` reply holds a pending selection in this controller only. The caller can use `cancel` or poll `reconcile` with its `pending.id`. An unsuccessful run discards the selection. A changed account, option or permission requires another inspection. Closing the stream discards pending work. No server-side job continues after disconnection.
+
+The desktop also supports selecting the next model while an ordinary foreground reply is streaming. The desktop observes its own run, applies the selection before the next queued prompt and leaves the prompt unsent on a failed change. A direct Send during a model write waits for the exact matching receipt and discards duplicate clicks. Editing the draft, changing its scope or moving to another chat stops that pending send.
 
 ## Client failures
 

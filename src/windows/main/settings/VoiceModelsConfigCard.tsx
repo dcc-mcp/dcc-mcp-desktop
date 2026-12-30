@@ -118,7 +118,7 @@ function CallModelForm({ owner, compact, activeModel, activeVoiceModel, onBusyCh
     </div>;
   }
 
-  const { voice_model: voiceModel, voice, execution_model: executionModel, execution_effort: executionEffort, approval } = draft;
+  const { voice_model: voiceModel, voice, execution_model: executionModel, execution_effort: executionEffort } = draft;
   const update = (change: Partial<CallPreferences>) => {
     setDraft(previous => previous && { ...previous, ...change });
     setSaved(false);
@@ -309,64 +309,10 @@ function CallModelForm({ owner, compact, activeModel, activeVoiceModel, onBusyCh
         </div>}
       </div>
 
-      {/* 3. Voice & Tool Approval Policy */}
-      {!compact && <div className="space-y-2.5 border-t border-[var(--dcc-divider)] pt-3">
-        <div className="flex items-center gap-1.5 text-[12px] font-medium text-[var(--dcc-text)]">
-          <Shield size={13} className="shrink-0 text-[var(--dcc-secondary)]" />
-          <span>{t('voiceSettings.approvalPolicyLabel', 'Voice & Tool Approval Mode')}</span>
-        </div>
-        <div className="grid gap-2 sm:grid-cols-3">
-          {(
-            [
-              ['ui', t('voiceSettings.approvalUi', 'UI Card Only')],
-              ['voice', t('voiceSettings.approvalVoice', 'Voice + UI Card')],
-              ['auto', t('voiceSettings.approvalAuto', 'Auto Approve')],
-            ] as const
-          ).map(([mode, label]) => (
-            <button
-              key={mode}
-              type="button"
-              onClick={() => update({ approval: { ...approval, mode } })}
-              className={`h-[32px] shrink-0 whitespace-nowrap rounded-[9px] border px-2.5 text-[11.5px] transition-colors ${
-                approval.mode === mode
-                  ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
-                  : 'border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]'
-              }`}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-
-        {approval.mode === 'voice' && (
-          <div className="space-y-1.5">
-            <div className="text-[11.5px] text-[var(--dcc-muted)]">
-              {t('voiceSettings.voiceRiskLabel', 'Max Voice-Approvable Risk')}
-            </div>
-            <div className="flex flex-wrap gap-1.5">
-              {(
-                [
-                  ['none', t('voiceSettings.riskNone', 'None (UI only)')],
-                  ['read', t('voiceSettings.riskRead', 'Read only')],
-                  ['write', t('voiceSettings.riskWrite', 'Read & Write')],
-                ] as const
-              ).map(([risk, label]) => (
-                <button
-                  key={risk}
-                  type="button"
-                  onClick={() => update({ approval: { ...approval, voice_max_risk: risk } })}
-                  className={`h-[26px] shrink-0 whitespace-nowrap rounded-full border px-2.5 text-[11.5px] transition-colors ${
-                    approval.voice_max_risk === risk
-                      ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
-                      : 'border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]'
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
+      {!compact && <div className="flex items-center gap-2 border-t border-[var(--dcc-divider)] pt-3 text-xs text-[var(--dcc-secondary)]"
+        data-testid="voice-session-access">
+        <Shield size={14} className="shrink-0" aria-hidden />
+        <span>{t('executionPolicy.voice')}</span>
       </div>}
 
       {errorText && (

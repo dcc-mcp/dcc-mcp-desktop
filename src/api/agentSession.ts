@@ -1,14 +1,14 @@
 import type { CueMeshClient, CueMeshRawMessage, CueMeshRunRecord } from './cuemeshClient';
 import {
   nativePolicyIssue, policyChoices, resolveBoundSessionPolicy, samePolicyPrincipal, SessionPolicyError,
-  type SessionPolicy, type SessionPolicyScope,
+  type SessionPolicy, type SessionPolicyErrorCode, type SessionPolicyScope,
 } from './sessionPolicy';
 import { nativeSessionMode } from './nativeSessionMode';
 import { logTelemetry } from '../lib/telemetryLogger';
+import { confirmsSessionChoice, validateSelection, type SessionSelection } from './sessionModelChoice';
 
-export type SessionOperation = 'inspect' | 'restrict' | 'submit' | 'observe';
-type Failure = 'scheduler_unavailable' | 'stale' | 'busy' | 'forbidden' | 'unsupported' | 'invalid' | 'unverified' |
-  'conflict' | 'revoked' | 'unsafe' | 'unavailable' | 'legacy' | 'unknown_delivery' | 'needs_reconciliation';
+export type SessionOperation = 'inspect' | 'restrict' | 'submit' | 'observe' | 'select';
+type Failure = SessionPolicyErrorCode | 'scheduler_unavailable' | 'busy' | 'unknown_delivery' | 'needs_reconciliation';
 export class SessionOperationError extends Error {
   constructor(readonly operation: SessionOperation, readonly code: Failure) {
     super(code);
@@ -100,7 +100,7 @@ export function agentSession(client: CueMeshClient, binding: SessionPolicyScope,
   const { sessionId, agentId, connectionRevision } = scope;
   const current = () => connectionRevision === client.getConnectionRevision();
   const native = nativeSessionMode(client, scope);
-  async function requireIdle(operation: 'restrict' | 'submit') {
+  async function requireIdle(operation: 'restrict' | 'submit' | 'select') {
     const activity = await client.sessionActivityState(sessionId, agentId);
     if (!current()) throw new SessionPolicyError('stale');
     if (activity === 'needs_reconciliation') throw new SessionOperationError(operation, activity);
@@ -135,7 +135,7 @@ export function agentSession(client: CueMeshClient, binding: SessionPolicyScope,
       const before = await policy();
       const [catalog, approvals, nativeMode, activity] = await Promise.all([
         client.discoverModelCatalog(agentId, sessionId), client.listSessionApprovals(sessionId),
-        native.read(before), client.sessionActivityState(sessionId, agentId),
+        native.read(before), client.sessionActivity(sessionId, agentId),
       ]);
       const latest = await policy();
       if (!samePolicyPrincipal(before, latest) || latest.provider !== before.provider ||
@@ -149,11 +149,56 @@ export function agentSession(client: CueMeshClient, binding: SessionPolicyScope,
         models: ready ? catalog.models.filter(row => !row.disabled).map(row => row.value) : [],
         effort: ready ? catalog.currentEffort || null : null,
         levels: ready ? catalog.efforts.filter(row => !row.disabled).map(row => row.value) : [],
-        activity, nativeMode, policy: projectPolicy(latest),
+        activity: activity.state, activeRunId: activity.runId, nativeMode, policy: projectPolicy(latest),
+        controls: {
+          model: !!(ready && latest.can_write && !latest.revoked && catalog.sessionManaged &&
+            catalog.modelConfigId && !catalog.modelReadOnly),
+          effort: !!(ready && latest.can_write && !latest.revoked && catalog.sessionManaged &&
+            catalog.effortConfigId && !catalog.effortReadOnly),
+        },
         approvals: approvals.filter(a => a.session_id === sessionId).map(a => ({
           runId: a.run_id, approvalId: a.approval_id,
         })),
       };
+    }),
+    select: (selection: SessionSelection, allow = () => true) => perform('select', async () => {
+      const before = await policy();
+      if (!before.can_write) throw new SessionPolicyError('forbidden');
+      if (before.revoked || before.sync_state === 'revoked') throw new SessionPolicyError('revoked');
+      if (selection?.expectedRevision !== before.revision) throw new SessionPolicyError('conflict');
+      const [catalog, approvals] = await Promise.all([
+        client.discoverModelCatalog(agentId, sessionId), client.listSessionApprovals(sessionId),
+      ]);
+      if (approvals.length) throw new SessionOperationError('select', 'busy');
+      const configId = validateSelection(client, agentId, sessionId, catalog, selection);
+      const fresh = await policy();
+      if (!samePolicyPrincipal(before, fresh) || before.provider !== fresh.provider) throw new SessionPolicyError('stale');
+      if (before.revision !== fresh.revision) throw new SessionPolicyError('conflict');
+      if (fresh.revoked || !fresh.can_write) throw new SessionPolicyError('forbidden');
+      await requireIdle('select');
+      if (!current() || !allow()) throw new SessionPolicyError('stale');
+      const { kind, value } = selection;
+      const changed = (kind === 'model' ? catalog.currentModel : catalog.currentEffort) !== value;
+      let confirmed = catalog;
+      if (changed) {
+        const update = await client.changeSessionChoice(agentId, sessionId, configId, value);
+        if (!current() || !confirmsSessionChoice(catalog, update.catalog, kind, configId, value, update.resolvedDefault)) {
+          throw new SessionPolicyError('unverified');
+        }
+        confirmed = await client.discoverModelCatalog(agentId, sessionId);
+        const actual = kind === 'effort' ? update.catalog.currentEffort : value;
+        if (!client.isCurrentModelCatalog(confirmed, agentId, sessionId) ||
+            !confirmsSessionChoice(catalog, confirmed, kind, configId, actual, false)) {
+          throw new SessionPolicyError('unverified');
+        }
+      }
+      const after = await policy();
+      if (!samePolicyPrincipal(before, after) || after.revoked || after.provider !== before.provider) {
+        throw new SessionPolicyError('stale');
+      }
+      return { sessionId, agentId, changed, status: 'confirmed' as const, model: confirmed.currentModel,
+        effort: confirmed.currentEffort || null, levels: confirmed.efforts.filter(row => !row.disabled).map(row => row.value),
+        revision: after.revision };
     }),
     restrict: (revision: number, expectedMode?: string) => perform('restrict', async () => {
       const before = await policy();
@@ -195,7 +240,7 @@ export function agentSession(client: CueMeshClient, binding: SessionPolicyScope,
         if (checked.source === 'unsupported') {
           if (!mode) throw new SessionPolicyError('unsupported');
           if (mode.current !== expectedMode) throw new SessionPolicyError('conflict');
-          if (!['plan', 'read-only', 'default'].includes(mode.current)) throw new SessionPolicyError('unsafe');
+          if (!mode.allowsApprovalFlow) throw new SessionPolicyError('unsafe');
         } else if (checked.source !== 'session' || expectedMode !== undefined) {
           throw new SessionPolicyError('unsupported');
         }

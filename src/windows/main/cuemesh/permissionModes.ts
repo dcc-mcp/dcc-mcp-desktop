@@ -27,6 +27,8 @@ export type PermissionOptionCategory = 'mode' | 'model' | 'thought_level';
 
 export interface PermissionAcpOption {
   id: string;
+  readOnly?: boolean;
+  disabled?: boolean;
   name?: string;
   category?: PermissionOptionCategory | string;
   type?: string;
@@ -146,8 +148,10 @@ export function isLocalWorkBuddy(agent?: ModeAgent, runtime?: ModeRuntime): bool
   }
   // The built-in local command and the HTTP-based assistant are distinct registrations.
   if (entry.transport === 'command') {
-    return agent.id === 'workbuddy' && runtime.type === 'workbuddy' && runtime.provider === 'codebuddy' &&
-      entry.protocol === 'acp' && entry.configured === true && agent.available === true && agent.can_chat === true;
+    const known = (agent.id === 'workbuddy' && runtime.provider === 'codebuddy') ||
+      (agent.id === 'codebuddy' && runtime.provider === 'workbuddy');
+    return known && runtime.type === 'workbuddy' && entry.protocol === 'acp' && entry.configured === true &&
+      agent.available === true && agent.can_chat === true;
   }
   return (!entry.transport || ['acp', 'stdio'].includes(entry.transport)) &&
     (!entry.protocol || ['acp', 'codebuddy-acp'].includes(entry.protocol));

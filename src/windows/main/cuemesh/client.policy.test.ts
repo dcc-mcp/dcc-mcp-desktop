@@ -202,6 +202,9 @@ describe('alternate connection policy', () => {
     const acp = { transport: 'command', protocol: 'acp', available: true, configured: true };
     const runtime = { agent_id: agent.id, type: 'workbuddy', provider: 'codebuddy', entrypoints: { acp } };
     expect(isLocalWorkBuddy(agent, runtime)).toBe(true);
+    const coding = { ...agent, id: 'codebuddy' };
+    expect(isLocalWorkBuddy(coding, { ...runtime, agent_id: coding.id, provider: 'workbuddy' })).toBe(true);
+    expect(isLocalWorkBuddy(coding, { ...runtime, agent_id: coding.id })).toBe(false);
     expect(isLocalWorkBuddy({ ...agent, id: 'other' }, { ...runtime, agent_id: 'other' })).toBe(false);
     for (const diff of [{ enabled: false }, { available: false }, { can_chat: false }, { available_pending: true }]) {
       expect(isLocalWorkBuddy({ ...agent, ...diff }, runtime)).toBe(false);

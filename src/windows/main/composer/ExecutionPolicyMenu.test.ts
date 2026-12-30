@@ -7,7 +7,6 @@ import { sessionPolicyScope, useSessionPolicyStore } from '../../../stores/sessi
 import { useWorkbenchStore } from '../../../stores/useWorkbenchStore';
 import { ExecutionPolicyMenu } from './ExecutionPolicyMenu';
 import { policySelection, usePermissionStatus } from './PermissionStatus';
-import { useGuidanceStore } from '../../../stores/useGuidanceStore';
 
 const base: SessionPolicy = {
   provider: 'claude-cli', account_id: 'profile', session_id: 'shot', sync_state: 'configured',
@@ -153,26 +152,29 @@ it('only maps equivalent approval levels to visible choices', () => {
   expect(policySelection({ ...base, provider: 'model-api' })).toBeNull();
 });
 
-it('toggles continuation when supported and opens voice settings from the footer', async () => {
+it('keeps full access discoverable without accepting a public permission hint', async () => {
+  await mount();
+  expect(view.root.findAllByProps({ 'data-unavailable-access': 'noBridge' })).toHaveLength(1);
+  expect(view.root.findAllByProps({ 'data-policy-choice': 'full' })).toHaveLength(0);
+  expect(cuemeshClient.updateSessionPolicy).not.toHaveBeenCalled();
+});
+
+it('uses the current call receipt without a second permission editor', async () => {
+  await mount({ live: true, liveMode: 'workspace-write' });
+  expect(view.root.findAllByProps({ 'data-unavailable-access': 'inCall' })).toHaveLength(1);
+  expect(view.root.findAllByType('button')).toHaveLength(0);
+  expect(cuemeshClient.getSessionPolicy).not.toHaveBeenCalled();
+});
+
+it('toggles continuation without opening independent voice permissions', async () => {
   const setPersistentMode = vi.fn();
   const setRailView = vi.fn();
-  const onClose = vi.fn();
-  const requestSettingsTab = vi.spyOn(useGuidanceStore.getState(), 'requestSettingsTab');
-  useWorkbenchStore.setState({
-    runCapabilities: { persistent: true },
-    persistentMode: false,
-    setPersistentMode,
-    setRailView,
-  });
-  await mount({ onClose });
+  useWorkbenchStore.setState({ runCapabilities: { persistent: true }, persistentMode: false, setPersistentMode, setRailView });
+  await mount();
   act(() => { view.root.findByProps({ role: 'switch' }).props.onClick(); });
   expect(setPersistentMode).toHaveBeenCalledWith(true);
-  const footer = view.root.findByType('footer');
-  const voiceButton = footer.findAllByType('button')[0];
-  act(() => { voiceButton.props.onClick(); });
-  expect(onClose).toHaveBeenCalledOnce();
-  expect(requestSettingsTab).toHaveBeenCalledWith('voice');
-  expect(setRailView).toHaveBeenCalledWith('settings');
+  expect(view.root.findByType('footer').findAllByType('button')).toEqual([apply()]);
+  expect(setRailView).not.toHaveBeenCalled();
 });
 
 describe('usePermissionStatus', () => {

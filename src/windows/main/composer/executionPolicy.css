@@ -47,7 +47,18 @@
   margin-top: 6px;
   font-size: 12px;
 }
-.dcc-policy-sheet footer button { min-height: 30px; }
+.dcc-policy-sheet footer > span { padding-inline: 8px; color: var(--dcc-secondary); }
+.dcc-policy-sheet footer button { min-height: 30px; flex-shrink: 0; white-space: nowrap; }
+.dcc-policy-unavailable {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 6px 8px;
+  color: var(--dcc-secondary);
+}
+.dcc-policy-unavailable svg { margin-top: 3px; }
+.dcc-policy-unavailable strong { font-weight: 550; }
+.dcc-policy-unavailable span span { display: block; font-size: 12px; white-space: normal; }
 .dcc-policy-sheet [data-policy-apply] {
   padding-inline: 14px;
   background: var(--dcc-ink-btn);

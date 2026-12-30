@@ -122,6 +122,25 @@
   line-height: 1.55;
   font-size: 12px;
 }
+.dcc-model-picker .dcc-picker-pending {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  margin: 0 2px 6px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  background: var(--dcc-inset, var(--dcc-canvas));
+  color: var(--dcc-secondary);
+  font-size: 12px;
+  line-height: 1.4;
+}
+.dcc-model-picker .dcc-picker-pending button {
+  min-height: 24px;
+  padding: 2px 5px;
+  color: var(--dcc-link);
+  font-size: inherit;
+}
 .dcc-model-picker .dcc-picker-search {
   display: flex;
   align-items: center;

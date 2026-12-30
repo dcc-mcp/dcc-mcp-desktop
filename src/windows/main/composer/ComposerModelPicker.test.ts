@@ -6,6 +6,7 @@ import { cuemeshClient } from '../../../api/cuemeshClient';
 import type { EngineOptions } from '../../../api/engineOptions';
 import { confirmedChoice, engineOwner, planFor, useEngineSelections } from '../../../stores/engineSelection';
 import { ComposerModelPicker } from './ComposerModelPicker';
+import { watchChoiceBoundary, nextChoices } from '../../../stores/nextSessionChoice';
 import { currentRuntime, modelChoices } from './modelChoices';
 
 vi.mock('react-i18next', async original => ({
@@ -158,6 +159,42 @@ it('can select a verified existing chat while excluding placeholders and unrelat
   expect(select).toHaveBeenCalledExactlyOnceWith(existing.id, { focusComposer: true });
   expect(start).not.toHaveBeenCalled();
   expect(globalThis.fetch).not.toHaveBeenCalled();
+});
+
+it('leaves the running model selected while a next-turn change is staged and cancellable', async () => {
+  selectOnlineThread();
+  vi.spyOn(cuemeshClient, 'getEngineOptions').mockResolvedValue(null);
+  vi.spyOn(cuemeshClient, 'isCurrentModelCatalog').mockReturnValue(true);
+  const scope = { agentId: 'lead', sessionId: 'session', connectionRevision: cuemeshClient.getConnectionRevision() };
+  const release = watchChoiceBoundary(scope, 'run');
+  useWorkbenchStore.setState(state => ({
+    threads: state.threads.map(t => ({ ...t, running: true, activeRunId: 'run' })),
+    modelCatalog: { ...state.modelCatalog, source: 'acp_options', sessionManaged: true, modelConfigId: 'model' },
+  }));
+  try {
+    await act(async () => { view = create(h(ComposerModelPicker, props)); });
+    const pick = () => {
+      const row = view.root.findByProps({ 'data-model-value': 'opus' });
+      expect(row.props.disabled).toBeFalsy();
+      act(() => row.props.onClick());
+      const button = view.root.findByProps({ 'data-testid': 'composer-confirm-model' });
+      expect(button.props.disabled).toBeFalsy();
+      expect(button.children).toContain('runtimePicker.afterTurn');
+      click('composer-confirm-model');
+    };
+    pick();
+    expect(view.root.findByProps({ 'data-model-value': 'sonnet' }).props['aria-selected']).toBe(true);
+    expect(nextChoices.get(scope)).toMatchObject({ value: 'opus', runId: 'run' });
+    expect(nextChoices.take(scope, 'foreign')).toBeUndefined();
+    act(() => view.root.findByProps({ children: 'runtimePicker.cancelChange' }).props.onClick());
+    expect(nextChoices.get(scope)).toBeUndefined();
+    pick();
+    expect(props.onSelect).not.toHaveBeenCalled();
+    expect(useWorkbenchStore.getState().composerText).toBe('keep this draft');
+    act(() => { expect(release()).toMatchObject({ value: 'opus', expectedModel: 'sonnet' }); });
+    expect(release()).toBeUndefined();
+    expect(globalThis.fetch).not.toHaveBeenCalled();
+  } finally { act(() => { release(); }); }
 });
 
 it('warns before changing a model with visible history and does not act on cancellation', async () => {

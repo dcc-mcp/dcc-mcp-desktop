@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from 'react';
 import { cuemeshClient } from '../../../api/cuemeshClient';
 import type { EngineOptions } from '../../../api/engineOptions';
 import {
@@ -15,6 +15,7 @@ import { ModelProviderLogo } from '../../../components/ModelProviderLogo';
 import { BUILT_IN_RUNTIME_OPTIONS, resolveRuntimeStatus } from '../../../lib/runtimeCatalog';
 import { findDetectedAgent, hasLocalProgram } from '../../../lib/agentInstallViewModel';
 import { useWorkbenchStore } from '../../../stores/useWorkbenchStore';
+import { currentChoice, nextChoiceScope, nextChoices, stageChoice } from '../../../stores/nextSessionChoice';
 import type { ModelOptionItem, RuntimeAvailabilityStatus } from '../../../types/workbench';
 import { modelChoices } from './modelChoices';
 import {
@@ -91,7 +92,7 @@ export function ComposerModelPicker({ engine, agentId, agentName, selected, live
   const [candidate, setCandidate] = useState<EngineSelection | null>(null);
   const [switching, setSwitching] = useState(false);
   const [switchFailed, setSwitchFailed] = useState(false);
-  const [modelCandidate, setModelCandidate] = useState<ModelOptionItem | null>(null);
+  const [modelCandidate, setModelCandidate] = useState<(ModelOptionItem & { afterRun?: string }) | null>(null);
   const [retry, setRetry] = useState(0);
   const switchingRef = useRef(false);
   const mounted = useRef(false);
@@ -154,11 +155,17 @@ export function ComposerModelPicker({ engine, agentId, agentName, selected, live
   const hasDraft = useWorkbenchStore(state => !!state.composerText.trim());
   const blocked = useWorkbenchStore(state => runtimeBusy(state) || !!(peer && runtimeBusy(state, peer.threadId)));
   const managed = native && !live && modelCatalog.sessionManaged;
+  const during = managed && !plan && !bound ? nextChoiceScope(useWorkbenchStore.getState()) : undefined;
+  const queued = useSyncExternalStore(nextChoices.subscribe,
+    () => during ? currentChoice(during, during.runId) : undefined, () => undefined);
+  const deferredLabel = queued && (queued.kind === 'model' ? modelCatalog.models : modelCatalog.efforts)
+    .find(item => item.value === queued.value)?.label;
+  const approval = useWorkbenchStore(state => !!(session && state.pendingApprovalsBySession[session]?.length));
   const lookupFailed = failure && !managed && !live && !separate;
   const offeredModels = native ? modelCatalog.models : canSwitch ? offered.models : null;
   const { direct, routes } = useMemo(() => modelChoices(offeredModels ?? [], selected, tab.id, query),
     [offeredModels, selected, tab.id, query]);
-  const busy = switching || !!runtimeChangePending || !!pendingModelWrite;
+  const busy = switching || !!runtimeChangePending || !!pendingModelWrite || !!(managed && modelCatalog.refreshing);
   const externalBusy = busy || blocked || (reading && !managed);
   const showEffort = native && !live && !plan && !modelCatalog.unconfirmed && modelCatalog.source !== 'default' &&
     modelCatalog.efforts.length > 0 && !!modelCatalog.models.length;
@@ -194,7 +201,7 @@ export function ComposerModelPicker({ engine, agentId, agentName, selected, live
     const chosen = tab.id === shownEngine && model.value === (plan && !live ? plan.model : selected);
     const inactive = native ? busy || disabled(model.value) || !!model.disabled ||
       (!live && ((reading && !managed) || lookupFailed || modelCatalog.modelReadOnly || modelCatalog.unconfirmed ||
-        (managed && blocked))) : externalBusy || !target;
+        (managed && blocked && !during))) : externalBusy || !target;
     return <button key={model.value} className="dcc-picker-row" role="option" type="button"
       data-model-value={model.value} aria-selected={chosen} disabled={inactive}
       title={model.label === model.value ? model.value : model.label + ' · ' + model.value}
@@ -204,8 +211,8 @@ export function ComposerModelPicker({ engine, agentId, agentName, selected, live
           setCandidate(confirmedChoice(owner, target.catalog, target.offered.engine_id, model.value, 'none'));
           return;
         }
-        if (!live && model.value !== selected && thread?.turns.length) {
-          setModelCandidate(model);
+        if (!live && model.value !== selected && (thread?.turns.length || during)) {
+          setModelCandidate({ ...model, afterRun: during?.runId });
           return;
         }
         if (!live && plan) useEngineSelections.getState().replace(plan);
@@ -214,16 +221,27 @@ export function ComposerModelPicker({ engine, agentId, agentName, selected, live
       }}>
       <ModelProviderLogo modelId={model.value} size={16} />
       <span className="dcc-picker-name">{model.label || model.value}</span>
+      {queued?.kind === 'model' && queued.value === model.value &&
+        <span className="dcc-picker-meta shrink-0">{t('runtimePicker.nextTurn')}</span>}
       {chosen && <Check size={16} />}
     </button>;
   }
 
+  const awaitingRun = !!modelCandidate?.afterRun;
+  const candidateBlocked = awaitingRun ? during?.runId !== modelCandidate?.afterRun : blocked;
   if (modelCandidate && !live) return <SwitchPrompt
     from={modelCatalog.models.find(item => item.value === selected)?.label || selected}
-    to={modelCandidate.label} kind="model" disabled={externalBusy || !!lookupFailed}
-    blocked={blocked} cancel={() => setModelCandidate(null)} confirm={() => {
-      if (externalBusy || !stillCurrent() || lookupFailed || modelCatalog.unconfirmed || modelCatalog.modelReadOnly ||
+    to={modelCandidate.label} kind="model" afterTurn={awaitingRun} disabled={busy || !!lookupFailed}
+    blocked={candidateBlocked} cancel={() => setModelCandidate(null)} confirm={() => {
+      if (busy || candidateBlocked || !stillCurrent() || lookupFailed || modelCatalog.unconfirmed || modelCatalog.modelReadOnly ||
           !modelCatalog.models.some(row => row.value === modelCandidate.value && !row.disabled)) return;
+      if (modelCandidate.afterRun) {
+        if (stageChoice(useWorkbenchStore.getState(), modelCandidate.afterRun, 'model', modelCandidate.value)) {
+          setModelCandidate(null);
+        }
+        return;
+      }
+      if (externalBusy) return;
       if (plan) useEngineSelections.getState().replace(plan);
       onSelect(modelCandidate.value);
       setModelCandidate(null);
@@ -299,6 +317,17 @@ export function ComposerModelPicker({ engine, agentId, agentName, selected, live
             </button>
           </div>
           : offeredModels ? <>
+          {managed && (busy || blocked || queued) && <div className="dcc-picker-pending" role="status">
+            {queued && during ? <>
+              <span className="min-w-0 flex-1 truncate" title={deferredLabel}>
+                {t('runtimePicker.nextModel', { model: deferredLabel || queued.value })}
+              </span>
+              <button type="button" className="shrink-0 whitespace-nowrap" onClick={() => nextChoices.cancel(during, queued.id)}>
+                {t('runtimePicker.cancelChange')}
+              </button>
+            </> : <span className="min-w-0">{t(busy ? 'runtimePicker.syncing' : during ? 'runtimePicker.changeHint'
+              : approval || thread?.runReview ? 'runtimePicker.approvalBlocked' : 'runtimePicker.busy')}</span>}
+          </div>}
           <label className="dcc-picker-search">
             <Search size={15} aria-hidden />
             <input type="search" ref={search} autoFocus value={query} aria-label={t('runtimePicker.search')}
@@ -317,9 +346,11 @@ export function ComposerModelPicker({ engine, agentId, agentName, selected, live
           </div>
           {showEffort && <EffortSlider key={modelCatalog.currentModel}
             options={modelCatalog.efforts} value={modelCatalog.currentEffort} label={t('composerPanel.effort')}
-            disabled={externalBusy || !!modelCatalog.effortReadOnly}
+            disabled={busy || (externalBusy && !during) || !!modelCatalog.effortReadOnly}
             onCommit={value => {
-              if (!externalBusy && stillCurrent()) void useWorkbenchStore.getState().selectEffortOption(value);
+              if (!stillCurrent() || busy) return;
+              if (during) stageChoice(useWorkbenchStore.getState(), during.runId, 'effort', value);
+              else if (!externalBusy) void useWorkbenchStore.getState().selectEffortOption(value);
             }} />}
         </> : separate ? <SwitchPrompt key={JSON.stringify([key, separate.agentId, peer && peer.sessionId])}
           kind={peer ? 'resume' : 'new'}

@@ -98,6 +98,16 @@ describe('reasoning effort', () => {
     }
   });
 
+  it('shows a two-mode provider without an inert track or duplicate value', () => {
+    const modes = [{ value: 'disabled', label: 'Off' }, { value: 'enabled', label: 'On (default)' }];
+    act(() => view.update(h(EffortSlider, { options: modes, value: 'disabled', label: 'Effort', onCommit: write })));
+    expect(view.root.findAllByType('output')).toHaveLength(0);
+    expect(view.root.findAllByType('input')).toHaveLength(0);
+    expect(view.root.findAllByType('button')).toHaveLength(2);
+    act(() => view.root.findByProps({ title: 'On (default)' }).props.onClick());
+    expect(write).toHaveBeenCalledExactlyOnceWith('enabled');
+  });
+
   it('honors empty or single-option catalogs without guessing unsupported values', () => {
     act(() => view.update(h(EffortSlider, { options: [options[1]], value: 'minimal', label: 'Effort', onCommit: write })));
     expect(input().disabled).toBe(true);

@@ -1,10 +1,16 @@
-// One JSON request on stdin, one JSON result. No credential or prompt in argv.
+// JSON on protected stdin. No credential, draft or selection in command arguments.
+import { createInterface } from 'node:readline';
 import { open } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
 import { incidentKinds } from '../src/lib/clientHealth';
 
 class RequestError extends Error {}
 const valid = (value: unknown): value is string => typeof value === 'string' && value.length > 0;
+function optionalText(value: unknown): string | undefined {
+  if (value === undefined) return;
+  if (!valid(value)) throw new RequestError('invalid_input');
+  return value;
+}
 const requireInput = (ok: unknown) => { if (!ok) throw new RequestError('invalid_input'); };
 
 async function diagnostics(pid: number, since = 0) {
@@ -32,58 +38,148 @@ async function diagnostics(pid: number, since = 0) {
   } finally { await fd.close(); }
 }
 
-async function main() {
-  let input = '';
-  for await (const part of process.stdin.setEncoding('utf8')) {
-    input += part;
-    requireInput(input.length <= 65536);
-  }
-  const request = JSON.parse(input);
-  if (request.operation === 'diagnostics') return diagnostics(request.pid, request.since);
-  const { origin, instanceId, token, sessionId, agentId, operation } = request;
-  requireInput(valid(origin) && /^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/.test(origin) &&
-    valid(token) && !/[\r\n]/.test(token) && valid(instanceId) && valid(agentId) && valid(sessionId));
-  requireInput(['inspect', 'restrict', 'submit', 'observe'].includes(operation));
-  const res = await fetch(origin + '/api/v1/daemon/status', {
-    headers: { Authorization: 'Bearer ' + token }, redirect: 'error', signal: AbortSignal.timeout(5000),
-  });
-  if (res.status === 401 || res.status === 403) throw new RequestError('forbidden');
-  if (!res.ok) throw new RequestError('service_unavailable');
-  const status = await res.json();
-  if (status.product !== 'CueMesh' || status.instance_id !== instanceId || status.status !== 'running') {
-    throw new RequestError('instance_mismatch');
-  }
+type Request = Record<string, unknown>;
+const limit = 65_536;
+const contract = {
+  version: 1,
+  connection: ['origin', 'instanceId', 'token'],
+  session: ['agentId', 'sessionId'],
+  commands: {
+    targets: { scope: 'connection' },
+    inspect: { scope: 'session' },
+    select: { scope: 'session', required: ['kind', 'value', 'expectedModel', 'expectedEffort', 'expectedRevision'],
+      kinds: ['model', 'effort'], optionalInStream: ['afterRunId'] },
+    switch: { scope: 'session', streamOnly: true, destination: 'existing-session' },
+    cancel: { scope: 'session', streamOnly: true, required: ['id'], target: 'pending-selection' },
+    reconcile: { scope: 'session', streamOnly: true, required: ['id'], target: 'pending-selection' },
+    restrict: { scope: 'session', required: ['expectedRevision'], ifNative: ['expectedMode'] },
+    submit: { scope: 'session', required: ['text', 'requestId', 'expectedModel', 'expectedRevision'],
+      ifNative: ['expectedMode'], mayConsumeQuota: true },
+    observe: { scope: 'session', required: ['runId'] },
+    diagnostics: { scope: 'process', required: ['pid'], optional: ['since'], singleOnly: true },
+  },
+};
+
+async function connect(request: Request) {
+  const { origin, instanceId, token } = request;
+  if (!valid(origin) || !/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/.test(origin) ||
+      !valid(token) || /[\r\n]/.test(token) || !valid(instanceId)) throw new RequestError('invalid_input');
+  const verifyInstance = async () => {
+    const res = await fetch(origin + '/api/v1/daemon/status', {
+      headers: { Authorization: 'Bearer ' + token }, redirect: 'error', signal: AbortSignal.timeout(5000),
+    });
+    if (res.status === 401 || res.status === 403) throw new RequestError('forbidden');
+    if (!res.ok) throw new RequestError('service_unavailable');
+    const status = await res.json();
+    if (status.product !== 'CueMesh' || status.instance_id !== instanceId || status.status !== 'running') {
+      throw new RequestError('instance_mismatch');
+    }
+  };
   // Keep informational startup output off the machine-readable stream.
   console.info = console.error;
   const { CueMeshClient } = await import('../src/api/cuemeshClient');
-  const { agentSession, checkScheduler, SessionOperationError } = await import('../src/api/agentSession');
+  const { agentDirectory, AgentControl } = await import('../src/api/agentControl');
+  const { checkScheduler, SessionOperationError } = await import('../src/api/agentSession');
+  const { SessionPolicyError } = await import('../src/api/sessionPolicy');
   const client = new CueMeshClient(origin, origin, token);
-  const api = agentSession(client, {
-    sessionId, agentId, connectionRevision: client.getConnectionRevision(),
-  }, instanceId);
-  try {
-    if (operation === 'observe') return await api.observe(request.runId);
-    if (operation === 'restrict') return await api.restrict(request.expectedRevision, request.expectedMode);
-    await client.listRuntimes();
-    if (operation === 'inspect') {
-      const state = await api.inspect();
-      const scheduler = await checkScheduler(client, instanceId).then(h => h.state).catch(() => 'unverified');
-      return { ...state, scheduler };
+  let active: InstanceType<typeof AgentControl> | undefined;
+  return async (entry: Request, stream: boolean) => {
+    const { operation, sessionId, agentId, runId, id, expectedRevision } = entry;
+    const expectedMode = optionalText(entry.expectedMode);
+    try {
+      if (typeof operation !== 'string' || !Object.hasOwn(contract.commands, operation)) {
+        throw new RequestError('invalid_input');
+      }
+      await verifyInstance();
+      if (operation === 'targets') return { agents: await agentDirectory(client) };
+      if (!valid(agentId) || !valid(sessionId)) throw new RequestError('invalid_input');
+      const control = active ?? new AgentControl(client, agentId, sessionId, instanceId);
+      if (operation === 'switch' && stream) {
+        const view = await control.switchTo(agentId, sessionId);
+        active = control;
+        return view;
+      }
+      active = control;
+      const api = active.session;
+      if (!active.owns(agentId, sessionId)) throw new RequestError('stale');
+      if (operation === 'observe' && valid(runId)) return await api.observe(runId);
+      if (operation === 'cancel' && stream && valid(id)) return active.cancel(id);
+      if (operation === 'reconcile' && stream && valid(id)) return await active.reconcile(id);
+      if (operation === 'restrict' && typeof expectedRevision === 'number') {
+        if (active.hasPending()) throw new RequestError('busy');
+        return await api.restrict(expectedRevision, expectedMode);
+      }
+      await client.listRuntimes();
+      if (operation === 'inspect') {
+        const state = await active.inspect();
+        const scheduler = await checkScheduler(client, instanceId).then(h => h.state).catch(() => 'unverified');
+        return { ...state, scheduler };
+      }
+      if (operation === 'select') {
+        const { kind, expectedModel, value } = entry;
+        const afterRunId = optionalText(entry.afterRunId);
+        const expectedEffort = entry.expectedEffort === null ? null : optionalText(entry.expectedEffort);
+        if ((kind !== 'model' && kind !== 'effort') || !valid(value) || !valid(expectedModel) ||
+            expectedEffort === undefined || typeof expectedRevision !== 'number' ||
+            (afterRunId && !stream)) throw new RequestError('invalid_input');
+        return await active.select({ kind, expectedModel, expectedEffort, expectedRevision, value }, afterRunId);
+      }
+      if (operation === 'submit' && valid(entry.text) && valid(entry.requestId) && valid(entry.expectedModel) &&
+          typeof expectedRevision === 'number') {
+        if (active.hasPending()) throw new RequestError('busy');
+        return await api.submit(entry.text, entry.requestId, entry.expectedModel, expectedRevision, expectedMode);
+      }
+      throw new RequestError('invalid_input');
+    } catch (error) {
+      if (error instanceof SessionOperationError || error instanceof SessionPolicyError) throw new RequestError(error.code);
+      throw error;
     }
-    requireInput(valid(request.text) && valid(request.requestId) && valid(request.expectedModel));
-    return await api.submit(request.text, request.requestId, request.expectedModel,
-      request.expectedRevision, request.expectedMode);
-  } catch (error) {
-    if (error instanceof SessionOperationError) throw new RequestError(error.code);
-    throw error;
+  };
+}
+
+function failure(error: unknown) {
+  const code = error instanceof RequestError ? error.message : error instanceof SyntaxError ? 'invalid_input' : 'unavailable';
+  return { ok: false, code };
+}
+
+async function main() {
+  if (process.argv.includes('--stream')) {
+    let invoke: Awaited<ReturnType<typeof connect>> | undefined;
+    const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
+    for await (const line of lines) {
+      let output;
+      try {
+        requireInput(line.length <= limit);
+        const request = JSON.parse(line);
+        if (request?.operation === 'describe') output = { ok: true, result: contract };
+        else {
+          if (!invoke) invoke = await connect(request);
+          else if (['origin', 'token', 'instanceId'].some(key => key in request)) throw new RequestError('already_bound');
+          output = { ok: true, result: await invoke(request, true) };
+        }
+      } catch (error) {
+        output = failure(error);
+      }
+      await new Promise<void>(resolve => process.stdout.write(JSON.stringify(output) + '\n', () => resolve()));
+    }
+    return;
   }
+  let input = '';
+  for await (const part of process.stdin.setEncoding('utf8')) {
+    input += part;
+    requireInput(input.length <= limit);
+  }
+  const request = JSON.parse(input);
+  if (request?.operation === 'describe') return contract;
+  if (request?.operation === 'diagnostics') return diagnostics(request.pid, request.since);
+  return (await connect(request))(request, false);
 }
 
 function finish(value: object, code: number) {
   process.stdout.write(JSON.stringify(value) + '\n', () => process.exit(code));
 }
 
-main().then(result => finish({ ok: true, result }, 0)).catch(error => {
-  const code = error instanceof RequestError ? error.message : error instanceof SyntaxError ? 'invalid_input' : 'unavailable';
-  finish({ ok: false, code }, 1);
-});
+main().then(result => {
+  if (result === undefined) process.exit(0);
+  else finish({ ok: true, result }, 0);
+}).catch(error => finish(failure(error), 1));

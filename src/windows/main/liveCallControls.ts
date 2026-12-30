@@ -184,8 +184,14 @@ export function liveCallControls(chat: Chat, call: Call) {
       ...(execution && { execution }),
     });
   };
+  const activePermission: 'read-only' | 'workspace-write' | null =
+    ownsChat && connected && call.activeAgentId === scope.agentId &&
+    (call.activePermissionMode === 'read-only' || call.activePermissionMode === 'workspace-write') &&
+    (typeof window === 'undefined' || !!window.location?.protocol) &&
+    matchesLiveConnection(cuemeshClient.getBaseUrl(), cuemeshClient.getAuthHeaders())
+      ? call.activePermissionMode : null;
   return {
-    ownsChat,
+    ownsChat, activePermission,
     props: {
       brainModelLabel, modelValue, modelUnavailable, choices, onSelectModel,
       pendingModelLabel: ownsChat ? call.pendingModelLabel : null,
