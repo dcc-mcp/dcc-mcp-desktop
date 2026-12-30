@@ -1,6 +1,8 @@
 import { Files } from 'lucide-react';
 import { lazy, Suspense, useEffect, useState } from 'react';
 import { classifyFileExtension } from '../../../lib/fileUri';
+import { VideoPreview } from '../../../components/ui/VideoPreview';
+import { detectPlatformCapabilities } from '../../../platform/platformAdapter';
 import { SourceFilePreview, sourceExtensions } from '../../../components/viewport/SourceFilePreview';
 
 const ModelSurface = lazy(() => import('../../../components/UniversalAssetViewport')
@@ -28,9 +30,10 @@ export function StudioFileContent({ file }: { file: File }) {
   const [url, setUrl] = useState('');
   const [text, setText] = useState<string>();
   const [error, setError] = useState('');
+  const videoFailed = kind === 'video' && Boolean(error);
 
   useEffect(() => {
-    if (kind === 'dcc' || kind === 'unsupported' || kind === 'source') return;
+    if (videoFailed || kind === 'dcc' || kind === 'unsupported' || kind === 'source') return;
     if (kind === 'text') {
       let active = true;
       void file.slice(0, textLimit).text().then((value) => { if (active) setText(value); })
@@ -40,7 +43,7 @@ export function StudioFileContent({ file }: { file: File }) {
     const objectUrl = URL.createObjectURL(file);
     setUrl(objectUrl);
     return () => URL.revokeObjectURL(objectUrl);
-  }, [file, kind]);
+  }, [file, kind, videoFailed]);
 
   if (kind === 'source') return <SourceFilePreview file={file} ext={classifyFileExtension(file.name).ext} />;
   if (kind === 'dcc') return <p role="status">请在原软件中导出为内嵌资源的 GLB 文件后预览。</p>;
@@ -54,7 +57,8 @@ export function StudioFileContent({ file }: { file: File }) {
   const failed = () => setError('无法解码此文件，请检查格式或编码。');
   if (kind === 'image') return <img className="cm-render" src={url} alt={file.name} onError={failed} />;
   if (kind === 'audio') return <audio className="cm-render" aria-label={file.name} src={url} controls preload="metadata" onError={failed} />;
-  if (kind === 'video') return <video className="cm-render" aria-label={file.name} src={url} controls playsInline preload="metadata" onError={failed} />;
+  if (kind === 'video') return <VideoPreview key={url} src={url} title={file.name}
+    embedded={detectPlatformCapabilities().isAuroraDock} onError={failed} />;
   return <div className="cmp-studio__model">
     <Suspense fallback={<span role="status">正在加载模型查看器…</span>}>
       <ModelSurface localOnly file={{

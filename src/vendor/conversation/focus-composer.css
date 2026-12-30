@@ -1,0 +1,158 @@
+/* Copyright (c) 2026 Long Hao. MIT. HybridComposer, composerStack.css and composerBuddy.css
+   from dcc-mcp/dcc-mcp-desktop@ec6796699ce98a121c0c20948356b16e0194ece6. */
+.dc-focus-composer,
+.dc-focus-composer > .dcc-composer-box,
+.dcc-composer-toolbar,
+.dcc-composer-leading,
+.dcc-composer-actions {
+  box-sizing: border-box;
+  min-inline-size: 0;
+  overflow: visible;
+}
+
+/* The same shell also works without Desktop's utility stylesheet. */
+:where(.dc-focus-composer > .dcc-composer-box) {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--dcc-card-border, var(--dc-field-line, var(--dc-line)));
+  background-color: var(--dcc-card, var(--dc-field, var(--dc-panel)));
+}
+:where(.dc-focus-composer > .dcc-composer-box),
+.cm-workbench .av-agent-thread .dc-focus-composer > .dcc-composer-box {
+  padding: var(--dc-composer-padding, 12px 14px 10px);
+  border-radius: var(--dcc-composer-radius, 20px);
+}
+.dcc-composer-stack {
+  position: relative;
+  isolation: isolate;
+  --stack-gap: 5px;
+  padding: var(--stack-gap);
+  border: 1px solid var(--dcc-card-border, var(--dc-line));
+  border-radius: calc(var(--dcc-composer-radius, 20px) + var(--stack-gap));
+  background: var(--dcc-sidebar, var(--dc-inset));
+}
+@supports (background: color-mix(in srgb, black, white)) {
+  .dcc-composer-stack {
+    background: color-mix(in srgb, var(--dcc-sidebar, var(--dc-inset)) 68%, var(--dcc-canvas, var(--dc-canvas)));
+  }
+}
+.dcc-composer-stack[data-context] { padding-top: 0; }
+.dcc-composer-stack > .dcc-composer-box {
+  background-color: var(--dcc-card, var(--dc-field, var(--dc-panel)));
+  border-color: var(--dcc-divider, var(--dc-field-line, var(--dc-line)));
+}
+.dc-focus-composer > .dcc-composer-box[data-disabled] {
+  border-color: var(--dcc-divider, var(--dc-line));
+}
+.dc-focus-composer > .dcc-composer-box:focus-within {
+  border-color: var(--dcc-focus-border, var(--dc-focus));
+}
+
+.dcc-composer-toolbar, .dcc-composer-leading, .dcc-composer-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: var(--dcc-space-4, 4px);
+}
+.dcc-composer-toolbar {
+  margin-block-start: var(--dcc-space-8, 8px);
+  justify-content: space-between;
+  gap: 6px;
+  user-select: none;
+}
+.dcc-composer-leading { flex: 1 1 0%; }
+.dcc-composer-stack .dcc-composer-leading { flex: 1 1 auto; }
+.dcc-composer-actions { flex-shrink: 0; }
+.dcc-model-trigger button > :not(.dcc-toolbar-model-label) { flex-shrink: 0; }
+.dcc-model-effort {
+  font-weight: 400;
+  color: var(--dcc-muted, var(--dc-muted));
+  white-space: nowrap;
+  max-inline-size: 9em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dcc-composer-actions > .dcc-policy-trigger { margin-inline-end: 2px; }
+.dcc-policy-trigger [data-elevated] { color: var(--dcc-warning, var(--dcc-failed)); }
+
+/* Desktop already names its outer lane. Use the embedded composer's content width in CSS pixels. */
+.cm-workbench .dcc-composer { container: buddy-composer / inline-size; }
+:where(.cm-workbench) .dc-focus-composer > :is(.dcc-context-row, .av-agent-project) {
+  display: flex;
+  align-items: center;
+  box-sizing: border-box;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  block-size: 40px;
+  padding-inline: var(--dcc-space-4, 4px);
+  gap: var(--dcc-space-4, 4px);
+  color: var(--dcc-secondary, var(--dc-muted));
+}
+.dc-focus-composer > .dc-composer-pet {
+  position: absolute;
+  inset: auto clamp(18px, 5%, 58px) calc(100% - 3px) auto;
+  width: 32px;
+  width: clamp(32px, 4.8cqi, 46px);
+  pointer-events: none;
+}
+.dc-composer-pet > svg { display: block; width: 100%; height: auto; }
+.cm-workbench .dc-focus-composer .dcc-composer-box textarea {
+  min-inline-size: 0;
+  max-block-size: var(--dc-textarea-max, 8.5rem);
+  font-size: var(--dc-reading-size, 14px);
+}
+.dc-focus-composer .cm-composer-add { flex-shrink: 0; flex-wrap: nowrap; }
+.cm-workbench .dc-focus-composer :is(button, select, [role="button"]):focus-visible {
+  outline: var(--dcc-focus-width, 2px) solid var(--dc-focus);
+  outline-offset: var(--dcc-focus-offset, 2px);
+}
+@container buddy-composer (max-width: 560px) {
+  .dc-focus-composer { --dc-composer-padding: 8px; }
+}
+@container buddy-composer (max-width: 460px) {
+  .dcc-composer-stack { --stack-gap: 3px; --dc-composer-padding: 8px 9px; }
+  .dcc-composer-stack > :is(.dcc-context-row, .av-agent-project) { block-size: 36px; }
+  .dcc-composer-stack > .dcc-composer-box { padding-inline: 9px; }
+}
+@container buddy-composer (max-width: 410px) {
+  .dc-focus-composer > .dc-composer-pet { inset-inline-end: 13px; width: 28px; }
+}
+@container buddy-composer (max-width: 365px) {
+  .dcc-composer-stack .dcc-model-trigger > button { padding-inline: 4px; gap: 4px; }
+}
+@container buddy-composer (max-width: 275px) {
+  .dc-focus-composer > .dc-composer-pet { display: none; }
+}
+
+/* Host measurements also cover embedded Chromium without container units. */
+.cm-workbench [data-composer-size="mini"] .dc-focus-composer .dc-panel-model > svg:first-child {
+  display: none;
+}
+
+/* In a shallow dock the existing reading grid puts the editor between the two groups. */
+.cm-workbench [data-inline="true"] .dc-composer-frame .dcc-composer-toolbar { display: contents; }
+.cm-workbench [data-inline="true"] .dc-composer-frame .dcc-composer-leading {
+  grid-area: 2 / 1;
+  max-inline-size: 96px;
+  max-inline-size: max(96px, 35cqi);
+}
+.cm-workbench [data-inline="true"] .dc-composer-frame .dcc-composer-actions { grid-area: 2 / 3; }
+@media (pointer: coarse) {
+  .dc-focus-composer {
+    --dc-composer-target: max(44px, var(--dcc-target, 44px), var(--dh-target, 44px));
+  }
+  .cm-workbench [data-composer-size="mini"] .dc-focus-composer .dc-panel-model { padding-inline: 0; }
+  .cm-workbench [data-composer-size="mini"] .dc-focus-composer .dc-panel-model > svg { display: none; }
+  .dc-focus-composer .dcc-composer-toolbar :is(.dcc-composer-leading, .dcc-composer-actions) :is(button, select),
+  .cm-workbench .dc-focus-composer .dcc-context-row .av-agent-project > button,
+  .dc-focus-composer > .dcc-context-row > button,
+  .dc-focus-composer > .dcc-context-row {
+    min-inline-size: var(--dc-composer-target);
+    min-block-size: var(--dc-composer-target);
+  }
+}
+@media (forced-colors: active) {
+  .dcc-composer-stack, .dc-focus-composer > .dcc-composer-box { border: 1px solid CanvasText; }
+  .dc-focus-composer > .dcc-composer-box:focus-within { border-color: Highlight; }
+}

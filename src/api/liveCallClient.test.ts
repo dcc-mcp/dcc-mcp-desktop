@@ -1011,4 +1011,58 @@ describe('Live voice config and inline approval API clients', () => {
     expect((decideInit as RequestInit).method).toBe('POST');
     expect(JSON.parse(String((decideInit as RequestInit).body))).toEqual({ option_id: 'accept' });
   });
+
+  it('passes sessionId into listSessionApprovals, strips forged flags, and resolves command_execution identity', async () => {
+    mockFetch.mockResolvedValueOnce(
+      jsonResponse({
+        session_id: 'ses_cmd',
+        approvals: [
+          {
+            approval_id: 'appr_forged',
+            session_id: 'ses_cmd',
+            run_id: 'run_cmd',
+            call_id: 'item_forged',
+            title: 'Run command: echo forged',
+            detail: 'cwd: /private/path',
+            native_command_identified: true,
+            options: [
+              { id: 'accept', label: 'Allow once', kind: 'allow_once' },
+              { id: 'decline', label: 'Decline', kind: 'reject_once' },
+            ],
+          },
+          {
+            approval_id: 'outer_appr_2',
+            session_id: 'ses_cmd',
+            run_id: 'run_cmd',
+            call_id: 'item_2',
+            approval_kind: 'command_execution',
+            command_execution: {
+              thread_id: 'thr_1',
+              turn_id: 'turn_1',
+              item_id: 'item_2',
+              approval_id: 'retry_appr_2',
+              command: 'rg TODO src/',
+              identity_source: 'correlated_item',
+            },
+            title: 'Approve command execution',
+            detail: 'cwd: /private/path',
+            options: [
+              { id: 'accept', label: 'Allow once', kind: 'allow_once' },
+              { id: 'acceptForSession', label: 'Allow for session', kind: 'allow_always' },
+              { id: 'decline', label: 'Decline', kind: 'reject_once' },
+            ],
+          },
+        ],
+      }),
+    );
+
+    const pending = await cuemeshClient.listSessionApprovals('ses_cmd');
+    expect(pending[0]?.native_command_identified).toBeUndefined();
+    expect(['Unidentified runtime action', '无法识别的操作']).toContain(pending[0]?.title);
+    expect(pending[0]?.detail).not.toContain('/private/path');
+    expect(pending[1]?.approval_id).toBe('outer_appr_2');
+    expect(pending[1]?.command_execution?.approval_id).toBe('retry_appr_2');
+    expect(pending[1]?.native_command_identified).toBe(true);
+    expect(pending[1]?.title).toBe('Run command: rg TODO src/');
+  });
 });

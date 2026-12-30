@@ -5,7 +5,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const { openExternalUrlMock, openPathInOsMock, detectPlatformCapabilitiesMock } = vi.hoisted(() => ({
   openExternalUrlMock: vi.fn().mockResolvedValue(undefined),
   openPathInOsMock: vi.fn().mockResolvedValue(undefined),
-  detectPlatformCapabilitiesMock: vi.fn(() => ({ isTauri: true, isRemoteOrigin: false })),
+  detectPlatformCapabilitiesMock: vi.fn<() => {
+    isTauri: boolean; isRemoteOrigin: boolean; isAuroraDock?: boolean;
+  }>(),
 }));
 
 vi.mock('../../api/workbenchCommands', () => ({
@@ -49,7 +51,155 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+describe('restricted preview and playback handoff', () => {
+  it('invalidates pending and stale external actions when the source or permission changes', async () => {
+    const props = {
+      title: 'take', mediaKind: 'video' as const, url: 'https://example.test/take', initialError: true,
+    };
+    let reject!: (error: Error) => void;
+    openExternalUrlMock.mockReturnValueOnce(new Promise<void>((_, fail) => { reject = fail; }));
+    act(() => { ui = create(h(MediaPreviewStage, { ...props, allowExternalOpen: true })); });
+    const oldOpen = findButtonByText(ui!, '外部打开')!.props.onClick;
+    act(() => oldOpen());
+    act(() => ui!.update(h(MediaPreviewStage, { ...props, url: 'https://example.test/next' })));
+    act(() => oldOpen());
+    await act(async () => { reject(new Error('stale action')); });
+    expect(JSON.stringify(ui!.toJSON())).not.toContain('stale action');
+    const nextOpen = findButtonByText(ui!, '外部打开')!.props.onClick;
+    act(() => ui!.update(h(MediaPreviewStage, { ...props, allowExternalOpen: false })));
+    expect(findButtonByText(ui!, '外部打开')).toBeUndefined();
+    act(() => nextOpen());
+    expect(openExternalUrlMock).toHaveBeenCalledOnce();
+    expect(openPathInOsMock).not.toHaveBeenCalled();
+  });
+
+  it.each(['image', 'video'] as const)('keeps restricted %s failures in place even on Desktop', mediaKind => {
+    const url = 'http://127.0.0.1:7474/media?grant=demo';
+    const onReload = vi.fn();
+    const props = {
+      title: 'take', url, filePath: '/private/take', mediaKind, initialErrorStatus: 404, onReload,
+    };
+    act(() => { ui = create(h(MediaPreviewStage, { ...props, allowExternalOpen: false })); });
+    expect(ui!.root.findByProps({ role: 'alert' })).toBeDefined();
+    expect(ui!.root.findAllByType('button')).toHaveLength(1);
+    expect(JSON.stringify(ui!.toJSON())).not.toMatch(/外部打开|复制地址|externally|grant=|\/private\//);
+    act(() => findButtonByText(ui!, '重试加载')!.props.onClick());
+    expect(onReload).toHaveBeenCalledWith(url);
+    expect(ui!.root.findByType(mediaKind === 'video' ? 'video' : 'img').props.src).toBe(url);
+    expect(openExternalUrlMock).not.toHaveBeenCalled();
+    expect(openPathInOsMock).not.toHaveBeenCalled();
+  });
+
+  it('seeks once on metadata, leaves the video paused and resets the handoff for the next source', () => {
+    const props = {
+      title: 'dragged clip', mediaKind: 'video' as const, url: 'blob:clip-one',
+      allowExternalOpen: false, initialTimeSeconds: 6.125, onVideoFrameChange: vi.fn(), sourceFps: 24,
+    };
+    const player = { currentTime: 0, duration: 10, play: vi.fn() };
+    const video = () => ui!.root.findByType('video').props;
+    const metadata = () => act(() => video().onLoadedMetadata({ currentTarget: player }));
+    act(() => { ui = create(h(MediaPreviewStage, props)); });
+    expect(video().autoPlay).toBeUndefined();
+    expect(video().controlsList).toContain('nofullscreen');
+    expect(player.currentTime).toBe(0);
+    metadata();
+    expect(player.currentTime).toBe(6.125);
+    act(() => video().onSeeked({ currentTarget: player }));
+    expect(props.onVideoFrameChange).toHaveBeenCalledWith({ time: 6.125, frame: 148, fps: 24 });
+    player.currentTime = 8;
+    act(() => ui!.update(h(MediaPreviewStage, { ...props, initialTimeSeconds: 4 })));
+    metadata();
+    expect(player.currentTime).toBe(8);
+    act(() => ui!.update(h(MediaPreviewStage, { ...props, url: 'blob:clip-two', initialTimeSeconds: 50 })));
+    metadata();
+    expect(player.currentTime).toBe(10);
+    expect(player.play).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [undefined, 12], [0, 12], [-4, 12], [NaN, 12], [Infinity, 12], [2, Infinity], [2, NaN], [2, 0],
+  ])('ignores unusable resume time %s or duration %s', (initialTimeSeconds, duration) => {
+    const seek = vi.fn();
+    const currentTarget = { duration, set currentTime(time: number) { seek(time); } };
+    act(() => {
+      ui = create(h(MediaPreviewStage, { mediaKind: 'video', title: 'clip', url: 'blob:take', initialTimeSeconds }));
+    });
+    act(() => ui!.root.findByType('video').props.onLoadedMetadata({ currentTarget }));
+    expect(seek).not.toHaveBeenCalled();
+  });
+
+  it('keeps a non-seekable clip playable if the engine rejects a metadata seek', () => {
+    const currentTarget = { duration: 8, set currentTime(_time: number) { throw new Error('not seekable'); } };
+    act(() => {
+      ui = create(h(MediaPreviewStage, { mediaKind: 'video', title: 'clip', url: 'blob:take', initialTimeSeconds: 4 }));
+    });
+    act(() => ui!.root.findByType('video').props.onLoadedMetadata({ currentTarget }));
+    expect(ui!.root.findByType('video').props.src).toBe('blob:take');
+    expect(ui!.root.findAllByProps({ role: 'alert' })).toHaveLength(0);
+  });
+
+  it('seeks the original blob again on a user-initiated retry without a new URL or autoplay', () => {
+    act(() => {
+      ui = create(h(MediaPreviewStage, {
+        title: 'take', mediaKind: 'video', url: 'blob:dragged', allowExternalOpen: false, initialTimeSeconds: 2.25,
+      }));
+    });
+    const video = () => ui!.root.findByType('video').props;
+    const target = { currentTime: 0, duration: 9, play: vi.fn() };
+    act(() => video().onLoadedMetadata({ currentTarget: target }));
+    act(() => video().onError({ currentTarget: { error: { code: 3 } } }));
+    act(() => findButtonByText(ui!, '重试加载')!.props.onClick());
+    target.currentTime = 0;
+    act(() => video().onLoadedMetadata({ currentTarget: target }));
+    expect(video().src).toBe('blob:dragged');
+    expect(target.currentTime).toBe(2.25);
+    expect(target.play).not.toHaveBeenCalled();
+  });
+});
+
 describe('MediaPreviewStage error handling and external open', () => {
+  it('keeps dock playback and failure recovery inside the host, including signed URLs', () => {
+    detectPlatformCapabilitiesMock.mockReturnValue({ isTauri: false, isRemoteOrigin: false, isAuroraDock: true });
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('unexpected request'));
+    const url = 'https://example.test/review.mp4?scope=clip%2F42';
+    const onReload = vi.fn();
+    act(() => {
+      ui = create(h(MediaPreviewStage, {
+        mediaKind: 'video', title: 'review.mp4', url, filePath: '/project/review.mp4', videoLoop: false, onReload,
+      }));
+    });
+    const video = ui!.root.findByType('video');
+    expect(video.props).toMatchObject({
+      'aria-label': 'review.mp4', src: url, playsInline: true, preload: 'metadata', controls: false,
+      loop: false, disablePictureInPicture: true, disableRemotePlayback: true, crossOrigin: 'anonymous',
+    });
+    expect(video.props.autoPlay).toBeUndefined();
+    expect(video.props.controlsList).toContain('nofullscreen');
+    act(() => video.props.onError({ currentTarget: { error: { code: 4 } } }));
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(findButtonByText(ui!, '外部打开')).toBeUndefined();
+    expect(findButtonByText(ui!, '复制地址')).toBeUndefined();
+    expect(JSON.stringify(ui!.toJSON())).not.toMatch(/scope=|\/project\/|system media player/);
+    act(() => findButtonByText(ui!, '重试加载')!.props.onClick());
+    expect(onReload).toHaveBeenCalledWith(url);
+    expect(ui!.root.findByType('video').props.src).toBe(url);
+    expect(openPathInOsMock).not.toHaveBeenCalled();
+    expect(openExternalUrlMock).not.toHaveBeenCalled();
+  });
+
+  it('defers to a dock reload callback for pre-read failures without rendering a file path', () => {
+    detectPlatformCapabilitiesMock.mockReturnValue({ isTauri: true, isRemoteOrigin: false, isAuroraDock: true });
+    const onReload = vi.fn(() => true);
+    const props = { title: 'take', filePath: '/project/take', mediaKind: 'video' as const, initialErrorStatus: 403 };
+    act(() => { ui = create(h(MediaPreviewStage, props)); });
+    expect(ui!.root.findAllByType('button')).toHaveLength(0);
+    expect(JSON.stringify(ui!.toJSON())).not.toContain(props.filePath);
+    act(() => ui!.update(h(MediaPreviewStage, { ...props, onReload })));
+    act(() => findButtonByText(ui!, '重试加载')!.props.onClick());
+    expect(onReload).toHaveBeenCalledWith(props.filePath);
+    expect(ui!.root.findByProps({ role: 'alert' })).toBeDefined();
+  });
+
   it.each(['http://[', 'http://[invalid-host/demo.mp4', 'https://user@localhost/demo.mp4',
     'https://:pass@localhost/demo.mp4', 'blob:demo'])(
     'does not substitute a local file handler for an unusable source %s', url => {

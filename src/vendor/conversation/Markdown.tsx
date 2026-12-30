@@ -1,5 +1,6 @@
 import { memo, type ReactNode } from 'react';
-import ReactMarkdown, { type Components } from 'react-markdown';
+import { DEFAULT_AGENT_LINK_REGISTRY } from '@auroraview/agent-ui/link-protocol';
+import ReactMarkdown, { defaultUrlTransform, type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { ImageReference } from './Gallery.js';
 import { CopyButton } from './CopyButton.js';
@@ -18,10 +19,35 @@ function paragraph(children: ReactNode) {
   return <>{children.slice(0,-1)}{lastPhrase(children.at(-1))}</>;
 }
 
+// Only the linked workbench can act on scene objects. This surface presents names only.
+const objectUri = /^dcc:\/\/[\w.-]+\/(?:select|focus|node)\/[^?#\s]+/i;
+function referenceUrl(url: string, key: string) {
+  return key === 'href' && objectUri.test(url) ? url : defaultUrlTransform(url);
+}
+function matchesHref(label: ReactNode, href: string) {
+  if (typeof label !== 'string') return false;
+  if (label === href) return true;
+  try {
+    return decodeURI(label) === decodeURI(href);
+  } catch {
+    return false;
+  }
+}
+
 // Keep text unprivileged. Media comes from the host projection, never a model URL.
 const components: Components = {
   p: ({children}) => <p>{paragraph(children)}</p>,
-  a: ({ href, children }) => <ImageReference href={href}>{children}</ImageReference>,
+  a: ({ href, children }) => {
+    if (href && objectUri.test(href)) {
+      const target = DEFAULT_AGENT_LINK_REGISTRY.parse(href)?.dccTarget;
+      const name = target?.split(/[|/]/).at(-1);
+      if (name && !/\p{C}/u.test(name)) {
+        const useName = !children || matchesHref(children, href);
+        return <bdi>{useName ? <code>{name}</code> : children}</bdi>;
+      }
+    }
+    return <ImageReference href={href}>{children}</ImageReference>;
+  },
   img: ({ alt }) => <span>{alt || '[image]'}</span>,
   table: ({ children }) => <div className="dc-table" role="region" aria-label="表格" tabIndex={0}>
     <table>{children}</table>
@@ -41,5 +67,5 @@ const components: Components = {
 const plugins = [remarkGfm];
 
 export default memo(function Markdown({ content }: { content: string }) {
-  return <ReactMarkdown remarkPlugins={plugins} skipHtml components={components}>{content}</ReactMarkdown>;
+  return <ReactMarkdown remarkPlugins={plugins} skipHtml urlTransform={referenceUrl} components={components}>{content}</ReactMarkdown>;
 });

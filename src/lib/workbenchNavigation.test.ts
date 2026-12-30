@@ -94,6 +94,44 @@ describe('workbenchNavigation', () => {
     ).toBe('done');
   });
 
+  it('excludes cancelled steps from error glyphs while preserving real failures for normal and branch threads', () => {
+    const idle = { isBusy: false, isLiveCall: false };
+    const makeTurn = (steps: Array<{ id: string; text: string; status: 'done' | 'failed' | 'running'; cancelled?: boolean }>, replyMarkdown = '') => ({
+      id: '1',
+      agentId: 'a',
+      userText: 'run',
+      timestamp: '',
+      steps,
+      thoughtText: '',
+      thoughtDurationSec: '0',
+      replyMarkdown,
+      skillChips: [],
+      fileRefs: [],
+      dccRefs: [],
+      imageRefs: [],
+      steeredNotes: [],
+      streaming: false,
+    });
+    const cancelledSteps = [{ id: 's1', text: 'Declined command', status: 'failed' as const, cancelled: true }];
+    const failedSteps = [{ id: 's1', text: 'Command crashed', status: 'failed' as const, cancelled: false }];
+    const mixedSteps = [...cancelledSteps, { id: 's2', text: 'Real failure', status: 'failed' as const }];
+
+    // Normal thread: cancelled (declined/stopped), real failure, mixed, and completed.
+    expect(resolveThreadStatusGlyph({ turns: [makeTurn(cancelledSteps)], running: false }, idle)).toBe('none');
+    expect(resolveThreadStatusGlyph({ turns: [makeTurn(cancelledSteps, 'stopped')], running: false }, idle)).toBe('done');
+    expect(resolveThreadStatusGlyph({ turns: [makeTurn(failedSteps)], running: false }, idle)).toBe('error');
+    expect(resolveThreadStatusGlyph({ turns: [makeTurn(mixedSteps)], running: false }, idle)).toBe('error');
+    expect(resolveThreadStatusGlyph({ turns: [makeTurn([{ id: 's1', text: 'ok', status: 'done' }], 'done')], running: false }, idle)).toBe('done');
+
+    // Branch thread: cancelled (declined/stopped), real failure, mixed, and completed.
+    const branch = { worktreePath: '/wt/feature', running: false };
+    expect(resolveThreadStatusGlyph({ ...branch, turns: [makeTurn(cancelledSteps)] }, idle)).toBe('branch');
+    expect(resolveThreadStatusGlyph({ ...branch, turns: [makeTurn(cancelledSteps, 'stopped')] }, idle)).toBe('branch-done');
+    expect(resolveThreadStatusGlyph({ ...branch, turns: [makeTurn(failedSteps)] }, idle)).toBe('branch-error');
+    expect(resolveThreadStatusGlyph({ ...branch, turns: [makeTurn(mixedSteps)] }, idle)).toBe('branch-error');
+    expect(resolveThreadStatusGlyph({ ...branch, turns: [makeTurn([{ id: 's1', text: 'ok', status: 'done' }], 'done')] }, idle)).toBe('branch-done');
+  });
+
   it('hides project workspace bar in Personal Agent mode unless bound or explicitly expanded', () => {
     expect(
       resolveProjectContextBarMode({

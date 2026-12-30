@@ -4,6 +4,10 @@
 #[path = "runtime_input_tests.rs"]
 pub(super) mod input_tests;
 
+#[cfg(test)]
+#[path = "runtime_attachment_tests.rs"]
+mod attachment_tests;
+
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -17,7 +21,7 @@ use serde_json::{json, Value};
 use tokio::{net::TcpListener, sync::oneshot};
 
 use super::{
-    composer::{Encoding, TurnContext},
+    composer::{AttachmentLimits, AttachmentUsage, Encoding, TurnContext},
     gateway::{Scope, ScopedListener},
     presentation::{attempt, failure_code, EventProjection},
     run_input, secret, Failure, AGENT_ID,
@@ -79,7 +83,7 @@ struct Conversation {
     runs: BTreeMap<String, String>,
     /// Client-input fingerprint bound to each request UUID for the lifetime of
     /// the conversation. A reused UUID with different input is rejected.
-    fingerprints: BTreeMap<String, String>,
+    fingerprints: BTreeMap<String, RequestBinding>,
     /// Composed request body retained by request UUID before an ambiguous POST.
     /// Reusing it on an identical retry avoids re-uploading an image and so
     /// preserves CueMesh's idempotency fingerprint.
@@ -88,7 +92,12 @@ struct Conversation {
     title: Option<String>,
 }
 
-/// A composed turn plus a fingerprint of the client input that produced it.
+struct RequestBinding {
+    fingerprint: String,
+    usage: AttachmentUsage,
+}
+
+#[derive(Clone)]
 struct ComposedTurn {
     content: String,
     attrs: Value,
@@ -194,6 +203,10 @@ impl Runtime {
             return Err(Failure::RuntimeIncompatible);
         }
         let catalog = self.readiness_document("/runtimes").await?;
+        Self::verified_agent(&catalog).map(|_| ())
+    }
+
+    fn verified_agent(catalog: &Value) -> Result<&Value, Failure> {
         let mut agents = catalog["runtimes"]
             .as_array()
             .ok_or(Failure::RuntimeIncompatible)?
@@ -209,10 +222,32 @@ impl Runtime {
             return Err(Failure::RuntimeIncompatible);
         }
         match runner["available"].as_bool() {
-            Some(true) => Ok(()),
+            Some(true) => Ok(agent),
             Some(false) => Err(Failure::RuntimeMissing),
             None => Err(Failure::RuntimeIncompatible),
         }
+    }
+
+    /// This is the same grant-local catalog used for readiness. Never look up
+    /// a desktop preference or borrow the first available agent's capabilities.
+    async fn attachment_limits(&self) -> Result<AttachmentLimits, Failure> {
+        let catalog = tokio::time::timeout(
+            Duration::from_millis(900),
+            self.readiness_document("/runtimes"),
+        )
+        .await
+        .map_err(|_| Failure::Unavailable)??;
+        Ok(AttachmentLimits::for_agent(Self::verified_agent(&catalog)?))
+    }
+
+    pub(super) async fn composer_capabilities(&self, instance: &super::Instance) -> Value {
+        let mut composer = super::composer::capabilities(instance);
+        // Keep plain chat and skill discovery usable during a catalog outage.
+        self.attachment_limits()
+            .await
+            .unwrap_or_default()
+            .project(&mut composer);
+        composer
     }
 
     async fn readiness_document(&self, path: &str) -> Result<Value, Failure> {
@@ -617,7 +652,7 @@ impl Runtime {
         // run completed and its composed body was cleared.
         let fingerprint = turn_fingerprint(id, text, turn);
         if let Some(bound) = session.fingerprints.get(&key) {
-            if bound != &fingerprint {
+            if bound.fingerprint != fingerprint {
                 return Err(Failure::Conflict);
             }
         }
@@ -626,11 +661,20 @@ impl Runtime {
             return Ok(run_receipt(&existing));
         }
         // Reuse a composed body retained from an earlier ambiguous attempt so
-        // an identical retry never uploads the image a second time.
-        let composed = match session.pending.get(&key) {
-            Some(pending) => (pending.content.clone(), pending.attrs.clone()),
-            None => self.compose_turn(scope, id, text, turn).await?,
+        // an identical retry never uploads the images a second time.
+        let (composed, usage) = match session.pending.get(&key) {
+            Some(pending) => {
+                let bound = session.fingerprints.get(&key).ok_or(Failure::Conflict)?;
+                (pending.clone(), bound.usage)
+            }
+            None => self.prepare_turn(scope, id, text, turn).await?,
         };
+        // Uploads and a retry can span a runtime policy change. Never post a
+        // partial batch or re-upload on an ambiguous retry. A known run above
+        // only reads its original receipt and needs no new admission decision.
+        if !usage.is_empty() {
+            self.attachment_limits().await?.check(usage)?;
+        }
         scope.authorize()?;
         // Retain the body before posting: the response may be lost after
         // CueMesh has already admitted the run. Bind the UUID to this input now
@@ -643,14 +687,11 @@ impl Runtime {
             session
                 .fingerprints
                 .entry(key.clone())
-                .or_insert_with(|| fingerprint.clone());
+                .or_insert(RequestBinding { fingerprint, usage });
             session
                 .pending
                 .entry(key.clone())
-                .or_insert_with(|| ComposedTurn {
-                    content: composed.0.clone(),
-                    attrs: composed.1.clone(),
-                });
+                .or_insert_with(|| composed.clone());
         }
         let options = self
             .session(id)?
@@ -658,11 +699,11 @@ impl Runtime {
             .as_ref()
             .map_or_else(|| json!({}), |model| json!({"model":model}));
         let posted = self.request(Method::POST, &format!("/sessions/{id}/runs"), Some(json!({
-            "content": composed.0,
+            "content": composed.content,
             "options": options,
             "context": {
                 "kind": "dcc", "app": scope.instance.dcc_type, "source": "embedded-assistant",
-                "attrs": composed.1,
+                "attrs": composed.attrs,
             }
         })), Some(&key)).await;
         let receipt = match posted {
@@ -704,6 +745,7 @@ impl Runtime {
         self.skills.advertise(scope, composer).await;
     }
 
+    #[cfg(test)]
     pub(super) async fn compose_turn(
         &self,
         scope: &Scope,
@@ -711,6 +753,17 @@ impl Runtime {
         text: &str,
         turn: Option<&TurnContext>,
     ) -> Result<(String, Value), Failure> {
+        let (composed, _) = self.prepare_turn(scope, id, text, turn).await?;
+        Ok((composed.content, composed.attrs))
+    }
+
+    async fn prepare_turn(
+        &self,
+        scope: &Scope,
+        id: &str,
+        text: &str,
+        turn: Option<&TurnContext>,
+    ) -> Result<(ComposedTurn, AttachmentUsage), Failure> {
         let mut attrs = json!({
             "gateway_session": scope.instance.instance_id,
             "dcc_lock": scope.instance.instance_id
@@ -719,11 +772,11 @@ impl Runtime {
         let host = &scope.instance.dcc_type;
         let named = super::skill_reads::directive(text, host)?;
         if turn.is_none() && named.is_none() {
-            return Ok((content, attrs));
+            return Ok((ComposedTurn { content, attrs }, AttachmentUsage::default()));
         }
         let empty = TurnContext::default();
         let turn = turn.unwrap_or(&empty);
-        turn.validate(&scope.instance)?;
+        let mut usage = turn.validate_for_send(&scope.instance)?;
         let picked = turn.skill_ids.first().map(String::as_str);
         let inspection_directive = super::skill_reads::is_inspection(host, named)
             || super::skill_reads::is_inspection(host, picked);
@@ -742,6 +795,19 @@ impl Runtime {
         if turn.handoff_target_id.is_some() || turn.handoff_id.is_some() != turn.reference.is_some()
         {
             return Err(Failure::InvalidRequest);
+        }
+        let inspection = super::inspection::Kind::requested(&scope.instance, turn)?;
+        let needs_image = inspection == Some(super::inspection::Kind::ModelViews);
+        let mut evidence_budget = 0;
+        if !usage.is_empty() || needs_image {
+            scope.authorize()?;
+            let limits = self.attachment_limits().await?;
+            scope.authorize()?;
+            if needs_image {
+                evidence_budget = limits.evidence_budget(usage)?;
+            } else {
+                limits.check(usage)?;
+            }
         }
         if let Some(reference) = &turn.reference {
             let snapshot = &reference["snapshot"];
@@ -786,12 +852,11 @@ impl Runtime {
             self.session(reference)?;
         }
         let mut evidence_image = None;
-        let inspection = super::inspection::Kind::requested(&scope.instance, turn)?;
         if let Some(kind) = inspection {
             let evidence = self
                 .inspections(scope)
                 .await
-                .collect(scope, id, kind, turn.inspection.as_ref())
+                .collect(scope, id, kind, turn.inspection.as_ref(), evidence_budget)
                 .await?;
             attrs["evidence"] = evidence.reference;
             content.push_str(&format!(
@@ -805,6 +870,9 @@ impl Runtime {
                 evidence.public
             ));
             evidence_image = evidence.image;
+            if let Some(image) = &evidence_image {
+                usage.include(image)?;
+            }
         }
         let read = chosen.and_then(|id| super::skill_reads::selected(&scope.instance.dcc_type, id));
         if let Some(read) = read {
@@ -867,7 +935,11 @@ impl Runtime {
                 ));
             }
         }
-        if let Some(file) = turn.image().or(evidence_image.as_ref()) {
+        // Each upload is a separate, bounded request. Never submit a partial
+        // prompt when a later image failed or the editor lost its grant.
+        let mut image_ids = Vec::new();
+        let mut uploaded = std::collections::HashSet::new();
+        for file in turn.images().chain(evidence_image.as_ref()) {
             scope.authorize()?;
             let image = self
                 .request(
@@ -877,7 +949,22 @@ impl Runtime {
                     None,
                 )
                 .await?;
-            attrs["reference_image_id"] = json!(identifier(&image["id"])?);
+            scope.authorize()?;
+            let image_id = identifier(&image["id"])?;
+            let uuid = uuid::Uuid::parse_str(image_id).map_err(|_| Failure::RuntimeIncompatible)?;
+            if uuid.is_nil()
+                || !uploaded.insert(uuid)
+                || image.get("session_id").is_some_and(|owner| owner != id)
+                || image.get("sessionId").is_some_and(|owner| owner != id)
+            {
+                return Err(Failure::RuntimeIncompatible);
+            }
+            image_ids.push(image_id.to_owned());
+        }
+        match image_ids.as_slice() {
+            [] => {}
+            [one] => attrs["reference_image_id"] = json!(one),
+            _ => attrs["reference_image_ids"] = json!(image_ids),
         }
         attrs["composer_attachments"] = json!(turn
             .attachments
@@ -886,7 +973,7 @@ impl Runtime {
             .collect::<Vec<_>>());
         attrs["composer_references"] = json!(turn.reference_session_ids);
         attrs["composer_skills"] = json!(chosen.as_slice());
-        Ok((content, attrs))
+        Ok((ComposedTurn { content, attrs }, usage))
     }
 
     pub(super) async fn post_run_input(
@@ -1154,14 +1241,7 @@ mod tests {
                 let app = Router::new()
                     .route(
                         "/api/v1/runtimes",
-                        get(|| async {
-                            Json(
-                                json!({"runtimes":[{"agent_id":AGENT_ID, "entrypoints":{"acp":{
-                                    "protocol":"claude-cli", "transport":"command",
-                                    "configured":true, "available":true
-                                }}}]}),
-                            )
-                        }),
+                        get(|| async { Json(json!({"runtimes":[attachment_tests::runner()]})) }),
                     )
                     .route(
                         "/api/v1/agents/{agent}/run-options",
@@ -1736,7 +1816,16 @@ mod tests {
             // Real CueMesh auth, session admission and storage. Leave the provider scheduler off.
             let (stop, stopped) = oneshot::channel();
             let gateway = tokio::spawn(async move {
-                axum::serve(listener, cuemesh_server::router(state))
+                // Host CLI availability must not decide whether this
+                // unscheduled store accepts the test's single reference.
+                use axum::{routing::get, Json, Router};
+                let app = Router::new()
+                    .route(
+                        "/api/v1/runtimes",
+                        get(|| async { Json(json!({"runtimes":[attachment_tests::runner()]})) }),
+                    )
+                    .fallback_service(cuemesh_server::router(state));
+                axum::serve(listener, app)
                     .with_graceful_shutdown(async {
                         let _ = stopped.await;
                     })

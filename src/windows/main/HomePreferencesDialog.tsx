@@ -7,6 +7,7 @@ import {
 } from './homePreferences';
 import { SnowPreference } from './ComposerSnow';
 import { SeasonPreview } from './occasion/SeasonPreview';
+import { SkillSettings } from './stageSkills/SkillSettings.js';
 
 function HomeListSettings({ group }: { group: HomeGroup }) {
   const { t } = useTranslation();
@@ -70,6 +71,7 @@ export default function HomePreferencesDialog({ close }: { close: () => void }) 
         <div className="dcc-scroll-thin min-h-0 space-y-3 overflow-y-auto p-4">
           <HomeListSettings group="shortcuts" />
           <HomeListSettings group="gallery" />
+          <SkillSettings />
           <SnowPreference />
           <SeasonPreview />
         </div>

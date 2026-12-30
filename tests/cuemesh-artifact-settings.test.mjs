@@ -33,7 +33,9 @@ async function mount(t, location, { desktop = false, saved = null, denied = fals
     localStorage: { getItem: key => key === 'cuemesh_base_url' ? saved : null },
     ...(desktop && { __TAURI_INTERNALS__: { invoke() { throw Error('No IPC allowed'); } } }),
   };
-  const platform = load('src/platform/platformAdapter.ts', { window }, {});
+  const platform = load('src/platform/platformAdapter.ts', { window }, {
+    './linkedDcc.ts': load('src/platform/linkedDcc.ts', { window }, {}),
+  });
   const { MagpieMcpCard } = load('src/windows/main/settings/MagpieMcpCard.tsx', { window, navigator }, {
     react: React, 'react/jsx-runtime': require('react/jsx-runtime'),
     'lucide-react': require('lucide-react'),

@@ -79,6 +79,83 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
+describe('models used for a new voice connection', () => {
+  const callModels = [{ value: 'chat', label: 'Chat' }, { value: 'speech-brain', label: 'Speech brain' }];
+  const options = { ...dial, callModels };
+  const config = {
+    approval: { mode: 'ui' as const, voice_max_risk: 'read' as const, always_ui: [] },
+    execution_model: 'speech-brain', execution_effort: 'high', voice: 'coral', voice_model: 'new-audio',
+  };
+
+  it('uses a compatible dedicated model before a composer fallback, displaying the actual service receipt', async () => {
+    const f = fixture();
+    configureLiveCallTransportForTest({ ...f.hooks, getLiveConfig: async () => config });
+    f.start.mockResolvedValueOnce(receipt('call_a', 'speech-brain'));
+    await state().toggleCall(options);
+    expect(f.start).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      model: 'speech-brain', effort: 'high', voiceModel: 'new-audio', voice: 'coral',
+    }));
+    expect(state()).toMatchObject({ activeModel: 'speech-brain', activeModelLabel: 'Speech brain',
+      voiceModel: 'fixture-audio', voice: 'fixture-voice' });
+  });
+
+  it('does not borrow an unlisted default or its effort from a different runtime', async () => {
+    const f = fixture();
+    await state().toggleCall(options);
+    expect(f.start).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ model: 'chat', effort: 'medium' }));
+  });
+
+  it('does not submit a model override for a session-only agent', async () => {
+    const f = fixture();
+    configureLiveCallTransportForTest({ ...f.hooks, getLiveConfig: async () => ({
+      ...config, execution_model: null,
+    }) });
+    await state().toggleCall({ ...options, callModels: null, model: null, effort: null });
+    expect(f.start).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ model: null, effort: null }));
+  });
+
+  it.each(['unchanged', 'settings', 'catalog', 'rejected'] as const)(
+    'resumes a confirmed in-call pick only while still applicable (%s)', async change => {
+      const first = fixture();
+      first.start.mockResolvedValueOnce({ ...receipt('call_a'), modelRevision: 0 });
+      first.patch.mockResolvedValueOnce({ ...receipt('call_a', 'speech-brain'), modelRevision: 1 });
+      await state().toggleCall(options);
+      await state().syncRunOptions({ sessionId, model: 'speech-brain' });
+      expect(state().activeModel).toBe('speech-brain');
+      if (change === 'rejected') useLiveCallStore.setState({ modelFeedback: 'rejected' });
+      first.change('failed');
+      const next = fixture();
+      if (change === 'settings') {
+        configureLiveCallTransportForTest({ ...next.hooks, getLiveConfig: async () => ({ ...config, execution_model: 'chat' }) });
+      }
+      await state().retryCall({ ...options, callModels: change === 'catalog' ? [callModels[0]] : callModels });
+      expect(next.start).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        model: change === 'unchanged' ? 'speech-brain' : 'chat',
+      }));
+    });
+
+  it('does not open a session-only call with a stale per-call default that the server would apply', async () => {
+    const f = fixture();
+    await state().toggleCall({ ...options, callModels: null, model: null, effort: null });
+    expect(f.start).not.toHaveBeenCalled();
+    expect(state()).toMatchObject({ phase: 'error', retrySessionId: sessionId });
+  });
+
+  it.each([false, true])('reads voice and execution settings again on reconnect (cleared: %s)', async clear => {
+    const first = fixture();
+    await state().toggleCall(options);
+    first.change('failed');
+    const next = fixture();
+    configureLiveCallTransportForTest({ ...next.hooks, getLiveConfig: async () => clear
+      ? { approval: config.approval } : config });
+    await state().retryCall(options);
+    expect(next.start).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      model: clear ? 'chat' : 'speech-brain', voiceModel: clear ? null : 'new-audio',
+      voice: clear ? null : 'coral', effort: clear ? 'medium' : 'high',
+    }));
+  });
+});
+
 describe('recovering an interrupted voice conversation', () => {
   it.each(['failed', 'closed', 'disconnected', 'service', 'expired', 'channel', 'remote', 'media', 'events', 'error'])(
     'retires %s once and exchanges new audio on one retry in the same conversation', async reason => {
@@ -550,6 +627,21 @@ describe('confirmed execution options', () => {
     expect(voice.track.stop).not.toHaveBeenCalled();
   });
 
+  it('allows a cold model catalog to finish without a premature readback or second write', async () => {
+    const voice = fixture();
+    await state().toggleCall(dial);
+    const ack = deferred<CueMeshLiveOptionsReceipt>();
+    voice.patch.mockReturnValueOnce(ack.promise);
+    const pending = select('new');
+    await vi.advanceTimersByTimeAsync(15_200);
+    expect(voice.read).not.toHaveBeenCalled();
+    expect(state()).toMatchObject({ activeModel: 'chat', pendingModel: 'new', voiceModelVerified: false });
+    ack.resolve(receipt('call_a', 'new'));
+    await pending;
+    expect(state()).toMatchObject({ activeModel: 'new', pendingModel: null, modelFeedback: null });
+    expect(voice.patch).toHaveBeenCalledTimes(1);
+  });
+
   it.each(['confirmed', 'rejected', 'unknown', 'late-event'])('reconciles a timed out change via one scoped GET (%s)', async mode => {
     const voice = fixture();
     await state().toggleCall(dial);
@@ -558,7 +650,7 @@ describe('confirmed execution options', () => {
     voice.patch.mockReturnValueOnce(ack.promise);
     voice.read.mockReturnValueOnce(effective.promise);
     const pending = select('new');
-    await vi.advanceTimersByTimeAsync(8100);
+    await vi.advanceTimersByTimeAsync(20_100);
     expect(voice.read).toHaveBeenCalledExactlyOnceWith('call_a', undefined);
     expect(state()).toMatchObject({ activeModel: 'chat', pendingModel: 'new', modelFeedback: 'checking' });
     if (mode === 'late-event') voice.event('live.options.updated', { model: 'new', revision: 4 }, 6);

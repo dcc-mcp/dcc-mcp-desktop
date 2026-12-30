@@ -20,7 +20,35 @@ for a higher one.
 | 2 | Deterministic workbench E2E with the fixture backend | User-visible UI flows against a synthetic service, and that the fixture path produced no unexpected runtime errors | Real WebView2 behavior, real sidecars, or an installed build |
 | 3 | Real-window desktop smoke and packaged checks | The built executable starts its window, loads the bundled UI, and can reach its service boundary in a clean process | A real signed install, an in-place upgrade, data migration, or rollback |
 | 4 | Installed upgrade qualification | The signed installer updates an existing installation, the new binary starts, migrations and backups settle, user data is retained, and owned processes exit cleanly | Rollback of an already-upgraded machine; recovery requires a separate procedure |
-| 5 | Feed qualification | The public startup output points at the intended version, and the manifest bytes and referenced artifact names match the retained candidate | Whether the downloaded installer bytes match their recorded checksum, whether any individual user has installed the version, or whether it ran successfully; manifest verification is not installer-byte verification |
+| 5 | Feed qualification | The public manifest and all five anonymously downloaded updater packages match the retained SHA-256 values and updater signatures | Whether a particular user installed the version or whether the application started on each platform |
+
+## Automated installed upgrade
+
+On non-documentation changes, the Windows CI job installs the previous public
+package and upgrades it to the current Stable package. It skips older tags with
+no assets and fails on incomplete packages. The separate checkout smoke test
+still exercises the changes in the pull request.
+
+For Stable and Beta, the Release workflow starts with the current public Stable
+installer. Its target is the signed NSIS installer from that exact Release run.
+The runner checks the feed, signatures and checksums before installation, runs
+the installed application on both sides of the update and checks the version,
+frontend startup, migration ledger and a disposable preference. The candidate
+must also install its bundled sidecars and Assistant archive byte for byte.
+Publication requires the tested installer digest to match the final updater
+manifest target. A rebuilt installer needs a new installed test.
+
+The Windows job uses the updater's passive NSIS installation arguments on a
+fresh hosted runner. The retained `installed-upgrade.json` covers installer
+replacement and startup. For public installers through 0.1.19 the fixture
+models an interactive installation with a saved installer language. Those
+installers can prompt on passive upgrades from silent installations. Every new
+candidate is tested **without** a saved language. Bundled English and Simplified
+Chinese follow the system locale so an upgrade never needs a language dialog.
+
+The in-app button, restart handoff, full conversation
+history, DCC hosts, MSI installation and native macOS and Linux upgrades still
+need their own qualification. Keep the independent Beta promotion requirements.
 
 The automated UI lanes now fail on unexpected `pageerror` events and console
 errors. The visual E2E scenario runner also attributes new runtime issues to
@@ -34,13 +62,10 @@ diagnostic evidence only and must not be recorded as a qualified UI pass.
 2. Build every target from the release commit, with signing and notarization
    enabled for production packages. Keep the generated artifacts, checksums,
    updater signatures, and release notes snapshot together.
-3. Let the release workflow read back the published manifest and assets. This
-   verifies manifest bytes and that referenced asset names exist, not the
-   downloaded installer bytes. If the release record claims artifact-byte
-   verification, download the public installers separately and compare their
-   bytes (or SHA-256 values) with the retained candidate before recording that
-   claim; otherwise list it under `notVerified`. A successful upload is not the
-   same as verified public installer bytes or a verified public feed.
+3. Require the public feed job to download each updater target anonymously,
+   verify its signature and compare its bytes with the retained release hashes.
+   Keep `public-feed-receipt.json` with the release record. Verify separate
+   manual-only formats such as DMG and DEB before claiming coverage for them.
 4. When the change affects the updater, installer, sidecars, migrations, or
    persisted data formats, complete the installed upgrade matrix below on every
    affected OS and architecture.

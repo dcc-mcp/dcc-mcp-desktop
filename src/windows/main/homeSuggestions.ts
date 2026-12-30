@@ -4,6 +4,7 @@ import type { DetectedDcc } from '../../types/dcc';
 import type { WorkbenchThread } from '../../types/workbench';
 import { isProactiveThread } from '../../lib/autonomy';
 import { normalizeProjectKey } from '../../lib/projectAliases';
+import { linkedDcc } from '../../platform/linkedDcc.js';
 
 export type HomeAction =
   | { kind: 'setup'; id: string; name: string }
@@ -71,6 +72,12 @@ export function homeSuggestions(input: Input): { first: boolean; actions: HomeAc
     if (actions.length < 2) actions.push({kind: 'review'});
   }
   return {first, actions};
+}
+
+/** Only the draft changes. The run still resolves the exact live target at submission. */
+export function homeDraftKey(action: string, boundId?: string | null) {
+  if (action === 'inspect' && (boundId || linkedDcc())) return 'homeIdeas.inspectBoundDraft';
+  return 'homeIdeas.' + action + 'Draft';
 }
 
 export function withSuggestion(draft: string, question: string) {

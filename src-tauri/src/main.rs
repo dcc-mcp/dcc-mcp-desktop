@@ -16,6 +16,7 @@ mod dcc_setup;
 mod dcc_viewport;
 mod debug_bridge;
 mod debug_commands;
+mod deep_link;
 mod desktop_lifecycle;
 mod external_sessions;
 #[cfg(windows)]
@@ -227,9 +228,23 @@ fn complete_startup(
     let _ = state.signal.try_send(signal);
 }
 
+fn is_panel_launch<R: tauri::Runtime>(app: &AppHandle<R>) -> bool {
+    app.try_state::<deep_link::Launch>()
+        .is_some_and(|mode| *mode == deep_link::Launch::Panel)
+}
+
+fn keep_in_tray<R: tauri::Runtime>(app: &AppHandle<R>, signal: &StartupSignal) -> bool {
+    is_panel_launch(app)
+        && matches!(signal, StartupSignal::Committed)
+        && app.get_window("main").is_some()
+}
+
 // The loading surface lives in the main document. Show it on slow starts
 // without creating a second webview or admitting auxiliary windows early.
 fn show_startup_progress<R: tauri::Runtime>(app: &AppHandle<R>) {
+    if is_panel_launch(app) {
+        return;
+    }
     let state = app.state::<StartupRevealState>();
     let ready = {
         let fallback = state
@@ -318,10 +333,13 @@ fn reveal_main_window<R: tauri::Runtime>(app: &AppHandle<R>, signal: StartupSign
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .progress_shown;
+    // An editor asks for the local services. Leave it in front and initialize
+    // Desktop in its ordinary tray-resident state until an explicit show request.
+    let background = keep_in_tray(app, &signal);
     let mut reveal_failed = false;
     if let Some(window) = app
         .get_window("main")
-        .filter(|w| !shown && matches!(w.is_visible(), Ok(false)))
+        .filter(|w| !shown && !background && matches!(w.is_visible(), Ok(false)))
     {
         if window.show().is_ok() {
             startup_milestone(match signal {
@@ -346,7 +364,7 @@ fn reveal_main_window<R: tauri::Runtime>(app: &AppHandle<R>, signal: StartupSign
         }
         // A hidden tray-resident window (`shown`) is healthy once reveal has not failed.
         // Only an actual show failure or a missing/invisible main window is unready.
-        if reveal_failed || (!shown && !window) {
+        if reveal_failed || (!shown && !background && !window) {
             desktop_lifecycle::report_unready_startup(
                 app,
                 "main window is not visible after reveal",
@@ -1171,6 +1189,19 @@ fn portable_gate_blocked(error: &str) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 fn run() {
+    let Ok(launch) = deep_link::Launch::from_args(std::env::args_os()) else {
+        startup_diagnostic("Rejected invalid DCC Buddy launch URI");
+        return;
+    };
+    if launch != deep_link::Launch::Ordinary {
+        startup_milestone("accepted Desktop activation");
+        if desktop_lifecycle::wake_running_desktop(launch) {
+            startup_milestone("delegated Desktop activation");
+            return;
+        }
+        #[cfg(windows)]
+        prepare_protocol_profile(launch);
+    }
     #[cfg(windows)]
     if std::env::args_os().nth(1).as_deref()
         == Some(std::ffi::OsStr::new("--prepare-portable-profile"))
@@ -1209,19 +1240,17 @@ fn run() {
     #[cfg(windows)]
     let mut context = context;
     #[cfg(windows)]
-    let isolated_profile = match isolated_webview_profile(&mut context) {
-        Ok(profile) => profile,
+    let (isolated_profile, browser_root) = match configure_webview_profiles(&mut context) {
+        Ok(profiles) => profiles,
         Err(error) => {
-            let message = format!("Unable to create the isolated WebView2 profile: {error}");
+            let message = format!("Unable to configure WebView2 profiles: {error}");
             startup_diagnostic(&message);
             eprintln!("{message}");
             return;
         }
     };
-    #[cfg(windows)]
-    let browser_root = isolated_profile.as_ref().map(|profile| profile.path());
     #[cfg(not(windows))]
-    let browser_root = None;
+    let browser_root = browser_webview::default_profile_root();
     if std::env::var_os("DCC_MCP_DESKTOP_VERSION").is_none() {
         // SAFETY: called during single-threaded startup before Tauri/Tokio spawns worker threads.
         unsafe { std::env::set_var("DCC_MCP_DESKTOP_VERSION", env!("CARGO_PKG_VERSION")) };
@@ -1229,7 +1258,7 @@ fn run() {
     #[cfg(windows)]
     window_frame::configure_debug_cdp(&mut context);
     let _ = window_frame::ensure_windows_headless_console();
-    let lifecycle_state = match desktop_lifecycle::bootstrap_single_instance() {
+    let lifecycle_state = match desktop_lifecycle::bootstrap_single_instance(launch) {
         desktop_lifecycle::SingleInstanceBootstrap::Primary(state) => state,
         desktop_lifecycle::SingleInstanceBootstrap::DelegatedToRunningPeer => return,
         desktop_lifecycle::SingleInstanceBootstrap::PeerWakeupFailed(error) => {
@@ -1263,7 +1292,7 @@ fn run() {
         migration_report.steps_applied.len(),
     ));
     let (builder, startup_receiver) = register_startup_reveal(tauri::Builder::default());
-    let builder = builder.manage(Arc::new(migration_report));
+    let builder = builder.manage(Arc::new(migration_report)).manage(launch);
     let builder = if std::env::var_os("DCC_MCP_DESKTOP_STARTUP_LOG").is_some() {
         builder.plugin(
             tauri::plugin::Builder::<Wry>::new("startup-milestones")
@@ -1419,10 +1448,27 @@ fn run() {
             }
             app.manage(Arc::clone(&cuemesh_manager));
             lifecycle_state.set_startup_phase(app.handle(), StartupPhase::CueMeshStarting);
+            #[cfg(windows)]
+            let panel_owner = Arc::downgrade(&cuemesh_manager);
             let _initial_cuemesh = start_cuemesh_in_background(cuemesh_manager);
             app.manage(Arc::new(magpie::MagpieManager::new(app.handle().clone())));
             #[cfg(windows)]
-            embedded_assistant::start(app.handle(), window_frame::fit_window_to_monitor);
+            embedded_assistant::start(
+                app.handle(),
+                window_frame::fit_window_to_monitor,
+                move || {
+                    let manager = panel_owner.upgrade()?;
+                    let status = manager.snapshot();
+                    (status.online
+                        && status.web_bundle_hosted
+                        && status.mode == "inproc"
+                        && !status.token_required
+                        && !status.lan_enabled
+                        && status.port != 0
+                        && status.loopback_url == format!("http://127.0.0.1:{}", status.port))
+                    .then_some(status.port)
+                },
+            );
             app.manage(Arc::new(agent_workspace::AgentSessionManager::default()));
             app.manage(live_call::LiveCallState::default());
             if !desktop_lifecycle::is_isolated_mode() {
@@ -1711,25 +1757,54 @@ mod isolated_profile {
 }
 
 #[cfg(windows)]
-fn isolated_webview_profile<R: tauri::Runtime>(
-    context: &mut tauri::Context<R>,
-) -> std::io::Result<Option<isolated_profile::Profile>> {
-    use tauri::utils::config::{AppDirectoriesOverride, AppDirectoryOverrides};
-    if !desktop_lifecycle::is_isolated_mode() {
-        return Ok(None);
+fn prepare_protocol_profile(launch: deep_link::Launch) {
+    if launch != deep_link::Launch::Ordinary {
+        // A ShellExecute child inherits the editor's WebView2 folder. Sharing
+        // it with a different set of browser options fails with 0x8007139F.
+        // Limit the change to this new Desktop process before any WebViews.
+        std::env::remove_var("WEBVIEW2_USER_DATA_FOLDER");
     }
-    let profile = isolated_profile::Profile::create()?;
-    // An inherited process override can redirect every WebView2 environment
-    // to the same profile, including the child with different browser flags.
-    // Clear it before starting any threads. Tauri prepares app_local_data_dir
-    // for both startup and lazy windows before it calls WebView2.
+}
+
+#[cfg(windows)]
+fn configure_webview_profiles<R: tauri::Runtime>(
+    context: &mut tauri::Context<R>,
+) -> std::io::Result<(Option<isolated_profile::Profile>, std::path::PathBuf)> {
+    use tauri::utils::config::{AppDirectoriesOverride, AppDirectoryOverrides};
+
+    // Only a temporary profile owns a cleanup guard. A restart without the
+    // protocol arguments must reuse the same persistent login directories.
+    let temporary = desktop_lifecycle::is_isolated_mode()
+        .then(isolated_profile::Profile::create)
+        .transpose()?;
+    let (root, desktop) = if let Some(profile) = &temporary {
+        (profile.path().to_path_buf(), profile.path().join("desktop"))
+    } else {
+        let home = dcc_mcp_desktop::resolve_dcc_buddy_home();
+        let explicit = ["DCC_BUDDY_HOME", "DCC_BUDDY_DATA_DIR"]
+            .iter()
+            .any(|key| std::env::var_os(key).is_some_and(|value| !value.is_empty()));
+        if !explicit {
+            // Preserve Tauri's installed main profile and the existing sidebar account.
+            return Ok((None, home));
+        }
+        if !home.is_absolute() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "DCC Buddy profile root must be absolute",
+            ));
+        }
+        let desktop = home.join("webview2").join("desktop");
+        (home, desktop)
+    };
+    // The process override takes precedence over both Tauri data directories.
     std::env::remove_var("WEBVIEW2_USER_DATA_FOLDER");
     context.config_mut().app.app_directories_override =
         Some(AppDirectoriesOverride::Directories(AppDirectoryOverrides {
-            local_data: Some(profile.path().join("desktop")),
+            local_data: Some(desktop),
             ..Default::default()
         }));
-    Ok(Some(profile))
+    Ok((temporary, root))
 }
 
 #[cfg(test)]
@@ -1821,15 +1896,15 @@ mod startup_lifecycle_tests {
         let _lock = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
         let user = tempfile::tempdir().unwrap();
         let _user = EnvVarGuard::set("USERPROFILE", user.path());
+        let _home = EnvVarGuard::set("DCC_BUDDY_HOME", user.path().join("persistent"));
         let _folder = EnvVarGuard::set("WEBVIEW2_USER_DATA_FOLDER", user.path());
         let _isolated = EnvVarGuard::set(desktop_lifecycle::DESKTOP_ISOLATED_ENV, "1");
         let mut context = tauri::test::mock_context(tauri::test::noop_assets());
-        let profile = isolated_webview_profile(&mut context).unwrap().unwrap();
+        let (profile, root) = configure_webview_profiles(&mut context).unwrap();
+        let profile = profile.unwrap();
         assert!(std::env::var_os("WEBVIEW2_USER_DATA_FOLDER").is_none());
         let app = tauri::test::mock_builder()
-            .manage(browser_webview::EmbeddedBrowserState::new(Some(
-                profile.path(),
-            )))
+            .manage(browser_webview::EmbeddedBrowserState::new(root))
             .build(context)
             .unwrap();
         assert_eq!(
@@ -1847,26 +1922,98 @@ mod startup_lifecycle_tests {
         );
         assert!(!status.webview_cookies_present);
         assert!(!user.path().join(".dcc-buddy").exists());
+        assert!(!user.path().join("persistent").exists());
         let mut second =
             tauri::test::mock_context::<tauri::test::MockRuntime, _>(tauri::test::noop_assets());
-        let other = isolated_webview_profile(&mut second).unwrap().unwrap();
-        assert_ne!(profile.path(), other.path());
+        let (other, other_root) = configure_webview_profiles(&mut second).unwrap();
+        assert_eq!(other.as_ref().unwrap().path(), other_root);
+        assert_ne!(profile.path(), other_root);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn protocol_and_restart_share_only_the_selected_buddy_profile() {
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let _isolated = EnvVarGuard::set(desktop_lifecycle::DESKTOP_ISOLATED_ENV, "0");
+        let user = tempfile::tempdir().unwrap();
+        let _user = EnvVarGuard::set("USERPROFILE", user.path());
+        let data = user.path().join("data");
+        let _data = EnvVarGuard::set("DCC_BUDDY_DATA_DIR", &data);
+        let home = user.path().join("home");
+        for (configured, root) in [(home.as_path(), &home), (std::path::Path::new(""), &data)] {
+            let _home = EnvVarGuard::set("DCC_BUDDY_HOME", configured);
+            for launch in [
+                deep_link::Launch::Show,
+                deep_link::Launch::Panel,
+                deep_link::Launch::Ordinary,
+            ] {
+                let _editor =
+                    EnvVarGuard::set("WEBVIEW2_USER_DATA_FOLDER", user.path().join("editor"));
+                prepare_protocol_profile(launch);
+                let mut context = tauri::test::mock_context(tauri::test::noop_assets());
+                let (temporary, selected) = configure_webview_profiles(&mut context).unwrap();
+                assert!(temporary.is_none());
+                assert!(std::env::var_os("WEBVIEW2_USER_DATA_FOLDER").is_none());
+                let app = tauri::test::mock_builder().build(context).unwrap();
+                assert_eq!(
+                    app.path().app_local_data_dir().unwrap(),
+                    root.join("webview2/desktop")
+                );
+                let browser = browser_webview::EmbeddedBrowserState::new(selected);
+                let _changed = EnvVarGuard::set("DCC_BUDDY_HOME", user.path().join("other"));
+                assert_eq!(browser.browser_profile_dir(), root.join("browser-profile"));
+                for id in ["chrome", "edge"] {
+                    assert_eq!(
+                        browser.cdp_profile_dir(id),
+                        root.join(format!("cdp-{id}-profile"))
+                    );
+                }
+            }
+        }
+        assert!(!user.path().join(".dcc-buddy").exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn invalid_explicit_profile_cannot_fall_back_to_a_shared_directory() {
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let _isolated = EnvVarGuard::set(desktop_lifecycle::DESKTOP_ISOLATED_ENV, "0");
+        let _home = EnvVarGuard::set("DCC_BUDDY_HOME", "relative-profile");
+        let mut context =
+            tauri::test::mock_context::<tauri::test::MockRuntime, _>(tauri::test::noop_assets());
+        assert!(matches!(
+            configure_webview_profiles(&mut context),
+            Err(error) if error.kind() == std::io::ErrorKind::InvalidInput
+        ));
     }
 
     #[cfg(windows)]
     #[test]
     fn normal_startup_preserves_the_configured_webview_folder() {
         let _lock = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let user = tempfile::tempdir().unwrap();
+        let _user = EnvVarGuard::set("USERPROFILE", user.path());
+        let _home = EnvVarGuard::set("DCC_BUDDY_HOME", "");
+        let _data = EnvVarGuard::set("DCC_BUDDY_DATA_DIR", "");
         let _isolated = EnvVarGuard::set(desktop_lifecycle::DESKTOP_ISOLATED_ENV, "0");
         let _folder = EnvVarGuard::set("WEBVIEW2_USER_DATA_FOLDER", "existing-profile");
+        prepare_protocol_profile(deep_link::Launch::Ordinary);
         let mut context =
             tauri::test::mock_context::<tauri::test::MockRuntime, _>(tauri::test::noop_assets());
-        assert!(isolated_webview_profile(&mut context).unwrap().is_none());
+        let (temporary, root) = configure_webview_profiles(&mut context).unwrap();
+        assert!(temporary.is_none());
+        assert_eq!(root, user.path().join(".dcc-buddy"));
         assert!(context.config().app.app_directories_override.is_none());
         assert_eq!(
             std::env::var("WEBVIEW2_USER_DATA_FOLDER").unwrap(),
             "existing-profile"
         );
+        prepare_protocol_profile(deep_link::Launch::Show);
+        let (temporary, protocol_root) = configure_webview_profiles(&mut context).unwrap();
+        assert!(temporary.is_none());
+        assert_eq!(protocol_root, root);
+        assert!(context.config().app.app_directories_override.is_none());
+        assert!(std::env::var_os("WEBVIEW2_USER_DATA_FOLDER").is_none());
     }
 
     #[test]
@@ -2283,6 +2430,47 @@ mod startup_lifecycle_tests {
         assert_eq!(status.state, sidecar::SidecarState::Failed);
         assert_eq!(status.last_error.as_deref(), Some(error.as_str()));
         assert_eq!(manager.stop().state, sidecar::SidecarState::Stopped);
+    }
+
+    #[test]
+    fn panel_launch_keeps_the_editor_in_front_until_an_explicit_show() {
+        let (builder, _receiver) = register_startup_reveal(tauri::test::mock_builder());
+        let app = builder
+            .manage(deep_link::Launch::Panel)
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let lifecycle = Arc::new(DesktopLifecycleState::new(None));
+        app.manage(Arc::clone(&lifecycle));
+        let main = tauri::WindowBuilder::new(&app, "main")
+            .visible(false)
+            .build()
+            .unwrap();
+        // MockRuntime::is_visible always returns true, including after hide().
+        // Exercise the actual reveal policy and startup state transitions here.
+        assert!(keep_in_tray(app.handle(), &StartupSignal::Committed));
+        assert!(!keep_in_tray(app.handle(), &StartupSignal::LoadFailed));
+        assert!(!keep_in_tray(app.handle(), &StartupSignal::Watchdog));
+        app.state::<StartupRevealState>()
+            .update_fallback(|fallback| {
+                fallback.document_loaded = true;
+                fallback.progress_due = true;
+            });
+        show_startup_progress(app.handle());
+        assert!(
+            !app.state::<StartupRevealState>()
+                .fallback
+                .lock()
+                .unwrap()
+                .progress_shown
+        );
+        reveal_main_window(app.handle(), StartupSignal::Committed);
+        assert_eq!(app.state::<DeferredWebviews>().0.available_permits(), 1);
+        assert_ne!(
+            lifecycle.startup_snapshot().phase,
+            StartupPhase::Failed.as_str()
+        );
+        assert!(lifecycle.activate_existing_window(app.handle()));
+        assert!(main.is_visible().unwrap());
     }
 
     #[test]

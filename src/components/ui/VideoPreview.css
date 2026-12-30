@@ -1,0 +1,168 @@
+/* Artwork Studio 0.2.0-rc.1 (29a830a3b32e3745afbcadd706adbb9e85d6ba18)
+   studio/ui/tokens.css SHA-256 e7608365c29d3410247bbb59c4cf671ce18bda3542c6b9a8ecee434884bc0649
+   studio/system.json SHA-256 61b17ee077983f508677704f4c7c2b9d21bb7b165eb5ef31b9f7512eafbc52d6 */
+.dcc-video-preview {
+  --video-target: var(--dcc-target, 44px);
+  --video-focus: var(--dc-focus, var(--dcc-focus, var(--dcc-link)));
+  container: dcc-video / size;
+  position: relative;
+  display: grid;
+  flex: 1 1 0%;
+  grid-template: minmax(0, 1fr) auto / minmax(0, 1fr);
+  min-width: 0;
+  min-height: 0;
+  width: 100%;
+  overflow: hidden;
+  color: var(--dcc-text);
+  background: var(--dcc-viewport-bg);
+}
+
+.dcc-video-preview > video {
+  display: block;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  object-fit: contain;
+  object-position: center;
+}
+
+.dcc-video-preview > [role="status"] {
+  position: absolute;
+  inset: 0 0 auto;
+  background: var(--dcc-viewport-panel);
+  color: var(--dcc-text);
+  font-size: var(--dcc-type-12, 12px);
+  text-align: center;
+  pointer-events: none;
+}
+
+.dcc-video-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-width: 0;
+  min-height: 0;
+  background: var(--dcc-viewport-panel);
+}
+
+.dcc-video-controls button {
+  display: grid;
+  flex-shrink: 0;
+  place-items: center;
+  width: var(--video-target);
+  height: var(--video-target);
+  max-width: 100cqw;
+  max-height: 100cqh;
+  white-space: nowrap;
+  color: inherit;
+}
+
+.dcc-video-controls button:hover { background: var(--dcc-hover); }
+.dcc-video-preview > video[tabindex]:focus-visible,
+.dcc-video-preview .dcc-video-controls button:focus-visible,
+.dcc-video-controls .dcc-video-timeline:focus-within {
+  outline: var(--dcc-focus-width, 2px) solid var(--video-focus);
+  outline-offset: -4px;
+}
+
+.dcc-video-timeline {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 0;
+  min-height: 0;
+  height: var(--video-target);
+  font-size: var(--dcc-type-12, 12px);
+  line-height: var(--dcc-leading-12, 16px);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.dcc-video-timeline > input {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+  touch-action: none;
+}
+
+.dcc-video-track {
+  width: calc(100% - 8px);
+  height: 4px;
+  border-radius: 4px;
+  overflow: hidden;
+  background: var(--dcc-muted);
+}
+
+.dcc-video-track > div {
+  width: 100%;
+  height: 100%;
+  background: var(--dcc-link);
+}
+
+.dcc-video-preview[data-controls="side"] {
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr) auto;
+}
+
+[data-controls="side"] > .dcc-video-controls {
+  flex-direction: column;
+}
+
+[data-controls="side"] .dcc-video-timeline {
+  width: var(--video-target);
+  height: auto;
+}
+
+[data-controls="side"] .dcc-video-track {
+  display: flex;
+  align-items: flex-end;
+  width: 4px;
+  flex: 1;
+  margin-bottom: 4px;
+}
+
+[data-controls="side"] .dcc-video-timeline input {
+  writing-mode: vertical-lr;
+  direction: rtl;
+}
+
+[data-controls="side"] .dcc-video-timeline span span { display: none; }
+
+@container dcc-video (width < 212px) {
+  .dcc-video-timeline span span { display: none; }
+}
+
+@container dcc-video (width < 132px) {
+  [data-controls="bottom"] > .dcc-video-controls > button:last-child { display: none; }
+}
+
+@container dcc-video (height < 132px) {
+  [data-controls="side"] > .dcc-video-controls > button:last-child { display: none; }
+}
+
+/* A second row or column keeps seeking reachable on very narrow or short docks. */
+@container dcc-video (width < 88px) and (height >= 132px) {
+  [data-controls="bottom"] > .dcc-video-controls { flex-direction: column; }
+  [data-controls="bottom"] .dcc-video-timeline { flex: none; width: 100%; }
+}
+
+@container dcc-video (height < 88px) and (width >= 132px) {
+  [data-controls="side"] > .dcc-video-controls { flex-direction: row; }
+  [data-controls="side"] .dcc-video-timeline { flex: none; height: 100%; }
+}
+
+@container dcc-video (width < 88px) and (height < 132px) {
+  [data-controls="bottom"] .dcc-video-timeline { display: none; }
+}
+
+@container dcc-video (height < 88px) and (width < 132px) {
+  [data-controls="side"] .dcc-video-timeline { display: none; }
+}

@@ -1,0 +1,72 @@
+apiVersion: cuemesh.dev/v1
+kind: Team
+metadata:
+  manifest: example-studio-reviewer
+catalogs:
+  skills:
+    - id: scene-inventory
+      name: 核对场景
+      description: 列出当前场景文件、对象数量和主要对象
+      prompt_guidance: |
+        Use a read-only scene inventory tool for the explicitly bound instance.
+        Report the scene name, object count and a few representative object names.
+        Distinguish default cameras from artist-created geometry where applicable.
+        If the instance or a tool is unavailable, report the missing evidence.
+        Do not edit the scene or resolve another instance by foreground window.
+      buddy:
+        shortcuts:
+          - { host: desktop, phase: general, group: shortcuts }
+          - { host: maya, phase: general, group: shortcuts }
+          - { host: blender, phase: general, group: shortcuts }
+          - { host: 3dsmax, phase: general, group: shortcuts }
+          - { host: houdini, phase: general, group: shortcuts }
+          - { host: unreal, phase: general, group: shortcuts }
+    - id: inspect-model
+      name: 检查模型
+      description: 根据多视角画面和网格数据核对比例与拓扑
+      prompt_guidance: |
+        Review the selected mesh from the available views, hierarchy and geometry metadata.
+        Separate observed facts from missing views. Suggest a prioritized list of fixes.
+        Use read-only tools on the bound instance only. Do not move cameras or edit the scene.
+      buddy:
+        shortcuts:
+          - { host: maya, phase: modeling, group: gallery }
+          - { host: blender, phase: modeling, group: gallery }
+          - { host: 3dsmax, phase: modeling, group: gallery }
+    - id: review-fx-network
+      name: 检查节点依赖
+      description: 整理网络输入、输出及未解析的引用
+      prompt_guidance: |
+        List node connections and unresolved dependencies using read-only scene metadata.
+        Do not cook a simulation, change node parameters or write cache files.
+      buddy:
+        shortcuts:
+          - { host: houdini, phase: fx, group: gallery }
+    - id: review-level
+      name: 检查关卡
+      description: 按类型核对当前关卡的 Actor 和资源引用
+      prompt_guidance: |
+        Read the current level and actor summary for the bound editor only.
+        Report missing references only when the returned evidence supports that conclusion.
+        Do not save, load a different level or modify any actor.
+      buddy:
+        shortcuts:
+          - { host: unreal, phase: review, group: gallery }
+agents:
+  - id: scene-reviewer
+    name: 场景检查助理
+    type: claude
+    entrypoints:
+      acp:
+        command: [claude]
+        protocol: claude-cli
+    skills:
+      items:
+        - { ref: scene-inventory, enabled: true }
+        - { ref: inspect-model, enabled: true }
+        - { ref: review-fx-network, enabled: true }
+        - { ref: review-level, enabled: true }
+    capabilities:
+      sessions: supported
+      acp: supported
+      skills: supported

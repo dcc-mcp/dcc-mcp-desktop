@@ -27,6 +27,7 @@ import { useLiveCallStore, type LiveCallHangupSummary, type LiveCallTranscriptTu
 import { blocksLiveCallRetry, liveCallMediaMessage } from '../../lib/liveCallMedia';
 import type { ModelFeedback } from '../../stores/liveCallOptions';
 import { RichMarkdown } from '../../components/RichMarkdown';
+import { VoiceModelsConfigCard } from './settings/VoiceModelsConfigCard';
 import './LiveCallBar.css';
 
 export interface LiveCallBarProps {
@@ -40,6 +41,7 @@ export interface LiveCallBarProps {
   expanded: boolean;
   provider: string | null;
   voiceModelLabel?: string | null;
+  voiceModelVerified?: boolean;
   brainModelLabel?: string | null;
   modelValue?: string;
   modelUnavailable?: 'conversation' | 'busy' | 'unavailable' | null;
@@ -247,6 +249,7 @@ export const LiveCallBar = memo(function LiveCallBar({
   expanded,
   provider,
   voiceModelLabel,
+  voiceModelVerified,
   brainModelLabel,
   modelValue = 'default',
   modelUnavailable,
@@ -281,6 +284,9 @@ export const LiveCallBar = memo(function LiveCallBar({
   const { t } = useTranslation();
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const modelStatusId = useId();
+  const preferencesId = useId();
+  const [preferencesOpen, setPreferencesOpen] = useState(false);
+  const [preferencesBusy, setPreferencesBusy] = useState(false);
   const interruptHintId = useId();
   const interruptStatusId = useId();
 
@@ -298,6 +304,23 @@ export const LiveCallBar = memo(function LiveCallBar({
   }, [showTextDrawer, transcriptTurns, heard, caption]);
 
   if (!isLiveCallVisible(phase)) return null;
+
+  const canConfigure = connected ? modelUnavailable !== 'conversation'
+    : !active && !!onRetry && !retryElsewhere && !blocksLiveCallRetry(mediaIssue);
+  const voiceLabel = t(voiceModelLabel && !voiceModelVerified ? 'liveCall.voiceRequested' : 'liveCall.voiceTransport', {
+    provider: voiceModelLabel || provider?.toUpperCase() || t('liveCall.defaultModel'),
+  });
+  const settingsLabel = t('voiceSettings.modelsTitle');
+  const settingsButton = canConfigure && (
+    <button type="button" data-testid="live-call-model-settings" aria-expanded={preferencesOpen}
+      aria-controls={preferencesOpen ? preferencesId : undefined}
+      aria-label={connected ? `${settingsLabel} · ${voiceLabel}` : settingsLabel}
+      title={settingsLabel} onClick={() => setPreferencesOpen(open => !open)}
+      className="inline-flex h-8 min-w-0 max-w-full items-center gap-1 whitespace-nowrap rounded-lg border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 text-xs text-[var(--dcc-text)] hover:bg-[var(--dcc-active)]">
+      <span className="min-w-0 truncate">{connected ? voiceLabel : settingsLabel}</span>
+      {preferencesOpen ? <ChevronUp size={12} className="shrink-0" /> : <ChevronDown size={12} className="shrink-0" />}
+    </button>
+  );
 
   return (
     <div
@@ -491,7 +514,7 @@ export const LiveCallBar = memo(function LiveCallBar({
           </span>
           {onRetry && !blocksLiveCallRetry(mediaIssue) && (
             <button
-              type="button" data-testid="live-call-retry" disabled={retryDisabled} onClick={onRetry}
+              type="button" data-testid="live-call-retry" disabled={retryDisabled || preferencesBusy} onClick={onRetry}
               className="h-8 shrink-0 whitespace-nowrap rounded-lg border border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] px-3 text-xs text-[var(--dcc-text)] hover:bg-[var(--dcc-hover)]"
             >
               {t(retryElsewhere ? 'liveCall.returnToCall' : 'liveCall.retry')}
@@ -538,21 +561,9 @@ export const LiveCallBar = memo(function LiveCallBar({
                 </select>
               </label>
             )}
-            {(voiceModelLabel || provider) && (
-              <span
-                title={t('liveCall.brainModelTooltip', {
-                  model: brainModelLabel || 'default',
-                  provider: voiceModelLabel || (provider || 'realtime').toUpperCase(),
-                  defaultValue: `Execution brain model: ${brainModelLabel || 'default'} · Realtime voice model: ${voiceModelLabel || (provider || 'realtime').toUpperCase()}`,
-                })}
-                className="max-w-[180px] truncate font-mono-tabular text-[10px] tracking-wide text-[var(--dcc-muted)]"
-              >
-                {t('liveCall.voiceTransport', {
-                  provider: voiceModelLabel || (provider || 'realtime').toUpperCase(),
-                  defaultValue: `Voice: ${voiceModelLabel || (provider || 'realtime').toUpperCase()}`,
-                })}
-              </span>
-            )}
+            {settingsButton || ((voiceModelLabel || provider) && (
+              <span className="max-w-full truncate text-xs text-[var(--dcc-secondary)]">{voiceLabel}</span>
+            ))}
             {environmentLabel && (
               <button
                 type="button"
@@ -587,6 +598,14 @@ export const LiveCallBar = memo(function LiveCallBar({
           {modelFeedback ? t(`liveCall.model.${modelFeedback}`) : pendingModelLabel
             ? t('liveCall.model.pending', { model: pendingModelLabel })
             : modelUnavailable && t(`liveCall.model.${modelUnavailable}`)}
+        </div>
+      )}
+
+      {!active && settingsButton && <div className="px-3 pb-2">{settingsButton}</div>}
+      {canConfigure && preferencesOpen && (
+        <div id={preferencesId}>
+          <VoiceModelsConfigCard compact activeModel={connected && !modelFeedback ? modelValue : null}
+            activeVoiceModel={voiceModelLabel} onBusyChange={setPreferencesBusy} />
         </div>
       )}
 

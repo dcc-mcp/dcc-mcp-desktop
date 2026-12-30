@@ -175,6 +175,7 @@ export function GlobalLiveCallHost({ embedded = false }: { embedded?: boolean })
           expanded={expanded}
           provider={provider}
           voiceModelLabel={voiceModel}
+          voiceModelVerified={call.voiceModelVerified}
           {...liveCallControls(workbench, call).props}
           environmentLabel={activeEnvironmentLabel ?? undefined}
           pendingApprovalCount={pendingApprovalCount}

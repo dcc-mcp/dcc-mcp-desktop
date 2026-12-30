@@ -1,6 +1,9 @@
 import { memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { AgentAttachmentCard } from '@auroraview/agent-ui';
-import { Archive, Box, Download, FileAudio, FileVideo, RotateCcw, X } from 'lucide-react';
+import { Archive, Box, Download, Expand, FileAudio, FileVideo, RotateCcw, X } from 'lucide-react';
+import type { VideoReviewDialog } from './VideoReviewDialog';
+import { VideoPreview } from '../ui/VideoPreview';
+import { detectPlatformCapabilities } from '../../platform/platformAdapter';
 import { useTranslation } from 'react-i18next';
 import {
   attachmentCategory, attachmentName, canOpenWorkspaceFile, fileCard, imageCard, isOversizedImage, localPlayer, publishedRaster,
@@ -60,6 +63,8 @@ export function ImageAttachment({ image, onRemove, onRetry, preview }: Actions &
 
 interface FileProps extends Actions {
   file: AttachedFileRef;
+  /** Only a workbench with a native overlay owner can request an enlarged review. */
+  reviewDialog?: typeof VideoReviewDialog;
   onOpenFile?: (path: string, name?: string) => void;
 }
 
@@ -76,7 +81,7 @@ function revealInTray(preview: HTMLElement | null) {
   }
 }
 
-export const FileAttachment = memo(function FileAttachment({ file, onRemove, onRetry, onOpenFile }: FileProps) {
+export const FileAttachment = memo(function FileAttachment({ file, onRemove, onRetry, onOpenFile, reviewDialog: Review }: FileProps) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const excerpt = useRef<HTMLPreElement>(null);
@@ -84,6 +89,8 @@ export const FileAttachment = memo(function FileAttachment({ file, onRemove, onR
     if (open && excerpt.current) revealInTray(excerpt.current);
   }, [open]);
   const [unsupported, setUnsupported] = useState(false);
+  const inlineVideo = useRef<HTMLVideoElement>(null);
+  const [review, setReview] = useState<string>();
   const [download, setDownload] = useState<{ file: File; url: string }>();
   const local = !file.metadataOnly && !file.readState ? file.localFile : undefined;
   useEffect(() => {
@@ -119,10 +126,20 @@ export const FileAttachment = memo(function FileAttachment({ file, onRemove, onR
       {oversized ? t('chat.attachments.imageTooLarge', { size: file.sizeBytes.toLocaleString() }) : t(`chat.attachments.${state}`)}
       {unsupported && ' ' + t('chat.attachments.unavailable')}
     </div>
-    {open && url && player === 'video' && !unsupported &&
-      <video className="max-h-48 w-full" controls preload="metadata" src={url} aria-label={card.name}
-        onLoadedMetadata={event => revealInTray(event.currentTarget)}
-        onError={() => setUnsupported(true)} />}
+    {open && url && player === 'video' && !unsupported && <>
+      <div className="flex h-[clamp(88px,30vh,192px)] w-full min-w-0 flex-col overflow-hidden rounded-lg">
+        <VideoPreview key={url} videoRef={inlineVideo} src={url} title={card.name}
+          embedded={detectPlatformCapabilities().isAuroraDock}
+          onLoadedMetadata={event => revealInTray(event.currentTarget)}
+          onError={() => setUnsupported(true)} />
+      </div>
+      {Review && <button type="button" className="inline-flex min-h-8 items-center gap-1 whitespace-nowrap text-xs text-[var(--dcc-link)] hover:underline [@media(pointer:coarse)]:min-h-11"
+        aria-haspopup="dialog" onClick={() => setReview(url)}>
+        <Expand size={13} aria-hidden />{t('chat.attachments.expandVideo')}
+      </button>}
+      {review === url && Review && <Review key={url} url={url} title={card.name} inline={inlineVideo}
+        onClose={() => setReview(undefined)} />}
+    </>}
     {open && url && player === 'audio' && !unsupported &&
       <audio className="w-full" controls preload="metadata" src={url} aria-label={card.name}
         onLoadedMetadata={event => revealInTray(event.currentTarget)}

@@ -1,10 +1,11 @@
-//! Native-only Desktop contract for an embedded DCC Buddy panel.
+//! Native-only DCC Buddy operations and a separate read-only panel release.
 
 mod catalog;
 mod composer;
 mod dictation;
 mod discovery;
 mod gateway;
+mod grant_runtime;
 mod handoff;
 mod history;
 mod host_profile;
@@ -12,6 +13,7 @@ mod inspection;
 mod lifetime;
 mod local_peer;
 mod model_options;
+mod panel_assets;
 pub mod preferences;
 mod presentation;
 pub mod preview;
@@ -23,6 +25,8 @@ mod runtime;
 mod skill_reads;
 #[cfg(test)]
 mod tests;
+mod workbench;
+mod workbench_input;
 mod workspace;
 
 use std::collections::HashMap;
@@ -103,6 +107,7 @@ enum Operation {
     ChooseWorkspace,
     ClearWorkspace,
     Dictation,
+    WorkbenchInput,
     Open,
     Create,
     Send,
@@ -279,10 +284,11 @@ fn payload<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, Failure> {
 
 struct Grant {
     dictation: dictation::Dictation,
+    workbench_input: workbench_input::Channel,
     scope: Scope,
     peer: handoff::Peer,
     progress: history::Progress,
-    runtime: tokio::sync::Mutex<Runtime>,
+    runtime: grant_runtime::GrantRuntime,
     expires_at: String,
 }
 
@@ -290,6 +296,7 @@ struct Grants {
     archive: ContextIndex,
     ledger: Arc<HandoffLedger>,
     start_runtime: runtime::Launch,
+    workbench: workbench::Publisher,
     entries: Mutex<HashMap<String, Arc<Grant>>>,
     closed: AtomicBool,
 }
@@ -321,6 +328,7 @@ impl Grants {
             archive,
             ledger,
             start_runtime: |scope| Box::pin(Runtime::start(scope.gateway.client.clone(), scope)),
+            workbench: Default::default(),
             entries: Mutex::new(HashMap::new()),
             closed: AtomicBool::new(false),
         }
@@ -334,6 +342,7 @@ impl Grants {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         for grant in grants.values() {
             grant.scope.revoked.store(true, Ordering::Release);
+            grant.retire_workbench();
             let _ = self.ledger.revoke_instance_handoffs(
                 &grant.scope.instance.instance_id.to_string(),
                 "broker_shutdown",
@@ -356,6 +365,7 @@ impl Grants {
 
     fn revoke(&self, token: &str, grant: &Grant) -> Result<(), Failure> {
         grant.scope.revoked.store(true, Ordering::Release);
+        grant.retire_workbench();
         let _ = self.ledger.revoke_instance_handoffs(
             &grant.scope.instance.instance_id.to_string(),
             "grant_revoked",
@@ -400,16 +410,19 @@ impl Assistant {
             expiry: expiries,
             revoked: Arc::new(AtomicBool::new(false)),
         };
-        scope.resolve().await?;
-        let runtime = (self.grants.start_runtime)(&scope).await?;
-        runtime.wait_until_ready().await?;
-        scope.resolve().await?;
+        let runtime = grant_runtime::GrantRuntime::default();
+        if !self.grants.workbench.available(&scope.instance).await {
+            runtime.prepare(&scope, self.grants.start_runtime).await?;
+        } else {
+            scope.resolve().await?;
+        }
         let grant = Arc::new(Grant {
             dictation: Default::default(),
+            workbench_input: Default::default(),
             peer: handoff::Peer::default(),
             progress: history::Progress::default(),
             scope,
-            runtime: tokio::sync::Mutex::new(runtime),
+            runtime,
             expires_at: expires_at.clone(),
         });
         {
@@ -467,20 +480,49 @@ impl Assistant {
             self.grants.revoke(token, &grant)?;
             return Ok(json!({"state": "revoked"}));
         }
+        if request.operation == Operation::WorkbenchInput {
+            return self.workbench_input(&grant, request.payload).await;
+        }
+        if request.operation == Operation::Create {
+            let create: Create = payload(request.payload.clone())?;
+            if create.agent_id != AGENT_ID {
+                return Err(Failure::InvalidRequest);
+            }
+            if grant.runtime.get().is_none() && grant.dictation.busy() {
+                return Err(Failure::Conflict);
+            }
+            grant.retire_workbench();
+            grant
+                .runtime
+                .prepare(&grant.scope, self.grants.start_runtime)
+                .await?;
+        } else if grant.runtime.get().is_none() {
+            let selection = match request.operation {
+                Operation::GetSnapshot => Some(payload::<Selection>(request.payload)?),
+                Operation::Status => {
+                    payload::<Empty>(request.payload)?;
+                    None
+                }
+                _ => return Err(Failure::ConversationUnavailable),
+            };
+            return grant
+                .linked_read(&request.operation, selection, &self.grants.workbench)
+                .await;
+        }
         // Cancellation must remain available when the editor is closing.
         if request.operation == Operation::Dictation {
             let query: dictation::Request = payload(request.payload)?;
             if query.action == dictation::Action::Cancel {
                 return grant.dictation.handle(&grant.scope, query).await;
             }
-            let current = grant.runtime.lock().await;
+            let current = grant.runtime.lock().await?;
             grant.scope.resolve().await?;
             if query.action == dictation::Action::Start {
                 current.require_idle(&query.session_id).await?;
             }
             return grant.dictation.handle(&grant.scope, query).await;
         }
-        let mut runtime = grant.runtime.lock().await;
+        let mut runtime = grant.runtime.lock().await?;
         grant.scope.resolve().await?;
         if grant.dictation.busy()
             && matches!(
@@ -510,7 +552,7 @@ impl Assistant {
                 // conversations and cancellation must not wait on this lock.
                 drop(runtime);
                 let selected = workspace::Workspace::choose(&grant.scope).await?;
-                let mut current = grant.runtime.lock().await;
+                let mut current = grant.runtime.lock().await?;
                 grant.scope.resolve().await?;
                 if let Some(root) = selected {
                     current.require_idle(&query.session_id).await?;
@@ -587,9 +629,10 @@ impl Assistant {
                 let cancel: Cancel = payload(request.payload)?;
                 runtime.cancel(&cancel.session_id, &cancel.run_key).await
             }
-            Operation::Bootstrap | Operation::Revoke | Operation::Dictation => {
-                Err(Failure::InvalidRequest)
-            }
+            Operation::Bootstrap
+            | Operation::Revoke
+            | Operation::Dictation
+            | Operation::WorkbenchInput => Err(Failure::InvalidRequest),
         }?;
         request.operation.authorize_reply(&grant.scope)?;
         Ok(result)
@@ -626,7 +669,7 @@ impl Assistant {
                 snapshot["dictation"] = capability;
             }
         }
-        snapshot["composer"] = composer::capabilities(&grant.scope.instance);
+        snapshot["composer"] = runtime.composer_capabilities(&grant.scope.instance).await;
         if session_id.is_some() {
             runtime
                 .advertise_skills(&grant.scope, &mut snapshot["composer"])
@@ -695,9 +738,11 @@ async fn handle(
         .parse::<SocketAddr>()
         .map_err(|_| Failure::Unavailable)?;
     let pid = envelope.instance.pid;
-    if !tokio::task::spawn_blocking(move || local_peer::matches(peer, listener, pid))
-        .await
-        .map_err(|_| Failure::Unavailable)?
+    let preview_bound = preview::identity_matches(&envelope.instance);
+    if !preview_bound
+        && !tokio::task::spawn_blocking(move || local_peer::matches(peer, listener, pid))
+            .await
+            .map_err(|_| Failure::Unavailable)?
     {
         return Err(Failure::Unauthorized);
     }
@@ -729,7 +774,11 @@ fn listener_enabled(setting: Option<&std::ffi::OsStr>, isolated: bool) -> bool {
     }
 }
 
-pub fn start(app: &tauri::AppHandle, fit: fn(&tauri::WebviewWindow)) {
+pub fn start(
+    app: &tauri::AppHandle,
+    fit: fn(&tauri::WebviewWindow),
+    local_workbench: impl Fn() -> Option<u16> + Send + Sync + 'static,
+) {
     use tauri::Manager;
     if !listener_enabled(
         std::env::var_os("DCC_BUDDY_EMBEDDED_ASSISTANT").as_deref(),
@@ -745,7 +794,10 @@ pub fn start(app: &tauri::AppHandle, fit: fn(&tauri::WebviewWindow)) {
     tauri::async_runtime::spawn(async move {
         let running = Arc::clone(&owner);
         if let Err(error) = listen(
-            move |assistant| preview::start(app, assistant, fit),
+            move |assistant| {
+                assistant.grants.workbench.publish(local_workbench);
+                preview::start(app, assistant, fit);
+            },
             None,
             running,
             crate::resolve_cuemesh_home(),
@@ -829,13 +881,13 @@ async fn listen(
         pairing: tokio::sync::Mutex::new(()),
         grants: Grants::new(archive),
     });
-    let mut router = Router::new()
+    let mut native = Router::new()
         .route(ROUTE, post(handle))
         .layer(DefaultBodyLimit::max(composer::MAX_COMPOSER_REQUEST))
         .with_state(Arc::clone(&assistant));
     if let Some((timer, _)) = &lifetime {
         let activity = timer.touch_handle();
-        router = router.layer(axum::middleware::map_response(move |response: Response| {
+        native = native.layer(axum::middleware::map_response(move |response: Response| {
             if response.status().is_success() {
                 activity.touch();
             }
@@ -886,6 +938,9 @@ async fn listen(
     } else {
         open_preview(assistant);
     }
+    // Only successful native requests count as activity. Start the optional
+    // panel loader once this broker actually owns the published endpoint.
+    let router = native.merge(panel_assets::router(host));
     crate::startup_diagnostic("embedded assistant listener ready");
     // Retire discovery and grants as soon as the shutdown signal fires, before
     // Axum waits for in-flight requests. Otherwise a replacement broker sees

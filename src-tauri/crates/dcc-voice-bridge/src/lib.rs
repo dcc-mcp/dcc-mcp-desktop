@@ -23,7 +23,7 @@ use axum::{
     Json, Router,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::json;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -842,54 +842,128 @@ pub async fn run_standalone_bridge(config: BridgeServerConfig) -> Result<(), Str
 // Desktop-side managed bridge supervisor (parent holds piped stdin)
 // ---------------------------------------------------------------------------
 
-struct RunningBridge {
-    child: Child,
-    port: u16,
-    secret: String,
-    /// Kept open so closing/dropping terminates the sidecar via stdin EOF.
-    _stdin_pipe: std::process::ChildStdin,
+// Compare the original launch inputs even when /health reports a CPU fallback.
+// The supervisor never opens the model or serializes this key.
+#[derive(PartialEq, Eq)]
+struct LaunchConfig {
+    primary_runtime: PathBuf,
+    fallback_runtime: Option<PathBuf>,
+    model_path: PathBuf,
+    state_path: PathBuf,
+    variant: String,
 }
 
-impl RunningBridge {
-    fn base_url(&self) -> String {
-        format!("http://127.0.0.1:{}/{}", self.port, self.secret)
+impl LaunchConfig {
+    fn accepts_variant(&self, variant: &str, fallback: bool) -> bool {
+        if fallback {
+            self.fallback_runtime.is_some() && variant == "no-avx2"
+        } else {
+            variant == self.variant
+        }
     }
 
+    fn accepts_health(&self, health: &BridgeHealthResponse) -> bool {
+        health.ready
+            && health.state == "ready"
+            && health.last_error.is_none()
+            && self.accepts_variant(&health.variant, health.avx2_fallback_used)
+    }
+}
+
+const SUPERSEDED: &str = "voice bridge selection changed";
+const NOT_RUNNING: &str = "local voice bridge is not running";
+const WARMUP_FAILED: &str = "voice bridge warmup failed";
+const PROBE_INTERVAL: Duration = Duration::from_millis(50);
+const START_TIMEOUT: Duration = Duration::from_secs(60);
+
+type BridgeResult<T> = Result<T, &'static str>;
+
+trait BridgeChild: Send {
+    fn is_alive(&mut self) -> bool;
+}
+
+// Own the process from spawn, including malformed bootstrap, timeout and cancellation.
+// The piped stdin stays in Child until this guard is released.
+struct OwnedChild(Child);
+
+impl BridgeChild for OwnedChild {
     fn is_alive(&mut self) -> bool {
-        matches!(self.child.try_wait(), Ok(None))
-    }
-
-    fn stop(mut self) {
-        drop(self._stdin_pipe);
-        let pid = self.child.id();
-        let _ = sidecarkit::terminate_process_tree(pid);
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        matches!(self.0.try_wait(), Ok(None))
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LocalVoiceBridgeStatus {
-    pub running: bool,
-    pub ready: bool,
-    pub state: String,
-    pub endpoint: Option<String>,
-    pub variant: Option<String>,
-    pub avx2_fallback_used: bool,
-    pub last_error: Option<String>,
+impl Drop for OwnedChild {
+    fn drop(&mut self) {
+        drop(self.0.stdin.take());
+        if self.is_alive() {
+            let _ = sidecarkit::terminate_process_tree(self.0.id());
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
 }
 
-#[derive(Default)]
-pub struct VoiceBridgeSupervisor {
-    running: Mutex<Option<RunningBridge>>,
-    last_error: Mutex<Option<String>>,
+struct RunningBridge {
+    child: Box<dyn BridgeChild>,
+    endpoint: String,
 }
 
-impl VoiceBridgeSupervisor {
-    pub fn shared() -> Arc<Self> {
-        static SHARED: OnceLock<Arc<VoiceBridgeSupervisor>> = OnceLock::new();
-        SHARED.get_or_init(Default::default).clone()
+trait BridgeIo: Send + Sync {
+    fn launch(
+        &self,
+        config: &LaunchConfig,
+        current: &dyn Fn() -> bool,
+    ) -> BridgeResult<RunningBridge>;
+
+    fn health(&self, endpoint: &str) -> BridgeResult<Option<BridgeHealthResponse>>;
+
+    fn transcribe(
+        &self,
+        endpoint: &str,
+        wav: Vec<u8>,
+        language: Option<&str>,
+        current: &dyn Fn() -> bool,
+    ) -> BridgeResult<BridgeTranscribeResponse>;
+}
+
+#[derive(Deserialize)]
+struct Bootstrap {
+    port: u16,
+    pid: u32,
+    secret: String,
+}
+
+fn bootstrap_endpoint(reader: impl Read, expected_pid: u32) -> BridgeResult<String> {
+    let mut line = String::new();
+    BufReader::new(reader.take(4097))
+        .read_line(&mut line)
+        .map_err(|_| "failed to read voice bridge bootstrap")?;
+    if line.len() > 4096 || !line.ends_with('\n') {
+        return Err("invalid voice bridge bootstrap");
+    }
+    let boot: Bootstrap =
+        serde_json::from_str(&line).map_err(|_| "invalid voice bridge bootstrap")?;
+    if boot.pid != expected_pid
+        || boot.port == 0
+        || boot.secret.len() != 64
+        || !boot.secret.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return Err("invalid voice bridge bootstrap");
+    }
+    Ok(format!("http://127.0.0.1:{}/{}", boot.port, boot.secret))
+}
+
+struct LocalBridgeIo;
+
+impl LocalBridgeIo {
+    fn client(timeout: Duration) -> BridgeResult<reqwest::blocking::Client> {
+        reqwest::blocking::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
+            .timeout(timeout)
+            .build()
+            .map_err(|_| "failed to build voice bridge client")
     }
 
     fn locate_bridge_executable() -> Option<PathBuf> {
@@ -914,50 +988,29 @@ impl VoiceBridgeSupervisor {
         }
         None
     }
+}
 
-    pub fn ensure_started(
+impl BridgeIo for LocalBridgeIo {
+    fn launch(
         &self,
-        primary_runtime: &Path,
-        fallback_runtime: Option<&Path>,
-        model_path: &Path,
-        state_path: &Path,
-        variant: &str,
-    ) -> Result<String, String> {
-        let mut slot = self
-            .running
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(existing) = slot.as_mut() {
-            if existing.is_alive() {
-                return Ok(existing.base_url());
-            }
-            if let Some(dead) = slot.take() {
-                dead.stop();
-            }
-        }
-
-        let Some(bridge_bin) = Self::locate_bridge_executable() else {
-            let msg =
-                "dcc-voice-bridge sidecar binary not found alongside desktop executable".to_owned();
-            if let Ok(mut err) = self.last_error.lock() {
-                *err = Some(msg.clone());
-            }
-            return Err(msg);
-        };
-
-        let mut cmd = Command::new(&bridge_bin);
+        config: &LaunchConfig,
+        current: &dyn Fn() -> bool,
+    ) -> BridgeResult<RunningBridge> {
+        let bridge_bin = Self::locate_bridge_executable()
+            .ok_or("dcc-voice-bridge sidecar binary not found alongside desktop executable")?;
+        let mut cmd = Command::new(bridge_bin);
         cmd.arg("--runtime")
-            .arg(primary_runtime)
+            .arg(&config.primary_runtime)
             .arg("--model")
-            .arg(model_path)
+            .arg(&config.model_path)
             .arg("--state-file")
-            .arg(state_path)
+            .arg(&config.state_path)
             .arg("--variant")
-            .arg(variant)
+            .arg(&config.variant)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
-        if let Some(fb) = fallback_runtime {
+        if let Some(fb) = &config.fallback_runtime {
             cmd.arg("--fallback-runtime").arg(fb);
         }
         #[cfg(windows)]
@@ -966,128 +1019,361 @@ impl VoiceBridgeSupervisor {
             cmd.creation_flags(0x08000000);
         }
 
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| format!("failed to launch dcc-voice-bridge: {e}"))?;
-        let stdin_pipe = child
-            .stdin
-            .take()
-            .ok_or_else(|| "voice bridge stdin pipe unavailable".to_owned())?;
+        if !current() {
+            return Err(SUPERSEDED);
+        }
+        let mut child = OwnedChild(
+            cmd.spawn()
+                .map_err(|_| "failed to launch dcc-voice-bridge")?,
+        );
+        let pid = child.0.id();
         let stdout = child
+            .0
             .stdout
             .take()
-            .ok_or_else(|| "voice bridge stdout pipe unavailable".to_owned())?;
-
-        let mut reader = BufReader::new(stdout);
-        let mut line = String::new();
-        reader
-            .read_line(&mut line)
-            .map_err(|e| format!("failed to read voice bridge bootstrap line: {e}"))?;
-        let parsed: Value = serde_json::from_str(line.trim())
-            .map_err(|e| format!("invalid voice bridge bootstrap JSON: {e}"))?;
-        let port = parsed["port"]
-            .as_u64()
-            .and_then(|p| u16::try_from(p).ok())
-            .ok_or_else(|| "voice bridge bootstrap missing port".to_owned())?;
-        let secret = parsed["secret"]
-            .as_str()
-            .filter(|s| s.len() >= 16)
-            .ok_or_else(|| "voice bridge bootstrap missing secret".to_owned())?
-            .to_owned();
-
-        let bridge = RunningBridge {
-            child,
-            port,
-            secret,
-            _stdin_pipe: stdin_pipe,
-        };
-        let url = bridge.base_url();
-        *slot = Some(bridge);
-        if let Ok(mut err) = self.last_error.lock() {
-            *err = None;
+            .ok_or("voice bridge stdout pipe unavailable")?;
+        // A hung bootstrap must not pin the supervisor or prevent stop() from revoking it.
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        std::thread::Builder::new()
+            .name("voice-bridge-bootstrap".into())
+            .spawn(move || {
+                let _ = tx.send(bootstrap_endpoint(stdout, pid));
+            })
+            .map_err(|_| "failed to monitor voice bridge bootstrap")?;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if !current() {
+                return Err(SUPERSEDED);
+            }
+            match rx.recv_timeout(PROBE_INTERVAL) {
+                Ok(result) => {
+                    return Ok(RunningBridge {
+                        endpoint: result?,
+                        child: Box::new(child),
+                    })
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) if Instant::now() < deadline => {}
+                _ => return Err("voice bridge bootstrap unavailable"),
+            }
         }
-        Ok(url)
+    }
+
+    fn health(&self, endpoint: &str) -> BridgeResult<Option<BridgeHealthResponse>> {
+        let client = Self::client(Duration::from_secs(2))?;
+        let response = match client.get(format!("{endpoint}/health")).send() {
+            Ok(response) => response,
+            Err(e) if e.is_connect() || e.is_timeout() => return Ok(None),
+            Err(_) => return Err("voice bridge health check failed"),
+        };
+        let status = response.status().as_u16();
+        let health = response
+            .json::<BridgeHealthResponse>()
+            .map_err(|_| "invalid voice bridge health response")?;
+        checked_health(status, health)
+    }
+
+    fn transcribe(
+        &self,
+        endpoint: &str,
+        wav: Vec<u8>,
+        language: Option<&str>,
+        current: &dyn Fn() -> bool,
+    ) -> BridgeResult<BridgeTranscribeResponse> {
+        let client = Self::client(Duration::from_secs(45))?;
+        let mut req = client
+            .post(format!("{endpoint}/transcribe"))
+            .header("Content-Type", "audio/wav")
+            .body(wav);
+        if let Some(lang) = language.map(str::trim).filter(|s| !s.is_empty()) {
+            req = req.header("x-voice-language", lang);
+        }
+        // Building the client and request can overlap a switch or revocation.
+        if !current() {
+            return Err(SUPERSEDED);
+        }
+        // Never include a secret URL, the backend's stderr or transcript in an error.
+        let response = req
+            .send()
+            .map_err(|_| "local voice bridge request failed")?;
+        if !response.status().is_success() {
+            return Err("local voice bridge rejected transcription");
+        }
+        response
+            .json()
+            .map_err(|_| "invalid voice bridge transcription response")
+    }
+}
+
+fn checked_health(
+    status: u16,
+    health: BridgeHealthResponse,
+) -> BridgeResult<Option<BridgeHealthResponse>> {
+    match (
+        status,
+        health.ready,
+        health.state.as_str(),
+        health.last_error.is_none(),
+    ) {
+        (200, true, "ready", true) => Ok(Some(health)),
+        (503, false, "warming_up", true) => Ok(None),
+        _ => Err(WARMUP_FAILED),
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalVoiceBridgeStatus {
+    pub running: bool,
+    pub ready: bool,
+    pub state: String,
+    pub endpoint: Option<String>,
+    pub variant: Option<String>,
+    pub avx2_fallback_used: bool,
+    pub last_error: Option<String>,
+}
+
+// Arc identity is the lifetime of one selection. A -> B -> A must not make
+// the first A's outstanding probes or transcripts current again.
+type Selection = Arc<LaunchConfig>;
+
+#[derive(Default)]
+struct SupervisorState {
+    selected: Option<Selection>,
+    running: Option<(Selection, RunningBridge)>,
+    error: Option<&'static str>,
+}
+
+impl SupervisorState {
+    fn owns(&self, selection: &Selection) -> bool {
+        self.selected
+            .as_ref()
+            .is_some_and(|s| Arc::ptr_eq(s, selection))
+    }
+
+    fn is_active(&mut self, selection: &Selection) -> bool {
+        if !self.owns(selection) {
+            return false;
+        }
+        let Some((owner, bridge)) = &mut self.running else {
+            return false;
+        };
+        if !Arc::ptr_eq(owner, selection) {
+            return false;
+        }
+        if !bridge.child.is_alive() {
+            self.running = None;
+            self.selected = None;
+            self.error = Some("local voice bridge exited");
+            return false;
+        }
+        true
+    }
+
+    fn active(&mut self) -> Option<(Selection, String)> {
+        let selection = self.selected.clone()?;
+        if !self.is_active(&selection) {
+            return None;
+        }
+        Some((selection, self.running.as_ref()?.1.endpoint.clone()))
+    }
+
+    fn unavailable(&self) -> LocalVoiceBridgeStatus {
+        let starting = self.selected.is_some() && self.error.is_none();
+        LocalVoiceBridgeStatus {
+            running: starting,
+            ready: false,
+            state: if self.error.is_some() {
+                "error"
+            } else if starting {
+                "starting"
+            } else {
+                "idle"
+            }
+            .into(),
+            endpoint: None,
+            variant: None,
+            avx2_fallback_used: false,
+            last_error: self.error.map(str::to_owned),
+        }
+    }
+}
+
+pub struct VoiceBridgeSupervisor {
+    state: Mutex<SupervisorState>,
+    // Only process replacement is serialized. Neither health nor inference holds
+    // the state lock during I/O, so stop and newer selections can revoke a launch.
+    startup: Mutex<()>,
+    io: Box<dyn BridgeIo>,
+}
+
+impl Default for VoiceBridgeSupervisor {
+    fn default() -> Self {
+        Self::with_io(Box::new(LocalBridgeIo))
+    }
+}
+
+impl VoiceBridgeSupervisor {
+    fn with_io(io: Box<dyn BridgeIo>) -> Self {
+        Self {
+            state: Mutex::default(),
+            startup: Mutex::default(),
+            io,
+        }
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, SupervisorState> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub fn shared() -> Arc<Self> {
+        static SHARED: OnceLock<Arc<VoiceBridgeSupervisor>> = OnceLock::new();
+        SHARED.get_or_init(Default::default).clone()
+    }
+
+    /// Return only a warmed bridge for the exact requested configuration.
+    /// This is a blocking operation. A different selection or stop supersedes
+    /// all earlier launches and invalidates their outstanding responses.
+    pub fn ensure_started(
+        &self,
+        primary_runtime: &Path,
+        fallback_runtime: Option<&Path>,
+        model_path: &Path,
+        state_path: &Path,
+        variant: &str,
+    ) -> Result<String, String> {
+        let requested = LaunchConfig {
+            primary_runtime: primary_runtime.to_owned(),
+            fallback_runtime: fallback_runtime.map(Path::to_owned),
+            model_path: model_path.to_owned(),
+            state_path: state_path.to_owned(),
+            variant: variant.to_owned(),
+        };
+        let selection = {
+            let mut state = self.state();
+            if let Some((active, endpoint)) = state.active() {
+                if *active == requested {
+                    return Ok(endpoint);
+                }
+            }
+            match &state.selected {
+                Some(key) if state.error.is_none() && **key == requested => key.clone(),
+                _ => {
+                    let next = Arc::new(requested);
+                    state.selected = Some(next.clone());
+                    state.error = None;
+                    next
+                }
+            }
+        };
+        self.start_selected(selection).map_err(str::to_owned)
+    }
+
+    fn start_selected(&self, selection: Selection) -> BridgeResult<String> {
+        let _startup = self
+            .startup
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let retired = {
+            let mut state = self.state();
+            if !state.owns(&selection) {
+                return Err(SUPERSEDED);
+            }
+            // A concurrent caller for this selection may have finished while we waited.
+            if let Some((_, endpoint)) = state.active() {
+                return Ok(endpoint);
+            }
+            if let Some(reason) = state.error {
+                return Err(reason);
+            }
+            state.running.take()
+        };
+        drop(retired);
+
+        let result = self.launch_ready(&selection, START_TIMEOUT);
+        let mut state = self.state();
+        if !state.owns(&selection) {
+            return Err(SUPERSEDED);
+        }
+        match result {
+            Ok(bridge) => {
+                let endpoint = bridge.endpoint.clone();
+                state.running = Some((selection, bridge));
+                Ok(endpoint)
+            }
+            Err(reason) => {
+                state.error = Some(reason);
+                Err(reason)
+            }
+        }
+    }
+
+    fn launch_ready(
+        &self,
+        selection: &Selection,
+        timeout: Duration,
+    ) -> BridgeResult<RunningBridge> {
+        let current = || self.state().owns(selection);
+        let mut bridge = self.io.launch(selection, &current)?;
+        let deadline = Instant::now() + timeout;
+        while current() {
+            if !bridge.child.is_alive() {
+                return Err("voice bridge exited before readiness");
+            }
+            let probe = self.io.health(&bridge.endpoint)?;
+            if Instant::now() >= deadline {
+                return Err("voice bridge warmup timed out");
+            }
+            if let Some(health) = probe {
+                if !selection.accepts_health(&health) || !bridge.child.is_alive() {
+                    return Err(WARMUP_FAILED);
+                }
+                return Ok(bridge);
+            }
+            std::thread::sleep(
+                PROBE_INTERVAL.min(deadline.saturating_duration_since(Instant::now())),
+            );
+        }
+        Err(SUPERSEDED)
     }
 
     pub fn stop(&self) {
-        let running = {
-            let mut slot = self
-                .running
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            slot.take()
-        };
-        if let Some(bridge) = running {
-            bridge.stop();
-        }
+        let retired = std::mem::take(&mut *self.state());
+        drop(retired);
     }
 
     pub fn status(&self) -> LocalVoiceBridgeStatus {
-        let base_url = {
-            let mut slot = self
-                .running
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            match slot.as_mut() {
-                Some(bridge) => {
-                    if bridge.is_alive() {
-                        Some(bridge.base_url())
-                    } else {
-                        if let Some(dead) = slot.take() {
-                            dead.stop();
-                        }
-                        None
-                    }
-                }
-                None => None,
+        let (selection, endpoint) = {
+            let mut state = self.state();
+            match state.active() {
+                Some(active) => active,
+                None => return state.unavailable(),
             }
         };
-
-        let Some(url) = base_url else {
-            let err = self.last_error.lock().ok().and_then(|e| e.clone());
-            return LocalVoiceBridgeStatus {
-                running: false,
-                ready: false,
-                state: if err.is_some() {
-                    "error".to_owned()
-                } else {
-                    "idle".to_owned()
-                },
-                endpoint: None,
-                variant: None,
-                avx2_fallback_used: false,
-                last_error: err,
-            };
-        };
-
-        let client = reqwest::blocking::Client::builder()
-            .no_proxy()
-            .timeout(Duration::from_secs(2))
-            .build();
-        if let Ok(client) = client {
-            if let Ok(resp) = client.get(format!("{url}/health")).send() {
-                if let Ok(health) = resp.json::<BridgeHealthResponse>() {
-                    return LocalVoiceBridgeStatus {
-                        running: true,
-                        ready: health.ready,
-                        state: health.state,
-                        endpoint: Some(url),
-                        variant: Some(health.variant),
-                        avx2_fallback_used: health.avx2_fallback_used,
-                        last_error: health.last_error,
-                    };
-                }
-            }
+        let probe = self.io.health(&endpoint);
+        let mut state = self.state();
+        if !state.is_active(&selection) {
+            return state.unavailable();
         }
-
-        LocalVoiceBridgeStatus {
-            running: true,
-            ready: false,
-            state: "starting".to_owned(),
-            endpoint: Some(url),
-            variant: None,
-            avx2_fallback_used: false,
-            last_error: None,
+        match probe {
+            Ok(Some(health)) if selection.accepts_health(&health) => LocalVoiceBridgeStatus {
+                running: true,
+                ready: true,
+                state: health.state,
+                endpoint: Some(endpoint),
+                variant: Some(health.variant),
+                avx2_fallback_used: health.avx2_fallback_used,
+                last_error: None,
+            },
+            _ => {
+                state.error = Some(WARMUP_FAILED);
+                let retired = state.running.take();
+                let status = state.unavailable();
+                drop(state);
+                drop(retired);
+                status
+            }
         }
     }
 
@@ -1096,50 +1382,23 @@ impl VoiceBridgeSupervisor {
         wav_bytes: Vec<u8>,
         language: Option<&str>,
     ) -> Result<BridgeTranscribeResponse, String> {
-        let url = {
-            let mut slot = self
-                .running
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            match slot.as_mut() {
-                Some(bridge) => {
-                    if bridge.is_alive() {
-                        bridge.base_url()
-                    } else {
-                        if let Some(dead) = slot.take() {
-                            dead.stop();
-                        }
-                        return Err("local voice bridge is not running".to_owned());
-                    }
-                }
-                None => return Err("local voice bridge is not running".to_owned()),
-            }
-        };
-
-        let client = reqwest::blocking::Client::builder()
-            .no_proxy()
-            .timeout(Duration::from_secs(45))
-            .build()
-            .map_err(|e| format!("failed to build bridge HTTP client: {e}"))?;
-        let mut req = client
-            .post(format!("{url}/transcribe"))
-            .header("Content-Type", "audio/wav")
-            .body(wav_bytes);
-        if let Some(lang) = language.map(str::trim).filter(|s| !s.is_empty()) {
-            req = req.header("x-voice-language", lang);
+        let (selection, endpoint) = self.state().active().ok_or(NOT_RUNNING)?;
+        let current = || self.state().is_active(&selection);
+        let result = self.io.transcribe(&endpoint, wav_bytes, language, &current);
+        let mut state = self.state();
+        if !state.is_active(&selection) {
+            return Err(SUPERSEDED.into());
         }
-        let resp = req
-            .send()
-            .map_err(|e| format!("local voice bridge request failed: {e}"))?;
-        if !resp.status().is_success() {
-            let status = resp.status();
-            let body = resp.text().unwrap_or_default();
-            return Err(format!("local voice bridge HTTP {status}: {body}"));
+        let reply = result?;
+        if reply.variant != selection.variant && !selection.accepts_variant(&reply.variant, true) {
+            return Err("unexpected voice bridge variant".into());
         }
-        resp.json::<BridgeTranscribeResponse>()
-            .map_err(|e| format!("invalid voice bridge transcription response: {e}"))
+        Ok(reply)
     }
 }
+
+#[cfg(test)]
+mod supervisor_tests;
 
 #[cfg(test)]
 mod tests {

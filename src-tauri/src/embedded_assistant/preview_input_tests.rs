@@ -1,5 +1,195 @@
 use super::*;
+use crate::embedded_assistant::gateway::Gateway;
 use crate::embedded_assistant::preview_activity::PendingTurn;
+use std::sync::atomic::Ordering;
+
+fn model_owner() -> Scope {
+    Scope {
+        instance: Instance {
+            instance_id: uuid::Uuid::new_v4(),
+            dcc_type: "maya".to_owned(),
+            pid: std::process::id(),
+        },
+        registration: Value::Null,
+        expiry: Instant::now() + Duration::from_secs(60),
+        revoked: Arc::new(AtomicBool::new(false)),
+        gateway: Gateway {
+            base: String::new(),
+            client: reqwest::Client::builder().no_proxy().build().unwrap(),
+        },
+        archive: cuemesh_persist::context_index::ContextIndex::open_memory().unwrap(),
+    }
+}
+
+fn idle_menu() -> Value {
+    json!({"agent":{"id": AGENT_ID}, "sessions":[{"id":"s","agent_id":AGENT_ID}],
+    "sessionId":"s","runs":[], "modelSelection":{
+        "current":"@default", "models":["hy-eval/hy4-flash","other[1]"],
+        "provider_config":{"private":"hidden"}
+    }})
+}
+
+fn selection() -> model_options::Selection {
+    model_options::Selection {
+        session_id: "s".into(),
+        expected_model_id: "@default".into(),
+        model_id: "hy-eval/hy4-flash".into(),
+    }
+}
+
+#[test]
+fn model_snapshot_keeps_only_public_options_and_allows_explicit_reset() {
+    let owner = model_owner();
+    let mut view = json!({"canSend":true});
+    let mut raw = idle_menu();
+    let scope = ModelScope::project(&owner, Some("s"), &raw, &mut view).unwrap();
+    assert_eq!(
+        view["modelSelection"],
+        json!({
+            "current":"@default","models":["hy-eval/hy4-flash","other[1]"]
+        })
+    );
+    assert_eq!(
+        scope.payload(&owner, Some("s"), selection()).unwrap(),
+        json!({
+            "sessionId":"s","modelId":"hy-eval/hy4-flash","expectedModelId":"@default"
+        })
+    );
+    raw["modelSelection"]["current"] = json!("other[1]");
+    let scope = ModelScope::project(&owner, Some("s"), &raw, &mut view).unwrap();
+    let mut reset = selection();
+    reset.model_id = "@default".into();
+    reset.expected_model_id = "other[1]".into();
+    assert_eq!(
+        scope.payload(&owner, Some("s"), reset).unwrap()["modelId"],
+        "@default"
+    );
+}
+
+#[test]
+fn unverified_or_malformed_menus_are_not_displayed() {
+    let owner = model_owner();
+    let hidden = |id: Option<&str>, raw: &Value| {
+        let mut view = json!({"canSend":true});
+        assert!(ModelScope::project(&owner, id, raw, &mut view).is_none());
+        assert!(view.get("modelSelection").is_none());
+    };
+    hidden(None, &idle_menu());
+    hidden(Some("other"), &idle_menu());
+    for sessions in [
+        json!([]),
+        json!([{"id":"s","agent_id":"another-agent"}]),
+        json!([{"id":"s","agent_id":AGENT_ID},{"id":"s","agent_id":AGENT_ID}]),
+    ] {
+        let mut raw = idle_menu();
+        raw["sessions"] = sessions;
+        hidden(Some("s"), &raw);
+    }
+    for list in [
+        json!([]),
+        json!(["ok", "ok"]),
+        json!(["ok", null]),
+        json!(["ok", "@default"]),
+        json!(["bad\n"]),
+        json!(["https://example.invalid"]),
+        json!(["a".repeat(161)]),
+        json!((0..129).map(|n| n.to_string()).collect::<Vec<_>>()),
+    ] {
+        let mut raw = idle_menu();
+        raw["modelSelection"]["models"] = list;
+        hidden(Some("s"), &raw);
+    }
+    let mut raw = idle_menu();
+    raw["modelSelection"]["current"] = json!("gone");
+    hidden(Some("s"), &raw);
+    raw["modelSelection"] = Value::Null;
+    hidden(Some("s"), &raw);
+    let mut raw = idle_menu();
+    raw["agent"]["id"] = json!("another-agent");
+    hidden(Some("s"), &raw);
+}
+
+#[test]
+fn model_changes_require_the_same_live_grant_process_session_and_expected_value() {
+    let owner = model_owner();
+    let scope = || {
+        ModelScope::project(
+            &owner,
+            Some("s"),
+            &idle_menu(),
+            &mut json!({"canSend":true}),
+        )
+        .unwrap()
+    };
+    for change in ["pid", "instance", "host", "grant", "expired"] {
+        let mut other = owner.clone();
+        match change {
+            "pid" => other.instance.pid += 1,
+            "instance" => other.instance.instance_id = uuid::Uuid::new_v4(),
+            "host" => other.instance.dcc_type = "unreal".into(),
+            "grant" => other.revoked = Arc::new(AtomicBool::new(false)),
+            "expired" => other.expiry = Instant::now(),
+            _ => unreachable!(),
+        }
+        assert!(
+            scope().payload(&other, Some("s"), selection()).is_err(),
+            "{change}"
+        );
+    }
+    assert!(scope().payload(&owner, Some("other"), selection()).is_err());
+    for change in ["session", "current", "unlisted"] {
+        let mut value = selection();
+        match change {
+            "session" => value.session_id = "another".into(),
+            "current" => value.expected_model_id = "other[1]".into(),
+            "unlisted" => value.model_id = "not-listed".into(),
+            _ => unreachable!(),
+        }
+        assert!(scope().payload(&owner, Some("s"), value).is_err());
+    }
+    let mut stale = scope();
+    stale.observed -= Duration::from_secs(61);
+    assert!(stale.payload(&owner, Some("s"), selection()).is_err());
+    let revoked = scope();
+    owner.revoked.store(true, Ordering::Release);
+    assert!(revoked.payload(&owner, Some("s"), selection()).is_err());
+}
+
+#[test]
+fn model_writes_require_an_unambiguous_idle_snapshot() {
+    let owner = model_owner();
+    for state in [
+        "running",
+        "queued",
+        "retry_wait",
+        "cancel_requested",
+        "unknown",
+    ] {
+        let mut raw = idle_menu();
+        raw["runs"] = json!([{"sessionId":"s","status":state}]);
+        assert!(
+            ModelScope::project(&owner, Some("s"), &raw, &mut json!({"canSend":true})).is_none()
+        );
+    }
+    assert!(ModelScope::project(
+        &owner,
+        Some("s"),
+        &idle_menu(),
+        &mut json!({"canSend":false})
+    )
+    .is_none());
+    for runs in [
+        Value::Null,
+        json!([{"sessionId":"other","status":"completed"}]),
+        json!([{"sessionId":"s","status":"completed"},{"sessionId":"s","status":"running"}]),
+    ] {
+        let mut raw = idle_menu();
+        raw["runs"] = runs;
+        assert!(
+            ModelScope::project(&owner, Some("s"), &raw, &mut json!({"canSend":true})).is_none()
+        );
+    }
+}
 
 fn snapshot() -> Value {
     json!({"sessionId":"s","runs":[{"sessionId":"s","runKey":"r","attempt":2,

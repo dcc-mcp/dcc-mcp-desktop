@@ -1,13 +1,10 @@
 //! Identify a native IPv4 loopback client from the Windows TCP owner table.
 
-use std::{ffi::c_void, mem, net::SocketAddr, ptr, slice};
+use crate::windows_tcp::query;
+use std::{ffi::c_void, mem, net::SocketAddr, ptr};
 use windows_sys::Win32::{
-    Foundation::{CloseHandle, ERROR_INSUFFICIENT_BUFFER, HANDLE, NO_ERROR},
-    NetworkManagement::IpHelper::{
-        GetExtendedTcpTable, MIB_TCPROW_OWNER_PID, MIB_TCPTABLE_OWNER_PID, MIB_TCP_STATE_ESTAB,
-        TCP_TABLE_OWNER_PID_CONNECTIONS,
-    },
-    Networking::WinSock::AF_INET,
+    Foundation::{CloseHandle, HANDLE},
+    NetworkManagement::IpHelper::{MIB_TCP_STATE_ESTAB, TCP_TABLE_OWNER_PID_CONNECTIONS},
     Security::{EqualSid, GetTokenInformation, TokenUser, TOKEN_QUERY, TOKEN_USER},
     System::Threading::{
         GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -29,58 +26,17 @@ fn owner_pid(peer: SocketAddr, listener: SocketAddr) -> Option<u32> {
     if !peer.ip().is_loopback() || !listener.ip().is_loopback() {
         return None;
     }
-    let mut bytes = 0;
-    let mut buffer = Vec::<u32>::new();
-    for _ in 0..4 {
-        let output = if buffer.is_empty() {
-            ptr::null_mut()
-        } else {
-            buffer.as_mut_ptr().cast()
-        };
-        let result = unsafe {
-            GetExtendedTcpTable(
-                output,
-                &mut bytes,
-                0,
-                AF_INET.into(),
-                TCP_TABLE_OWNER_PID_CONNECTIONS,
-                0,
-            )
-        };
-        if result == ERROR_INSUFFICIENT_BUFFER && bytes > 0 && bytes <= 8 * 1024 * 1024 {
-            buffer.resize((bytes as usize).div_ceil(mem::size_of::<u32>()), 0);
-            continue;
-        }
-        if result != NO_ERROR || buffer.is_empty() {
-            return None;
-        }
-        let offset = mem::offset_of!(MIB_TCPTABLE_OWNER_PID, table);
-        let length = (bytes as usize).min(buffer.len() * mem::size_of::<u32>());
-        let count = *buffer.first()? as usize;
-        if count > length.checked_sub(offset)? / mem::size_of::<MIB_TCPROW_OWNER_PID>() {
-            return None;
-        }
-        // The Windows table contains a DWORD entry count followed by aligned rows.
-        let rows = unsafe {
-            slice::from_raw_parts(
-                buffer
-                    .as_ptr()
-                    .cast::<u8>()
-                    .add(offset)
-                    .cast::<MIB_TCPROW_OWNER_PID>(),
-                count,
-            )
-        };
-        return rows.iter().find_map(|row| {
+    query(TCP_TABLE_OWNER_PID_CONNECTIONS, |rows| {
+        rows.iter().find_map(|row| {
             (row.dwState == MIB_TCP_STATE_ESTAB as u32
                 && row.dwLocalAddr == u32::from_ne_bytes(peer.ip().octets())
                 && row.dwRemoteAddr == u32::from_ne_bytes(listener.ip().octets())
                 && u16::from_be(row.dwLocalPort as u16) == peer.port()
                 && u16::from_be(row.dwRemotePort as u16) == listener.port())
             .then_some(row.dwOwningPid)
-        });
-    }
-    None
+        })
+    })
+    .flatten()
 }
 
 fn token_user(process: HANDLE) -> Option<Vec<usize>> {

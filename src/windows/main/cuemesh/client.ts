@@ -36,6 +36,12 @@ export interface DccAssignmentSource extends DccReadScope {
 
 export interface AgentRuntime {
   agent_id: string;
+  capabilities?: {
+    reference_images?: boolean;
+    max_reference_images?: number;
+    max_reference_image_bytes?: number;
+    max_attachments?: number;
+  };
   entrypoints: Record<string, RuntimeEntrypoint>;
   runtime_provider?: RuntimeProvider | null;
   runtime_contract?: RuntimeProvider | null;
@@ -489,10 +495,13 @@ export interface TeamRun {
   } | null })[];
 }
 
+import type { CommandExecutionApprovalIdentity } from '../../../lib/approvalDescription.ts';
+
 export interface PromptEvent extends SessionEventPosition {
   event_type: string;
   data: ToolEventData & { message_id?: string; role?: string; title?: string; detail?: string; expires_at?: string;
-    call_id?: string; tool_call_id?: string;
+    call_id?: string; tool_call_id?: string; approval_kind?: string;
+    command_execution?: CommandExecutionApprovalIdentity;
     options?: Array<{ id: string; label: string; kind: string }>; ui?: unknown };
 }
 
@@ -505,6 +514,9 @@ export interface RunApproval {
   options: Array<{ id: string; label: string; kind: string }>;
   ui?: unknown;
   call_id?: string;
+  approval_kind?: string;
+  command_execution?: CommandExecutionApprovalIdentity;
+  native_command_identified?: boolean;
 }
 
 export interface SessionEventPage {

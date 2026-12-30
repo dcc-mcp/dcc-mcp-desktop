@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   continueExternalSessionViaCueMesh,
   createContinuationIdempotencyKey,
@@ -44,6 +44,12 @@ function makeExternalSummary(id: string, title: string): LiveExternalSessionSumm
     resume_command: `codex resume ${id}`,
   };
 }
+
+beforeEach(() => {
+  // These fixtures exercise the existing Vite bridge and mocked continuation receipts.
+  vi.stubGlobal('window', { location: new URL('http://localhost:1420/') });
+  vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('Unexpected network request')));
+});
 
 afterEach(() => {
   vi.restoreAllMocks();

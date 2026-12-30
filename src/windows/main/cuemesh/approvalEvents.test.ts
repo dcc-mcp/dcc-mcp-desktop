@@ -188,4 +188,83 @@ describe('applyApprovalEvents', () => {
     } as PromptEvent], 'run-a', now);
     expect(noSession?.title).toBe('Unidentified runtime action');
   });
+
+  it('consumes approval_kind=command_execution native identity separately from outer approval_id and preserves receipt fallback', () => {
+    const command = 'rg TODO src/';
+    const cmdEvent: PromptEvent = {
+      seq: 1,
+      event_type: 'prompt.approval.requested',
+      data: {
+        run_id: 'run-a',
+        session_id: 'session-a',
+        approval_id: 'outer-decision-1',
+        call_id: 'item-1',
+        approval_kind: 'command_execution',
+        command_execution: {
+          thread_id: 'thr-1',
+          turn_id: 'turn-1',
+          item_id: 'item-1',
+          approval_id: 'native-retry-9',
+          kind: 'command',
+          environment_id: 'env-local',
+          command,
+          cwd: '/private/workspace',
+          identity_source: 'request_params',
+        },
+        title: 'Approve command execution',
+        detail: 'cwd: /private/workspace',
+        expires_at: '2026-12-01T00:00:30Z',
+        options: [
+          { id: 'accept', label: 'Allow once', kind: 'allow_once' },
+          { id: 'acceptForSession', label: 'Allow for session', kind: 'allow_always' },
+          { id: 'decline', label: 'Decline', kind: 'reject_once' },
+        ],
+      },
+    };
+    const identified = applyApprovalEvents(undefined, [cmdEvent], 'run-a', now, undefined, undefined, 'session-a');
+    expect(identified?.approval_id).toBe('outer-decision-1');
+    expect(identified?.command_execution?.approval_id).toBe('native-retry-9');
+    expect(identified?.approval_kind).toBe('command_execution');
+    expect(identified?.native_command_identified).toBe(true);
+    expect(identified?.title).toBe(`Run command: ${command}`);
+    expect(identified?.detail).not.toContain('/private/workspace');
+
+    const unidentifiedEvent: PromptEvent = {
+      ...cmdEvent,
+      seq: 2,
+      data: {
+        ...cmdEvent.data,
+        approval_id: 'outer-decision-2',
+        approval_kind: 'command_execution',
+        command_execution: {
+          thread_id: 'thr-1',
+          identity_source: 'unidentified',
+          command: 'secret /private/file',
+        },
+        title: 'Unidentified command execution',
+        detail: 'cwd: /private/workspace',
+      },
+    };
+    const unidentified = applyApprovalEvents(undefined, [unidentifiedEvent], 'run-a', now, undefined, undefined, 'session-a');
+    expect(unidentified?.title).toBe('Unidentified runtime action');
+    expect(unidentified?.native_command_identified).toBeUndefined();
+    expect(unidentified?.detail).not.toContain('/private/workspace');
+    expect(unidentified?.detail).not.toContain('secret');
+    expect(unidentified?.approval_kind).toBe('command_execution');
+
+    const blankKindEvent: PromptEvent = {
+      ...cmdEvent,
+      seq: 3,
+      data: {
+        ...cmdEvent.data,
+        approval_id: 'outer-decision-3',
+        approval_kind: '   ',
+        command_execution: undefined,
+        title: 'Approve command execution',
+      },
+    };
+    const blankKind = applyApprovalEvents(undefined, [blankKindEvent], 'run-a', now, undefined, undefined, 'session-a');
+    expect(blankKind?.approval_kind).toBeUndefined();
+    expect(blankKind?.native_command_identified).toBeUndefined();
+  });
 });

@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { formatCompactTokens, mergeTokenSummaries } from './assayClient';
+import { describe, expect, it, vi } from 'vitest';
+import { formatCompactTokens, formatRelativeIso, mergeTokenSummaries } from './assayClient';
 import type { AssayTokensSummary } from '../types/assay';
 
 function makeSummary(overrides: Partial<AssayTokensSummary> = {}): AssayTokensSummary {
@@ -119,5 +119,45 @@ describe('assayClient', () => {
     expect(merged?.by_runtime.claude.total_tokens).toBe(8_000_000);
     expect(merged?.by_runtime.codex.total_tokens).toBe(7_000_000);
     expect(merged?.control_share_pct).toBe(16.7);
+  });
+
+  it('formats relative ISO timestamps across empty, invalid, and unit boundaries', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-20T12:00:00Z'));
+    try {
+      expect(formatRelativeIso(null)).toBe('—');
+      expect(formatRelativeIso('')).toBe('—');
+      expect(formatRelativeIso('not-a-date')).toBe('not-a-date');
+      expect(formatRelativeIso('2026-12-20T11:59:30Z')).toBe('30s 前');
+      expect(formatRelativeIso('2026-12-20T11:55:00Z')).toBe('5m 前');
+      expect(formatRelativeIso('2026-12-20T09:00:00Z')).toBe('3h 前');
+      expect(formatRelativeIso('2026-12-18T12:00:00Z')).toBe('2d 前');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('returns the present summary when one side is null and handles zero totals', () => {
+    const summary = makeSummary({
+      delivered_units: 0,
+      totals: {
+        input_tokens: 0,
+        output_tokens: 0,
+        cache_read_tokens: 0,
+        cache_write_tokens: 0,
+        total_tokens: 0,
+      },
+      by_plane: {
+        control: { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0, total_tokens: 0 },
+        execution: { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0, total_tokens: 0 },
+      },
+    });
+    expect(mergeTokenSummaries(null, summary)).toBe(summary);
+    expect(mergeTokenSummaries(summary, null)).toBe(summary);
+    expect(mergeTokenSummaries(null, null)).toBeNull();
+    const zero = mergeTokenSummaries(summary, summary);
+    expect(zero?.tokens_per_delivered).toBeNull();
+    expect(zero?.control_share_pct).toBe(0);
+    expect(zero?.windows).toEqual([]);
   });
 });

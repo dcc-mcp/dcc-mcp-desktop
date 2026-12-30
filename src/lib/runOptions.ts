@@ -17,6 +17,7 @@ export function localPermissionMode(mode: PermissionMode): 'approval' | 'workspa
  * and the turn must still honour the user's pick in every one of those cases.
  */
 export interface RunOptions {
+  skill_ids?: string[];
   model?: string;
   effort?: string;
   tier?: string;

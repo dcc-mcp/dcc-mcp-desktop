@@ -155,8 +155,9 @@ describe('Muse draft composer focus', () => {
     mountComposer(vi.fn());
     const input = view!.root.findByProps({ 'data-testid': 'composer-input' }).props;
     const file = new File(['text'], 'local.txt');
-    const paste = (items: object[], text = '') => input.onPaste({
-      preventDefault: vi.fn(), clipboardData: { files: [], items, getData: () => text },
+    const paste = (items: object[], text = '', types: string[] = []) => input.onPaste({
+      nativeEvent: { isTrusted: true },
+      preventDefault: vi.fn(), clipboardData: { files: [], items, types, getData: () => text },
     });
     act(() => paste([{ kind: 'file', getAsFile: () => file }], 'caption'));
     expect(attachNativeFileList).toHaveBeenCalledExactlyOnceWith([file]);
@@ -164,11 +165,11 @@ describe('Muse draft composer focus', () => {
     const result = { files: [{ name: 'clip.wav', path: 'clip.wav', sizeBytes: 6 }], rejected: [] };
     const read = vi.spyOn(clipboard, 'readNativeClipboardFiles').mockResolvedValue(result);
     Object.assign(window, { __TAURI_INTERNALS__: {} });
-    await act(async () => { paste([], 'C:/private/clip.wav'); });
+    await act(async () => { paste([], 'C:/private/clip.wav', ['Files']); });
     expect(useWorkbenchStore.getState().composerText).toBe('caption');
     expect(attachNativeFilePaths).toHaveBeenCalledExactlyOnceWith(result.files);
     await act(async () => {
-      paste([], 'stale');
+      paste([], 'stale', ['Files']);
       useWorkbenchStore.setState({ activeThreadId: 'other', composerText: 'new draft' });
     });
     expect(read).toHaveBeenCalledTimes(2);
@@ -184,11 +185,141 @@ describe('Muse draft composer focus', () => {
     vi.spyOn(clipboard, 'readNativeClipboardFiles').mockResolvedValue({ files: [], rejected: ['Access denied'] });
     Object.assign(window, { __TAURI_INTERNALS__: {} });
     await act(async () => input.onPaste({
-      preventDefault: vi.fn(), clipboardData: { files: [], items: [], getData: () => 'C:/private/secret.exe' },
+      nativeEvent: { isTrusted: true }, preventDefault: vi.fn(), clipboardData: {
+        files: [], items: [], types: ['Files'], getData: () => 'C:/private/secret.exe',
+      },
     }));
     expect(useWorkbenchStore.getState().composerText).toBe('');
     expect(showToast).toHaveBeenCalledOnce();
     expect(JSON.stringify(showToast.mock.calls)).not.toContain('private');
+  });
+
+  it('leaves ordinary text paste to the browser even in the linked WebView', () => {
+    const attachNativeFilePaths = vi.fn();
+    const read = vi.spyOn(clipboard, 'readNativeClipboardFiles');
+    useWorkbenchStore.setState({ attachNativeFilePaths, composerText: '' });
+    mountComposer(vi.fn());
+    Object.assign(window, { __TAURI_INTERNALS__: {} });
+    const input = view!.root.findByProps({ 'data-testid': 'composer-input' }).props;
+    const preventDefault = vi.fn();
+    act(() => input.onPaste({
+      preventDefault, clipboardData: {
+        files: [], items: [], types: ['text/plain'], getData: () => '普通文本',
+      },
+    }));
+    expect(preventDefault).not.toHaveBeenCalled();
+    expect(read).not.toHaveBeenCalled();
+    expect(attachNativeFilePaths).not.toHaveBeenCalled();
+  });
+
+  it('uses the native fallback only when Windows declares file clipboard data', async () => {
+    const attachNativeFilePaths = vi.fn();
+    const read = vi.spyOn(clipboard, 'readNativeClipboardFiles').mockResolvedValue({
+      files: [{ name: 'notes.txt', path: 'C:/safe/notes.txt', sizeBytes: 5 }], rejected: [],
+    });
+    useWorkbenchStore.setState({ attachNativeFilePaths, composerText: '' });
+    mountComposer(vi.fn());
+    Object.assign(window, { __TAURI_INTERNALS__: {} });
+    const input = view!.root.findByProps({ 'data-testid': 'composer-input' }).props;
+    const preventDefault = vi.fn();
+    await act(async () => input.onPaste({
+      nativeEvent: { isTrusted: true }, preventDefault, clipboardData: {
+        files: [], items: [], types: ['Files'], getData: () => 'C:/safe/notes.txt',
+      },
+    }));
+    expect(preventDefault).toHaveBeenCalledOnce();
+    expect(read).toHaveBeenCalledOnce();
+    expect(attachNativeFilePaths).toHaveBeenCalledExactlyOnceWith([
+      { name: 'notes.txt', path: 'C:/safe/notes.txt', sizeBytes: 5 },
+    ]);
+  });
+
+  it('imports paste-owned entries in the linked workbench without touching the system clipboard', async () => {
+    const attachNativeFileList = vi.fn(), showToast = vi.fn();
+    const native = vi.spyOn(clipboard, 'readNativeClipboardFiles');
+    useWorkbenchStore.setState({ attachNativeFileList, showToast, composerText: 'Draft ' });
+    mountComposer(vi.fn());
+    const input = view!.root.findByProps({ 'data-testid': 'composer-input' }).props;
+    const shot = new File(['x'], 'shot.png'), note = new File(['y'], '剧本.txt');
+    const preventDefault = vi.fn();
+    await act(async () => input.onPaste({
+      preventDefault, nativeEvent: { isTrusted: true }, clipboardData: {
+        files: [], types: ['Files'], items: [
+          { kind: 'file', getAsFile: () => null, getAsFileSystemHandle: async () =>
+            ({ kind: 'file', getFile: async () => shot }) },
+          { kind: 'file', getAsFile: () => note },
+        ], getData: () => 'C:/private/shot.png\n说明',
+      },
+    }));
+    expect(preventDefault).toHaveBeenCalledOnce();
+    expect(attachNativeFileList).toHaveBeenCalledExactlyOnceWith([shot, note]);
+    expect(native).not.toHaveBeenCalled();
+    expect(showToast).not.toHaveBeenCalled();
+    expect(useWorkbenchStore.getState().composerText).toBe('Draft 说明');
+  });
+
+  it('discards delayed files when a draft is replaced, including under the same thread id', async () => {
+    const attachNativeFileList = vi.fn(), showToast = vi.fn();
+    useWorkbenchStore.setState({ attachNativeFileList, showToast, composerText: 'Original' });
+    mountComposer(vi.fn());
+    const input = view!.root.findByProps({ 'data-testid': 'composer-input' }).props;
+    let finish!: (file: File) => void;
+    act(() => input.onPaste({
+      preventDefault: vi.fn(), clipboardData: {
+        files: [], types: ['Files'], getData: () => 'old caption', items: [{
+          kind: 'file', getAsFile: () => null, webkitGetAsEntry: () => ({
+            isFile: true, file(resolve: typeof finish) { finish = resolve; },
+          }),
+        }],
+      },
+    }));
+    await act(async () => {
+      const generation = useWorkbenchStore.getState().draftGeneration;
+      useWorkbenchStore.setState({ draftGeneration: generation + 1, composerText: 'Replaced' });
+      finish(new File(['x'], 'old.mov'));
+    });
+    expect(attachNativeFileList).not.toHaveBeenCalled();
+    expect(showToast).not.toHaveBeenCalled();
+    expect(useWorkbenchStore.getState().composerText).toBe('Replaced');
+  });
+
+  it('never exposes a raw file path when only a Files marker is available', async () => {
+    const native = vi.spyOn(clipboard, 'readNativeClipboardFiles');
+    const showToast = vi.fn();
+    useWorkbenchStore.setState({ showToast, composerText: 'Safe' });
+    mountComposer(vi.fn());
+    const input = view!.root.findByProps({ 'data-testid': 'composer-input' }).props;
+    const preventDefault = vi.fn();
+    const paste = (isTrusted: boolean) => input.onPaste({
+      preventDefault, nativeEvent: { isTrusted }, clipboardData: {
+        files: [], items: [], types: ['Files'], getData: () => 'C:/private/secret.txt',
+      },
+    });
+    act(() => paste(true));
+    Object.assign(window, { __TAURI_INTERNALS__: {} });
+    act(() => paste(false));
+    expect(native).not.toHaveBeenCalled();
+    expect(preventDefault).toHaveBeenCalledTimes(2);
+    expect(showToast).toHaveBeenCalledTimes(2);
+    expect(JSON.stringify(showToast.mock.calls)).not.toContain('secret');
+    expect(useWorkbenchStore.getState().composerText).toBe('Safe');
+  });
+
+  it('keeps picker popovers unclipped in the leading row and send in the trailing row', () => {
+    mountComposer(vi.fn());
+    const box = view!.root.findByProps({ 'data-dcc-slot': 'composer' });
+    const toolbar = box.findByProps({ 'data-dcc-slot': 'toolbar' });
+    const group = (name: string) => toolbar.find(node =>
+      node.type === 'div' && node.props.className?.split(' ').includes(name));
+    const leading = group('dcc-composer-leading');
+    const actions = group('dcc-composer-actions');
+    expect(toolbar.children).toEqual([leading, actions]);
+    expect(leading.findByProps({ 'data-tour-anchor': 'model' })).toBeDefined();
+    expect(actions.findByProps({ 'data-dcc-slot': 'send' })).toBeDefined();
+    expect(leading.props.className).toContain('overflow-visible');
+    for (const node of [box, toolbar, leading, actions]) {
+      expect(node.props.className).not.toMatch(/overflow-(?:hidden|clip)/);
+    }
   });
 
   it('keeps the real editor, project context and send path when switching to Minimal', async () => {
@@ -198,13 +329,21 @@ describe('Muse draft composer focus', () => {
     useWorkbenchStore.setState({ sendPrompt, workspaceMode: 'muse', draftProjectDir: 'sample-project' });
     mountComposer(focus);
     await act(async () => { vi.runOnlyPendingTimers(); });
-    const editor = view!.root.findByType('textarea');
+    const box = view!.root.findByProps({ 'data-dcc-slot': 'composer' });
+    const editor = box.findByType('textarea');
+    const row = () => view!.root.findAllByProps({ 'data-testid': 'project-context-row' });
+    expect(box.parent!.props['data-context']).toBe(true);
+    expect(row()).toHaveLength(1);
     const snow = () => view!.root.findAllByProps({ className: 'dcc-composer-snow' });
     expect(snow()).toHaveLength(1);
     act(() => { view!.update(createElement(HybridComposer, { home: true })); });
     expect(snow()).toHaveLength(0);
     act(() => { editor.props.onChange({ target: { value: 'Check this model' } }); });
     act(() => { view!.update(createElement(HybridComposer, { home: true, minimal: true })); });
+    expect(view!.root.findByProps({ 'data-dcc-slot': 'composer' })).toBe(box);
+    expect(box.parent!.props.className).not.toContain('dcc-composer-stack');
+    expect(box.parent!.props['data-context']).toBeUndefined();
+    expect(row()).toHaveLength(0);
     expect(view!.root.findByType('textarea')).toBe(editor);
     expect(editor.props.value).toBe('Check this model');
     expect(useWorkbenchStore.getState().draftProjectDir).toBe('sample-project');

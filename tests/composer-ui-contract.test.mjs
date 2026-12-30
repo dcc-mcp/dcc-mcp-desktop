@@ -13,26 +13,11 @@ const composer = readFileSync(join(root, 'src/windows/main/HybridComposer.tsx'),
 const store = readFileSync(join(root, 'src/stores/useWorkbenchStore.ts'), 'utf8');
 const client = readFileSync(join(root, 'src/api/cuemeshClient.ts'), 'utf8');
 
-/** The toolbar row that hosts the model / effort / skin popovers. */
-function toolbarRegion(source) {
-  const marker = 'mt-2 flex min-w-0 items-center justify-between gap-1.5 select-none';
-  const start = source.indexOf(marker);
-  assert.notEqual(start, -1, 'composer toolbar row not found');
-  // The pills live in the inner flex row; scan a bounded region that covers
-  // both the outer row and its first child.
-  return source.slice(start, start + 400);
-}
-
-test('the composer toolbar must not clip its popovers', () => {
-  // The model, effort and skin menus are absolutely positioned children of this
-  // row. `overflow-hidden` on the row hides them entirely, so clicking a pill
-  // looked like a no-op.
-  const region = toolbarRegion(composer);
-  assert.ok(
-    !region.includes('overflow-hidden'),
-    'toolbar row must not use overflow-hidden: it clips the model/effort/skin popovers',
-  );
-  assert.ok(region.includes('overflow-visible'), 'toolbar row should opt into overflow-visible');
+test('the live composer uses the shared shell, toolbar and popover styles together', () => {
+  assert.ok(composer.includes("from '../../vendor/conversation/FocusComposer.js'"));
+  assert.ok(composer.includes("import '../../vendor/conversation/focus-composer.css'"));
+  assert.match(composer, /<FocusComposer\b[^]*<FocusToolbar\b[^]*<\/FocusToolbar>\s*<\/FocusComposer>/);
+  assert.doesNotMatch(composer, /className="dcc-composer-(?:box|toolbar|leading|actions)\b/);
 });
 
 test('the conversation start spacer belongs inside the scroll region', () => {

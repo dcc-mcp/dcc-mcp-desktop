@@ -1,4 +1,5 @@
-import type { Motif } from '../../../lib/homeArt';
+// Copyright (c) 2026 Long Hao. MIT. From dcc-mcp/dcc-mcp-desktop@ec6796699ce98a121c0c20948356b16e0194ece6.
+import type { Motif } from './FocusArt.js';
 
 const ink = 'var(--art-ink)';
 const highlight = 'var(--art-light)';

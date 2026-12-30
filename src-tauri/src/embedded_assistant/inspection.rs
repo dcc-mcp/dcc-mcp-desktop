@@ -65,7 +65,7 @@ impl Kind {
             _ if turn.inspection.is_some() => return Err(Failure::InvalidRequest),
             _ => return Ok(None),
         };
-        if kind == Self::ModelViews && turn.image().is_some() {
+        if kind == Self::ModelViews && turn.images().next().is_some() {
             return Err(Failure::InvalidRequest);
         }
         if let Some(ref selection) = turn.inspection {
@@ -106,13 +106,27 @@ impl Available {
     }
 
     pub(super) fn advertise(&self, composer: &mut Value) {
+        // Older callers may not publish all four limits. An explicit denial
+        // must also hide the image-producing inspection, not the text outline.
+        let accepts_evidence = [
+            "maxImages",
+            "imageBytes",
+            "maxAttachments",
+            "totalAttachmentBytes",
+        ]
+        .iter()
+        .all(|key| {
+            composer
+                .get(*key)
+                .is_none_or(|value| value.as_u64().is_some_and(|n| n > 0))
+        });
         let Some(entries) = composer["skills"].as_array_mut() else {
             return;
         };
         if self.structure {
             entries.push(json!({"id":FIELD_SKILL,"inspection":"structure","label":"场景大纲与字段","detail":"读取当前选择、层级、尺寸、属性定义及指定字段的连接"}));
         }
-        if self.views {
+        if self.views && accepts_evidence {
             entries.push(json!({"id":MODEL_SKILL,"inspection":"modelViews","label":"模型多视角检查","detail":"发送所选网格的七个几何视图及可用的当前视口截图，截图可能含其他对象"}));
         }
     }
@@ -123,7 +137,11 @@ impl Available {
         session: &str,
         kind: Kind,
         selection: Option<&Selection>,
+        evidence_budget: usize,
     ) -> Result<Evidence, Failure> {
+        if kind == Kind::ModelViews && evidence_budget == 0 {
+            return Err(Failure::InvalidRequest);
+        }
         if !self.structure || (kind == Kind::ModelViews && !self.views) {
             return Err(Failure::UnsupportedHost);
         }
@@ -157,6 +175,11 @@ impl Available {
                     .map_err(|_| Failure::Unavailable)?
                     .map_err(|_| Failure::RuntimeIncompatible)?;
                 scope.authorize()?;
+                // Enforce the remaining decoded budget before indexing evidence
+                // or publishing an upload, including any ordinary text files.
+                if png.len() > evidence_budget {
+                    return Err(Failure::InvalidRequest);
+                }
                 let file = Attachment {
                     name: "model-evidence.png".into(),
                     mime_type: "image/png".into(),

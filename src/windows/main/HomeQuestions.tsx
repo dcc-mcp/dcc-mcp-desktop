@@ -7,7 +7,7 @@ import { useExternalSessionsStore } from '../../stores/useExternalSessionsStore'
 import { useGuidanceStore } from '../../stores/useGuidanceStore';
 import { useProactiveAgentStore } from '../../stores/useProactiveAgentStore';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
-import { homeSuggestions, withSuggestion, type HomeAction } from './homeSuggestions';
+import { homeDraftKey, homeSuggestions, withSuggestion, type HomeAction } from './homeSuggestions';
 import { useHomePreferences } from './homePreferences';
 import { HomeIllustration } from './occasion/HomeIllustration';
 
@@ -182,7 +182,7 @@ export function HomeQuestions({ portrait, landing }: {
     } else if (action.kind === 'connection') {
       state.setRailView('plugins');
     } else {
-      state.setComposerText(withSuggestion(state.composerText, t(`homeIdeas.${action.kind}Draft`)));
+      state.setComposerText(withSuggestion(state.composerText, t(homeDraftKey(action.kind, state.activeBoundDccId))));
       document.querySelector<HTMLTextAreaElement>('.dcc-composer-box textarea')?.focus();
     }
   };

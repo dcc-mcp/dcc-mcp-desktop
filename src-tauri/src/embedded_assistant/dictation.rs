@@ -1,7 +1,7 @@
 //! Native dictation is a draft input, scoped to one grant and conversation.
 //! Audio never enters the loopback protocol or the conversation index.
 
-use super::{Failure, Scope};
+use super::{workbench_input::Frame, Failure, Scope};
 use crate::voice::{cancel_session, finish_session, start_session, DictationSink};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -15,7 +15,7 @@ const MAX_DURATION: Duration = Duration::from_secs(120);
 const RETENTION: Duration = Duration::from_secs(15);
 
 /// Query installed language tokens only. Discovery never opens an audio device.
-fn languages() -> &'static [&'static str] {
+pub(super) fn languages() -> &'static [&'static str] {
     static INSTALLED: OnceLock<Vec<&'static str>> = OnceLock::new();
     INSTALLED.get_or_init(|| {
         use winreg::{enums::HKEY_LOCAL_MACHINE, RegKey};
@@ -47,25 +47,23 @@ fn languages() -> &'static [&'static str] {
 }
 
 pub(super) fn capability() -> Option<Value> {
-    let mut available: Vec<&str> = languages().to_vec();
-    let local_ready = crate::voice_bridge::VoiceBridgeSupervisor::shared()
-        .status()
-        .ready;
-    if local_ready {
-        for lang in ["zh-CN", "en-US", "ja-JP"] {
-            if !available.contains(&lang) {
-                available.push(lang);
-            }
-        }
-    }
-    (!available.is_empty()).then(|| {
-        json!({
-            "supported": true,
-            "languages": available,
-            "localVoice": local_ready,
-            "provider": if local_ready { "local-whisper" } else { "windows-native" }
-        })
-    })
+    // This route starts Windows Speech via start_session. The separate local
+    // transcription bridge cannot authorize a language here. Its blocking
+    // health probe also does not belong on the async snapshot path.
+    public_capability(languages())
+}
+
+pub(super) fn public_languages(installed: &[&str]) -> Vec<&'static str> {
+    ["zh-CN", "en-US"]
+        .into_iter()
+        .filter(|lang| installed.contains(lang))
+        .collect()
+}
+
+fn public_capability(installed: &[&str]) -> Option<Value> {
+    // The portable client rejects additional keys, including provider details.
+    let available = public_languages(installed);
+    (!available.is_empty()).then(|| json!({"supported":true, "languages":available}))
 }
 
 #[derive(Deserialize, PartialEq, Eq)]
@@ -192,21 +190,47 @@ impl Draft {
     }
 }
 
+// A frame UUID is not a conversation ID. Both owners compete for one grant-local
+// slot and the existing process-wide VoiceManager, but cannot read one another.
+enum Owner {
+    Conversation(String),
+    Workbench(Arc<Frame>),
+}
+
+impl Owner {
+    fn same(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Conversation(a), Self::Conversation(b)) => a == b,
+            (Self::Workbench(a), Self::Workbench(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+
+    fn current(&self) -> bool {
+        match self {
+            Self::Conversation(_) => true,
+            Self::Workbench(frame) => frame.current(),
+        }
+    }
+}
+
 struct Recording {
-    session: String,
+    owner: Owner,
     public: String,
     // No caller can choose or guess another grant's native process key.
     native: String,
+    retired: Arc<tokio::sync::Notify>,
     created: Instant,
     draft: Mutex<Draft>,
 }
 
 impl Recording {
-    fn new(req: &Request) -> Arc<Self> {
+    fn new(owner: Owner, public: String) -> Arc<Self> {
         Arc::new(Self {
-            session: req.session_id.clone(),
-            public: req.recording_id.clone(),
+            owner,
+            public,
             native: Uuid::new_v4().to_string(),
+            retired: Arc::new(tokio::sync::Notify::new()),
             created: Instant::now(),
             draft: Mutex::new(Draft::new()),
         })
@@ -215,9 +239,6 @@ impl Recording {
         self.draft
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-    fn matches(&self, req: &Request) -> bool {
-        self.session == req.session_id && self.public == req.recording_id
     }
     fn sink(self: &Arc<Self>) -> DictationSink {
         let weak = Arc::downgrade(self);
@@ -246,10 +267,36 @@ impl Recording {
         let revoked = Arc::clone(&scope.revoked);
         let expiry = scope.expiry;
         let id = self.native.clone();
+        let retired = Arc::clone(&self.retired);
         tokio::spawn(async move {
             loop {
-                tokio::time::sleep(Duration::from_millis(600)).await;
+                if tokio::time::timeout(Duration::from_millis(600), retired.notified())
+                    .await
+                    .is_ok()
+                {
+                    break;
+                }
                 let Some(current) = weak.upgrade() else { break };
+                if let Owner::Workbench(frame) = &current.owner {
+                    // Reads already resolve the registration. Check it during a quiet
+                    // recording too, without waking the portable conversation runtime.
+                    let quiet = {
+                        let draft = current.state();
+                        draft.active() && draft.touched.elapsed() >= Duration::from_secs(2)
+                    };
+                    if !frame.current()
+                        || (quiet
+                            && !matches!(
+                                tokio::time::timeout(Duration::from_secs(2), frame.validate())
+                                    .await,
+                                Ok(Ok(()))
+                            ))
+                    {
+                        current.cancel();
+                        frame.invalidate();
+                        break;
+                    }
+                }
                 let now = Instant::now();
                 let mut draft = current.state();
                 if revoked.load(Ordering::Acquire) || now >= expiry {
@@ -293,6 +340,20 @@ impl Dictation {
         .unwrap();
     }
 
+    #[cfg(test)]
+    pub(super) fn simulate_frame(
+        &self,
+        frame: Arc<Frame>,
+        recording: Uuid,
+    ) -> Result<DictationSink, Failure> {
+        self.select_owner(
+            Owner::Workbench(frame),
+            &Action::Start,
+            recording.to_string(),
+        )
+        .map(|record| record.sink())
+    }
+
     pub(super) fn busy(&self) -> bool {
         self.0
             .lock()
@@ -300,11 +361,41 @@ impl Dictation {
             .as_ref()
             .is_some_and(|record| record.state().active())
     }
+    pub(super) fn retire_frame(&self, frame: &Frame) {
+        let mut slot = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(record) = slot.as_ref() {
+            if matches!(&record.owner, Owner::Workbench(owner) if std::ptr::eq(owner.as_ref(), frame))
+            {
+                record.cancel();
+                // The existing watcher retires only this recording's private native key.
+                record.retired.notify_one();
+                *slot = None;
+            }
+        }
+    }
+
+    #[cfg(test)]
     fn select(&self, req: &Request) -> Result<Arc<Recording>, Failure> {
+        self.select_owner(
+            Owner::Conversation(req.session_id.clone()),
+            &req.action,
+            req.recording_id.clone(),
+        )
+    }
+
+    fn select_owner(
+        &self,
+        owner: Owner,
+        action: &Action,
+        public: String,
+    ) -> Result<Arc<Recording>, Failure> {
         let mut slot = self.0.lock().map_err(|_| Failure::Unavailable)?;
         if let Some(current) = slot.as_ref() {
-            if current.matches(req) {
-                if req.action == Action::Start {
+            if current.owner.same(&owner) && current.public == public {
+                if *action == Action::Start {
                     return Err(Failure::Conflict);
                 }
                 return Ok(Arc::clone(current));
@@ -313,32 +404,83 @@ impl Dictation {
                 return Err(Failure::Conflict);
             }
         }
-        if req.action != Action::Start {
+        if *action != Action::Start {
             return Err(Failure::Conflict);
         }
-        let record = Recording::new(req);
+        let record = Recording::new(owner, public);
         *slot = Some(Arc::clone(&record));
         Ok(record)
     }
     pub(super) async fn handle(&self, scope: &Scope, req: Request) -> Result<Value, Failure> {
-        req.validate(languages())?;
+        req.validate(if req.action == Action::Start {
+            languages()
+        } else {
+            &[]
+        })?;
+        self.run(
+            scope,
+            Owner::Conversation(req.session_id),
+            req.action,
+            req.recording_id,
+            req.language,
+        )
+        .await
+    }
+
+    pub(super) async fn handle_frame(
+        &self,
+        scope: &Scope,
+        frame: Arc<Frame>,
+        action: Action,
+        recording: Uuid,
+        language: Option<String>,
+    ) -> Result<Value, Failure> {
+        if action == Action::Start
+            && !language
+                .as_deref()
+                .is_some_and(|lang| languages().contains(&lang))
+        {
+            return Err(Failure::InvalidRequest);
+        }
+        self.run(
+            scope,
+            Owner::Workbench(frame),
+            action,
+            recording.to_string(),
+            language,
+        )
+        .await
+    }
+
+    async fn run(
+        &self,
+        scope: &Scope,
+        owner: Owner,
+        action: Action,
+        public: String,
+        language: Option<String>,
+    ) -> Result<Value, Failure> {
         scope.authorize()?;
-        let record = self.select(&req)?;
+        let record = self.select_owner(owner, &action, public)?;
+        if !record.owner.current() {
+            record.cancel();
+            return Err(Failure::Conflict);
+        }
         let id = record.native.clone();
-        match req.action {
+        match action {
             Action::Read => {}
             Action::Start => {
                 record.watch(scope);
-                let language = req.language.ok_or(Failure::InvalidRequest)?;
+                let language = language.ok_or(Failure::InvalidRequest)?;
                 let sink = record.sink();
                 let active = record.clone();
                 let result = tokio::task::spawn_blocking(move || {
-                    if !active.state().active() {
+                    if !active.owner.current() || !active.state().active() {
                         return Err("cancelled".to_string());
                     }
                     let manager = crate::voice_manager();
                     let result = start_session(manager.clone(), id.clone(), language, sink);
-                    if result.is_ok() && !active.state().active() {
+                    if result.is_ok() && (!active.owner.current() || !active.state().active()) {
                         let _ = cancel_session(&manager, &id);
                     }
                     result
@@ -387,6 +529,45 @@ impl Dictation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_dispatchable_recognizers_reach_the_strict_portable_contract() {
+        assert!(public_capability(&[]).is_none());
+        assert!(public_capability(&["ja-JP"]).is_none());
+        for language in ["zh-CN", "en-US"] {
+            assert_eq!(
+                public_capability(&[language]),
+                Some(json!({"supported":true,"languages":[language]}))
+            );
+        }
+        assert_eq!(
+            public_capability(&["en-US", "ja-JP", "zh-CN", "en-US"]),
+            Some(json!({"supported":true,"languages":["zh-CN","en-US"]}))
+        );
+    }
+
+    #[test]
+    fn installed_dictation_capability_matches_native_validation_without_recording() {
+        let installed = languages();
+        let advertised = capability();
+        eprintln!("Embedded Windows recognizer languages (read only): {installed:?}");
+        assert_eq!(advertised.is_some(), !installed.is_empty());
+        if let Some(value) = advertised {
+            assert_eq!(value.as_object().unwrap().len(), 2);
+            assert_eq!(value["supported"], true);
+            for language in ["zh-CN", "en-US", "ja-JP"] {
+                let mut request = start();
+                request.language = Some(language.into());
+                assert_eq!(
+                    request.validate(installed).is_ok(),
+                    value["languages"]
+                        .as_array()
+                        .unwrap()
+                        .contains(&json!(language))
+                );
+            }
+        }
+    }
 
     fn start() -> Request {
         Request {

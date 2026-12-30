@@ -1,4 +1,5 @@
 import { isGatewayApprovalTitle, linkedGatewayOperation } from './gatewayApproval.ts';
+import { parseCommandReceipt } from './commandReceipts.ts';
 
 export interface ApprovalOptionSummary {
   id?: string;
@@ -8,6 +9,7 @@ export interface ApprovalOptionSummary {
 
 export interface ApprovalToolUpdate {
   event_type?: string;
+  session_id?: string;
   seq?: number;
   data?: {
     run_id?: string | null;
@@ -16,6 +18,9 @@ export interface ApprovalToolUpdate {
     tool_call_id?: string | null;
     call_id?: string | null;
     tool_name?: string | null;
+    kind?: string | null;
+    tool_transport?: string | null;
+    command_receipt?: unknown;
     title?: string | null;
     status?: string | null;
     arguments?: unknown;
@@ -24,6 +29,19 @@ export interface ApprovalToolUpdate {
 }
 
 export type ApprovalDescriptionTranslate = (key: string, fallback: string) => string;
+
+export interface CommandExecutionApprovalIdentity {
+  thread_id?: string | null;
+  turn_id?: string | null;
+  item_id?: string | null;
+  approval_id?: string | null;
+  kind?: string | null;
+  environment_id?: string | null;
+  command?: string | null;
+  cwd?: string | null;
+  reason?: string | null;
+  identity_source?: string | null;
+}
 
 export interface ApprovalDescriptionInput {
   approval_id?: string;
@@ -36,6 +54,9 @@ export interface ApprovalDescriptionInput {
   runId?: string | null;
   sessionId?: string | null;
   identified?: boolean | null;
+  nativeCommandIdentified?: boolean;
+  approvalKind?: string | null;
+  commandExecution?: CommandExecutionApprovalIdentity | null;
   t?: ApprovalDescriptionTranslate;
 }
 
@@ -56,6 +77,8 @@ export interface ApprovalToolContext {
 
 const GENERIC_TITLES = new Set([
   'approve runtime action',
+  'approve command execution',
+  'unidentified command execution',
   'permission required',
   'unidentified runtime action',
   'operation and arguments unavailable',
@@ -91,6 +114,56 @@ function cleanText(value: unknown): string {
 
 export function isGenericApprovalTitle(value: string): boolean {
   return GENERIC_TITLES.has(value.trim().toLowerCase().replace(/\s+/gu, ' '));
+}
+
+export function isNativeCommandApprovalTitle(value: string): boolean {
+  return /^(?:Approve command execution|Unidentified command execution|Run command:.*)$/iu.test(value.trim());
+}
+
+const VALID_COMMAND_IDENTITY_SOURCES = new Set(['correlated_item', 'request_params']);
+
+function optionalCleanString(value: unknown): string | undefined {
+  const clean = exactIdentifier(value);
+  return clean || undefined;
+}
+
+export function parseCommandExecutionIdentity(value: unknown): CommandExecutionApprovalIdentity | undefined {
+  if (!isRecord(value)) return undefined;
+  const parsed: CommandExecutionApprovalIdentity = {};
+  for (const key of [
+    'thread_id',
+    'turn_id',
+    'item_id',
+    'approval_id',
+    'kind',
+    'environment_id',
+    'command',
+    'cwd',
+    'reason',
+    'identity_source',
+  ] as const) {
+    const str = optionalCleanString(value[key]);
+    if (str !== undefined) parsed[key] = str;
+  }
+  return parsed;
+}
+
+export function isNativeCommandApprovalContext(input: {
+  title?: string | null;
+  detail?: string | null;
+  approvalKind?: string | null;
+  commandExecution?: unknown;
+  t?: ApprovalDescriptionTranslate;
+}): boolean {
+  const t: ApprovalDescriptionTranslate = input.t ?? ((_key, fallback) => fallback);
+  const unidentifiedCommandDetail = cleanText(t(
+    'approval.unidentifiedCommandDetail',
+    'Command identity is unavailable. Reject this request or stop the run, then inspect the runtime trace.',
+  ));
+  return exactIdentifier(input.approvalKind).toLowerCase() === 'command_execution'
+    || isRecord(input.commandExecution)
+    || isNativeCommandApprovalTitle(cleanText(input.title))
+    || (Boolean(unidentifiedCommandDetail) && cleanText(input.detail) === unidentifiedCommandDetail);
 }
 
 function unescapeToken(value: string): string {
@@ -574,6 +647,23 @@ export function isPersistentGrantOption(option: ApprovalOptionSummary): boolean 
     || CJK_PERSISTENT_GRANT_LABEL.test(label);
 }
 
+export function isRejectApprovalOption(option: ApprovalOptionSummary): boolean {
+  const kind = exactIdentifier(option.kind).toLowerCase();
+  if (EXPLICIT_REJECT_KINDS.has(kind)) return true;
+  if (kind) return false;
+  const id = exactIdentifier(option.id).toLowerCase();
+  if (EXPLICIT_REJECT_IDS.has(id)) return true;
+  const idTokens = splitOptionTokens(id);
+  if (idTokens.some((token) => GRANT_VERBS.has(token))) return false;
+  if (idTokens.some((token) => REJECT_VERBS.has(token))) return true;
+  const label = exactIdentifier(option.label).toLowerCase();
+  const labelTokens = splitOptionTokens(label);
+  if (labelTokens.some((token) => GRANT_VERBS.has(token)) || CJK_PERSISTENT_GRANT_LABEL.test(label)) {
+    return false;
+  }
+  return labelTokens.some((token) => REJECT_VERBS.has(token)) || CJK_REJECT_LABEL.test(label);
+}
+
 function renderDescription(
   title: string,
   detail: string,
@@ -638,6 +728,9 @@ export interface ApprovalSnapshotDescriptionFields {
   call_id?: string;
   session_id?: string;
   unidentified_gateway?: boolean;
+  native_command_identified?: boolean;
+  approval_kind?: string;
+  command_execution?: CommandExecutionApprovalIdentity;
 }
 
 export function mergeApprovalSnapshotDescriptions<T extends ApprovalSnapshotDescriptionFields>(
@@ -645,6 +738,9 @@ export function mergeApprovalSnapshotDescriptions<T extends ApprovalSnapshotDesc
   current: T[],
   t: ApprovalDescriptionTranslate = (_key, fallback) => fallback,
 ): T[] {
+  const unidentifiedTitle = cleanText(t('approval.unidentifiedTitle', 'Unidentified runtime action'));
+  const unidentifiedDetail = t('approval.unidentifiedDetail', 'The runtime did not identify the requested operation, target, or arguments.');
+  const unidentifiedCommandDetail = t('approval.unidentifiedCommandDetail', 'Command identity is unavailable. Reject this request or stop the run, then inspect the runtime trace.');
   return snapshots.map((approval) => {
     if (approval.unidentified_gateway || isGatewayApprovalTitle(cleanText(approval.title))) return approval;
     const local = current.find(item => item.approval_id === approval.approval_id &&
@@ -652,14 +748,26 @@ export function mergeApprovalSnapshotDescriptions<T extends ApprovalSnapshotDesc
       (!approval.call_id || item.call_id === approval.call_id));
     if (!local) return approval;
     const snapshotTitle = cleanText(approval.title);
-    const localIsUnidentified = isGenericApprovalTitle(cleanText(local.title))
-      || local.detail === t('approval.unidentifiedDetail', 'The runtime did not identify the requested operation, target, or arguments.');
+    const localTitle = cleanText(local.title);
+    const localIsUnidentified = isGenericApprovalTitle(localTitle)
+      || (Boolean(unidentifiedTitle) && localTitle === unidentifiedTitle)
+      || local.detail === unidentifiedDetail
+      || local.detail === unidentifiedCommandDetail;
     const keepLocal = local.detail.length > 0 && !localIsUnidentified
       && ((!approval.detail && !isGenericApprovalTitle(snapshotTitle)) || isGenericApprovalTitle(snapshotTitle));
     return {
       ...approval,
       title: keepLocal ? local.title : approval.title,
       detail: keepLocal ? local.detail : approval.detail,
+      ...(keepLocal
+        ? {
+          ...(local.native_command_identified !== undefined
+            ? { native_command_identified: local.native_command_identified }
+            : {}),
+          ...(!approval.approval_kind && local.approval_kind ? { approval_kind: local.approval_kind } : {}),
+          ...(!approval.command_execution && local.command_execution ? { command_execution: local.command_execution } : {}),
+        }
+        : {}),
       ...(approval.call_id ? {} : local.call_id ? { call_id: local.call_id } : {}),
     };
   });
@@ -675,6 +783,70 @@ export function resolveApprovalDescription(
     !value || isGenericApprovalTitle(value)
     || (Boolean(localizedUnidentifiedTitle) && value === localizedUnidentifiedTitle);
   const rawTitle = cleanText(input.title);
+  if (isNativeCommandApprovalContext({
+    title: rawTitle,
+    detail: input.detail,
+    approvalKind: input.approvalKind,
+    commandExecution: input.commandExecution,
+    t,
+  })) {
+    // Legacy command labels and cwd/reason text are presentation, not action identity.
+    // Accept either CueMesh's typed command_execution identity tuple or an exact
+    // session/run/item typed native command receipt. Never conflate
+    // command_execution.approval_id with the outer decision approval_id.
+    const cmdExec = parseCommandExecutionIdentity(input.commandExecution);
+    const cmdExecSource = cmdExec?.identity_source?.toLowerCase() ?? '';
+    const cmdExecCommand = cleanText(cmdExec?.command);
+    const cmdExecHasTuple = Boolean(cmdExec?.thread_id && cmdExec?.turn_id && cmdExec?.item_id);
+    const cmdExecIdentified = input.identified !== false
+      && cmdExecHasTuple
+      && VALID_COMMAND_IDENTITY_SOURCES.has(cmdExecSource)
+      && Boolean(cmdExecCommand)
+      && cmdExecCommand !== 'commandExecution';
+    const cmdExecExplicitlyUnidentified = Boolean(cmdExec)
+      && (!cmdExecHasTuple || (Boolean(cmdExecSource) && !VALID_COMMAND_IDENTITY_SOURCES.has(cmdExecSource)));
+
+    const callId = exactIdentifier(input.callId) || exactIdentifier(cmdExec?.item_id);
+    const runId = exactIdentifier(input.runId);
+    const sessionId = exactIdentifier(input.sessionId);
+    const latest = !cmdExecExplicitlyUnidentified && callId && runId && sessionId ? (input.events ?? [])
+      .filter(event => TOOL_UPDATE_EVENTS.has(event.event_type ?? '')
+        && (event.session_id ?? event.data?.session_id) === sessionId
+        && (!event.session_id || !event.data?.session_id || event.session_id === event.data.session_id)
+        && event.data?.run_id === runId && event.data?.tool_id === callId)
+      .sort((a, b) => (b.seq ?? 0) - (a.seq ?? 0))[0] : undefined;
+    const receipt = parseCommandReceipt(latest?.data?.command_receipt);
+    const receiptCommand = cleanText(latest?.data?.tool_name);
+    const receiptIdentified = input.identified !== false && !cmdExecExplicitlyUnidentified
+      && !!receipt && receipt.command_id === callId
+      && receipt.run_id === runId && receipt.runtime === 'codex-app-server' && receipt.state === 'running'
+      && latest?.data?.kind === 'commandExecution' && latest.data.tool_transport === 'native'
+      && !!receiptCommand && receiptCommand !== 'commandExecution';
+    const commandPrefix = /^run command:\s*/iu;
+    const preResolvedCommand = commandPrefix.test(rawTitle) ? cleanText(rawTitle.replace(commandPrefix, '')) : '';
+    const preResolvedIdentified = input.identified !== false
+      && !cmdExecExplicitlyUnidentified
+      && input.nativeCommandIdentified === true
+      && preResolvedCommand.length > 0;
+    const identified = cmdExecIdentified || receiptIdentified || preResolvedIdentified;
+    const resolvedCommand = cmdExecIdentified
+      ? cmdExecCommand
+      : receiptIdentified
+        ? receiptCommand
+        : preResolvedCommand;
+    // No persistent grant can be derived from a display command, identity metadata, or receipt.
+    return {
+      title: identified
+        ? 'Run command: ' + clip(redactValue(resolvedCommand), MAX_TITLE_CHARS - 13)
+        : t('approval.unidentifiedTitle', 'Unidentified runtime action'),
+      detail: identified
+        ? clip(redactValue(preResolvedIdentified && !cmdExecIdentified && !receiptIdentified ? (cleanText(input.detail) || resolvedCommand) : resolvedCommand), MAX_DETAIL_CHARS)
+        : t('approval.unidentifiedCommandDetail', 'Command identity is unavailable. Reject this request or stop the run, then inspect the runtime trace.'),
+      identified,
+      hasResolvedDetail: identified,
+      persistentGrantRecommended: false,
+    };
+  }
   if (isGatewayApprovalTitle(rawTitle)) {
     const matched = linkedGatewayOperation({ ...input, title: rawTitle });
     const description = renderDescription(

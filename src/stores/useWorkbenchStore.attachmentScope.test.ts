@@ -100,6 +100,19 @@ describe('workspace and local file selection', () => {
     expect(read).not.toHaveBeenCalled();
   });
 
+  it('applies the runtime attachment quota to Windows clipboard paths', async () => {
+    store.setState({
+      activeAgentId: 'lead',
+      cuemeshRuntimes: [{ agent_id: 'lead', capabilities: { max_attachments: 2 } }] as any,
+    });
+    const paths = [1, 2, 3].map(index => ({
+      path: 'P:/project/asset' + index + '.txt', name: 'asset' + index + '.txt', sizeBytes: index,
+    }));
+    await get().attachNativeFilePaths(paths);
+    expect(get().pendingFiles).toHaveLength(2);
+    expect(get().showToast).toHaveBeenCalledWith(expect.stringContaining('2'));
+  });
+
   it('cannot recover file access from display metadata in a restored message', async () => {
     const [turn] = parsePersistedMessagesToTurns([{
       id: 'message', session_id: 'session-a', role: 'user', content: 'Check the script',

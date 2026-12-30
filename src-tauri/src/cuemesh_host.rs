@@ -10,6 +10,7 @@
 #[cfg(windows)]
 mod desktop_engines;
 mod foreground_review;
+mod listener;
 #[cfg(any(windows, test))]
 pub(crate) mod management;
 mod ownership;
@@ -29,7 +30,6 @@ use cuemesh_server::{serve_until, AppState};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tauri::{AppHandle, Runtime, Wry};
-use tokio::net::TcpListener;
 use tokio::sync::watch;
 use uuid::Uuid;
 
@@ -264,7 +264,7 @@ pub struct CueMeshHostManager<R: Runtime = Wry> {
 impl<R: Runtime> CueMeshHostManager<R> {
     pub fn new(app: AppHandle<R>) -> Self {
         let home = resolve_cuemesh_home();
-        let port = configured_cuemesh_port();
+        let port = configured_cuemesh_port().unwrap_or(CUEMESH_DEFAULT_PORT);
         let initial = CueMeshHostStatus {
             online: false,
             mode: "starting".to_string(),
@@ -405,7 +405,8 @@ impl<R: Runtime> CueMeshHostManager<R> {
         lan_enabled: bool,
         require_managed_for_lan_change: bool,
     ) -> Result<CueMeshHostStatus, String> {
-        let configured_port = configured_cuemesh_port();
+        let requested = configured_cuemesh_port();
+        let configured_port = requested.unwrap_or(CUEMESH_DEFAULT_PORT);
 
         // 1. If we already own an active embedded server matching `lan_enabled`, verify it is healthy.
         let existing_owned = {
@@ -477,7 +478,7 @@ impl<R: Runtime> CueMeshHostManager<R> {
             }
             Ok(ownership::Service::Start(lease)) => {
                 crate::startup_milestone("CueMesh preparing embedded service");
-                self.boot_embedded_server(home, configured_port, lan_enabled, lease)
+                self.boot_embedded_server(home, requested, lan_enabled, lease)
                     .await
             }
             Err(error) => Err(error),
@@ -517,7 +518,7 @@ impl<R: Runtime> CueMeshHostManager<R> {
     async fn boot_embedded_server(
         &self,
         home: &Path,
-        configured_port: u16,
+        requested_port: Option<u16>,
         lan_enabled: bool,
         mut lease: ownership::Lease,
     ) -> Result<CueMeshHostStatus, String> {
@@ -586,15 +587,7 @@ impl<R: Runtime> CueMeshHostManager<R> {
             .await
             .map_err(|err| format!("Failed to migrate CueMesh SQLite store: {err}"))?;
 
-        let bind_ip = if lan_enabled {
-            IpAddr::V4(Ipv4Addr::UNSPECIFIED)
-        } else {
-            IpAddr::V4(Ipv4Addr::LOCALHOST)
-        };
-        let bind_target = SocketAddr::new(bind_ip, configured_port);
-        let listener = TcpListener::bind(bind_target).await.map_err(|err| {
-            format!("CueMesh embedded listener could not bind {bind_target}: {err}")
-        })?;
+        let listener = listener::bind(lan_enabled, requested_port, CUEMESH_DEFAULT_PORT).await?;
         let actual_addr = listener
             .local_addr()
             .map_err(|err| format!("CueMesh embedded listener address error: {err}"))?;
@@ -770,15 +763,15 @@ impl<R: Runtime> CueMeshHostManager<R> {
 
 pub use dcc_mcp_desktop::resolve_cuemesh_home;
 
-fn configured_cuemesh_port() -> u16 {
+fn configured_cuemesh_port() -> Option<u16> {
     for key in [CUEMESH_PORT_ENV, "CUEMESH_PORT"] {
         if let Ok(raw) = std::env::var(key) {
             if let Ok(port) = raw.trim().parse::<u16>() {
-                return port;
+                return Some(port);
             }
         }
     }
-    CUEMESH_DEFAULT_PORT
+    None
 }
 
 fn load_desired_lan_mode(home: &Path) -> bool {

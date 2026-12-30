@@ -3,9 +3,10 @@ import { cuemeshClient } from '../../api/cuemeshClient';
 import { startVoiceDictation, type DictationFinalMeta, type DictationSession } from '../../api/voiceClient';
 import { isDraftThreadId } from '../../lib/threadLifecycle';
 import { playUiSound } from '../../lib/uiSounds';
+import { requiresLinkedInput, useLinkedInput } from '../../platform/linkedInput.js';
 import { useExternalSessionsStore } from '../../stores/useExternalSessionsStore';
 import { useWorkbenchStore, type WorkbenchState } from '../../stores/useWorkbenchStore';
-import { appendTranscript } from './cuemesh/speechRecognition';
+import { appendTranscript, nativeRecognitionError } from './cuemesh/speechRecognition';
 
 interface Recording {
   controller: AbortController;
@@ -31,6 +32,9 @@ function canAssignSession(previous: WorkbenchState, next: WorkbenchState) {
 
 /** Partial hypotheses belong to the input, never to the saved or sendable draft. */
 export function useComposerDictation(instanceHint: string) {
+  const input = useLinkedInput();
+  const linked = requiresLinkedInput();
+  const available = !linked || !!input?.capabilities.languages.length;
   const current = useRef<Recording | null>(null);
   const [preview, setPreview] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -74,18 +78,24 @@ export function useComposerDictation(instanceHint: string) {
 
   async function toggle() {
     if (current.current && !current.current.finishing) return finish(current.current);
+    if (!available || linked !== requiresLinkedInput() || (linked && current.current?.finishing)) return;
     cancel();
     setError(null);
-    const { activeThreadId, activeAgentId, railView, workspaceMode, composerText, composerRevision, voiceEngine, locale, openAiApiKey, threads } =
-      useWorkbenchStore.getState();
+    const snapshot = useWorkbenchStore.getState();
+    const {
+      activeThreadId, activeAgentId, railView, workspaceMode, composerText, composerRevision,
+      voiceEngine, locale, threads, draftGeneration,
+    } = snapshot;
+    const openAiApiKey = linked ? undefined : snapshot.openAiApiKey;
     const connection = cuemeshClient.getConnectionRevision();
     const origin = threads.find(thread => thread.id === activeThreadId);
     let threadId = activeThreadId;
 
     function sameInput(state: WorkbenchState) {
+      const sameVoice = linked ? state.draftGeneration === draftGeneration && state.locale === locale
+        : state.voiceEngine === voiceEngine && state.openAiApiKey === openAiApiKey;
       return cuemeshClient.getConnectionRevision() === connection && state.activeAgentId === activeAgentId &&
-        state.railView === railView && state.workspaceMode === workspaceMode &&
-        state.voiceEngine === voiceEngine && state.openAiApiKey === openAiApiKey &&
+        sameVoice && state.railView === railView && state.workspaceMode === workspaceMode &&
         state.composerText === composerText &&
         (!threadId || state.composerRevision[threadId] === composerRevision[threadId]);
     }
@@ -144,6 +154,25 @@ export function useComposerDictation(instanceHint: string) {
       release(record);
     };
     try {
+      if (linked) {
+        if (!input) return release(record);
+        const languages = input.capabilities.languages;
+        const language = languages.find(item => item === locale) ?? languages[0];
+        record.session = input.startDictation({
+          language, signal: record.controller.signal,
+          onPreview: (text, partial) => {
+            if (validateOwner()) setPreview(appendTranscript(composerText, appendTranscript(text, partial)));
+          },
+          onFinal: text => onFinal(text, { provider: 'windows-speech', source: 'local_voice', locale: language }),
+          onCancel: () => release(record),
+          onError: code => {
+            if (!validateOwner()) return;
+            setError(nativeRecognitionError(code));
+            release(record);
+          },
+        });
+        return;
+      }
       record.session = await startVoiceDictation({
         engine: voiceEngine, locale, openAiApiKey, instanceHint, signal: record.controller.signal,
         onStatus: (message) => {
@@ -159,7 +188,7 @@ export function useComposerDictation(instanceHint: string) {
       });
     } catch {
       if (!validateOwner()) return;
-      setError('语音转文字不可用，请检查麦克风权限或在设置中配置语音引擎。');
+      setError(linked ? nativeRecognitionError('unavailable') : '语音转文字不可用，请检查麦克风权限或在设置中配置语音引擎。');
       release(record);
     }
   }
@@ -174,5 +203,5 @@ export function useComposerDictation(instanceHint: string) {
     return true;
   }
 
-  return { preview, error, cancel, toggle, readyToSubmit };
+  return { available, linked, preview, error, cancel, toggle, readyToSubmit };
 }

@@ -11,9 +11,18 @@ const listeners = new Set<(mode: ComposerPermissionMode) => void>();
  * changes are broadcast in-window through `notifyWorkbenchPermissionMode`.
  */
 export function loadWorkbenchPermissionMode(): ComposerPermissionMode {
+  return readPermissionPreference() ?? 'approval';
+}
+
+/** Missing preferences allow negotiation. Unreadable or malformed preferences stay interactive. */
+export function readPermissionPreference(): ComposerPermissionMode | undefined {
   try {
     const raw = localStorage.getItem(WORKBENCH_PREFS);
-    const mode = raw ? (JSON.parse(raw) as { permissionMode?: unknown }).permissionMode : null;
+    if (raw === null) return undefined;
+    const prefs = JSON.parse(raw);
+    if (!prefs || typeof prefs !== 'object' || Array.isArray(prefs)) return 'approval';
+    const mode = prefs.permissionMode;
+    if (mode === undefined) return undefined;
     return mode === 'auto' ? 'auto' : 'approval';
   } catch {
     return 'approval';

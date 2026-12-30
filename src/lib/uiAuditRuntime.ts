@@ -200,6 +200,31 @@ function clipRectToScrollAncestors(el: Element, rect: AuditRect): AuditRect | nu
   };
 }
 
+/**
+ * Identify live controls that participate in hit-testing and accessibility audits.
+ * Native HTML `inert` disables pointer hit-testing, focus, and assistive-tech
+ * exposure (for example, an exiting drawer still animating behind a rail).
+ * Bare `aria-hidden="true"` without `inert` stays included so mis-hidden live
+ * controls cannot bypass overlap checks.
+ */
+export function isAuditInteractiveCandidate(el: {
+  tagName: string;
+  getAttribute: (name: string) => string | null;
+  hasAttribute: (name: string) => boolean;
+  closest: (selector: string) => unknown;
+}): boolean {
+  const tag = el.tagName.toLowerCase();
+  const isInteractive =
+    tag === 'button' ||
+    tag === 'a' ||
+    tag === 'input' ||
+    tag === 'textarea' ||
+    tag === 'select' ||
+    el.getAttribute('role') === 'button';
+  if (!isInteractive || el.hasAttribute('disabled')) return false;
+  return !el.closest('[inert]');
+}
+
 /** Compare clipped hit areas, independently of their text or test selectors. */
 export function interactiveConflict(
   a: AuditRect, b: AuditRect,
@@ -385,15 +410,7 @@ export function runDomUiAudit(root: ParentNode = document): UiAuditReport {
     }
 
     // 3. Interactive element ergonomics & accessibility
-    const isInteractive =
-      tag === 'button' ||
-      tag === 'a' ||
-      tag === 'input' ||
-      tag === 'textarea' ||
-      tag === 'select' ||
-      el.getAttribute('role') === 'button';
-
-    if (isInteractive && !el.hasAttribute('disabled')) {
+    if (isAuditInteractiveCandidate(el)) {
       const clipped = clipRectToScrollAncestors(el, rect);
       if (clipped) {
         interactiveBoxes.push({ el, rect: clipped, selector });

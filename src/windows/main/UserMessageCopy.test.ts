@@ -4,11 +4,16 @@ import { act, createElement as h } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { create } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { DurableHandoffList } from '../../components/handoffs/DurableHandoffList';
 import { stripLeadingMetadataBlocks, useWorkbenchStore } from '../../stores/useWorkbenchStore';
 import type { ChatTurn, WorkbenchThread } from '../../types/workbench';
 import { CenterChatPane } from './CenterChatPane';
 
 vi.mock('./HybridComposer', () => ({ HybridComposer: () => null }));
+vi.mock('../../components/subagents/SubagentSessionSplitSurface', () => ({ SubagentsHeaderControl: () => null }));
+vi.mock('../../components/artifacts/ThreadOutputsAndIssueControls', () => ({
+  ThreadIssueHeaderPill: () => null, ThreadOutputsHeaderControl: () => null,
+}));
 vi.mock('../../components/RichMarkdown', () => ({
   RichMarkdown: () => null,
   FloatingLinkContextMenu: () => null,
@@ -64,9 +69,13 @@ let view: ReturnType<typeof create> | null = null;
 const showToast = vi.fn();
 const setQuotedSelection = vi.fn();
 
-function mount(turns: ChatTurn[], reasoningDisplayMode: 'hidden' | 'minimal' | 'steps_only' | 'expanded' = 'hidden') {
+function mount(
+  turns: ChatTurn[],
+  reasoningDisplayMode: 'hidden' | 'minimal' | 'steps_only' | 'expanded' = 'hidden',
+  surface: 'mobile' | 'studio' = 'mobile',
+) {
   useWorkbenchStore.setState({
-    workspaceMode: 'muse',
+    workspaceMode: surface === 'studio' ? 'studio' : 'muse',
     activeThreadId: threadId,
     activeAgentId: lead,
     leadAgentId: lead,
@@ -81,7 +90,7 @@ function mount(turns: ChatTurn[], reasoningDisplayMode: 'hidden' | 'minimal' | '
     runActivity: new Map(),
   });
   act(() => {
-    view = create(h(CenterChatPane, { mobile: true }));
+    view = create(h(CenterChatPane, { mobile: surface === 'mobile' }));
   });
   return view!;
 }
@@ -111,6 +120,111 @@ afterEach(() => {
   useWorkbenchStore.setState(initial, true);
   vi.useRealTimers();
   vi.unstubAllGlobals();
+});
+
+describe('conversation copy feedback', () => {
+  const digest = 'ab'.repeat(32);
+  const turn = makeTurn({
+    userText: '[Enabled Plugins: dcc-mcp]\n\n    中文问题 🐢',
+    replyMarkdown: '    第一行\n第二行\n',
+    agentRequestId: 'request-1',
+  });
+
+  function transcriptAction(turns = [turn]) {
+    const { root } = mount(turns, 'hidden', 'studio');
+    act(() => { root.findByProps({ 'aria-label': '更多线程操作' }).props.onClick(); });
+    const menu = root.findByProps({ 'data-testid': 'chat-header-more-menu' });
+    return menu.findByProps({ children: '复制完整对话 Markdown' }).parent!.props.onClick;
+  }
+
+  function digestAction() {
+    const list = mount([turn]).root.findByType(DurableHandoffList);
+    return () => list.props.onCopySnapshotDigest(digest);
+  }
+
+  function receiptAction() {
+    const { root } = mount([turn]);
+    act(() => { root.findByProps({ 'aria-label': 'replyActions.more' }).props.onClick(); });
+    return root.findByProps({ 'data-testid': 'turn-copy-request-id' }).props.onClick;
+  }
+
+  it('leaves the clipboard alone for a conversation with no text', async () => {
+    const copy = transcriptAction([makeTurn({ userText: '', replyMarkdown: '' })]);
+    await act(async () => { copy(); });
+    expect(navigator.clipboard.writeText).not.toHaveBeenCalled();
+    expect(showToast).toHaveBeenCalledExactlyOnceWith('当前会话暂无可复制内容');
+  });
+
+  it('preserves user-authored text resembling a metadata prefix in raw turns while stripping legacy metadata', async () => {
+    const literal = '> Quoted context: literal user quotation\n\nExplain this quotation.';
+    const copy = transcriptAction([
+      makeTurn({ userText: literal, rawUserText: true, replyMarkdown: 'Explained.' }),
+      makeTurn({ id: 'legacy-1', userText: '[Enabled Plugins: dcc-mcp]\n\n    中文问题 🐢', replyMarkdown: 'Answer.' }),
+    ]);
+    await act(async () => { await copy(); });
+    expect(navigator.clipboard.writeText).toHaveBeenCalledTimes(1);
+    const exported = vi.mocked(navigator.clipboard.writeText).mock.calls[0][0];
+    expect(exported).toContain(literal);
+    expect(exported).not.toContain('[Enabled Plugins: dcc-mcp]');
+    expect(exported).toContain('    中文问题 🐢');
+  });
+
+  it('keeps draft focus on mouse down and copies only the selected message on click', async () => {
+    const draft = '未发送的草稿';
+    useWorkbenchStore.setState({ composerText: draft });
+    const { root } = mount([turn]);
+    const user = root.findByProps({ 'data-testid': 'user-message-copy' });
+    const reply = root.findByProps({ 'aria-label': 'chat.copyReply' });
+    for (const button of [user, reply]) {
+      const preventDefault = vi.fn();
+      button.props.onMouseDown({ button: 0, preventDefault });
+      expect(preventDefault).toHaveBeenCalledOnce();
+    }
+    expect(navigator.clipboard.writeText).not.toHaveBeenCalled();
+    await act(async () => { await user.props.onClick(); });
+    await act(async () => { await reply.props.onClick(); });
+    expect(vi.mocked(navigator.clipboard.writeText).mock.calls).toEqual([
+      ['    中文问题 🐢'], [turn.replyMarkdown],
+    ]);
+    expect(user.props['aria-label']).toBe('chat.copyMessage');
+    expect(reply.props['aria-label']).toBe('chat.copied');
+    expect(useWorkbenchStore.getState().composerText).toBe(draft);
+    expect(setQuotedSelection).not.toHaveBeenCalled();
+  });
+
+  describe.each([
+    ['transcript', transcriptAction, 'toast.copied', 'toast.copyFailed'],
+    ['snapshot digest', digestAction, 'handoffs.digestCopied', 'toast.copyFailed'],
+    ['request details', receiptAction, 'chat.receiptCopied', 'chat.receiptFailed'],
+  ] as const)('%s', (name, getAction, success, failure) => {
+    it('waits for the exact text to be written before confirming', async () => {
+      let resolve!: () => void;
+      const writeText = vi.fn((_text: string) => new Promise<void>(done => { resolve = done; }));
+      vi.stubGlobal('navigator', { clipboard: { writeText } });
+      const copy = getAction();
+      await act(async () => { copy(); });
+      expect(showToast).not.toHaveBeenCalled();
+      expect(writeText).toHaveBeenCalledOnce();
+      const text = writeText.mock.calls[0][0];
+      if (name === 'transcript') {
+        expect(text).toBe('## User\n\n    中文问题 🐢\n\n## DCC Buddy\n\n    第一行\n第二行\n');
+      } else if (name === 'snapshot digest') {
+        expect(text).toBe(digest);
+      } else {
+        expect(JSON.parse(text)).toMatchObject({ agent_request_id: 'request-1', session_id: threadId });
+      }
+      await act(async () => { resolve(); });
+      expect(showToast).toHaveBeenCalledExactlyOnceWith(success);
+    });
+
+    it.each(['rejected', 'missing'])('reports failure when clipboard access is %s', async (mode) => {
+      if (mode === 'missing') vi.stubGlobal('navigator', {});
+      else vi.mocked(navigator.clipboard.writeText).mockRejectedValueOnce(new Error('denied'));
+      const copy = getAction();
+      await act(async () => { copy(); });
+      expect(showToast).toHaveBeenCalledExactlyOnceWith(failure);
+    });
+  });
 });
 
 describe('sent user message copy button', () => {

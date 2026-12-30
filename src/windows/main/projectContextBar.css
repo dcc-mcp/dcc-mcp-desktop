@@ -17,51 +17,16 @@
   line-height: var(--dcc-leading-14, 20px);
 }
 
-.dcc-project-context > button,
-.dcc-context-options button {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--dcc-space-8, 8px);
-  min-inline-size: 0;
-  flex: 0 0 auto;
-  padding-inline: var(--dcc-space-8, 8px);
-  border: 0;
-  background: none;
-  color: inherit;
-  font: inherit;
-  white-space: nowrap;
-  text-align: start;
-  transition: background-color var(--dcc-press, 100ms) ease, color var(--dcc-press, 100ms) ease;
-}
-
 .dcc-project-context > .dcc-context-trigger {
-  flex: 0 1 auto;
   min-inline-size: 76px;
-  block-size: 32px;
-  border-radius: var(--dcc-radius-16, 16px);
 }
 
-.dcc-project-context > button > svg,
-.dcc-context-options svg {
-  flex-shrink: 0;
-}
-
-.dcc-context-name,
-.dcc-context-worktree,
-.dcc-context-description > *,
-.dcc-context-options button > small {
+.dcc-context-worktree {
   display: block;
   min-inline-size: 0;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
-}
-
-.dcc-context-name {
-  flex: 1 1 auto;
-}
-
-.dcc-context-worktree {
   flex: 0 1 auto;
   max-inline-size: 48%;
   margin-inline-start: -4px;
@@ -74,7 +39,6 @@
 }
 
 .dcc-context-worktree > svg { display: none; }
-.dcc-context-chevron { opacity: .8; }
 
 .dcc-context-row > [data-context-trigger="location"] {
   flex-shrink: 0;
@@ -97,27 +61,8 @@
   display: none;
 }
 
-.dcc-project-context > button:is(:enabled:hover, [aria-expanded="true"]),
-.dcc-context-options button:is(:enabled:hover, [aria-pressed="true"]) {
-  background-color: var(--dcc-hover);
-  color: var(--dcc-text);
-}
-
 .dcc-context-row > [data-context-trigger="location"]:is(:enabled:hover, [aria-expanded="true"]) {
   background-color: color-mix(in srgb, var(--dcc-text) 16%, transparent);
-}
-
-.dcc-project-context > button:focus-visible,
-.dcc-context-options button:focus-visible,
-.dcc-context-search:focus-within {
-  outline: var(--dcc-focus-width, 2px) solid var(--dcc-focus, var(--dcc-text));
-  outline-offset: var(--dcc-focus-offset, 2px);
-}
-
-.dcc-project-context > button:disabled,
-.dcc-context-options button:disabled {
-  opacity: .6;
-  cursor: not-allowed;
 }
 
 .dcc-context-full {
@@ -143,84 +88,6 @@
 
 .dcc-context-full > .dcc-context-import {
   margin-inline-start: auto;
-}
-
-.dcc-context-popover {
-  box-sizing: border-box;
-  inline-size: min(312px, calc(100dvw - 24px));
-  background: var(--dcc-popover);
-  color: var(--dcc-text);
-  border: 1px solid var(--dcc-border-strong);
-  border-radius: var(--dcc-radius-12, 12px);
-  overflow: hidden auto;
-  overscroll-behavior: contain;
-}
-
-.dcc-context-options {
-  box-sizing: border-box;
-  max-block-size: min(356px, calc(100dvh - 32px));
-  padding: var(--dcc-space-8, 8px);
-  font-size: var(--dcc-type-14, 14px);
-  line-height: var(--dcc-leading-14, 20px);
-}
-
-.dcc-context-options button {
-  display: flex;
-  inline-size: 100%;
-  min-block-size: 36px;
-  padding-block: 6px;
-  border-radius: var(--dcc-radius-8, 8px);
-}
-
-.dcc-context-options button[aria-pressed="true"] { font-weight: 500; }
-.dcc-context-options button:focus-visible { outline-offset: -2px; }
-
-.dcc-context-options p,
-.dcc-context-options small {
-  color: var(--dcc-secondary);
-  font-size: var(--dcc-type-12, 12px);
-  line-height: var(--dcc-leading-12, 16px);
-  font-weight: 400;
-  overflow-wrap: anywhere;
-}
-
-.dcc-context-options p,
-.dcc-context-current { padding: 8px; }
-
-.dcc-context-description {
-  min-inline-size: 0;
-  flex: 1;
-}
-
-.dcc-context-current {
-  border-block-end: 1px solid var(--dcc-divider);
-}
-
-.dcc-context-search {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-  padding-inline: 8px 4px;
-  margin-block-end: 6px;
-  border-radius: var(--dcc-radius-8, 8px);
-  background: var(--dcc-canvas);
-  color: var(--dcc-secondary);
-}
-
-.dcc-context-search input {
-  inline-size: 100%;
-  min-inline-size: 0;
-  min-block-size: 36px;
-  flex: 1;
-  background: none;
-  color: var(--dcc-text);
-  outline: none;
-}
-
-.dcc-context-search button {
-  inline-size: 32px;
-  min-block-size: 32px;
-  justify-content: center;
 }
 
 @container project-context (min-width: 420px) and (max-width: 579px) {
@@ -251,22 +118,18 @@
 
 @media (pointer: coarse) {
   .dcc-context-row,
-  .dcc-context-row > .dcc-context-trigger,
-  .dcc-context-options button,
-  .dcc-context-search input {
+  .dcc-context-row > .dcc-context-trigger {
     min-block-size: var(--dcc-target, 44px);
   }
 
-  .dcc-context-row > [data-context-trigger="branch"],
-  .dcc-context-search button { min-inline-size: var(--dcc-target, 44px); }
+  .dcc-context-row > [data-context-trigger="branch"] { min-inline-size: var(--dcc-target, 44px); }
 
   .dcc-context-row > .dcc-context-trigger { border-radius: var(--dcc-target, 44px); }
   .dcc-context-row > .dcc-context-trigger:focus-visible { outline-offset: -2px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .dcc-project-context > button,
-  .dcc-context-options button { transition: none; }
+  .dcc-project-context > button { transition: none; }
 }
 
 .dcc-context-options .dcc-registration-track {

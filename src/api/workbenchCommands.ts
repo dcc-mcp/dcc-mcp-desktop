@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
+import { linkedDcc, readLinkedInstances } from '../platform/linkedDcc';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import type { DetectedAgent, IngressMode, ProvisionResult } from '../types/agent';
@@ -1483,6 +1484,8 @@ function mergeBridgeEndpoints(
 export async function discoverLiveDccs(
   options?: DiscoverLiveDccsOptions,
 ): Promise<LiveDccEndpoint[]> {
+  const bound = linkedDcc();
+  if (bound !== undefined) return bound ? readLinkedInstances(bound) : [];
   const customEndpoints = (options?.customEndpoints ?? []).filter(
     (ep) => ep && ep.enabled !== false && Boolean(ep.endpoint_url?.trim()),
   );

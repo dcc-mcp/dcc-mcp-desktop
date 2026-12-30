@@ -224,6 +224,13 @@ describe('public Agent UI activity', () => {
     expect(expanded).toContain('Checking shader assignments.');
     expect(expanded).toContain('data-activity-kind="tool"');
   });
+
+  it('keeps activity typography smaller and dimmer than the primary transcript', () => {
+    const css = readFileSync(new URL('./activityTrace.css', import.meta.url), 'utf8');
+    expect(css).toContain('color: var(--dcc-chat-activity, var(--dcc-muted));');
+    expect(css).toContain('font-size: 12px;');
+    expect(css).toContain('font-size: 11px;');
+  });
 });
 
 describe('chronological activity disclosures', () => {

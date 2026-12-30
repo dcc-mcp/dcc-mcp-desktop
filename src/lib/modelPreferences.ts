@@ -114,7 +114,10 @@ export function loadModelPreference(scope: ModelPreferenceScope): ModelPreferenc
 export function saveModelPreference(
   scope: ModelPreferenceScope,
   values: Pick<ModelPreferenceValues, 'model' | 'effort' | 'tier'>,
+  target: 'agent' | 'session' = 'agent',
 ): void {
+  // A session ACP write conveys no choice for new conversations.
+  if (target === 'session' && !scope.sessionId?.trim()) return;
   const store = storage();
   if (!store) return;
   const savedAt = Date.now();
@@ -127,7 +130,7 @@ export function saveModelPreference(
   try {
     const serialized = JSON.stringify(next);
     store.setItem(scopedKey(scope), serialized);
-    if (scope.sessionId) {
+    if (target === 'agent' && scope.sessionId) {
       store.setItem(scopedKey({ ...scope, sessionId: undefined }), serialized);
     }
   } catch {

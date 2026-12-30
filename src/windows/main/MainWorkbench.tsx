@@ -1,4 +1,6 @@
 import { isVoxySkin } from '../../types/workbench';
+import { currentLinkedDcc, linkedDcc, readLinkedInstances } from '../../platform/linkedDcc';
+import { connectLinkedInput, workbenchParentOrigins } from '../../platform/linkedInput.js';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { version as desktopVersion } from '../../../package.json';
 import { attachPersonalSidebar, isSidebarAvailable, sidebarPanel } from '../../api/manageSidebar';
@@ -121,7 +123,7 @@ const WhatsNewShowcaseModal = lazy(() =>
   })),
 );
 import { PersonalMemoryView } from './PersonalMemoryView';
-import { useCuaNavigation } from './settings/cuaNavigation';
+import { cuaNavigation, useCuaNavigation } from './settings/cuaNavigation';
 import { RailSecondaryView } from './RailSecondaryViews';
 import { RightMultiTabPane } from './RightMultiTabPane';
 import { privateDisplay } from '../../api/privateDisplay';
@@ -202,6 +204,9 @@ export default function MainWorkbench() {
     activeRightTabId,
   } = workbench;
   useCuaNavigation(railView, setRailView);
+  useEffect(() => {
+    if (railView === 'home') cuaNavigation.commitWorkbenchReady();
+  }, [railView]);
   const activeExternalSession = useExternalSessionsStore((s) => s.activeSession);
   const closeExternalSession = useExternalSessionsStore((s) => s.closeExternalSession);
 
@@ -312,7 +317,32 @@ export default function MainWorkbench() {
   const isMobileHttpLayout = platformCaps.isMobileWeb;
   const mobileConversation = isMobileHttpLayout && mobileTab === 'chat' && railView !== 'memory' && railView !== 'automations';
   const host = useMemo(resolveWorkbenchHost, []);
-  const desktopChat = !host.isEmbeddedDcc && !isMobileHttpLayout && railView === 'home' && !activeExternalSession;
+  const linkedPanel = useMemo(() => linkedDcc(), []);
+  const desktopChat = (!host.isEmbeddedDcc || !!linkedPanel) && !isMobileHttpLayout && railView === 'home' && !activeExternalSession;
+  useEffect(() => {
+    if (!linkedPanel || !host.isEmbeddedDcc || window.parent === window) return;
+    let current = true;
+    let retryDelay = 120;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let releaseInput: (() => void) | undefined;
+    const confirm = async () => {
+      const instances = await readLinkedInstances(linkedPanel);
+      if (!current || !currentLinkedDcc(linkedPanel, linkedPanel.origin)) return;
+      if (instances.length !== 1) {
+        timer = setTimeout(confirm, retryDelay);
+        retryDelay = Math.min(2000, retryDelay * 2);
+        return;
+      }
+      // Readiness is not authority. Revalidate the full identity on every send.
+      const message = {type:'dcc-buddy:workbench-ready', instanceId:linkedPanel.id, hostPid:linkedPanel.pid};
+      for (const origin of workbenchParentOrigins) {
+        window.parent.postMessage(message, origin);
+      }
+      releaseInput = connectLinkedInput(linkedPanel);
+    };
+    void confirm();
+    return () => { current=false; clearTimeout(timer); releaseInput?.(); };
+  }, [linkedPanel, host.isEmbeddedDcc]);
   const panelRow = usePanelContainer(viewportWidth);
   const panelWidth = panelRow.width;
   const chat = useChatLayout({
@@ -1491,7 +1521,7 @@ export default function MainWorkbench() {
           ? 'bg-[var(--dcc-sidebar)]'
           : 'bg-[var(--dcc-canvas)]'
       }`}>
-      {host.isEmbeddedDcc ? (
+      {linkedPanel && desktopChat ? null : host.isEmbeddedDcc ? (
         <header data-dcc-slot="header" className="dcc-dock-bar flex shrink-0 items-center justify-between gap-2 border-b border-[var(--dcc-divider)] bg-[var(--dcc-sidebar)] px-2 select-none">
           <button type="button" onClick={() => setAgentProfileOpen(!agentProfileOpen)}
             aria-expanded={agentProfileOpen} className="flex min-w-0 items-center gap-2 text-left">
@@ -1545,7 +1575,7 @@ export default function MainWorkbench() {
         <CustomTitlebar chat={desktopChat ? chat : undefined} showUpdates={!showIconRail && (railView === 'plugins' || railView === 'settings' || Boolean(dccSetupTargetId))} />
       )}
 
-      {dock && railView === 'home' && (
+      {dock && !linkedPanel && railView === 'home' && (
         <div className="dc-host-panel shrink-0" data-dcc-slot="panel">
           <strong>{dock.policy.name}</strong>
           <span>{dock.policy.panel}</span>
@@ -1733,7 +1763,7 @@ export default function MainWorkbench() {
           <WhatsNewShowcaseModal />
         </Suspense>
       )}
-      {desktopChat && !wizardOpen && !whatsNewOpen && <AnchoredMicroTourPopover />}
+      {desktopChat && !linkedPanel && !wizardOpen && !whatsNewOpen && <AnchoredMicroTourPopover />}
       <AgentBotBindingDrawer />
       <MuseGoalsDrawer />
       {filePickerOpen && (

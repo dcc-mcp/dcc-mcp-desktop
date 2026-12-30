@@ -3,6 +3,9 @@ use axum::routing::get;
 use reqwest::Client;
 use std::sync::atomic::AtomicU32;
 
+#[path = "composer_attachment_tests.rs"]
+mod attachment_tests;
+
 const A: &str = "23456789-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const B: &str = "23456789-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 
@@ -510,6 +513,69 @@ async fn native_bootstrap_rejects_spoofed_peers_and_ambient_authority() {
     .await;
     assert_eq!(success(probe()).await["state"], "pairingRequired");
     assert_eq!(fixture.assistant.grants.entries.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn linked_boot_and_refresh_do_not_allocate_a_private_runtime_or_shadow_session() {
+    use std::sync::atomic::AtomicU16;
+    let core = Arc::new(CoreFixture::default());
+    let fixture = NativeFixture::new(&core).await;
+    let port = Arc::new(AtomicU16::new(41901));
+    let current = Arc::clone(&port);
+    fixture
+        .assistant
+        .grants
+        .workbench
+        .publish(move || Some(current.load(Ordering::Acquire)));
+    let token = fixture.bootstrap(A).await;
+    let call = |op: &str, data: Value| fixture.request(A, op, data).bearer_auth(&token);
+    let grant = fixture
+        .assistant
+        .grants
+        .entries
+        .lock()
+        .unwrap()
+        .get(&token)
+        .cloned()
+        .unwrap();
+    assert!(grant.runtime.get().is_none());
+    for expected in [41901_u16, 41902] {
+        port.store(expected, Ordering::Release);
+        let snapshot = success(call(
+            "getSnapshot",
+            json!({"sessionId":null,"handoffVersion":1}),
+        ))
+        .await;
+        assert_eq!(snapshot["workbench"]["port"], expected);
+        assert_eq!(snapshot["workbench"]["instanceId"], A);
+        assert_eq!(snapshot["workbench"]["hostPid"], std::process::id());
+        assert_eq!(snapshot["sessions"], json!([]));
+        assert_eq!(success(call("status", json!({}))).await["state"], "ready");
+        assert!(grant.runtime.get().is_none());
+    }
+    rejected(
+        call("getSnapshot", json!({"sessionId":"foreign"})),
+        StatusCode::NOT_FOUND,
+        "conversation_unavailable",
+    )
+    .await;
+    rejected(
+        call("create", json!({"agentId":"other"})),
+        StatusCode::BAD_REQUEST,
+        "invalid_request",
+    )
+    .await;
+    assert!(grant.runtime.get().is_none());
+    // A legacy client may still explicitly request a portable session.
+    let created = success(call("create", json!({"agentId":AGENT_ID}))).await;
+    assert!(grant.runtime.get().is_some());
+    let opened = success(call("open", json!({"sessionId": created["sessionId"]}))).await;
+    assert_eq!(opened["sessionId"], created["sessionId"]);
+    assert!(opened.get("workbench").is_none());
+    let empty = success(call("getSnapshot", json!({"sessionId":null}))).await;
+    assert!(empty.get("workbench").is_none());
+    assert_eq!(empty["sessions"].as_array().unwrap().len(), 1);
+    fixture.assistant.grants.close();
 }
 
 #[tokio::test]

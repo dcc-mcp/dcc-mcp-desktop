@@ -8,6 +8,8 @@ pub mod embedded_assistant;
 pub mod handoff_ledger;
 pub mod project_folder;
 pub mod voice;
+#[cfg(windows)]
+pub mod windows_tcp;
 pub use dcc_voice_bridge as voice_bridge;
 
 /// Desktop chat and the embedded broker share one native microphone owner.

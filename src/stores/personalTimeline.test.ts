@@ -685,4 +685,46 @@ describe('personal timeline windows', () => {
     // Draft stays intact and no thread with undefined id/cuemeshSessionId is inserted.
     expect(store.getState().threads.every((t) => typeof t.id === 'string' && typeof t.cuemeshSessionId === 'string')).toBe(true);
   });
+
+  it('preserves runReviewResolved across non-exact timeline merges and clears it on a new failure or recovery', async () => {
+    const run = 'review-merge-run';
+    const request = setup().mockResolvedValue(page([prompt(run)], false));
+    vi.mocked(cuemeshClient.listPersonalLanes).mockResolvedValue({ active: [], recent: [] });
+    await store.getState().syncPersonalTimeline();
+
+    // Mark the failed turn as reviewed with an attachment-like reply difference so the next poll takes the non-exact branch.
+    store.setState((state) => ({
+      threads: state.threads.map((t) =>
+        t.id !== state.threads[0].id
+          ? t
+          : {
+              ...t,
+              turns: t.turns.map((turn) => ({
+                ...turn,
+                streaming: false,
+                errorText: 'needs_reconciliation',
+                failedAtMs: 1234,
+                runReviewResolved: true,
+              })),
+            },
+      ),
+    }));
+
+    // Non-exact merge: reply picture forces rebuilding the turn while keeping the same failure record.
+    const replyWithPicture = { ...messages[1], run_id: run, content: '', images: [picture] };
+    request.mockResolvedValue(page([prompt(run), replyWithPicture], false, 601));
+    await store.getState().syncPersonalTimeline();
+    let merged = store.getState().threads[0].turns[0];
+    expect(merged.errorText).toBe('needs_reconciliation');
+    expect(merged.failedAtMs).toBe(1234);
+    expect(merged.runReviewResolved).toBe(true);
+
+    // When a new active lane starts for the same run, runReviewResolved must be cleared.
+    vi.mocked(cuemeshClient.listPersonalLanes).mockResolvedValue({ active: [lane(run)], recent: [] });
+    pendingWatch();
+    await store.getState().syncPersonalTimeline();
+    merged = store.getState().threads[0].turns[0];
+    expect(merged.errorText).toBeUndefined();
+    expect(merged.runReviewResolved).toBeUndefined();
+  });
 });

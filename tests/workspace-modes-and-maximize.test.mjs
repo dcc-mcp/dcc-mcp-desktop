@@ -516,7 +516,8 @@ test('Windows frameless maximize fix and Tauri window capabilities contract are 
   assert.match(mainRs, /mod window_frame;/);
   assert.match(mainRs, /window_frame::install_windows_maximize_fix\(&window\)/);
   assert.match(mainRs, /window_frame::fit_window_to_monitor\(&window\)/);
-  assert.match(mainRs, /embedded_assistant::start\(app\.handle\(\), window_frame::fit_window_to_monitor\)/);
+  assert.match(mainRs, /embedded_assistant::start\(\s*app\.handle\(\),\s*window_frame::fit_window_to_monitor,\s*move \|\|/);
+  assert.match(mainRs, /status\.web_bundle_hosted[\s\S]*?!status\.lan_enabled[\s\S]*?then_some\(status\.port\)/);
   assert.match(mainRs, /ScaleFactorChanged[\s\S]*?window_frame::fit_window_to_monitor\(&ww\)/);
 
   const caps = JSON.parse(

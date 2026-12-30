@@ -88,6 +88,28 @@ function prepareStore() {
 }
 
 describe('useWorkbenchStore ACP turn timing', () => {
+  it('keeps an expired sign-in distinct from an idle timeout and does not replay the admitted run', async () => {
+    prepareStore();
+    const error = 'Failed to authenticate: OAuth session expired and could not be refreshed';
+    const failed = new Date(failedAtMs).toISOString();
+    vi.spyOn(cuemeshClient, 'watchSessionRun').mockImplementation(async ({ onEvents }) => {
+      onEvents([
+        event(0, 'prompt.started', new Date(startedAtMs).toISOString()),
+        event(1, 'prompt.provider_failed', failed, { error }),
+        event(2, 'prompt.failed', failed, { error }),
+      ], 3);
+      return { id: 'run_timing_1', session_id: 'ses_timing_1', status: 'failed', error };
+    });
+
+    await useWorkbenchStore.getState().sendPrompt();
+    expect(classifyAsWorkbenchDoes()).toMatchObject({
+      kind: 'auth', titleKey: 'chat.failure.authTitle', hintKey: 'chat.failure.authHint', rawDetail: '',
+    });
+    expect(cuemeshClient.startSessionRun).toHaveBeenCalledOnce();
+    expect(cuemeshClient.watchSessionRun).toHaveBeenCalledOnce();
+    expect(useWorkbenchStore.getState().queuedPrompts).toHaveLength(0);
+  });
+
   it('ignores unowned or cross-session timing even with a newer event position', async () => {
     prepareStore();
     const started = new Date(startedAtMs).toISOString();

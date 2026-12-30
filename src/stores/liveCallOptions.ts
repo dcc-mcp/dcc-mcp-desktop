@@ -91,6 +91,9 @@ function matchesSelection(model: string | null | undefined, effective: string | 
 }
 
 const optionTimeout = 8000;
+// A model change may first need a cold catalog read on the server (up to
+// 15 seconds). Keep ordinary controls and the readback on the shorter limit.
+const modelChangeTimeout = 20000;
 const clearPending = { pendingModel: null, pendingModelLabel: null };
 const validCounter = (value: unknown): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
@@ -333,7 +336,7 @@ export function createLiveOptionSync(deps: OptionSyncDeps, initialRevision?: num
       const ack = await withLiveDeadline(deps.patch({
         model, effort,
         ...(callScoped && model && { expectedModelRevision: revision }),
-      }), optionTimeout, deps.signal);
+      }), model ? modelChangeTimeout : optionTimeout, deps.signal);
       if (!deps.current()) return;
       // A later sequenced event outranks an unordered or older acknowledgement.
       const acknowledged = ack?.modelRevision ?? ack?.revision;
@@ -406,6 +409,9 @@ export function createLiveOptionSync(deps: OptionSyncDeps, initialRevision?: num
     const changes: LiveCallRunOptionsSync = {};
     if (model && model !== (pendingModel ?? activeModel)) {
       changes.model = model;
+      // A late modelRevision can upgrade a call after the session picker
+      // attached. A new call-only choice must never consult or write that picker.
+      if (callScoped && !scope) execution = undefined;
       if (scope) {
         execution = scope;
         changes.execution = scope;

@@ -1,7 +1,7 @@
 import { isLiveCallActive } from '@dcc-mcp/live-call/types';
 import { cuemeshClient, type CueMeshRunRecord } from '../api/cuemeshClient';
 import type { CueMeshRunCapabilities } from '../api/runAdmission';
-import { fullAccessTransition, SessionPolicyError, type SessionPolicy, type SessionPolicyScope } from '../api/sessionPolicy';
+import { fullAccessTransition, policyRequiresElevation, SessionPolicyError, type SessionPolicy, type SessionPolicyScope } from '../api/sessionPolicy';
 import i18n from '../i18n';
 import { isDraftThreadId } from '../lib/threadLifecycle';
 import { isTauriShell, usesManagedCueMeshOrigin } from '../platform/platformAdapter';
@@ -47,10 +47,7 @@ function confirmedTransport() {
 }
 
 export function includesFullAccess(policy?: SessionPolicy | null): boolean {
-  return [policy?.desired, policy?.configured, policy?.effective].some(value => value && (
-    value.sandbox === 'danger-full-access' || value.approval_policy === 'never' ||
-    ['auto', 'danger-full-access', 'bypassPermissions'].includes(value.permission_mode ?? '')
-  ));
+  return !!policy && policyRequiresElevation(policy);
 }
 
 export function displayedFullAccess(sessionId: string) {

@@ -83,6 +83,32 @@ function selectOnlineThread() {
   return engineOwner(thread, 'lead', cuemeshClient.getConnectionRevision());
 }
 
+it('offers a separately enrolled runner without mutating the current engine or sending the draft', async () => {
+  selectOnlineThread();
+  const target = { ...useWorkbenchStore.getState().cuemeshAgents[0], id: 'codex', can_chat: true, available: true };
+  const runtimes = [{ agent_id: 'codex', entrypoints: { acp: {
+    protocol: 'codex-app-server', available: true, configured: true,
+  } } }];
+  const createNewThread = vi.fn(async () => 'next');
+  useWorkbenchStore.setState({ cuemeshAgents: [target], cuemeshRuntimes: runtimes, createRuntimeThread: createNewThread });
+  vi.spyOn(cuemeshClient, 'getEngineOptions').mockResolvedValue({ ...engineCatalog, engines: [] });
+  vi.spyOn(cuemeshClient, 'listAgents').mockResolvedValue([target]);
+  let resolve!: (r: Awaited<ReturnType<typeof cuemeshClient.listRuntimes>>) => void;
+  vi.spyOn(cuemeshClient, 'listRuntimes').mockImplementation(() => new Promise(done => { resolve = done; }));
+  await act(async () => { view = create(h(ComposerModelPicker, props)); });
+  click('composer-runtime-codex');
+  expect(createNewThread).not.toHaveBeenCalled();
+  click('composer-runtime-new-chat');
+  click('composer-runtime-new-chat');
+  expect(cuemeshClient.listRuntimes).toHaveBeenCalledTimes(1);
+  await act(async () => {
+    resolve({ runtimes, inventory: { installed: [], probes: [], pending: false }, installedCommands: [] });
+  });
+  expect(createNewThread).toHaveBeenCalledExactlyOnceWith('codex', expect.any(Number), expect.any(Function));
+  expect(props.onSelect).not.toHaveBeenCalled();
+  expect(useWorkbenchStore.getState().composerText).toBe('keep this draft');
+});
+
 it.each([true, false])('stages an exact choice only after confirmation with explicit history=%s', async include => {
   const owner = selectOnlineThread();
   const browse = vi.spyOn(cuemeshClient, 'getEngineOptions').mockResolvedValue(engineCatalog);

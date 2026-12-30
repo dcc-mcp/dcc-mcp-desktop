@@ -15,7 +15,13 @@ import type { PublishedImage } from '../vendor/conversation/images';
 import type { TranscriptBlock } from '../vendor/conversation/transcript-types';
 import { eventPageLimit, readEventPage, type SessionEventPosition } from '../lib/cueMeshCursor';
 import { isAssistantSnapshot, sessionMessages } from '../lib/chatTranscript';
-import { resolveApprovalDescription, type ApprovalToolContext } from '../lib/approvalDescription';
+import {
+  isNativeCommandApprovalTitle,
+  parseCommandExecutionIdentity,
+  resolveApprovalDescription,
+  type ApprovalToolContext,
+  type CommandExecutionApprovalIdentity,
+} from '../lib/approvalDescription';
 import i18n from '../i18n';
 import { assertRunOwner, belongsToRun, withLiveExecution, type LiveRunOptions, type ToolEventData } from '../lib/assistantExecution';
 import {
@@ -272,6 +278,9 @@ export interface CueMeshPendingApproval {
   expires_at?: string;
   options: CueMeshApprovalOption[];
   call_id?: string;
+  approval_kind?: string;
+  command_execution?: CommandExecutionApprovalIdentity;
+  native_command_identified?: boolean;
 }
 
 export interface CueMeshRunRecord {
@@ -321,6 +330,8 @@ export interface CueMeshPromptEvent extends SessionEventPosition {
     error?: string | null;
     title?: string;
     detail?: string;
+    approval_kind?: string;
+    command_execution?: CommandExecutionApprovalIdentity;
     summary?: string;
     layers?: Record<string, unknown>;
     option_id?: string;
@@ -389,6 +400,24 @@ function isFetchUnavailableError(error: unknown): boolean {
   return message.includes('Loopback HTTP request failed');
 }
 
+// The native loopback transport can finish after abort. Bound the caller's wait
+// and keep model publication outside the race so late replies cannot select a model.
+async function withModelDeadline<T>(ms: number, operation: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const deadline = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        controller.abort();
+        reject(new Error('Model request timed out'));
+      }, ms);
+    });
+    return await Promise.race([operation(controller.signal), deadline]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export class CueMeshClient {
   private baseUrl: string;
   private studioBridgeUrl: string;
@@ -450,7 +479,8 @@ export class CueMeshClient {
   }
 
   private preferenceAccount?: Promise<string | null>;
-  private readonly profileModels = new Map<string, string>();
+  private readonly profileModels = new Map<string, { model: string | null; order: number; revision?: number }>();
+  private modelOrder = 0;
   private endpointGeneration = 0;
   private htmlBridgeGeneration = 0;
   private currentPreferenceScopes = new WeakSet<ModelPreferenceScope>();
@@ -522,7 +552,7 @@ export class CueMeshClient {
     if (!scope || !this.isCurrentModelCatalog(catalog, agentId, sessionId)) return;
     saveModelPreference({ ...scope, sessionId: sessionId || undefined }, {
       model: catalog.currentModel, effort: catalog.currentEffort, tier: catalog.currentTier,
-    });
+    }, catalog.source === 'acp_options' ? 'session' : 'agent');
   }
 
   setEndpoint(baseUrl: string, bearerToken?: string, studioBridgeUrl?: string): void {
@@ -593,6 +623,7 @@ export class CueMeshClient {
       headers: this.headers(init?.jsonBody !== undefined, init?.extraHeaders),
       body: init?.jsonBody !== undefined ? JSON.stringify(init.jsonBody) : init?.body,
       ...(init?.redirect ? { redirect: init.redirect } : {}),
+      ...(init?.cache ? { cache: init.cache } : {}),
       signal: init?.signal,
     });
     if (!resp.ok) {
@@ -629,21 +660,28 @@ export class CueMeshClient {
 
   async listAgents(signal?: AbortSignal): Promise<CueMeshAgentProfile[]> {
     const generation = this.endpointGeneration;
+    const order = ++this.modelOrder;
     const { data } = await this.requestJson<{
       agents?: Array<Record<string, unknown>>; templates?: unknown[];
-    }>('/api/v1/agents', { signal, redirect: 'error' });
+    }>('/api/v1/agents', { signal, redirect: 'error', cache: 'no-store' });
     const templates = new Set(Array.isArray(data?.templates) ? data.templates.filter(item => typeof item === 'string') : []);
     const list = Array.isArray(data?.agents) ? data.agents : [];
-    if (generation === this.endpointGeneration) {
-      this.profileModels.clear();
-      for (const row of list) {
-        if (typeof row.id === 'string' && typeof row.model === 'string' && row.model) {
-          this.profileModels.set(row.id, row.model);
-        }
+    const current = generation === this.endpointGeneration && !signal?.aborted;
+    if (current) {
+      const present = new Set(list.map(row => row.id));
+      for (const [id, known] of this.profileModels) {
+        if (known.order < order && !present.has(id)) this.profileModels.delete(id);
       }
     }
     return list.map((raw) => {
       const id = String(raw.id ?? '');
+      let model = typeof raw.model === 'string' ? raw.model : null;
+      if (current && typeof raw.id === 'string') {
+        // The directory has no per-agent ETags. A read issued before a confirmed write cannot undo it.
+        const known = this.profileModels.get(id);
+        if (known && known.order > order) model = known.model;
+        else this.profileModels.set(id, { model, order, revision: known?.model === model ? known.revision : undefined });
+      }
       return {
         id,
         type: typeof raw.type === 'string' ? raw.type : 'generic',
@@ -661,7 +699,7 @@ export class CueMeshClient {
         avatar: typeof raw.avatar === 'string' ? raw.avatar : null,
         description: typeof raw.description === 'string' ? raw.description : '',
         instructions: typeof raw.instructions === 'string' ? raw.instructions : '',
-        model: typeof raw.model === 'string' ? raw.model : null,
+        model,
         isLead: id === 'voxy-lead' || id === 'claude-lead' || raw.role === 'lead',
         isRuntimeTemplate: !!id && templates.has(id),
         ...(typeof raw.enabled === 'boolean' && { enabled: raw.enabled }),
@@ -779,6 +817,31 @@ export class CueMeshClient {
     };
   }
 
+  private async readAgentModel(agentId: string, signal: AbortSignal) {
+    const generation = this.endpointGeneration;
+    const { data, etag } = await this.requestJson<{ id?: string; model?: string }>(
+      `/api/v1/agents/${encodeURIComponent(agentId)}`, { signal, redirect: 'error', cache: 'no-store' },
+    );
+    const known = this.profileModels.get(agentId);
+    const model = typeof data?.model === 'string' ? data.model : null;
+    if (signal.aborted || generation !== this.endpointGeneration || data?.id !== agentId || etag === null ||
+        (known?.revision !== undefined && (etag < known.revision ||
+          (etag === known.revision && model !== known.model)))) {
+      throw new Error('Unable to verify the current agent revision');
+    }
+    return { model, revision: etag };
+  }
+
+  /** Read one shared agent choice without rediscovering runtimes or refreshing the whole directory. */
+  async refreshAgentModel(agentId: string): Promise<string | null> {
+    const generation = this.endpointGeneration;
+    const order = ++this.modelOrder;
+    const snapshot = await withModelDeadline(5000, signal => this.readAgentModel(agentId, signal));
+    if (generation !== this.endpointGeneration || (this.profileModels.get(agentId)?.order ?? 0) > order) return null;
+    this.profileModels.set(agentId, { ...snapshot, order });
+    return snapshot.model;
+  }
+
   /**
    * Persist the agent's default model so a new session starts from the model
    * the person picked in chat. Separate from `updateAgentProfile` because that
@@ -786,22 +849,24 @@ export class CueMeshClient {
    */
   async setAgentModel(agentId: string, model: string): Promise<void> {
     const generation = this.endpointGeneration;
-    const current = await this.requestJson<Record<string, unknown>>(
-      `/api/v1/agents/${encodeURIComponent(agentId)}`,
-    );
-    if (generation !== this.endpointGeneration || current.data?.id !== agentId || current.etag === null) {
-      throw new Error('Unable to verify the current agent revision');
-    }
-    const saved = await this.requestJson<{ id?: string; model?: string }>(`/api/v1/agents/${encodeURIComponent(agentId)}`, {
-      method: 'PATCH',
-      extraHeaders: { 'If-Match': `"${current.etag}"` },
-      jsonBody: { model },
+    const revision = await withModelDeadline(8000, async signal => {
+      const current = await this.readAgentModel(agentId, signal);
+      if (generation !== this.endpointGeneration || signal.aborted) throw new Error('CueMesh endpoint changed');
+      const saved = await this.requestJson<{ id?: string; model?: string }>(`/api/v1/agents/${encodeURIComponent(agentId)}`, {
+        method: 'PATCH', signal, redirect: 'error',
+        extraHeaders: { 'If-Match': `"${current.revision}"` },
+        jsonBody: { model },
+      });
+      if (saved.data?.id !== agentId || saved.data?.model !== model ||
+          saved.etag === null || saved.etag <= current.revision) {
+        throw new Error('Agent model was not confirmed');
+      }
+      return saved.etag;
     });
-    if (generation !== this.endpointGeneration || saved.data?.id !== agentId || saved.data?.model !== model ||
-        saved.etag === null || saved.etag <= current.etag) {
+    if (generation !== this.endpointGeneration || revision < (this.profileModels.get(agentId)?.revision ?? 0)) {
       throw new Error('Agent model was not confirmed');
     }
-    this.profileModels.set(agentId, model);
+    this.profileModels.set(agentId, { model, revision, order: ++this.modelOrder });
   }
 
   async updateAgentProfile(
@@ -892,6 +957,52 @@ export class CueMeshClient {
       },
     );
     return data;
+  }
+
+  async getSessionMeta(
+    sessionId: string,
+    signal?: AbortSignal,
+    timeoutMs = 10_000,
+  ): Promise<CueMeshRawSession> {
+    const requestPromise = this.requestJson<CueMeshRawSession>(
+      `/api/v1/sessions/${encodeURIComponent(sessionId)}`,
+      signal ? { signal } : undefined,
+    ).then(({ data }) => data);
+
+    if (timeoutMs <= 0 && !signal) {
+      return requestPromise;
+    }
+
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let onAbort: (() => void) | undefined;
+    const deadlinePromise = new Promise<never>((_, reject) => {
+      if (signal?.aborted) {
+        reject(signal.reason instanceof Error ? signal.reason : new Error('Session metadata request aborted'));
+        return;
+      }
+      if (timeoutMs > 0) {
+        timer = setTimeout(() => {
+          reject(new Error(`Session metadata request timed out after ${timeoutMs}ms`));
+        }, timeoutMs);
+      }
+      if (signal) {
+        onAbort = () => {
+          reject(signal.reason instanceof Error ? signal.reason : new Error('Session metadata request aborted'));
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
+    });
+
+    try {
+      return await Promise.race([requestPromise, deadlinePromise]);
+    } catch (error) {
+      // Prevent an unhandled rejection if the underlying transport ignores AbortSignal and rejects later.
+      void requestPromise.catch(() => {});
+      throw error;
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+      if (signal && onAbort) signal.removeEventListener('abort', onAbort);
+    }
   }
 
   async deleteSession(sessionId: string): Promise<void> {
@@ -1186,7 +1297,7 @@ export class CueMeshClient {
       const sessionCurrent = catalog.source === 'acp_options';
       const accepted = (values: string[], ...candidates: (string | undefined | null)[]) =>
         candidates.find((value): value is string => !!value && values.includes(value)) ?? values[0];
-      const profile = this.profileModels.get(agentId);
+      const profile = this.profileModels.get(agentId)?.model;
       const filterOverride = (value: string | undefined | null) =>
         hasCodexCompatibleModel &&
         (value === 'default' || isIncompatibleModelBackendPair(value, inferredBackend))
@@ -1200,8 +1311,9 @@ export class CueMeshClient {
       const model =
         [
           filterCatalogDefault(sessionCurrent ? catalog.currentModel : undefined),
-          filterOverride(saved?.model),
+          // Ordinary runs share the confirmed agent choice across origins and sessions.
           filterOverride(profile),
+          filterOverride(saved?.model),
           filterCatalogDefault(catalog.currentModel),
         ].find((value): value is string => !!value && modelValues.includes(value)) ?? modelFallback;
       const effort = accepted(catalog.efforts.map((entry) => entry.value),
@@ -1383,10 +1495,10 @@ export class CueMeshClient {
   }
 
   async setSessionAcpOption(sessionId: string, configId: string, value: string): Promise<void> {
-    await this.requestJson(`/api/v1/sessions/${encodeURIComponent(sessionId)}/acp-options`, {
-      method: 'PUT',
+    await withModelDeadline(8000, signal => this.requestJson(`/api/v1/sessions/${encodeURIComponent(sessionId)}/acp-options`, {
+      method: 'PUT', signal, redirect: 'error',
       jsonBody: { configId, value },
-    });
+    }));
   }
 
   /** Perform a native ACP option request for the workbench permission-mode sync. */
@@ -1591,18 +1703,27 @@ export class CueMeshClient {
     );
     const approvals = Array.isArray(data?.approvals) ? data.approvals : [];
     return approvals.map((approval) => {
+      const { native_command_identified: _untrustedNativeCommandIdentified, ...safeApproval } = approval;
+      const commandExecution = parseCommandExecutionIdentity(safeApproval.command_execution);
       const description = resolveApprovalDescription({
-        title: approval.title,
-        detail: approval.detail,
-        callId: approval.call_id,
+        title: safeApproval.title,
+        detail: safeApproval.detail,
+        callId: safeApproval.call_id,
         events: toolContext?.snapshot(),
-        runId: approval.run_id,
+        runId: safeApproval.run_id,
+        sessionId: safeApproval.session_id || sessionId,
+        approvalKind: safeApproval.approval_kind,
+        commandExecution,
         t: (key, fallback) => i18n.t(key, fallback),
-      }, approval.options);
+      }, safeApproval.options);
       return {
-        ...approval,
+        ...safeApproval,
+        ...(commandExecution ? { command_execution: commandExecution } : {}),
         title: description.title,
         detail: description.detail,
+        ...(isNativeCommandApprovalTitle(description.title) && description.identified
+          ? { native_command_identified: true }
+          : {}),
       };
     });
   }

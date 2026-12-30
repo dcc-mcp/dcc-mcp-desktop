@@ -11,6 +11,7 @@
 //!    A single worker stops owned services, releases the election lease and exits Tauri.
 //!    The updater can synchronously join the very same teardown.
 
+use crate::deep_link::Launch;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, Once, OnceLock};
 use std::time::Duration;
@@ -80,6 +81,7 @@ pub fn sanitize_startup_detail(detail: &str) -> String {
 }
 
 static WAKEUP_APP_HANDLE: OnceLock<AppHandle<Wry>> = OnceLock::new();
+static SHOW_PENDING: AtomicBool = AtomicBool::new(false);
 
 struct ExitGate {
     intent: AtomicU8,
@@ -512,25 +514,76 @@ fn after_previous_exit(
     }
 }
 
+/// Try the existing owner before constructing WebView resources, hashing the
+/// executable for election or running a portable launcher. A miss still elects.
+pub(crate) fn wake_running_desktop(launch: Launch) -> bool {
+    if is_isolated_mode() || launch == Launch::Ordinary {
+        return false;
+    }
+    let Ok(spec) = desktop_service_spec() else {
+        return false;
+    };
+    let layout = EndpointLayout::resolve(&spec);
+    activate_peer(&layout, launch)
+}
+
+fn activate_peer(layout: &EndpointLayout, launch: Launch) -> bool {
+    #[cfg(windows)]
+    let peer_exit = relaunch::observe(layout);
+    #[cfg(windows)]
+    if peer_exit.as_ref().is_some_and(relaunch::draining) {
+        return false;
+    }
+    let accepted = IpcKitControlTransport::new().request_wakeup(
+        &layout.control_endpoint,
+        Some(launch.wakeup().into()),
+        Duration::from_millis(350),
+    );
+    #[cfg(windows)]
+    if peer_exit.as_ref().is_some_and(relaunch::draining) || relaunch::active(layout) {
+        return false;
+    }
+    matches!(accepted, Ok(true))
+}
+
+fn deliver_show_request() {
+    // An activation may arrive after election but before Tauri setup. The
+    // store-before-check and the swap by both paths prevent a lost wakeup.
+    let Some(app) = WAKEUP_APP_HANDLE.get().filter(|app| !is_exiting(app)) else {
+        return;
+    };
+    if !SHOW_PENDING.swap(false, Ordering::AcqRel) {
+        return;
+    }
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let state = handle.state::<Arc<DesktopLifecycleState>>();
+        state.activate_existing_window(&handle);
+    });
+}
+
 /// Elect single-instance ownership via `sidecarkit` before building the Tauri application.
-pub fn bootstrap_single_instance() -> SingleInstanceBootstrap {
+pub(crate) fn bootstrap_single_instance(launch: Launch) -> SingleInstanceBootstrap {
     if is_isolated_mode() {
         return SingleInstanceBootstrap::Primary(Arc::new(DesktopLifecycleState::new(None)));
     }
 
-    after_previous_exit(
-        std::time::Instant::now() + Duration::from_secs(18),
-        try_election,
-    )
+    after_previous_exit(std::time::Instant::now() + Duration::from_secs(18), || {
+        try_election(launch)
+    })
 }
 
-fn try_election() -> Option<SingleInstanceBootstrap> {
+fn try_election(launch: Launch) -> Option<SingleInstanceBootstrap> {
     let Ok(spec) = desktop_service_spec() else {
         return Some(SingleInstanceBootstrap::Primary(Arc::new(
             DesktopLifecycleState::new(None),
         )));
     };
-    let policy = desktop_election_policy();
+    let mut policy = desktop_election_policy();
+    if launch != Launch::Ordinary {
+        policy.dev_takeover = false;
+        policy.force_kill_on_timeout = false;
+    }
     let layout = EndpointLayout::resolve(&spec);
     #[cfg(windows)]
     if relaunch::active(&layout) {
@@ -538,19 +591,12 @@ fn try_election() -> Option<SingleInstanceBootstrap> {
     }
 
     let wakeup_cb: WakeupCallback = Arc::new(|payload| {
-        let Some(app) = WAKEUP_APP_HANDLE.get().filter(|app| !is_exiting(app)) else {
-            return;
-        };
-        let handle = app.clone();
-        let _ = app.run_on_main_thread(move || {
-            let state = handle.state::<Arc<DesktopLifecycleState>>();
-            if !state.activate_existing_window(&handle) || state.is_shutting_down() {
-                return;
-            }
-            if let Some(route) = payload.filter(|r| !r.trim().is_empty() && r != "show_main") {
-                let _ = handle.emit("open-main-route", route);
-            }
-        });
+        // No arbitrary navigation over the control pipe. A panel uses its
+        // own authenticated bootstrap and cannot replace a user's draft.
+        if matches!(payload.as_deref(), Some("show_main") | None) {
+            SHOW_PENDING.store(true, Ordering::Release);
+            deliver_show_request();
+        }
     });
 
     Some(
@@ -565,7 +611,9 @@ fn try_election() -> Option<SingleInstanceBootstrap> {
                 #[cfg(windows)]
                 relaunch::install(&layout);
                 sidecarkit::cleanup_old_binary();
-                evict_legacy_pre_sidecarkit_peers();
+                if launch == Launch::Ordinary {
+                    evict_legacy_pre_sidecarkit_peers();
+                }
                 SingleInstanceBootstrap::Primary(Arc::new(DesktopLifecycleState::new(Some(
                     runtime,
                 ))))
@@ -578,7 +626,7 @@ fn try_election() -> Option<SingleInstanceBootstrap> {
                 let transport = IpcKitControlTransport::new();
                 let result = transport.request_wakeup(
                     &layout.control_endpoint,
-                    Some("show_main".to_string()),
+                    Some(launch.wakeup().into()),
                     Duration::from_millis(900),
                 );
                 #[cfg(windows)]
@@ -597,6 +645,11 @@ fn try_election() -> Option<SingleInstanceBootstrap> {
                 #[cfg(windows)]
                 if relaunch::active(&layout) {
                     return None;
+                }
+                if launch != Launch::Ordinary {
+                    return Some(SingleInstanceBootstrap::PeerWakeupFailed(
+                        "DCC Buddy could not confirm ownership of the running Desktop.".into(),
+                    ));
                 }
                 // Never brick desktop startup if a transient filesystem permission error occurs in temp/runtime dir.
                 crate::startup_diagnostic(&format!(
@@ -661,6 +714,7 @@ pub fn report_unready_startup<R: Runtime>(app: &AppHandle<R>, detail: &str) {
 pub fn attach_app_handle(app: &AppHandle<Wry>, state: &Arc<DesktopLifecycleState>) {
     let _ = state.event_thread.set(std::thread::current().id());
     let _ = WAKEUP_APP_HANDLE.set(app.clone());
+    deliver_show_request();
 
     let maybe_signal = state
         .runtime
@@ -1066,6 +1120,51 @@ mod exit_tests;
 mod tests {
     use super::*;
     use tauri::Listener;
+
+    #[test]
+    fn protocol_launch_reuses_one_control_pipe_without_forwarding_an_external_target() {
+        use sidecarkit::{ControlServer, ShutdownSignal};
+        let root = tempfile::tempdir().unwrap();
+        let endpoint = if cfg!(windows) {
+            format!(r"\\.\pipe\buddy-launch-test-{}", uuid::Uuid::new_v4())
+        } else {
+            root.path()
+                .join("launch.sock")
+                .to_string_lossy()
+                .into_owned()
+        };
+        let spec = desktop_service_spec()
+            .unwrap()
+            .with_endpoint(endpoint)
+            .with_runtime_dir(root.path());
+        let layout = spec.layout();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let _owner = ControlServer::start_with_wakeup(
+            &layout.control_endpoint,
+            spec.current_identity(),
+            ShutdownSignal::new(),
+            Some(Arc::new(move |payload| {
+                sender.send(payload).unwrap();
+            })),
+        )
+        .unwrap();
+        for mode in [Launch::Panel, Launch::Panel, Launch::Show] {
+            assert!(activate_peer(&layout, mode));
+            let command = receiver
+                .recv_timeout(Duration::from_secs(2))
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                command,
+                if mode == Launch::Panel {
+                    "panel_ready"
+                } else {
+                    "show_main"
+                }
+            );
+        }
+        assert!(receiver.try_recv().is_err());
+    }
 
     #[test]
     fn peer_wakeup_acknowledgment_is_required_for_successful_delegation() {

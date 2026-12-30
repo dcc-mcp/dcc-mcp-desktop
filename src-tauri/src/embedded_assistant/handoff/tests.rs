@@ -93,6 +93,19 @@ impl Recorder {
             )
             // Receiver-only HTTP sink. It never forwards calls to a provider.
             .route(
+                "/api/v1/runtimes",
+                get(|| async {
+                    Json(json!({"runtimes":[{
+                        "agent_id":AGENT_ID,
+                        "entrypoints":{"acp":{
+                            "protocol":"claude-cli","transport":"command",
+                            "configured":true,"available":true
+                        }},
+                        "capabilities":{"max_attachments":4,"reference_images":false}
+                    }]}))
+                }),
+            )
+            .route(
                 "/api/v1/sessions",
                 get(|| async { Json(json!({"sessions":[]})) }).post(|| async {
                     Json(json!({"id": format!("offline_{}", Uuid::new_v4().simple()), "agent_id":AGENT_ID}))
@@ -168,10 +181,11 @@ impl Recorder {
         let runtime = Runtime::unscheduled(client, &scope).await.unwrap();
         let g = Arc::new(Grant {
             dictation: Default::default(),
+            workbench_input: Default::default(),
             scope,
             peer: Peer::default(),
             progress: Default::default(),
-            runtime: tokio::sync::Mutex::new(runtime),
+            runtime: tokio::sync::Mutex::new(runtime).into(),
             expires_at: String::new(),
         });
         broker
@@ -700,6 +714,7 @@ fn different_maya_versions_and_unreal_remain_separately_addressed() {
             .runtime
             .lock()
             .await
+            .unwrap()
             .compose_turn(&c.scope, &sc, "Compare", Some(&turn))
             .await
             .unwrap();
@@ -714,6 +729,7 @@ fn different_maya_versions_and_unreal_remain_separately_addressed() {
             .runtime
             .lock()
             .await
+            .unwrap()
             .compose_turn(&c.scope, &sc, "Compare levels", Some(&turn))
             .await
             .unwrap();
@@ -727,6 +743,7 @@ fn different_maya_versions_and_unreal_remain_separately_addressed() {
             .runtime
             .lock()
             .await
+            .unwrap()
             .compose_turn(&b.scope, &sb, "invalid", Some(&turn))
             .await
             .is_err());

@@ -184,25 +184,39 @@ export function computeCoverageSchedule({
   inputsFuzzed = 0,
   shortcutsDispatched = 0,
   modalsEncountered = 0,
+  uniqueControlsClicked = undefined,
 }) {
   const minimumShortcuts = steps >= 20 ? Math.min(5, Math.max(3, Math.floor(steps / 10))) : 0;
+  const minimumControls = steps >= 20 ? Math.min(25, Math.floor(steps / 2)) : 0;
   const remainingSteps = steps - step + 1;
   const needsInput = Boolean(coverageGuided && steps >= 20 && inputsFuzzed < 1);
   const needsModal = Boolean(coverageGuided && steps >= 20 && modalsEncountered < 1);
   const shortcutDeficit = coverageGuided && steps >= 20
     ? Math.max(0, minimumShortcuts - shortcutsDispatched)
     : 0;
+  const controlDeficit = coverageGuided && steps >= 20 && typeof uniqueControlsClicked === 'number'
+    ? Math.max(0, minimumControls - uniqueControlsClicked)
+    : 0;
   const reserveForInput = needsInput ? 1 : 0;
+  const reserveForModal = needsModal ? 1 : 0;
   const forceShortcut = shortcutDeficit > 0 && remainingSteps <= shortcutDeficit;
-  const forceModal = needsModal && !forceShortcut && remainingSteps <= shortcutDeficit + reserveForInput + 2;
+  // The home composer exposes safe dialog triggers. Explore one before
+  // navigation can leave the rest of the schedule on rails without dialogs.
+  const forceModal = needsModal && !forceShortcut &&
+    (step === 1 || remainingSteps <= shortcutDeficit + reserveForInput + 2);
+  const forceControl = controlDeficit > 0 && !forceShortcut && !forceModal &&
+    remainingSteps <= controlDeficit + shortcutDeficit + reserveForInput + reserveForModal;
   return {
     minimumShortcuts,
+    minimumControls,
     remainingSteps,
     needsInput,
     needsModal,
     shortcutDeficit,
+    controlDeficit,
     forceShortcut,
     forceModal,
+    forceControl,
   };
 }
 

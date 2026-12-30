@@ -467,13 +467,14 @@ async function main() {
 
       let actionDesc = '';
       const roll = rng();
-      const { needsInput, needsModal, forceShortcut, forceModal } = computeCoverageSchedule({
+      const { needsInput, needsModal, forceShortcut, forceModal, forceControl } = computeCoverageSchedule({
         steps: opts.steps,
         step,
         coverageGuided: opts.coverageGuided,
         inputsFuzzed: coverage.uniqueInputsFuzzed.size,
         shortcutsDispatched: coverage.shortcutsDispatched,
         modalsEncountered: coverage.modalsEncountered,
+        uniqueControlsClicked: coverage.uniqueControlsClicked.size,
       });
       const inputChoice = needsInput && step >= 6 && !forceShortcut
         ? selectNextChaosTarget(
@@ -505,7 +506,7 @@ async function main() {
         actionDesc = 'key(Escape:exit-modal)';
       }
       // 2. Responsive viewport resize chaos across AuroraView Dock / Compact / Laptop / Desktop.
-      else if (uncoveredVp || (!forceShortcut && opts.resize && step >= 4 && roll < 0.12)) {
+      else if (uncoveredVp || (!forceShortcut && !forceControl && opts.resize && step >= 4 && roll < 0.12)) {
         const nextVp = uncoveredVp ?? CHAOS_VIEWPORTS[Math.floor(rng() * CHAOS_VIEWPORTS.length)];
         activeViewport = nextVp;
         coverage.viewports.add(nextVp.id);
@@ -539,7 +540,7 @@ async function main() {
         actionDesc = await executeControlAction(inputChoice.item, step);
       }
       // 3. Keyboard shortcut chaos (Settings, Profile Drawer, Back, Escape, Tab).
-      else if (forceShortcut || roll < 0.24 || discovered.controls.length === 0) {
+      else if (forceShortcut || (!forceControl && roll < 0.24) || discovered.controls.length === 0) {
         const shortcuts = [
           { name: 'Escape', run: () => dispatchKey('Escape', 'Escape', 0) },
           { name: 'Ctrl+,', run: () => dispatchKey(',', 'Comma', 2) },

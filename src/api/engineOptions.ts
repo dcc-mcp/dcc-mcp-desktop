@@ -179,6 +179,23 @@ export async function readEngineOptions(
   return { agent_id: agentId, session_id: sessionId ?? null, current_engine, execution_required, engines };
 }
 
+/** A preflight is scoped to the current loopback connection and editor. It
+ * cannot authorize a future tool call. Do not send chat content or paths. */
+export async function confirmDccRuntime(
+  client: Connection, agentId: string, protocol: string,
+  target: { app: string; id: string; pid?: number }, signal?: AbortSignal,
+) {
+  if (!identifier(agentId) || !['claude-cli', 'codex-app-server'].includes(protocol) ||
+      !['maya', '3dsmax', 'houdini', 'blender', 'unreal'].includes(target.app) ||
+      !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(target.id) ||
+      !target.pid || !Number.isSafeInteger(target.pid) || target.pid < 1 || target.pid > 0xffffffff) return false;
+  const params = new URLSearchParams({ app: target.app, instance_id: target.id, host_pid: String(target.pid) });
+  const reply = await request(client, 'agents/' + encodeURIComponent(agentId) + '/dcc-runtime?' + params, signal);
+  return record(reply) && reply.agent_id === agentId && reply.app === target.app &&
+    reply.instance_id === target.id && reply.host_pid === target.pid &&
+    reply.protocol === protocol && reply.scope === 'bound-read';
+}
+
 const executionFields = new Set(['engine_id', 'agent_id', 'session_id', 'revision', 'confirmed', 'context']);
 
 /** Snapshot only exact v1 fields. A misspelled or incompatible field cannot turn into a default run. */

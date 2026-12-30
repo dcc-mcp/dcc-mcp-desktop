@@ -21,16 +21,24 @@ def check_bundle(sdk):
     web = lock["web_variants"][pin["version"]]["web"]
     assert web["repo"] == pin["upstream_repository"]
     assert web["revision"] == pin["upstream_commit"]
-    assert web["ci_run"] == pin["upstream_ci_run"]
+    if pin.get("upstream_event") == "pull_request":
+        assert "ci_run" not in web
+        assert web["review_run"] == pin["upstream_ci_run"]
+        assert web["review_merge"] == pin["upstream_merge_commit"]
+    else:
+        assert "review_run" not in web and "review_merge" not in web
+        assert web["ci_run"] == pin["upstream_ci_run"]
     assert web["sha256"] == pin["sha256"] == inventory["sha256"]
 
     # Use the pinned Host SDK workspace builder's actual reader. A stock
     # wheel intentionally has a different baseline and is not a linked kit.
-    from dcc_assistant_host import motion_archive
+    from dcc_assistant_host import bundle, motion_archive
 
     archive = Path(os.environ["DCC_BUDDY_ASSISTANT_PREVIEW_ZIP"])
     assert archive.name == pin["archive"]
-    files = motion_archive._build_linked_files(archive)
+    release = bundle.Release(pin["version"], pin["sha256"])
+    assert archive.stat().st_size == inventory["bytes"]
+    files = motion_archive.read_reviewed(archive, release)
     assert len(files) == inventory["entries"]
     for name, digest in inventory["assets"].items():
         assert hashlib.sha256(files[name]).hexdigest() == digest

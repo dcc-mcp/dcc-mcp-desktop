@@ -79,6 +79,52 @@ afterEach(() => {
 });
 
 describe('session-scoped live execution model binding', () => {
+  it('uses the call revision without requiring a legacy ACP picker id', async () => {
+    const f = setup(true);
+    useWorkbenchStore.setState({ modelCatalog: { ...catalog, modelConfigId: undefined } });
+    expect(controls().modelUnavailable).toBeNull();
+    controls().onSelectModel('large');
+    await vi.waitFor(() => expect(f.state().activeModel).toBe('large'));
+    expect(f.patch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ model: 'large', expectedModelRevision: 0 }));
+    expect(f.api).not.toHaveBeenCalled();
+  });
+
+  it('retires an attached session picker when a later receipt enables call-scoped switching', async () => {
+    const f = setup();
+    await vi.waitFor(() => expect(f.state().modelFeedback).toBeNull());
+    const owner = { callId, sessionId, agentId };
+    f.sync.event({ seq: 2, event: 'live.options.updated', data: { ...owner, model: 'small', modelRevision: 0 } });
+    expect(f.state().liveModelRevision).toBe(0);
+    f.patch.mockResolvedValueOnce({ ...owner, model: 'large', modelRevision: 1, lastSeq: 3 });
+    controls().onSelectModel('large');
+    expect(f.patch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ expectedModelRevision: 0 }));
+    await vi.waitFor(() => expect(f.state().activeModel).toBe('large'));
+    expect(f.puts()).toHaveLength(0);
+  });
+
+  it('offers the same distinct, usable model IDs at dial and while connected', () => {
+    setup(true);
+    useWorkbenchStore.setState({ modelCatalog: {
+      ...catalog, models: [...choices, choices[0], { value: ' ', label: 'Empty' },
+        { value: 'x'.repeat(129), label: 'Too long' }, { value: 'claude-opus', label: 'Other engine' }],
+    } });
+    expect(controls().choices.filter(choice => !choice.disabled).map(choice => choice.value)).toEqual(['small', 'large']);
+    expect(liveChatOptions(sessionId).callModels).toEqual(choices);
+  });
+
+  it.each(['thread', 'catalog', 'audio', 'revision'])('rejects stale run-option picks after a %s change', change => {
+    const f = setup(true);
+    useWorkbenchStore.setState({ modelCatalog: { ...catalog, source: 'run_options' } });
+    const pick = controls().onSelectModel;
+    if (change === 'thread') useWorkbenchStore.setState({ activeThreadId: 'two' });
+    if (change === 'catalog') useWorkbenchStore.setState({ modelCatalog: { ...catalog, models: [...choices] } });
+    if (change === 'audio') useLiveCallStore.setState({ audioStream: {} as MediaStream });
+    if (change === 'revision') useLiveCallStore.setState({ liveModelRevision: 3 });
+    pick('large');
+    expect(f.patch).not.toHaveBeenCalled();
+    expect(f.api).not.toHaveBeenCalled();
+  });
+
   it('uses the admitted connection for model changes, resume and provider controls', async () => {
     const state = useLiveCallStore.getState;
     const connection = { origin: cuemeshClient.getBaseUrl(), sameAccount: () => true };
@@ -226,6 +272,9 @@ describe('session-scoped live execution model binding', () => {
     });
     controls().onSelectModel('large');
     await vi.advanceTimersByTimeAsync(8100);
+    expect(f.read).not.toHaveBeenCalled();
+    expect(f.state().pendingModel).toBe('large');
+    await vi.advanceTimersByTimeAsync(12000);
     expect(f.state()).toMatchObject({ pendingModel: null, modelFeedback: 'rejected', liveModelRevision: 1 });
     expect(f.read).toHaveBeenCalledOnce();
     expect(f.api).not.toHaveBeenCalled();

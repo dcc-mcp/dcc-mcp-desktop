@@ -1,0 +1,62 @@
+name: Installed Windows upgrade
+
+on:
+  workflow_call:
+    inputs:
+      mode:
+        type: string
+        required: true
+      source_commit:
+        type: string
+        required: true
+    outputs:
+      installer_sha256:
+        value: ${{ jobs.installed.outputs.installer_sha256 }}
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  installed:
+    name: Upgrade installed DCC Buddy from signed packages
+    runs-on: windows-latest
+    timeout-minutes: 25
+    outputs:
+      installer_sha256: ${{ steps.upgrade.outputs.installer_sha256 }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_commit }}
+          persist-credentials: false
+          sparse-checkout: src-tauri/tauri.conf.json
+          sparse-checkout-cone-mode: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: release-tools
+          persist-credentials: false
+          sparse-checkout: scripts/ci
+      - name: Download the signed Windows package from this release run
+        if: inputs.mode == 'candidate'
+        uses: actions/download-artifact@v4
+        with:
+          name: desktop-x86_64-pc-windows-msvc
+          path: to
+      - name: Verify public feed, checksums and Tauri signatures before installing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MODE: ${{ inputs.mode }}
+        run: node release-tools/scripts/ci/windows-upgrade.mjs prepare $env:MODE
+      - name: Install, launch, upgrade in place and verify the migrated profile
+        id: upgrade
+        env:
+          DCC_BUDDY_RUNNER_KIND: ${{ runner.environment }}
+          DCC_BUDDY_SOURCE_COMMIT: ${{ inputs.source_commit }}
+        run: ./release-tools/scripts/ci/windows-upgrade.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installed-windows-${{ inputs.mode }}-${{ github.run_attempt }}
+          retention-days: 14
+          path: installed-upgrade.json
+          if-no-files-found: error

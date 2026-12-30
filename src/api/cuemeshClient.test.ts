@@ -343,3 +343,51 @@ describe('CueMeshClient DCC setup fallback', () => {
     expect(invokeMock).not.toHaveBeenCalled();
   });
 });
+
+describe('CueMeshClient getSessionMeta deadline', () => {
+  const originalFetch = globalThis.fetch;
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    globalThis.fetch = originalFetch;
+  });
+
+  it('rejects after timeoutMs even if the transport ignores AbortSignal', async () => {
+    vi.useFakeTimers();
+    globalThis.fetch = vi.fn(() => new Promise<Response>(() => {})) as unknown as typeof fetch;
+
+    const client = local();
+    const pending = client.getSessionMeta('session-stalled', AbortSignal.timeout(10_000), 25);
+    const assertion = expect(pending).rejects.toThrow(/timed out after 25ms/);
+    await vi.advanceTimersByTimeAsync(25);
+    await assertion;
+  });
+
+  it('rejects when signal aborts even if the transport ignores AbortSignal and swallows late rejection', async () => {
+    let rejectTransport!: (reason?: unknown) => void;
+    globalThis.fetch = vi.fn(
+      () => new Promise<Response>((_, reject) => { rejectTransport = reject; }),
+    ) as unknown as typeof fetch;
+
+    const controller = new AbortController();
+    const client = local();
+    const pending = client.getSessionMeta('session-abort', controller.signal, 10_000);
+    controller.abort(new Error('caller cancelled'));
+    await expect(pending).rejects.toThrow('caller cancelled');
+    // Late rejection from an uncancelled native transport must not become unhandled.
+    rejectTransport(new Error('late transport failure'));
+    await Promise.resolve();
+  });
+
+  it('resolves cleanly before the deadline', async () => {
+    globalThis.fetch = vi.fn(async () => Response.json({
+      id: 'session-ok', agent_id: 'voxy-lead', title: 'OK',
+      project_dir: 'P:/ws', worktree_path: null, updated_at: '',
+    })) as unknown as typeof fetch;
+
+    await expect(local().getSessionMeta('session-ok')).resolves.toMatchObject({
+      id: 'session-ok', project_dir: 'P:/ws',
+    });
+  });
+});

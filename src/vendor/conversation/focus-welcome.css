@@ -1,17 +1,39 @@
+/* Copyright (c) 2026 Long Hao. MIT. Adapted from Desktop occasion/illustration.css. */
+@import './illustration-tokens.css';
 .dcc-illustrated-greeting {
+  container: dc-focus-welcome / inline-size;
   display: flex;
   flex-direction: column;
   align-items: center;
+  box-sizing: border-box;
+  width: 100%;
   min-width: 0;
   text-align: center;
+  overflow-wrap: anywhere;
+  color: var(--dcc-text, var(--dc-text, inherit));
   margin-bottom: calc(8px + 12px * var(--chat-growth, 0));
+}
+.dcc-illustrated-greeting > * {
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: 100%;
 }
 .dcc-illustrated-greeting .dcc-welcome-heading {
   width: 100%;
   margin-bottom: 0;
 }
+.dcc-illustrated-greeting > h1 {
+  margin: 0;
+  font-size: 21px;
+  font-size: clamp(16px, 5.6cqi, calc(21px + 13px * var(--chat-growth, 0)));
+  font-weight: 600;
+  line-height: 1.35;
+  letter-spacing: -.025em;
+  text-wrap: balance;
+}
 .dcc-home-art {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   position: relative;
   place-items: center;
   flex: none;
@@ -51,37 +73,58 @@
 .dcc-art-portrait {
   position: absolute;
   display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
   place-items: center;
   top: 13%;
+  inset-inline: 0;
+  margin-inline: auto;
   width: 19%;
   aspect-ratio: 1;
 }
 .dcc-art-portrait > :first-child {
+  min-width: 0;
+  min-height: 0;
   width: 100% !important;
   height: 100% !important;
+  object-fit: contain;
 }
-.dcc-history-link {
-  padding: 5px 8px;
-  margin-top: calc(3px + 4px * var(--chat-growth, 0));
+.dcc-illustrated-greeting .dcc-history-link,
+.dcc-illustrated-greeting .dc-focus-detail {
+  margin: calc(3px + 4px * var(--chat-growth, 0)) 0 0;
   font-size: calc(12px + 4px * var(--chat-growth, 0));
   line-height: 1.5;
-  color: var(--dcc-secondary);
+  color: var(--dcc-secondary, var(--dc-muted, inherit));
 }
-.dcc-history-link:is(:hover, :focus-visible) {
-  color: var(--dcc-text);
-  background: var(--dcc-hover);
+.dcc-illustrated-greeting .dcc-history-link { padding: 5px 8px; }
+.dcc-illustrated-greeting .dcc-history-link:is(:hover, :focus-visible) {
+  color: var(--dcc-text, var(--dc-text, inherit));
+  background: var(--dcc-hover, var(--dc-inset, transparent));
 }
-.dcc-history-link:focus-visible { outline: 2px solid var(--dcc-link); outline-offset: 2px; }
+.dcc-illustrated-greeting .dcc-history-link:focus-visible {
+  outline: 2px solid var(--dcc-link, var(--dc-focus, currentColor));
+  outline-offset: 2px;
+}
 .dcc-season-preview { --chat-height: 100px; padding-block: 8px; }
 .dcc-season-preview .dcc-home-art { margin-bottom: 0; }
-.dcc-season-preview .dcc-composer-snow i { animation-duration: 8s !important; }
 @container dcc-chat (max-width: 540px) {
+  .dcc-season-preview .dcc-home-art { width: min(100%, 300px); }
+}
+@container dc-focus-welcome (max-width: 540px) {
   .dcc-home-art { width: min(100%, 300px); }
-  .dcc-history-link { max-width: min(100%, 92cqi); }
+  .dcc-illustrated-greeting .dcc-history-link { max-width: min(100%, 92cqi); }
 }
 @media (max-height: 650px) {
   .dcc-illustrated-greeting .dcc-home-art { width: min(100%, 242px); }
 }
 @media (max-height: 490px), (forced-colors: active) {
   .dcc-illustrated-greeting .dcc-home-art { display: none; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .dcc-season-preview .dcc-composer-snow i { animation-duration: 8s !important; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .dcc-home-art, .dcc-home-art *, .dcc-season-preview .dcc-composer-snow i {
+    animation: none !important;
+    transition: none !important;
+  }
 }

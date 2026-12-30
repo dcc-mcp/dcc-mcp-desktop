@@ -5,10 +5,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AnchoredPopover } from '../../components/ui/AnchoredPopover';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
 import type { WorkbenchThread } from '../../types/workbench';
+import { FocusProjectPicker, type FocusProjectPickerProps } from '../../vendor/conversation/FocusProjectPicker.js';
 import { ProjectContextBar, type ProjectContextBarProps } from './ProjectContextBar';
 
 const io = vi.hoisted(() => ({
   inspect: vi.fn(), browse: vi.fn(), native: vi.fn(), relay: vi.fn(), origin: vi.fn(),
+  input: vi.fn(), linked: vi.fn(),
   update: vi.fn(), importer: vi.fn(), toast: vi.fn(), push: vi.fn(), pop: vi.fn(),
   revision: vi.fn(), guard: vi.fn(),
   portal: vi.fn((node: ReactNode, _body: unknown) => node),
@@ -19,6 +21,7 @@ vi.mock('../../api/workbenchCommands', () => ({
   inspectGitProjectNative: io.inspect, pickProjectFolderNative: io.browse, isTauriRuntime: io.native,
 }));
 vi.mock('../../platform/platformAdapter', () => ({ resolveCueMeshOrigin: io.origin }));
+vi.mock('../../platform/linkedInput.js', () => ({ requiresLinkedInput: io.linked, useLinkedInput: io.input }));
 vi.mock('../../api/tauriLoopbackFetch', () => ({ loopbackAwareFetch: io.relay }));
 vi.mock('../../api/cuemeshClient', () => ({ cuemeshClient: { getConnectionRevision: io.revision } }));
 vi.mock('../../stores/useWorkbenchStore', async () => {
@@ -89,6 +92,7 @@ beforeEach(() => {
   io.inspect.mockResolvedValue(repo);
   io.update.mockResolvedValue(undefined);
   io.native.mockReturnValue(true);
+  io.linked.mockReturnValue(false);
   io.origin.mockReturnValue('fixture');
   io.relay.mockResolvedValue({ ok: true, json: async () => ({ peers: [
     { node_id: 'render', label: 'Render box', online: true },
@@ -256,6 +260,27 @@ describe('compact composer context', () => {
     expect(useWorkbenchStore.getState().pendingImages).toBe(before.pendingImages);
   });
 
+  it('keeps the Desktop path form but does not submit while an IME is active', async () => {
+    mount();
+    await click(trigger('project'));
+    const form = options().findByType('form');
+    act(() => options().findByType('input').props.onChange({ target: { value: 'P:/模型' } }));
+    act(() => {
+      form.props.onCompositionStart();
+      form.props.onSubmit({ preventDefault: vi.fn(), stopPropagation: vi.fn() });
+    });
+    expect(io.inspect).not.toHaveBeenCalled();
+    expect(io.update).not.toHaveBeenCalled();
+    expect(trigger('project').props['aria-expanded']).toBe(true);
+    io.inspect.mockResolvedValue(null);
+    await act(async () => {
+      form.props.onCompositionEnd();
+      form.props.onSubmit({ preventDefault: vi.fn(), stopPropagation: vi.fn() });
+    });
+    expect(io.inspect).toHaveBeenCalledExactlyOnceWith('P:/模型');
+    expect(anchor.focus).toHaveBeenCalledWith({ preventScroll: true });
+  });
+
   it.each(['thread', 'agent', 'generation', 'connection', 'project'])(
     'discards a pending directory result when the %s changes', async change => {
       const gate = pending<typeof repo>();
@@ -319,5 +344,181 @@ describe('compact composer context', () => {
     expect(css).toContain('flex-shrink: 0');
     expect(css).toContain('prefers-reduced-motion: reduce');
     expect(css).not.toMatch(/#[0-9a-f]{3,8}\b|rgba?\(|hsla?\(/i);
+  });
+});
+
+describe('linked Desktop folder selection', () => {
+  const pickFolder = vi.fn();
+  beforeEach(() => {
+    io.linked.mockReturnValue(true);
+    io.input.mockReturnValue({ capabilities: { folder: true, languages: [] }, pickFolder });
+    io.native.mockReturnValue(false);
+  });
+
+  it('offers a search-only menu and sends no path, even with pasted search text', async () => {
+    pickFolder.mockResolvedValue('D:/shots/new');
+    mount();
+    await click(trigger('project'));
+    expect(options().findAllByType('form')).toHaveLength(0);
+    const search = options().findByType('input');
+    act(() => search.props.onChange({ target: { value: 'P:/pasted' } }));
+    key(search, 'Enter');
+    expect(pickFolder).not.toHaveBeenCalled();
+    expect(io.update).not.toHaveBeenCalled();
+    await click(action('Choose folder…'));
+    expect(pickFolder).toHaveBeenCalledExactlyOnceWith();
+    expect(io.update).toHaveBeenCalledExactlyOnceWith({ projectDir: 'D:/shots/new', gitBranch: '', worktreePath: '' });
+    expect(io.inspect).not.toHaveBeenCalled();
+    expect(io.browse).not.toHaveBeenCalled();
+    expect(io.push.mock.calls.length).toBe(io.pop.mock.calls.length);
+  });
+
+  it('keeps recent and clear available without a folder grant or fallback to Tauri', async () => {
+    io.native.mockReturnValue(true);
+    io.input.mockReturnValue(null);
+    useWorkbenchStore.setState({ threads: [bound, thread('recent', { projectDir: 'D:/existing' })] });
+    mount();
+    await click(trigger('project'));
+    expect(action('Choose folder…')).toBeUndefined();
+    expect(action('Choose local folder…')).toBeUndefined();
+    await click(root().findByProps({ title: 'D:/existing' }));
+    expect(io.update).toHaveBeenLastCalledWith({ projectDir: 'D:/existing', gitBranch: '', worktreePath: '' });
+    await click(trigger('project'));
+    await click(action('Disconnect project'));
+    expect(io.update).toHaveBeenLastCalledWith({ projectDir: '', gitBranch: '', worktreePath: '' });
+    expect(io.browse).not.toHaveBeenCalled();
+    expect(io.inspect).not.toHaveBeenCalled();
+  });
+
+  it('discards a cancelled picker and a delayed choice after the draft changes', async () => {
+    pickFolder.mockResolvedValueOnce(null);
+    mount();
+    await click(trigger('project'));
+    await click(action('Choose folder…'));
+    expect(io.update).not.toHaveBeenCalled();
+    const gate = pending<string>();
+    pickFolder.mockReturnValueOnce(gate.promise);
+    await click(trigger('project'));
+    await click(action('Choose folder…'));
+    act(() => useWorkbenchStore.setState({ draftGeneration: 1 }));
+    await act(async () => gate.resolve('D:/old'));
+    expect(io.update).not.toHaveBeenCalled();
+    expect(io.toast).not.toHaveBeenCalled();
+    expect(trigger('project').props.disabled).toBe(false);
+  });
+});
+
+describe('embedded project picker', () => {
+  const atlas = { id: 'opaque-1', label: 'Atlas' };
+  const model = { id: 'opaque-2', label: '角色模型' };
+  function renderPicker(props: FocusProjectPickerProps) {
+    const floating = { ...panel, style: {} };
+    act(() => {
+      view = create(h(FocusProjectPicker, props), { createNodeMock: el => el.type === 'button' ? anchor : floating });
+    });
+    return floating;
+  }
+
+  function open() {
+    const button = { ...anchor, ownerDocument: document, isConnected: true, closest: () => null };
+    act(() => trigger('project').props.onClick({ currentTarget: button }));
+    expect(io.portal).toHaveBeenCalledWith(expect.anything(), document.body);
+    return options().findByType('input');
+  }
+
+  it('fits the host, follows a change of available height and dismisses on an outside pointer', () => {
+    const onBrowse = vi.fn();
+    let top = 355;
+    const mount = new EventTarget();
+    Object.assign(window, {
+      innerWidth: 520, innerHeight: 840,
+      getComputedStyle: () => ({ getPropertyValue: (name: string) => name === '--dc-qt-scale' ? '2' : '' }),
+    });
+    Object.assign(document, { defaultView: window });
+    Object.assign(document.body, { getBoundingClientRect: () => ({ left: 0, top: 0, right: 520, bottom: 840 }) });
+    const popup = renderPicker({ onBrowse });
+    const button = {
+      ...anchor, ownerDocument: document, isConnected: true,
+      closest: (selector: string) => selector === '#root' ? mount : null,
+      getBoundingClientRect: () => ({ left: 382, right: 494, top: top * 2, bottom: (top + 32) * 2 }),
+    };
+    act(() => trigger('project').props.onClick({ currentTarget: button }));
+    expect(popup.style).toMatchObject({ left: '12px', width: '236px', top: '349px', maxHeight: '337px', translate: '0 -100%' });
+    top = 12;
+    act(() => { mount.dispatchEvent(new Event('dcc-buddy:reading-fit')); });
+    expect(popup.style).toMatchObject({ top: '50px', translate: 'none' });
+    act(() => { document.dispatchEvent(new Event('pointerdown')); });
+    expect(trigger('project').props['aria-expanded']).toBe(false);
+    top = 355;
+    mount.dispatchEvent(new Event('dcc-buddy:reading-fit'));
+    expect(popup.style).toMatchObject({ top: '50px' });
+    expect(onBrowse).not.toHaveBeenCalled();
+  });
+
+  it('sends only a known ID, never the entered path or the IME confirmation', async () => {
+    const onSelect = vi.fn(), onBrowse = vi.fn();
+    renderPicker({ recent: [atlas, model], onSelect, onBrowse });
+    const field = open();
+    expect(options().findAllByType('form')).toHaveLength(0);
+    expect(text(options())).not.toContain('opaque-');
+    for (const value of ['P:\\work\\atlas', '/tmp/atlas', '\\\\server\\Atlas', 'opaque-1']) {
+      act(() => field.props.onChange({ target: { value } }));
+      expect(key(field, 'Enter').preventDefault).toHaveBeenCalledOnce();
+      expect(text(options())).toContain('没有匹配的项目');
+    }
+    act(() => field.props.onChange({ target: { value: '角色' } }));
+    act(() => field.props.onCompositionStart());
+    expect(key(field, 'Enter').preventDefault).not.toHaveBeenCalled();
+    act(() => field.props.onCompositionEnd());
+    expect(key(field, 'Enter', true).preventDefault).not.toHaveBeenCalled();
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(onBrowse).not.toHaveBeenCalled();
+    expect(key(field, 'Enter').preventDefault).toHaveBeenCalledOnce();
+    expect(onSelect).toHaveBeenCalledExactlyOnceWith(model.id);
+    expect(text(trigger('project'))).toBe('选择项目');
+    expect(trigger('project').props['aria-expanded']).toBe(false);
+    expect(anchor.focus).toHaveBeenCalledWith({ preventScroll: true });
+    open();
+    await click(action('Atlas'));
+    expect(onSelect).toHaveBeenLastCalledWith(atlas.id);
+    expect(io.inspect).not.toHaveBeenCalled();
+    expect(io.native).not.toHaveBeenCalled();
+  });
+
+  it('keeps the host selection controlled and calls browse and clear without passing search text', async () => {
+    const onBrowse = vi.fn(), onClear = vi.fn(), onSelect = vi.fn();
+    const props = { selected: atlas, recent: [atlas, model], onSelect, onBrowse, onClear };
+    renderPicker(props);
+    const field = open();
+    expect(options().findByProps({ 'aria-pressed': true }).props.title).toBe('Atlas');
+    act(() => field.props.onChange({ target: { value: '/not/a/selection' } }));
+    await click(action('添加本地文件夹…'));
+    expect(onBrowse).toHaveBeenCalledExactlyOnceWith();
+    expect(text(trigger('project'))).toBe('Atlas');
+    open();
+    await click(action('取消选择'));
+    expect(onClear).toHaveBeenCalledExactlyOnceWith();
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(text(trigger('project'))).toBe('Atlas');
+    open();
+    act(() => view!.update(h(FocusProjectPicker, { ...props, disabled: true })));
+    expect(trigger('project').props.disabled).toBe(true);
+    expect(root().findAllByType('input')).toHaveLength(0);
+  });
+
+  it('keeps ambiguous matches explicit and restores focus on Escape outside composition', () => {
+    const onSelect = vi.fn();
+    renderPicker({ recent: [atlas, { ...atlas, id: 'opaque-3' }], onSelect });
+    const field = open();
+    act(() => field.props.onChange({ target: { value: 'Atlas' } }));
+    key(field, 'Enter');
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(key(options(), 'ArrowDown').preventDefault).toHaveBeenCalledOnce();
+    expect(option.focus).toHaveBeenCalledOnce();
+    expect(key(options(), 'Escape', true).preventDefault).not.toHaveBeenCalled();
+    expect(trigger('project').props['aria-expanded']).toBe(true);
+    key(options(), 'Escape');
+    expect(trigger('project').props['aria-expanded']).toBe(false);
+    expect(anchor.focus).toHaveBeenCalledWith({ preventScroll: true });
   });
 });

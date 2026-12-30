@@ -172,7 +172,15 @@ test('desktop-validation-mode classifies docs, web, full/mac-sensitive, and push
   }
 });
 
-test('ci.yml result job enforces required macOS checks and fails on missing or cancelled results', () => {
+test('the passive Windows updater cannot be blocked by a language selection dialog', () => {
+  const config = JSON.parse(fs.readFileSync(new URL('../src-tauri/tauri.conf.json', import.meta.url)));
+  assert.equal(config.plugins.updater.windows.installMode, 'passive');
+  assert.equal(config.bundle.windows.nsis.displayLanguageSelector, false);
+  assert.ok(config.bundle.windows.nsis.languages.includes('English'));
+  assert.ok(config.bundle.windows.nsis.languages.includes('SimpChinese'));
+});
+
+test('ci.yml result job enforces installed upgrades and required macOS checks', () => {
   const workflow = fs.readFileSync(ciWorkflowPath, 'utf8');
   const script = extractResultScript(workflow);
   const runCase = (env) =>
@@ -184,7 +192,7 @@ test('ci.yml result job enforces required macOS checks and fails on missing or c
   assert.equal(
     runCase({
       SCOPE: 'success', CONTRACT: 'success', MODE: 'docs',
-      UI: 'skipped', SMOKE: 'skipped', MAC: 'skipped',
+      UI: 'skipped', SMOKE: 'skipped', MAC: 'skipped', UPGRADE: 'skipped',
       EVENT: 'pull_request', HAS_MAC_LABEL: 'false',
     }),
     0,
@@ -192,7 +200,7 @@ test('ci.yml result job enforces required macOS checks and fails on missing or c
   assert.equal(
     runCase({
       SCOPE: 'success', CONTRACT: 'success', MODE: 'web',
-      UI: 'success', SMOKE: 'success', MAC: 'skipped',
+      UI: 'success', SMOKE: 'success', MAC: 'skipped', UPGRADE: 'success',
       EVENT: 'pull_request', HAS_MAC_LABEL: 'false',
     }),
     0,
@@ -200,7 +208,7 @@ test('ci.yml result job enforces required macOS checks and fails on missing or c
   assert.equal(
     runCase({
       SCOPE: 'success', CONTRACT: 'success', MODE: 'full',
-      UI: 'success', SMOKE: 'success', MAC: 'skipped',
+      UI: 'success', SMOKE: 'success', MAC: 'skipped', UPGRADE: 'success',
       EVENT: 'pull_request', HAS_MAC_LABEL: 'false',
     }),
     0,
@@ -208,16 +216,24 @@ test('ci.yml result job enforces required macOS checks and fails on missing or c
   assert.equal(
     runCase({
       SCOPE: 'success', CONTRACT: 'success', MODE: 'full',
-      UI: 'success', SMOKE: 'success', MAC: 'success',
+      UI: 'success', SMOKE: 'success', MAC: 'success', UPGRADE: 'success',
       EVENT: 'pull_request', HAS_MAC_LABEL: 'true',
     }),
     0,
   );
+  for (const upgrade of ['cancelled', 'skipped', 'failure', '']) {
+    for (const mode of ['web', 'full']) {
+      assert.notEqual(runCase({
+        SCOPE: 'success', CONTRACT: 'success', MODE: mode, UPGRADE: upgrade,
+        UI: 'success', SMOKE: 'success', MAC: 'skipped', EVENT: 'pull_request', HAS_MAC_LABEL: 'false',
+      }), 0, 'Changes requiring upgrade coverage must fail without an installed pass');
+    }
+  }
   for (const badMac of ['cancelled', 'skipped', 'failure']) {
     assert.notEqual(
       runCase({
         SCOPE: 'success', CONTRACT: 'success', MODE: 'full',
-        UI: 'success', SMOKE: 'success', MAC: badMac,
+        UI: 'success', SMOKE: 'success', MAC: badMac, UPGRADE: 'success',
         EVENT: 'pull_request', HAS_MAC_LABEL: 'true',
       }),
       0,
@@ -226,7 +242,7 @@ test('ci.yml result job enforces required macOS checks and fails on missing or c
     assert.notEqual(
       runCase({
         SCOPE: 'success', CONTRACT: 'success', MODE: 'full',
-        UI: 'success', SMOKE: 'success', MAC: badMac,
+        UI: 'success', SMOKE: 'success', MAC: badMac, UPGRADE: 'success',
         EVENT: 'push', HAS_MAC_LABEL: 'false',
       }),
       0,

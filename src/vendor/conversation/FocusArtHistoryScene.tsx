@@ -1,5 +1,6 @@
-import type { ArtScene } from '../../../lib/homeArt';
-import { Ornament } from './Motif';
+// Copyright (c) 2026 Long Hao. MIT. From dcc-mcp/dcc-mcp-desktop@ec6796699ce98a121c0c20948356b16e0194ece6.
+import type { ArtScene } from './FocusArt.js';
+import { Ornament } from './FocusArtMotif.js';
 
 const ink = 'var(--art-ink)';
 const paper = 'var(--art-light)';

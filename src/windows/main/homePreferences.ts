@@ -1,4 +1,6 @@
 import { create } from 'zustand';
+import { phases, readPins, type Phase, type SkillPin } from './stageSkills/rules.js';
+import { HomeSkillSync, type SkillOwner } from './stageSkills/sync.js';
 
 export const shortcutIds = ['reference', 'inspect', 'plan', 'review'] as const;
 export const workflowIds = ['turnaround', 'materials', 'topology'] as const;
@@ -16,6 +18,8 @@ interface HomeList {
 export interface HomePreferences {
   shortcuts: HomeList;
   gallery: HomeList;
+  skillPhase: Phase;
+  skillPins: SkillPin[];
   snow: SnowMode;
 }
 
@@ -23,6 +27,8 @@ const storageKey = 'dcc-buddy.home.v1';
 const defaults = (): HomePreferences => ({
   shortcuts: { visible: true, order: [...shortcutIds], hidden: ['review'] },
   gallery: { visible: true, order: [...workflowIds], hidden: [] },
+  skillPhase: 'general',
+  skillPins: [],
   snow: 'subtle',
 });
 
@@ -36,17 +42,19 @@ function readList(value: Partial<HomeList> | undefined, fallback: HomeList): Hom
   };
 }
 
-/** Only local presentation choices and known catalog IDs may cross a restart. */
+/** Local presentation choices only. Skill availability is checked against the live store. */
 export function readHomePreferences(): HomePreferences {
   const fallback = defaults();
   try {
     if (localStorage.getItem('dcc-buddy.composer.snow') === 'off') fallback.snow = 'off';
     const raw = localStorage.getItem(storageKey);
-    if (!raw || raw.length > 4096) return fallback;
+    if (!raw || raw.length > 16_384) return fallback;
     const data: Partial<HomePreferences> = JSON.parse(raw);
     return {
       shortcuts: readList(data.shortcuts, fallback.shortcuts),
       gallery: readList(data.gallery, fallback.gallery),
+      skillPhase: phases.includes(data.skillPhase) ? data.skillPhase : fallback.skillPhase,
+      skillPins: readPins(data.skillPins),
       snow: snowModes.includes(data.snow) ? data.snow : fallback.snow,
     };
   } catch {
@@ -56,9 +64,29 @@ export function readHomePreferences(): HomePreferences {
 
 export const useHomePreferences = create<HomePreferences>(() => readHomePreferences());
 
-export function saveHomePreferences(patch: Partial<HomePreferences>) {
-  const preferences = { ...useHomePreferences.getState(), ...patch };
-  useHomePreferences.setState(preferences);
+// The legacy disk record never becomes the input to a synced account.
+export const homeSkillSync = new HomeSkillSync(value => {
+  const { skillPhase, skillPins } = value ?? readHomePreferences();
+  useHomePreferences.setState({ skillPhase, skillPins });
+});
+
+export function saveHomePreferences(patch: Partial<HomePreferences>, owner?: SkillOwner | null) {
+  if (owner !== undefined && owner !== (homeSkillSync.state.getState().owner ?? null)) return;
+  const current = useHomePreferences.getState();
+  const preferences = { ...current, ...patch };
+  if ('skillPins' in patch) preferences.skillPins = readPins(patch.skillPins);
+  if (!phases.includes(preferences.skillPhase)) preferences.skillPhase = 'general';
+  if (homeSkillSync.state.getState().status === 'local') {
+    useHomePreferences.setState(preferences);
+  } else {
+    if ('skillPins' in patch || 'skillPhase' in patch) homeSkillSync.edit(preferences);
+    if (!('shortcuts' in patch || 'gallery' in patch || 'snow' in patch)) return;
+    const { shortcuts, gallery, snow } = preferences;
+    useHomePreferences.setState({ shortcuts, gallery, snow });
+    const local = readHomePreferences();
+    preferences.skillPins = local.skillPins;
+    preferences.skillPhase = local.skillPhase;
+  }
   try {
     localStorage.setItem(storageKey, JSON.stringify(preferences));
   } catch {

@@ -1,5 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { isPersistentGrantOption, resolveApprovalDescription } from '../../../lib/approvalDescription';
+import {
+  isNativeCommandApprovalContext,
+  isPersistentGrantOption,
+  isRejectApprovalOption,
+  resolveApprovalDescription,
+} from '../../../lib/approvalDescription';
 import { useTranslation } from 'react-i18next';
 import type { RunApproval } from './client';
 import {
@@ -77,13 +82,24 @@ export default function StructuredApproval({
   const scope: StructuredApprovalScope | undefined = validation.ok ? validation.scope : undefined;
   // A validated structured projection carries the authoritative title/detail;
   // the legacy approval event may only hold a generic fallback label.
+  const isNativeCommand = useMemo(() => isNativeCommandApprovalContext({
+    title: approval.title,
+    detail: approval.detail,
+    approvalKind: approval.approval_kind,
+    commandExecution: approval.command_execution,
+    t: (key, fallback) => t(key, fallback),
+  }), [approval.approval_kind, approval.command_execution, approval.detail, approval.title, t]);
   const description = useMemo(() => resolveApprovalDescription({
     title: approval.title,
     detail: approval.detail,
     callId: approval.call_id,
     runId: approval.run_id,
+    sessionId,
+    nativeCommandIdentified: approval.native_command_identified,
+    approvalKind: approval.approval_kind,
+    commandExecution: approval.command_execution,
     t: (key, fallback) => t(key, fallback),
-  }, approval.options), [approval, t]);
+  }, approval.options), [approval, sessionId, t]);
   const rawOptionsById = useMemo(() => {
     const map = new Map<string, RunApproval['options'][number]>();
     if (Array.isArray(approval.options)) {
@@ -98,15 +114,22 @@ export default function StructuredApproval({
   const advertisedOptions = structured
     ? structured.options
     : textual ? textualFallback.options : [];
-  // Filter persistent grants whenever the operation is unidentified, checking both
-  // the structured projection option and the original advertised approval option.
-  const options = description.identified
-    ? advertisedOptions
-    : advertisedOptions.filter((option) => {
-      if (isPersistentGrantOption(option)) return false;
+  // Unidentified native command approvals only permit reject/decline actions;
+  // identified native command approvals omit persistent grants. Always cross-check
+  // both the structured projection option and the original advertised option.
+  const options = !description.identified && isNativeCommand
+    ? advertisedOptions.filter((option) => {
+      if (!isRejectApprovalOption(option)) return false;
       const rawOption = rawOptionsById.get(option.id);
-      return !(rawOption && isPersistentGrantOption(rawOption));
-    });
+      return rawOption ? isRejectApprovalOption(rawOption) : true;
+    })
+    : description.identified && !isNativeCommand
+      ? advertisedOptions
+      : advertisedOptions.filter((option) => {
+        if (isPersistentGrantOption(option)) return false;
+        const rawOption = rawOptionsById.get(option.id);
+        return !(rawOption && isPersistentGrantOption(rawOption));
+      });
   const canDispatch = !!textualFallback.decisionScope && mode === 'live' && !expired && !pending
     && !submittedOptionId && !dispatchLocked.current;
   const busy = pending || !!submittedOptionId;
@@ -147,13 +170,9 @@ export default function StructuredApproval({
     : validation.ok && validation.kind === 'text'
       ? description.identified ? description.title : unidentifiedTitle
       : description.title;
-  const detail = structured
-    ? description.identified && description.detail !== t('approval.unidentifiedDetail', 'The runtime did not identify the requested operation, target, or arguments.')
-      ? description.detail
-      : structured.detail
-    : validation.ok && validation.kind === 'text'
-      ? validation.text
-      : description.detail;
+  const detail = validation.ok && validation.kind === 'text'
+    ? validation.text
+    : description.detail;
 
   return (
     <section

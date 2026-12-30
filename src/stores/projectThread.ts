@@ -25,7 +25,7 @@ function sameOwner(session: Session, scope?: Scope) {
     (session.account_id === undefined || (printable(session.account_id) && scope?.userId === 'account-' + session.account_id));
 }
 
-function validCreated(session: Session, agent: string, path: string, scope: Scope) {
+function validCreated(session: Session, agent: string, path: string | null, scope: Scope) {
   return session && sessionId(session.id) && !session.id.startsWith('personal_') && sameOwner(session, scope) &&
     session.agent_id === agent && session.status === 'open' && session.external_id == null && session.source == null &&
     (session.has_voice === undefined || session.has_voice === false) &&
@@ -36,7 +36,8 @@ function validCreated(session: Session, agent: string, path: string, scope: Scop
     (session.git_branch == null || session.git_branch === '' || printable(session.git_branch)) &&
     (session.worktree_path == null || session.worktree_path === '' || localProject(session.worktree_path)) &&
     printable(session.updated_at) && Number.isFinite(Date.parse(session.updated_at)) &&
-    localProject(session.project_dir) && projectPathKey(session.project_dir) === projectPathKey(path);
+    (path == null ? !session.project_dir && !session.worktree_path && !session.git_branch :
+      localProject(session.project_dir) && projectPathKey(session.project_dir) === projectPathKey(path));
 }
 
 /** Legacy list rows are already scoped by the client. Never ignore an explicit conflicting claim. */
@@ -245,32 +246,50 @@ function selection(state: WorkbenchState, session: Session, ops: Operations): Pa
   };
 }
 
-export function projectThreadAction(ops: Operations): WorkbenchState['createProjectThread'] {
+type Start = { project: string } | { runtimeCurrent: () => boolean };
+
+/** Both entry points publish a conversation only after CueMesh confirms its
+ * owner. A failed or late request must never replace the artist's composer. */
+export function confirmedThreadActions(ops: Operations): Pick<WorkbenchState, 'createProjectThread' | 'createRuntimeThread'> {
   const { client, read, update } = ops;
   const starting = new Set<number>();
-  return async (agent, path, revision) => {
+  const start = async (agent: string, destination: Start, revision: number) => {
+    const path = 'project' in destination ? destination.project : null;
     if (!Number.isSafeInteger(revision) || revision < 0 || revision !== client.getConnectionRevision() ||
-        !localProject(path) || starting.has(revision)) return null;
+        !printable(agent) || ('project' in destination && !localProject(destination.project)) ||
+        starting.has(revision)) return null;
     const before = read();
-    const leadId = projectOwner(before, agent, revision);
+    const owner = (state: WorkbenchState) => {
+      if ('project' in destination) return projectOwner(state, agent, revision);
+      const source = before.activeThreadId;
+      if (state.composerText !== before.composerText ||
+          (source && state.composerRevision[source] !== before.composerRevision[source])) return;
+      return state.cuemeshOnline && state.bootstrapPhase === 'ready' && !state.runtimeChangePending &&
+        !state.pendingModelWrite && destination.runtimeCurrent() ? agent : undefined;
+    };
+    const leadId = owner(before);
     if (!leadId) return null;
     const guard = ops.capture(before);
     const external = ops.external();
     const sameThreads = captureThreadOwners(before.threads);
     const current = (state = read()) => guard(state) && client.getConnectionRevision() === revision &&
-      projectOwner(state, agent, revision) === leadId && state.activeAgentId === before.activeAgentId &&
+      owner(state) === leadId && state.activeAgentId === before.activeAgentId &&
       state.leadAgentId === before.leadAgentId && state.workspaceMode === before.workspaceMode &&
       state.railView === before.railView && state.newChatThreadId === before.newChatThreadId &&
       ops.external() === external && sameThreads(state.threads);
     starting.add(revision);
     try {
-      const directory = await client.projectRegistry.list({ leadId, connectionRevision: revision });
-      if (!current()) return null;
-      const matches = directory.projects.filter(p => projectPathKey(p.path) === projectPathKey(path));
-      if (matches.length !== 1 || !localProject(matches[0].path)) return null;
+      let projectDir: string | undefined;
+      if (path !== null) {
+        const directory = await client.projectRegistry.list({ leadId, connectionRevision: revision });
+        if (!current()) return null;
+        const matches = directory.projects.filter(p => projectPathKey(p.path) === projectPathKey(path));
+        if (matches.length !== 1 || !localProject(matches[0].path)) return null;
+        projectDir = matches[0].path;
+      }
       const scope = await client.getDisplayAccountScope();
       if (!scope?.account || !scope.userId || scope.revision !== revision || !current()) return null;
-      const session = await client.createSession(agent, { projectDir: matches[0].path });
+      const session = projectDir ? await client.createSession(agent, { projectDir }) : await client.createSession(agent);
       if (!current() || !validCreated(session, agent, path, scope)) return null;
       const confirmed = await client.getDisplayAccountScope();
       if (!confirmed || confirmed.account !== scope.account || confirmed.revision !== revision || confirmed.userId !== scope.userId) return null;
@@ -278,7 +297,10 @@ export function projectThreadAction(ops: Operations): WorkbenchState['createProj
       update(state => {
         if (!current(state) || collides(state, session.id)) return state;
         request = state.modelCatalogRequestId + 1;
-        return selection(state, session, ops);
+        const next = selection(state, session, ops);
+        return path !== null ? next : {
+          ...next, draftProjectDir: '', draftGitBranch: '', draftWorktreePath: '',
+        };
       });
       if (request < 0) return null;
       const selected = (state: WorkbenchState) => state.activeThreadId === session.id && state.activeAgentId === agent &&
@@ -299,5 +321,9 @@ export function projectThreadAction(ops: Operations): WorkbenchState['createProj
     } finally {
       starting.delete(revision);
     }
+  };
+  return {
+    createProjectThread: (agent, project, revision) => start(agent, { project }, revision),
+    createRuntimeThread: (agent, revision, runtimeCurrent) => start(agent, { runtimeCurrent }, revision),
   };
 }

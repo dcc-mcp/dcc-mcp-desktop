@@ -65,6 +65,8 @@ export function supportsRuntimeProviderFeature(runtime: AgentRuntime | undefined
 
 /** A provider's explicit policy takes priority over legacy ACP adapter capabilities. */
 export function referenceImageDelivery(runtime?: AgentRuntime): 'model' | 'adapter' | 'session' {
+  if (runtime?.capabilities?.reference_images === false ||
+      runtime?.capabilities?.max_reference_images === 0) return 'session';
   const provider = resolveRuntimeProvider(runtime);
   if (provider) {
     return provider.registered === true && provider.availability?.can_submit !== false &&

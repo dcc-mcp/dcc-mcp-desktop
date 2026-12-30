@@ -70,6 +70,8 @@ export interface LiveExternalMessage {
   text: string;
   timestamp: string | null;
   model: string | null;
+  /** CueMesh exposes attachment metadata only, never an image URL. */
+  attachments?: { kind: string; media_type?: string }[];
   images?: LiveExternalImage[];
   tools?: string[];
 }
@@ -78,6 +80,8 @@ export interface LiveExternalSessionsResponse {
   generated_at: string;
   sessions: LiveExternalSessionSummary[];
   counts: Record<string, number>;
+  truncated?: boolean;
+  scanned_per_provider?: number;
 }
 
 export interface LiveExternalSessionDetailResponse {

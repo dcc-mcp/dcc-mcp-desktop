@@ -68,6 +68,50 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+describe('verified runtime conversation', () => {
+  const fresh = { id: 'ses_runtime', agent_id: 'codex', account_id: 'qa', status: 'open', updated_at: stamp };
+
+  it('switches only after confirmation and preserves the old draft without carrying the project or attachments', async () => {
+    const before = read();
+    vi.mocked(client.createSession).mockResolvedValueOnce(fresh);
+    expect(await read().createRuntimeThread('codex', revision, () => true)).toBe(fresh.id);
+    expect(client.createSession).toHaveBeenCalledExactlyOnceWith('codex');
+    expect(client.projectRegistry.list).not.toHaveBeenCalled();
+    expect(read()).toMatchObject({ activeThreadId: fresh.id, activeAgentId: 'codex',
+      draftProjectDir: '', draftGitBranch: '', draftWorktreePath: '',
+      composerText: '', pendingFiles: [], pendingImages: [], pendingDccRefs: [], pendingSkillIds: [],
+    });
+    expect(read().threads.some(t => t.id === before.activeThreadId)).toBe(true);
+    expect(read().draftsByThreadId[before.activeThreadId!]).toBe(before.composerText);
+    expect(read().attachmentDrafts[before.activeThreadId!].files).toEqual(before.pendingFiles);
+    expect(client.discoverModelCatalog).toHaveBeenCalledWith('codex', fresh.id, 'codex');
+  });
+
+  it.each(['rejected','different-owner','unrequested-project','stale','reconnected','late-draft'])(
+    'keeps the old composer when a runtime session is %s', async failure => {
+      let active = true;
+      const before = read();
+      vi.mocked(client.createSession).mockImplementationOnce(async () => {
+        if (failure === 'rejected') throw new Error('denied');
+        if (failure === 'stale') active = false;
+        if (failure === 'late-draft') read().setComposerText('new words');
+        if (failure === 'reconnected') vi.mocked(client.getConnectionRevision).mockReturnValue(revision + 1);
+        if (failure === 'different-owner') return { ...fresh, agent_id: 'other' };
+        if (failure === 'unrequested-project') return { ...fresh, project_dir: serverPath };
+        return fresh;
+      });
+      expect(await read().createRuntimeThread('codex', revision, () => active)).toBeNull();
+      expect(read().activeThreadId).toBe(before.activeThreadId);
+      expect(read().activeAgentId).toBe(before.activeAgentId);
+      expect(read().modelCatalog).toBe(before.modelCatalog);
+      expect(read().pendingImages).toEqual(before.pendingImages);
+      expect(read().composerText).toBe(failure === 'late-draft' ? 'new words' : before.composerText);
+      expect(client.createSession).toHaveBeenCalledTimes(1);
+      expect(client.discoverModelCatalog).not.toHaveBeenCalled();
+    },
+  );
+});
+
 describe('registered project chat', () => {
   it('uses the registered spelling for the request and retains the returned directory and original server title', async () => {
     const registered = { ...registry, path: serverPath };

@@ -97,9 +97,12 @@ import { ConversationGallery, ImagePreviewGroup } from './ConversationGallery';
 import type { Picture } from '../vendor/conversation/images';
 import { useTranslation } from 'react-i18next';
 import { blenderObjectLink } from '../lib/blenderObjectLink.mjs';
+import { embeddedReader, LinkedReplyLink, type LinkedReply } from './LinkedReplyLink';
+import { remarkLinkedReply, replyTarget } from './remarkLinkedReply';
 
 export interface RichMarkdownProps {
   content: string;
+  linkedReply?: LinkedReply;
   /** Only host-projected raster previews belong here. */
   pictures?: readonly (Picture & { viewed?: boolean })[];
   variant?: 'assistant' | 'user';
@@ -486,8 +489,10 @@ function RenderGallery({ pictures, onZoomImage, onPinImageToBrowser, onQuoteImag
 }
 
 // Link only prose nodes. Decoded names must never be reparsed as Markdown.
-function remarkSceneLinks({ pending }: { pending: boolean }) {
+function remarkSceneLinks({ pending, embedded, reply }: { pending: boolean; embedded: boolean; reply?: LinkedReply }) {
+  if (reply) return remarkLinkedReply(reply);
   return (tree: Root) => {
+    if (embedded) return;
     function visit(parent: Parents) {
       if (parent.type === 'link' || parent.type === 'linkReference') return;
       const nodes = parent.children;
@@ -871,14 +876,16 @@ function ChatAlert({ kind, children }: { kind: string; children: ReactNode }) {
 
 // Keep the parser behind a memo boundary. Parent updates (including new callback
 // identities) must not parse an unchanged snapshot or an already sealed part.
-const MarkdownPart = memo(function MarkdownPart({ text, components, pending }: {
+const MarkdownPart = memo(function MarkdownPart({ text, components, pending, embedded, reply }: {
+  embedded: boolean;
+  reply?: LinkedReply;
   pending: boolean;
   text: string;
   components: Components;
 }) {
   return (
     <ReactMarkdown remarkPlugins={[remarkGfm, ...(text.includes('$') ? [remarkMath] : []),
-      markOpenBlocks, remarkChatAlerts, [remarkSceneLinks, { pending }]]}
+      markOpenBlocks, remarkChatAlerts, [remarkSceneLinks, { pending, embedded, reply }]]}
       urlTransform={safeUrlTransform} components={components}>
       {text}
     </ReactMarkdown>
@@ -899,13 +906,16 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
 
   const { t } = useTranslation();
   const openImageLabel = t('chat.openImage');
+  const embedded = embeddedReader();
+  const reply = embedded && variant === 'assistant' && !streaming && props.surface !== 'report'
+    ? props.linkedReply : undefined;
   const canOpenImage = Boolean(onZoomImage || onPinImageToBrowser);
-  const previewLinks = variant === 'assistant' && Boolean(onZoomImage);
+  const previewLinks = !embedded && variant === 'assistant' && Boolean(onZoomImage);
   const viewed = pictures?.filter(picture => picture.viewed);
   const outputs = pictures?.filter(picture => !picture.viewed);
-  const sceneActions = useMemo(() => ({
+  const sceneActions = useMemo(() => embedded ? {} : ({
     onDccDeepLink: props.onDccDeepLink, onOpenFile: props.onOpenFile,
-  }), [props.onDccDeepLink, props.onOpenFile]);
+  }), [embedded, props.onDccDeepLink, props.onOpenFile]);
   const renderContent = useMarkdownSnapshot(content || '', streaming);
 
   // Keep renderers stable across token updates so media and focus survive streaming.
@@ -990,7 +1000,9 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
       },
       onOpenWebInApp: (url, lbl) => cbRef.current.onOpenWebLink?.(url, lbl),
       onOpenWebExternal: (url) => openExternalUrl(url),
-      onDccAction: (lnk) => cbRef.current.onDccDeepLink?.(lnk.rawUri),
+      onDccAction: (lnk) => {
+        if (!embeddedReader()) cbRef.current.onDccDeepLink?.(lnk.rawUri);
+      },
       onNavigateApp: (route) => {
         const key = route.split('/')[0]?.toLowerCase() || '';
         const store = useWorkbenchStore.getState();
@@ -1105,6 +1117,8 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
 
   // Completion flushes the text, but must not move cards to a different React parent.
   const parts = useMemo(() => {
+    // Scene evidence and duplicate basenames can span Markdown chunks.
+    if (reply) return [normalizedContent];
     const split = markdownParts(normalizedContent);
     if (!streaming || split.length === 0) return split;
     const lastIdx = split.length - 1;
@@ -1113,7 +1127,7 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
     const next = split.slice();
     next[lastIdx] = completedTail;
     return next;
-  }, [normalizedContent, streaming]);
+  }, [normalizedContent, streaming, reply]);
 
   const components = useMemo<Components>(
     () => ({
@@ -1157,7 +1171,7 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
         return <pre>{children}</pre>;
       },
 
-      code({ className, children }) {
+      code({ className, children, node }) {
         const inner = flattenChildrenText(children);
         if (className?.includes('math-inline')) return <MathExpression value={inner} />;
         const isBlock = Boolean(className && className.includes('language-'));
@@ -1165,6 +1179,12 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
           return <code className={className}>{children}</code>;
         }
 
+        if (embedded) {
+          const target = replyTarget(node?.properties);
+          const code = <code className="whitespace-pre-wrap [overflow-wrap:anywhere]">{children}</code>;
+          return reply && target
+            ? <LinkedReplyLink reply={reply} target={target}>{code}</LinkedReplyLink> : code;
+        }
         if (/^dcc:/i.test(inner)) return <code>{children}</code>;
 
         const mediaPreview = !/[<>]/.test(inner) ? resolvePreviewableMediaUrl(inner) : null;
@@ -1213,9 +1233,18 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
         );
       },
 
-      a({ href, children }) {
+      a({ href, children, node }) {
         const cleanHref = sanitizeHyperlinkHref(href || '');
         const textLabel = flattenChildrenText(children);
+
+        if (embedded) {
+          const target = replyTarget(node?.properties);
+          if (reply && target) return <LinkedReplyLink reply={reply} target={target}>{children}</LinkedReplyLink>;
+          // No legacy file menus, command chips or unbound DCC handler in a panel.
+          if (!/^(?:https?:|mailto:|#|thread:|skill:|plugin:|mcp-app:)/i.test(cleanHref)) {
+            return <span className="[overflow-wrap:anywhere]">{textLabel}</span>;
+          }
+        }
 
         if (/^dcc:/i.test(cleanHref)) {
           const { dcc, target } = parseDccUriMeta(cleanHref);
@@ -1679,7 +1708,7 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
         return <del className="text-[var(--dcc-muted)] line-through">{children}</del>;
       },
     }),
-    [openImageLabel, canOpenImage, previewLinks, linkHost, openFileActionMenu, variant, props.surface],
+    [openImageLabel, canOpenImage, previewLinks, linkHost, openFileActionMenu, variant, props.surface, embedded, reply],
   );
 
   if (!content && !pictures?.length) return null;
@@ -1691,7 +1720,7 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
         {parts.map((text, index) => (
           <Fragment key={index}>
             {index > 0 && '\n'}
-            <MarkdownPart text={text} components={components}
+            <MarkdownPart text={text} components={components} embedded={embedded} reply={reply}
               pending={streaming && index === parts.length - 1 && /dcc:\/\//i.test(text)} />
           </Fragment>
         ))}

@@ -145,6 +145,8 @@ export interface CueMeshLiveSessionResponse extends CueMeshLiveOptionsReceipt {
   sessionId: string;
   provider: string;
   voiceModel?: string | null;
+  /** Only an upstream confirmation can distinguish the effective voice model from the request. */
+  voiceModelVerified?: boolean;
   sdp: string;
   eventsUrl: string;
   voice: string;

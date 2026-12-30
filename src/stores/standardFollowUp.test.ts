@@ -93,6 +93,74 @@ describe('standard follow-up delivery #341', () => {
     expect(store.getState().queuedPrompts).toEqual([]);
   });
 
+  it('requires one verified unresolved run before enabling retry', async () => {
+    const client = (await import('../api/cuemeshClient')).cuemeshClient;
+    const currentOwner = { ...owner, connection: client.getConnectionRevision() };
+    const confirm = vi.spyOn(client, 'confirmRunReview').mockResolvedValue([]);
+    vi.spyOn(client, 'getUnresolvedRuns').mockResolvedValue([run.id]);
+    const send = vi.spyOn(store.getState(), 'sendPrompt').mockResolvedValue(undefined);
+    store.setState({
+      threads: [{ ...thread(), running: false, activeRunId: undefined, runReview: currentOwner,
+        turns: [{ ...inputTurn(), inputOwner: currentOwner, streaming: false, errorText: 'needs_reconciliation' }] }],
+    });
+
+    await store.getState().reviewRun('turn-341');
+
+    expect(confirm).toHaveBeenCalledExactlyOnceWith(owner.sessionId, owner.agentId, run.id, expect.any(Function));
+    expect(store.getState().threads[0].runReview).toBeUndefined();
+    expect(store.getState().threads[0].turns[0].errorText).toBe('needs_reconciliation');
+    expect(store.getState().threads[0].turns[0].runReviewResolved).toBe(true);
+
+    vi.spyOn(client, 'getUnresolvedRuns').mockResolvedValue([]);
+    await store.getState().retryFailedTurn('turn-341');
+    expect(send).toHaveBeenCalledOnce();
+    expect(store.getState().threads[0].turns[0].errorText).toBeUndefined();
+    expect(store.getState().threads[0].turns[0].runReviewResolved).toBeUndefined();
+  });
+
+  it('keeps runReview active when confirmRunReview returns remaining unresolved runs', async () => {
+    const client = (await import('../api/cuemeshClient')).cuemeshClient;
+    const currentOwner = { ...owner, connection: client.getConnectionRevision() };
+    const confirm = vi.spyOn(client, 'confirmRunReview').mockResolvedValue(['run-remaining']);
+    vi.spyOn(client, 'getUnresolvedRuns').mockResolvedValue([run.id]);
+    const send = vi.spyOn(store.getState(), 'sendPrompt').mockResolvedValue(undefined);
+    store.setState({
+      threads: [{ ...thread(), running: false, activeRunId: undefined, runReview: currentOwner,
+        turns: [{ ...inputTurn(), inputOwner: currentOwner, streaming: false, errorText: 'needs_reconciliation' }] }],
+    });
+
+    await store.getState().reviewRun('turn-341');
+
+    expect(confirm).toHaveBeenCalledExactlyOnceWith(owner.sessionId, owner.agentId, run.id, expect.any(Function));
+    expect(store.getState().threads[0].runReview).toMatchObject({
+      sessionId: owner.sessionId, agentId: owner.agentId,
+    });
+    expect(store.getState().threads[0].turns[0].errorText).toBe('needs_reconciliation');
+    expect(store.getState().threads[0].turns[0].runReviewResolved).toBeUndefined();
+
+    await store.getState().retryFailedTurn('turn-341');
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('marks the failed turn reviewed for retry when no unresolved runs remain', async () => {
+    const client = (await import('../api/cuemeshClient')).cuemeshClient;
+    const currentOwner = { ...owner, connection: client.getConnectionRevision() };
+    const confirm = vi.spyOn(client, 'confirmRunReview').mockResolvedValue([]);
+    vi.spyOn(client, 'getUnresolvedRuns').mockResolvedValue([]);
+    store.setState({
+      threads: [{ ...thread(), running: false, activeRunId: undefined, runReview: currentOwner,
+        turns: [{ ...inputTurn(), inputOwner: currentOwner, streaming: false, errorText: 'needs_reconciliation', failedAtMs: 1234 }] }],
+    });
+
+    await store.getState().reviewRun('turn-341');
+
+    expect(confirm).not.toHaveBeenCalled();
+    expect(store.getState().threads[0].runReview).toBeUndefined();
+    expect(store.getState().threads[0].turns[0].errorText).toBe('needs_reconciliation');
+    expect(store.getState().threads[0].turns[0].failedAtMs).toBe(1234);
+    expect(store.getState().threads[0].turns[0].runReviewResolved).toBe(true);
+  });
+
   it('does not drain a queued follow-up after a failed predecessor', async () => {
     const client = (await import('../api/cuemeshClient')).cuemeshClient;
     vi.spyOn(client, 'startSessionRun').mockResolvedValue({ ...run, status: 'queued' });

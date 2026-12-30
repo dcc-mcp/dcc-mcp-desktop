@@ -1,4 +1,4 @@
-import { createContext, lazy, Suspense, useContext, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ComponentType, type ReactNode } from 'react';
+import { createContext, lazy, Suspense, useContext, useLayoutEffect, useRef, useState, type CSSProperties, type ComponentType, type ReactNode } from 'react';
 import { Image as ImageIcon } from 'lucide-react';
 import { findPictureIndex, galleryColumns, imageShape, pictureIdentity, type Picture, type PictureSelection } from './images.js';
 
@@ -8,35 +8,25 @@ const Preview = lazy(() => import('./Preview.js'));
 export const PreviewGuard = createContext<ComponentType | null>(null);
 
 function Thumbnail({ picture, open, viewed }: { picture: Picture; open: () => void; viewed: boolean }) {
-  const [ratio, setRatio] = useState(1);
-  const [shape, setShape] = useState<ReturnType<typeof imageShape>>('unknown');
+  const [dimensions, setDimensions] = useState<{width: number; height: number}>();
   const [failed, setFailed] = useState(false);
-  const [failedSrc, setFailedSrc] = useState<string | null>(null);
-  const [size, setSize] = useState('');
-  // Source-dependent state must reset when a refreshed URL replaces a failed one.
-  useEffect(() => {
-    if (failed && failedSrc !== picture.src) {
-      setFailed(false);
-      setFailedSrc(null);
-      setSize('');
-      setShape('unknown');
-      setRatio(1);
-    }
-  }, [failed, failedSrc, picture.src]);
+  // A refreshed artifact can change shape without changing the focused button's identity.
+  useLayoutEffect(() => {
+    setFailed(false);
+    setDimensions(undefined);
+  }, [picture.src]);
+  const {width, height} = dimensions ?? {width: 0, height: 0};
+  const shape = imageShape(width, height);
+  const size = dimensions ? width + ' × ' + height : '';
   return <button type="button" className="dc-thumb" data-shape={shape}
-    style={viewed ? {'--dc-image-ratio': ratio} as CSSProperties : undefined}
+    style={viewed ? {'--dc-image-ratio': referenceRatio(width, height)} as CSSProperties : undefined}
     title={picture.alt + (size ? ' · ' + size : '')} aria-haspopup={failed ? undefined : 'dialog'}
     aria-label={(failed ? '重试加载 ' : '预览 ') + picture.alt}
-    onClick={() => failed ? (setFailed(false), setFailedSrc(null)) : open()}>
+    onClick={() => failed ? setFailed(false) : open()}>
     {failed ? <span role="status">加载失败 · 重试</span> : <img src={picture.src} alt={picture.alt}
-      loading="lazy" decoding="async" referrerPolicy="no-referrer" onError={() => {
-        setFailed(true);
-        setFailedSrc(picture.src);
-      }}
+      loading="lazy" decoding="async" referrerPolicy="no-referrer" onError={() => setFailed(true)}
       onLoad={({ currentTarget: img }) => {
-        if (viewed) setRatio(referenceRatio(img.naturalWidth, img.naturalHeight));
-        setShape(imageShape(img.naturalWidth, img.naturalHeight));
-        setSize(img.naturalWidth + ' × ' + img.naturalHeight);
+        setDimensions({width: img.naturalWidth, height: img.naturalHeight});
       }} />}
     {!failed && size && <span className="dc-size" aria-hidden>{size}</span>}
   </button>;

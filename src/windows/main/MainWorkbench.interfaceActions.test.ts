@@ -30,6 +30,7 @@ vi.mock('../../api/cuemeshNextClient', () => ({
   })),
 }));
 vi.mock('../../api/workbenchCommands', () => ({
+  discoverLiveDccs: async () => [],
   emitBuddyEvent: async () => {},
   isTauriRuntime: () => false,
   scanDccInstallations: async () => [],

@@ -9,17 +9,31 @@ import sys
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
-PREVIEW = REPO / "src-tauri/src/embedded_assistant/preview.rs"
+BUILD_PIN = REPO / "docs/assistant-build-pin.json"
+NATIVE_PIN = REPO / "src-tauri/src/embedded_assistant/preview-current.json"
 
 
-def release_digest(source=PREVIEW):
-    pins = re.findall(
-        r'const BUNDLE_SHA256: &str =\s*"([0-9a-f]{64})";',
-        source.read_text(encoding="utf-8"),
-    )
-    if len(pins) != 1:
-        raise ValueError("Expected one reviewed Desktop Assistant SHA-256")
-    return pins[0]
+def release_digest(build_pin=BUILD_PIN, native_pin=NATIVE_PIN):
+    """Require the exact release compiled into the native preview."""
+    pin = json.loads(build_pin.read_text(encoding="utf-8"))
+    native = json.loads(native_pin.read_text(encoding="utf-8"))
+    if not isinstance(pin, dict) or pin.get("schema") != "dcc-mcp/assistant-build-pin/v1":
+        raise ValueError("Unsupported Assistant build pin schema")
+    if pin.get("upstream_repository") != "dcc-mcp/dcc-assistant":
+        raise ValueError("Unexpected Assistant release repository")
+    version = pin.get("version")
+    if (
+        not isinstance(version, str)
+        or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version)
+        or pin.get("archive") != f"dcc-assistant-web-{version}.zip"
+    ):
+        raise ValueError("Inconsistent Assistant release version or archive")
+    digest = pin.get("sha256")
+    if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+        raise ValueError("Assistant build pin has no valid SHA-256")
+    if not isinstance(native, dict) or native.get("sha256") != digest:
+        raise ValueError("Assistant build pin differs from the native preview")
+    return digest
 
 
 def build(host_sdk, wheels, archive, output, service=None, service_sha256=None):

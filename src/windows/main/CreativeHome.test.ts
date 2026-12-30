@@ -4,12 +4,27 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import en from '../../locales/en-US.json';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
 import { HomeActions } from './HomeActions';
+import { homeDraftKey } from './homeSuggestions';
 import HomePreferencesDialog from './HomePreferencesDialog';
 import { ComposerSnow } from './ComposerSnow';
 import {
   changeHomeItem, readHomePreferences, resetHomePreferences, saveHomePreferences, useHomePreferences,
   visibleItems, workflowIds,
 } from './homePreferences';
+
+it('asks for a scene only when the editor and Desktop are both unbound', () => {
+  expect(homeDraftKey('inspect',null)).toBe('homeIdeas.inspectDraft');
+  expect(homeDraftKey('inspect','3afabc19-ac34-418b-8b24-d57b211d3caf')).toBe('homeIdeas.inspectBoundDraft');
+  const origin = 'http://127.0.0.1:49411';
+  const search = '?workbench=personal&surface=auroraview&dcc=maya&instanceId=3afabc19-ac34-418b-8b24-d57b211d3caf&dccPid=18436';
+  vi.stubGlobal('window', { location: {origin, search} });
+  try {
+    expect(homeDraftKey('inspect', null)).toBe('homeIdeas.inspectBoundDraft');
+    expect(homeDraftKey('plan', null)).toBe('homeIdeas.planDraft');
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
 
 vi.mock('react-i18next', async original => ({
   ...await original<typeof import('react-i18next')>(),

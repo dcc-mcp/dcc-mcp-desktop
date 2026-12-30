@@ -47,7 +47,7 @@ import { dccAssignmentConfirmationKey, dccSourceMatchesInventory, errorMessage, 
 import { loadInstances, loadMainAgent, localDefaultAddress, localInstanceId, storeInstances, storeMainAgent, type RemoteInstance } from './cuemesh/instanceProfiles';
 import { boundedAcpPermission, boundedWorkBuddyMode, connectionPolicyReader, isLocalWorkBuddy, policyProviderForRuntime } from './cuemesh/client';
 import {
-  nativePolicyIssue, resolveBoundSessionPolicy, SessionPolicyError, type SessionPolicy, type SessionPolicyReader,
+  nativePolicyIssue, resolveBoundSessionPolicy, scopedExecutionSandbox, SessionPolicyError, type SessionPolicy, type SessionPolicyReader,
 } from '../../api/sessionPolicy';
 import {
   flattenPermissionOptionValues, resolvePermissionModeNegotiation, selectNativePermissionMode, type PermissionAcpOption,
@@ -110,8 +110,13 @@ interface PolicyObservation {
 
 function observedMode(policy?: SessionPolicy | null) {
   if (!policy || policy.revoked || nativePolicyIssue(policy)) return;
+  const scoped = scopedExecutionSandbox(policy);
+  if (scoped) return scoped === 'read-only' ? 'plan' : 'scoped';
   const values = policy.sync_state === 'effective' ? policy.effective : policy.configured;
-  if (policy.provider === 'codex-app-server' && values?.approval_policy !== 'on-request') return;
+  if (policy.provider === 'codex-app-server') {
+    if (values?.approval_policy !== 'on-request') return;
+    if (values.sandbox === 'workspace-write') return 'approval';
+  }
   switch (values?.sandbox ?? values?.permission_mode) {
     case 'read-only': case 'plan': return 'plan';
     case 'default': return 'approval';

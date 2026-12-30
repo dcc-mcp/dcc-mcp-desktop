@@ -28,7 +28,8 @@ const fixtures = {
       tauri: 'export const invoke = (...args) => globalThis.__studioTestInvoke(...args);',
       icons: `import React from 'react'; const Icon = () => React.createElement('i');
         export {Icon as ArrowRight, Icon as Box, Icon as Camera, Icon as Check, Icon as ChevronDown, Icon as ExternalLink,
-          Icon as Files, Icon as Globe2, Icon as Plug, Icon as RefreshCw};`,
+          Icon as Files, Icon as Globe2, Icon as Plug, Icon as RefreshCw,
+          Icon as Play, Icon as Pause, Icon as Volume2, Icon as VolumeX};`,
     }[path] }));
   },
 };
@@ -62,8 +63,19 @@ test('Studio files route local media, release hidden players and keep unsupporte
     await pick('take', 'video/mp4');
     const video = renderer.root.findByType('video').props;
     assert.equal(video.controls, true);
-    await act(async () => { video.onError(); });
+    assert.equal(video.playsInline, true);
+    assert.equal(video.preload, 'metadata');
+    assert.equal(video.autoPlay, undefined);
+    assert.equal(video['aria-label'], 'take');
+    await act(async () => { renderer.update(view(false)); });
+    assert.equal(renderer.root.findAllByType('video').length, 0);
+    await assert.rejects(fetch(video.src));
+    await act(async () => { renderer.update(view(true)); });
+    const reopened = renderer.root.findByType('video').props;
+    assert.notEqual(reopened.src, video.src);
+    await act(async () => { reopened.onError(); });
     assert.match(renderer.root.findByProps({ role: 'alert' }).children.join(''), /解码/);
+    await assert.rejects(fetch(reopened.src));
     for (const ext of ['GLB', 'gltf', 'fbx', 'obj', 'stl', 'ply']) {
       await pick('mesh.' + ext);
       const model = renderer.root.findByType('test-model').props;
@@ -71,7 +83,6 @@ test('Studio files route local media, release hidden players and keep unsupporte
       assert.equal(model.file.ext, '.' + ext.toLowerCase());
       assert.match(model.file.mediaUrl, /^blob:/);
     }
-    await assert.rejects(fetch(video.src));
     await pick('broken.blend');
     assert.match(renderer.root.findByProps({ role: 'alert' }).children.join(''), /完整/);
     await pick('shot.blend', '', 'BLENDER-v402GLOB' + '\0'.repeat(30));

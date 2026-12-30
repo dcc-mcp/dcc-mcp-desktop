@@ -1,0 +1,34 @@
+.dc-attachment-drop {
+  --dc-drop-focus: var(--dc-focus, var(--dcc-focus, var(--dcc-link, currentColor)));
+  position: absolute;
+  inset: var(--dcc-space-8, 8px);
+  z-index: 20;
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  pointer-events: none;
+  user-select: none;
+  border: var(--dcc-focus-width, 2px) dashed var(--dc-drop-focus);
+  border-radius: var(--dcc-radius-12, 12px);
+  background: color-mix(in srgb, var(--dc-drop-focus) 8%, transparent);
+  color: var(--dc-text, var(--dcc-text, inherit));
+}
+
+.dc-attachment-drop > span {
+  display: flex;
+  align-items: center;
+  gap: var(--dcc-space-8, 8px);
+  min-inline-size: 0;
+  padding: var(--dcc-space-8, 8px) var(--dcc-space-12, 12px);
+  border: 1px solid var(--dc-drop-focus);
+  border-radius: var(--dcc-radius-8, 8px);
+  background: var(--dc-panel, var(--dcc-panel, var(--dcc-card, Canvas)));
+  font-size: var(--dcc-type-14, 14px);
+  font-weight: 500;
+  line-height: var(--dcc-leading-14, 20px);
+}
+
+.dc-attachment-drop svg {
+  flex: none;
+  color: var(--dc-drop-focus);
+}

@@ -3,6 +3,7 @@ import { create } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MobileConversationBar } from '../../components/mobile/MobileConversationBar';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
+import { failedPanelTurn } from '../../stores/panelSendFailure';
 import type { ChatTurn, WorkbenchThread } from '../../types/workbench';
 import { RightMultiTabPane } from './RightMultiTabPane';
 import { CenterChatPane } from './CenterChatPane';
@@ -116,6 +117,27 @@ describe('chat start layout', () => {
     expect(card.findByType('pre').children.join('')).toContain('options.model');
     update({ threads: [thread([{ ...turn('accepted'), replyMarkdown: 'Done' }])] });
     expect(read()).toHaveLength(1);
+  });
+
+  it.each(['hidden', 'expanded'] as const)('shows one panel send error and no blind retry in %s mode', mode => {
+    const panel = { app: 'maya', id: 'a0000001-0000-4000-8000-000000000001', pid: 101,
+      origin: 'http://127.0.0.1:7474' };
+    const failure = (unconfirmed: boolean) => failedPanelTurn({
+      ...turn('local'), runId: undefined,
+      errorText: unconfirmed ? 'Unconfirmed · CueMesh HTTP 503' : 'DCC is unavailable',
+    }, { panel, threadId: id, unconfirmed });
+    update({ reasoningDisplayMode: mode, threads: [thread([failure(false)])] });
+    mount();
+    for (const unconfirmed of [false, true]) {
+      update({ threads: [thread([failure(unconfirmed)])] });
+      const card = view.root.findByProps({ 'data-testid': 'failed-turn-recovery-card' });
+      expect(find({ 'data-testid': 'muse-failed-indicator' })).toHaveLength(0);
+      expect(find({ 'data-testid': 'chat-read-receipt' })).toHaveLength(0);
+      expect(card.findAllByType('button').map(item => item.children.join(''))).toEqual([
+        unconfirmed ? 'chat.runReview.confirm' : 'chat.failure.dismissSendFailure',
+      ]);
+      expect(JSON.stringify(view.toJSON())).toContain(unconfirmed ? 'CueMesh HTTP 503' : 'DCC is unavailable');
+    }
   });
 
   it('keeps the composer mounted while suggestions expand or the first message arrives', () => {

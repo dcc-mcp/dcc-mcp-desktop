@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { computeContrastRatio, interactiveConflict, parseCssColor } from './uiAuditRuntime';
+import {
+  computeContrastRatio,
+  interactiveConflict,
+  isAuditInteractiveCandidate,
+  parseCssColor,
+} from './uiAuditRuntime';
 
 describe('uiAuditRuntime color & contrast math', () => {
   it('parses rgb and rgba strings accurately', () => {
@@ -59,5 +64,37 @@ describe('seed 306615618 · history and composer hit targets', () => {
     expect(interactiveConflict(parent, inside, { ...peers, nested: true })).toBeNull();
     expect(interactiveConflict(parent, inside, { ...peers, sameLayer: false })).toBeNull();
     expect(interactiveConflict(parent, inside, { ...peers, sameRow: false })).toBe('overlap');
+  });
+});
+
+describe('isAuditInteractiveCandidate', () => {
+  const control = (opts: {
+    tagName?: string;
+    role?: string | null;
+    disabled?: boolean;
+    inert?: boolean;
+    ariaHidden?: boolean;
+  } = {}) => ({
+    tagName: opts.tagName ?? 'BUTTON',
+    getAttribute: (name: string) => {
+      if (name === 'role') return opts.role ?? null;
+      if (name === 'aria-hidden') return opts.ariaHidden ? 'true' : null;
+      return null;
+    },
+    hasAttribute: (name: string) => name === 'disabled' && Boolean(opts.disabled),
+    closest: (selector: string) => (selector === '[inert]' && opts.inert ? {} : null),
+  });
+
+  it('excludes native inert subtrees such as an exiting sidebar drawer', () => {
+    expect(isAuditInteractiveCandidate(control({ inert: true }))).toBe(false);
+    expect(isAuditInteractiveCandidate(control({ inert: true, ariaHidden: true }))).toBe(false);
+    expect(isAuditInteractiveCandidate(control({ disabled: true }))).toBe(false);
+  });
+
+  it('keeps live interactive controls audited even if bare aria-hidden is set', () => {
+    expect(isAuditInteractiveCandidate(control())).toBe(true);
+    expect(isAuditInteractiveCandidate(control({ ariaHidden: true }))).toBe(true);
+    expect(isAuditInteractiveCandidate(control({ tagName: 'DIV', role: 'button' }))).toBe(true);
+    expect(isAuditInteractiveCandidate(control({ tagName: 'DIV' }))).toBe(false);
   });
 });

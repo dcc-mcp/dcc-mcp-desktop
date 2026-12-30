@@ -1,0 +1,192 @@
+/* Copyright (c) 2026 Long Hao. MIT. Desktop projectContextBar.css, ec6796699ce98a121c0c20948356b16e0194ece6. */
+.dc-project-picker {
+  display: inline-flex;
+  flex: 0 1 auto;
+  align-items: center;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  color: var(--dcc-secondary, var(--dc-muted, inherit));
+}
+
+:is(.dc-project-picker, .dcc-project-context) > button,
+.dcc-context-options button {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--dcc-space-8, 8px);
+  min-inline-size: 0;
+  flex: 0 0 auto;
+  padding-inline: var(--dcc-space-8, 8px);
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  white-space: nowrap;
+  text-align: start;
+  transition: background-color var(--dcc-press, 100ms) ease, color var(--dcc-press, 100ms) ease;
+}
+
+.dc-project-picker > .dc-project-trigger,
+.dcc-project-context > .dcc-context-trigger {
+  flex: 0 1 auto;
+  block-size: 32px;
+  border-radius: var(--dcc-radius-16, 16px);
+}
+.dc-project-picker > .av-agent-project-clear {
+  justify-content: center;
+  inline-size: 32px;
+  block-size: 32px;
+  border-radius: 50%;
+}
+
+:is(.dc-project-picker, .dcc-project-context) > button > svg,
+.dcc-context-options svg {
+  flex-shrink: 0;
+}
+
+.dcc-context-name,
+.dcc-context-description > *,
+.dcc-context-options button > small {
+  display: block;
+  min-inline-size: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.dcc-context-name {
+  flex: 1 1 auto;
+}
+
+.dcc-context-chevron { opacity: .8; }
+:is(.dc-project-picker, .dcc-project-context) > button:is(:enabled:hover, [aria-expanded="true"]),
+.dcc-context-options button:is(:enabled:hover, [aria-pressed="true"]) {
+  background-color: var(--dcc-hover, var(--dc-inset, transparent));
+  color: var(--dcc-text, var(--dc-text, inherit));
+}
+
+:is(.dc-project-picker, .dcc-project-context) > button:focus-visible,
+.dcc-context-options button:focus-visible,
+.dcc-context-search:focus-within {
+  outline: var(--dcc-focus-width, 2px) solid var(--dcc-focus, var(--dc-focus, currentColor));
+  outline-offset: var(--dcc-focus-offset, 2px);
+}
+:is(.dc-project-picker, .dcc-project-context) > button:disabled,
+.dcc-context-options button:disabled {
+  opacity: .6;
+  cursor: not-allowed;
+}
+
+.dc-project-popup {
+  position: fixed;
+  z-index: 60;
+  box-shadow: var(--dcc-shadow-pop, var(--dc-shadow, none));
+  scrollbar-width: thin;
+}
+
+.dcc-context-popover {
+  box-sizing: border-box;
+  inline-size: min(312px, calc(100dvw - 24px));
+  background: var(--dcc-popover, var(--dc-panel, var(--dcc-panel, Canvas)));
+  color: var(--dcc-text, var(--dc-text, CanvasText));
+  border: 1px solid var(--dcc-border-strong, var(--dc-line, currentColor));
+  border-radius: var(--dcc-radius-12, 12px);
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+}
+
+.dcc-context-options {
+  box-sizing: border-box;
+  max-block-size: min(356px, calc(100dvh - 32px));
+  padding: var(--dcc-space-8, 8px);
+  font-size: var(--dcc-type-14, 14px);
+  line-height: var(--dcc-leading-14, 20px);
+}
+
+.dcc-context-options button {
+  display: flex;
+  inline-size: 100%;
+  min-block-size: 36px;
+  padding-block: 6px;
+  box-sizing: border-box;
+  border-radius: var(--dcc-radius-8, 8px);
+}
+
+.dcc-context-options button[aria-pressed="true"] { font-weight: 500; }
+.dcc-context-options button:focus-visible { outline-offset: -2px; }
+
+.dcc-context-options p,
+.dcc-context-options small {
+  color: var(--dcc-secondary, var(--dc-muted, inherit));
+  font-size: var(--dcc-type-12, 12px);
+  line-height: var(--dcc-leading-12, 16px);
+  font-weight: 400;
+  overflow-wrap: anywhere;
+}
+
+.dcc-context-options p,
+.dcc-context-current { margin: 0; padding: 8px; }
+
+.dcc-context-description {
+  min-inline-size: 0;
+  flex: 1;
+}
+
+.dcc-context-current {
+  border-block-end: 1px solid var(--dcc-divider, var(--dc-line, currentColor));
+}
+
+.dcc-context-search {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding-inline: 8px 4px;
+  margin-block-end: 6px;
+  border-radius: var(--dcc-radius-8, 8px);
+  background: var(--dcc-canvas, var(--dc-canvas, transparent));
+  color: var(--dcc-secondary, var(--dc-muted, inherit));
+}
+
+.dcc-context-search input {
+  inline-size: 100%;
+  min-inline-size: 0;
+  min-block-size: 36px;
+  flex: 1;
+  border: 0;
+  font: inherit;
+  background: none;
+  color: var(--dcc-text, var(--dc-text, CanvasText));
+  outline: none;
+}
+
+.dcc-context-search button {
+  inline-size: 32px;
+  min-block-size: 32px;
+  justify-content: center;
+}
+
+@container buddy-composer (max-width: 419px) {
+  .dc-project-picker > .dc-project-trigger { gap: 4px; padding-inline: 4px; }
+}
+
+/* At dock widths the same clear action remains available inside the picker. */
+@container buddy-composer (max-width: 360px) {
+  .dc-project-picker > .av-agent-project-clear { display: none; }
+}
+
+@media (pointer: coarse) {
+  .dc-project-picker > button,
+  .dcc-context-options button,
+  .dcc-context-search input {
+    min-block-size: var(--dcc-target, 44px);
+  }
+  .dc-project-picker > button,
+  .dcc-context-search button { min-inline-size: var(--dcc-target, 44px); }
+  .dc-project-picker > .dc-project-trigger { border-radius: var(--dcc-target, 44px); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dc-project-picker > button, .dcc-context-options button { transition: none; }
+}
+@media (forced-colors: active) {
+  .dcc-context-options button[aria-pressed="true"] { outline: 1px solid Highlight; }
+}

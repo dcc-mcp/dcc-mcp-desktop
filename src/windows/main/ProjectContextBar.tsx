@@ -1,11 +1,11 @@
 import {
   useEffect, useId, useLayoutEffect, useMemo, useRef, useState,
-  type KeyboardEvent, type ReactNode, type RefObject,
+  type ReactNode,
 } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useShallow } from 'zustand/react/shallow';
 import {
-  ArrowRight, Check, ChevronDown, Cloud, Download, Ellipsis, Folder, FolderOpen,
+  ArrowRight, Check, ChevronDown, Cloud, Download, Ellipsis, FolderOpen,
   GitBranch, Laptop, Monitor, Search, Server, Settings2, X,
 } from 'lucide-react';
 import { cuemeshClient } from '../../api/cuemeshClient';
@@ -13,11 +13,16 @@ import {
   inspectGitProjectNative, isTauriRuntime, pickProjectFolderNative, type GitProjectInfoNative,
 } from '../../api/workbenchCommands';
 import { resolveCueMeshOrigin } from '../../platform/platformAdapter';
+import { requiresLinkedInput, useLinkedInput } from '../../platform/linkedInput.js';
 import { loopbackAwareFetch } from '../../api/tauriLoopbackFetch';
 import { AnchoredPopover } from '../../components/ui/AnchoredPopover';
 import { useOverlayOcclusion } from '../../lib/useOverlayOcclusion';
 import { captureDraftGuard, useWorkbenchStore, type WorkbenchState } from '../../stores/useWorkbenchStore';
 import { OutputRegistrationToggle } from './projects/OutputRegistrationToggle';
+import {
+  FocusPickerOptions, FocusProjectPicker, focusPickerTrigger, type FocusProjectPanelProps,
+} from '../../vendor/conversation/FocusProjectPicker.js';
+import '../../vendor/conversation/focus-project.css';
 import './projectContextBar.css';
 
 export interface WorkLocationTarget {
@@ -89,6 +94,8 @@ function pathKey(path: string) {
 
 function useProjectSelection(context: Context) {
   const { t } = useTranslation();
+  const linked = requiresLinkedInput();
+  const input = useLinkedInput();
   const [pending, setPending] = useState(false);
   const [browsing, setBrowsing] = useState(false);
   const request = useRef(0);
@@ -98,10 +105,10 @@ function useProjectSelection(context: Context) {
     setPending(false);
     setBrowsing(false);
     return () => { request.current++; };
-  }, [context.dir, context.branch, context.worktree]);
+  }, [context.dir, context.branch, context.worktree, input]);
 
   async function select(choice: ProjectPatch | string | null) {
-    if (pending || !stillCurrent(context)) return;
+    if (pending || !stillCurrent(context) || linked !== requiresLinkedInput()) return;
     const id = ++request.current;
     const ownsDraft = captureDraftGuard(useWorkbenchStore.getState());
     const current = () => id === request.current && stillCurrent(context) && ownsDraft(useWorkbenchStore.getState());
@@ -109,7 +116,12 @@ function useProjectSelection(context: Context) {
     try {
       if (choice === null) {
         setBrowsing(true);
-        choice = await pickProjectFolderNative();
+        if (linked) {
+          if (!input?.capabilities.folder) return;
+          choice = await input.pickFolder();
+        } else {
+          choice = await pickProjectFolderNative();
+        }
         if (!current() || !choice) return;
         setBrowsing(false);
       }
@@ -117,7 +129,7 @@ function useProjectSelection(context: Context) {
       if (typeof choice === 'string') {
         const dir = cleanProjectPath(choice);
         if ((!dir && choice) || pathKey(dir) === pathKey(context.dir)) return;
-        const info = dir ? await inspectGitProjectNative(dir) : null;
+        const info = dir && !linked ? await inspectGitProjectNative(dir) : null;
         if (!current()) return;
         patch = {
           projectDir: cleanProjectPath(info?.path) || dir,
@@ -138,12 +150,12 @@ function useProjectSelection(context: Context) {
     }
   }
 
-  return { pending, select };
+  return { pending, select, linked, folder: input?.capabilities.folder };
 }
 
 function useProjectGit(context: Context, compact: boolean, open: boolean) {
   const [info, setInfo] = useState<GitProjectInfoNative | null>();
-  const inspect = !!context.dir && (!compact || open);
+  const inspect = !!context.dir && (!compact || open) && !requiresLinkedInput();
   useEffect(() => {
     setInfo(undefined);
     if (!inspect) return;
@@ -162,7 +174,7 @@ function useProjectGit(context: Context, compact: boolean, open: boolean) {
     }, () => { if (!cancelled) setInfo(null); });
     return () => { cancelled = true; };
   }, [inspect, compact, context]);
-  return info;
+  return inspect ? info : null;
 }
 
 function LocationIcon({ kind, compact }: { kind: WorkLocationTarget['kind']; compact: boolean }) {
@@ -232,61 +244,42 @@ function LocationChoices({ active, onSelect }: {
   </>;
 }
 
-function ProjectChoices({ dir, onSelect, onExpand }: {
-  dir: string;
-  onSelect: (path: string | null) => void;
-  onExpand?: () => void;
-}) {
-  const { t } = useTranslation();
-  const [query, setQuery] = useState('');
-  const threads = useWorkbenchStore(state => state.threads);
-  const recent = useMemo(() => {
+function useRecentProjects(open: boolean) {
+  const threads = useWorkbenchStore(state => open ? state.threads : undefined);
+  return useMemo(() => {
     const paths = new Map<string, string>();
-    for (const thread of threads) {
+    for (const thread of threads ?? []) {
       if (thread.isDraft) continue;
       const path = cleanProjectPath(thread.projectDir);
       const key = pathKey(path);
       if (path && !paths.has(key)) paths.set(key, path);
       if (paths.size === 8) break;
     }
-    return [...paths.values()];
+    return { paths, recent: Array.from(paths, ([id, path]) => ({ id, label: shortFolderName(path) })) };
   }, [threads]);
-  const matches = recent.filter(path => path.toLowerCase().includes(query.trim().toLowerCase()));
-  return <>
-    <form className="dcc-context-search" onSubmit={event => {
+}
+
+/** Only the Desktop workbench accepts a typed directory in addition to its known projects. */
+function ProjectPathForm({ children, query, choose }: {
+  children: ReactNode;
+  query: string;
+  choose: (path: string) => void;
+}) {
+  const { t } = useTranslation();
+  const composing = useRef(false);
+  return <form className="dcc-context-search"
+    onCompositionStart={() => { composing.current = true; }}
+    onCompositionEnd={() => { composing.current = false; }}
+    onSubmit={event => {
       event.preventDefault();
       event.stopPropagation();
-      if (query.trim()) onSelect(query);
+      if (!composing.current && query.trim()) choose(query);
     }}>
-      <Search size={14} aria-hidden />
-      <input value={query} onChange={event => setQuery(event.target.value)}
-        aria-label={t('projectBar.projectDirLabel', 'Project directory')}
-        placeholder={t('projectBar.pathPlaceholder', 'Search or paste folder path…')} />
-      {query.trim() && <button type="submit" aria-label={t('projectBar.apply', 'Apply')}>
-        <ArrowRight size={14} aria-hidden />
-      </button>}
-    </form>
-    {isTauriRuntime() && <button type="button" onClick={() => onSelect(null)}>
-      <FolderOpen size={16} aria-hidden />
-      <span className="truncate">{t('projectBar.selectProject', 'Choose local folder…')}</span>
+    {children}
+    {query.trim() && <button type="submit" aria-label={t('projectBar.apply', 'Apply')}>
+      <ArrowRight size={14} aria-hidden />
     </button>}
-    {matches.length > 0 && <p>{t('projectBar.recent', 'Recent')}</p>}
-    {matches.map(path => {
-      const selected = pathKey(path) === pathKey(dir);
-      return <button key={path} type="button" aria-pressed={selected} title={path} onClick={() => onSelect(path)}>
-        <Folder size={16} aria-hidden />
-        <span className="dcc-context-description"><span>{shortFolderName(path)}</span><small>{path}</small></span>
-        {selected && <Check size={14} aria-hidden />}
-      </button>;
-    })}
-    {dir && <button type="button" onClick={() => onSelect('')} title={dir}>
-      <X size={15} aria-hidden /><span className="truncate">{t('projectBar.clearProject', 'Disconnect project')}</span>
-    </button>}
-    <OutputRegistrationToggle />
-    {onExpand && <button type="button" onClick={onExpand}>
-      <Settings2 size={15} aria-hidden /><span className="truncate">{t('projectBar.workspaceDetails', 'Workspace details')}</span>
-    </button>}
-  </>;
+  </form>;
 }
 
 function BranchChoices({ context, info, onSelect }: {
@@ -336,59 +329,11 @@ function BranchChoices({ context, info, onSelect }: {
   </>;
 }
 
-function PickerPanel({ id, label, anchor, close, last, children }: {
-  id: string;
-  label: string;
-  anchor: RefObject<HTMLButtonElement | null>;
-  close: (restoreFocus?: boolean) => void;
-  last: boolean;
-  children: ReactNode;
-}) {
-  const body = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    // fitAvailable hides the portal until its first measurement.
-    const focus = () => {
-      const panel = body.current;
-      if (!panel) return;
-      const items = Array.from(panel.querySelectorAll<HTMLElement>('input, button:enabled'));
-      (items.at(last ? -1 : 0) ?? panel).focus();
-    };
-    if (typeof window === 'undefined' || !window.requestAnimationFrame) return focus();
-    const frame = window.requestAnimationFrame(focus);
-    return () => window.cancelAnimationFrame(frame);
-  }, [last]);
-
-  function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
-    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 || event.defaultPrevented) return;
-    const { key, currentTarget, target } = event;
-    if (key === 'Escape') {
-      event.preventDefault();
-      event.stopPropagation();
-      close(true);
-      return;
-    }
-    if (!['ArrowUp', 'ArrowDown', 'Home', 'End', 'Tab'].includes(key)) return;
-    const items = Array.from(currentTarget.querySelectorAll<HTMLElement>('input, button:enabled'));
-    const index = items.indexOf(target as HTMLElement);
-    if (key === 'Tab') {
-      if (!items.length || (event.shiftKey ? index <= 0 : index === items.length - 1)) close(true);
-      return;
-    }
-    if ((key === 'Home' || key === 'End') && (target as HTMLElement).tagName === 'INPUT') return;
-    if (!items.length) return;
-    event.preventDefault();
-    event.stopPropagation();
-    const next = key === 'Home' ? 0 : key === 'End' ? items.length - 1
-      : key === 'ArrowUp' ? (index <= 0 ? items.length - 1 : index - 1) : (index + 1) % items.length;
-    items[next].focus();
-  }
-
+function PickerPanel({ id, label, anchor, close, last, children }: FocusProjectPanelProps) {
   return <AnchoredPopover open anchorRef={anchor} id={id} ariaLabel={label} role="dialog"
     side="top" align="start" offset={6} margin={12} fitAvailable estimatedWidth={312} estimatedHeight={356}
     onClose={() => close()} className="dcc-context-popover dcc-scroll-thin" dataTestId="project-context-popover">
-    <div ref={body} tabIndex={-1} onKeyDown={onKeyDown} className="dcc-context-options">
-      {children}
-    </div>
+    <FocusPickerOptions last={last} close={close}>{children}</FocusPickerOptions>
   </AnchoredPopover>;
 }
 
@@ -401,7 +346,7 @@ export function ProjectContextBar(props: ProjectContextBarProps = {}) {
 function ProjectControls({
   context, mode = 'full', compactRow = false, explicitlyExpanded = false, onRequestExpand, onDismiss,
 }: ProjectContextBarProps & { context: Context }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const [opened, setOpened] = useState<{ kind: Picker; context: Context; last: boolean } | null>(null);
   // An owner can rebind its project while a picker is waiting. Do not probe the replacement.
   const picker = opened?.context === context ? opened.kind : null;
@@ -409,8 +354,10 @@ function ProjectControls({
   const anchor = useRef<HTMLButtonElement>(null);
   const panelId = useId();
   const { dir, branch, worktree } = context;
-  const { select, pending } = useProjectSelection(context);
+  const { select, pending, linked, folder } = useProjectSelection(context);
+  const chinese = i18n?.language?.startsWith('zh');
   const info = useProjectGit(context, compactRow, picker === 'branch');
+  const { paths, recent } = useRecentProjects(picker === 'project');
   const locked = context.unavailable || pending;
   const local = t('projectBar.thisComputer', 'This Computer');
   const active = location || { id: 'local', kind: 'local' as const, label: local };
@@ -441,28 +388,14 @@ function ProjectControls({
     void select(choice);
   }
 
-  function trigger(kind: Picker, title: string, content: ReactNode) {
-    const expanded = picker === kind;
+  function openPicker(kind: Picker, edge: 'first' | 'last' | null) {
+    setOpened(edge ? { kind, context, last: edge === 'last' } : null);
+  }
+
+  function trigger(kind: 'location' | 'branch', title: string, content: ReactNode) {
     return <button type="button" data-context-trigger={kind} className="dcc-context-trigger"
-      aria-haspopup="dialog" aria-controls={expanded ? panelId : undefined} aria-expanded={expanded}
-      aria-label={labels[kind] + ' · ' + title} title={title} disabled={locked}
-      onClick={event => {
-        anchor.current = event.currentTarget;
-        setOpened(expanded ? null : { kind, context, last: false });
-      }}
-      onKeyDown={event => {
-        if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 || event.defaultPrevented) return;
-        if (event.key === 'Escape' && expanded) {
-          event.preventDefault();
-          event.stopPropagation();
-          close(true);
-        } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-          event.preventDefault();
-          event.stopPropagation();
-          anchor.current = event.currentTarget;
-          setOpened({ kind, context, last: event.key === 'ArrowUp' });
-        }
-      }}>
+      {...focusPickerTrigger(anchor, panelId, picker === kind, edge => openPicker(kind, edge))}
+      aria-label={labels[kind] + ' · ' + title} title={title} disabled={locked}>
       {content}
       {(compactRow || kind !== 'location') && <ChevronDown className="dcc-context-chevron" size={12} aria-hidden />}
       {compactRow && kind === 'branch' && <Ellipsis className="dcc-context-overflow" size={16} aria-hidden />}
@@ -494,10 +427,39 @@ function ProjectControls({
       <LocationIcon kind={active.kind} compact={compactRow} />
       <span className="dcc-context-name">{locationName}</span>
     </>)}
-    {trigger('project', dir || projectName, <>
-      <Folder size={compactRow ? 16 : 13} aria-hidden />
-      <span className="dcc-context-name">{projectName}</span>
-    </>)}
+    <FocusProjectPicker
+      selected={dir ? { id: pathKey(dir), label: projectName } : null}
+      recent={recent} disabled={locked}
+      onSelect={id => {
+        const path = paths.get(id);
+        if (path) void select(path);
+      }}
+      onBrowse={picker === 'project' && (linked ? folder : isTauriRuntime()) ? () => void select(null) : undefined}
+      onClear={() => void select('')}
+      desktop={{
+        panel: PickerPanel, anchor, compact: compactRow, title: dir || projectName,
+        openAt: picker === 'project' ? opened.last ? 'last' : 'first' : null,
+        onOpenChange: edge => openPicker('project', edge),
+        labels: {
+          choose: projectName, search: labels.project,
+          selectedFallback: t('projectBar.selectedFallback', 'Selected project'),
+          placeholder: linked ? (chinese ? '搜索最近的项目…' : 'Search recent projects…')
+            : t('projectBar.pathPlaceholder', 'Search or paste folder path…'),
+          browse: linked ? (chinese ? '选择文件夹…' : 'Choose folder…')
+            : t('projectBar.selectProject', 'Choose local folder…'),
+          recent: t('projectBar.recent', 'Recent'),
+          clear: t('projectBar.clearProject', 'Disconnect project'),
+        },
+        description: project => paths.get(project.id) ?? '',
+        renderSearch: (field, query) => linked ? <div className="dcc-context-search">{field}</div>
+          : <ProjectPathForm query={query} choose={choose}>{field}</ProjectPathForm>,
+        footer: <>
+          <OutputRegistrationToggle />
+          {compactRow && onRequestExpand && <button type="button" onClick={() => { close(true); onRequestExpand(); }}>
+            <Settings2 size={15} aria-hidden /><span className="truncate">{t('projectBar.workspaceDetails', 'Workspace details')}</span>
+          </button>}
+        </>,
+      }} />
     {showBranch && trigger('branch', branchTitle || branchLabel, <>
       <GitBranch size={compactRow ? 16 : 13} aria-hidden />
       <span className="dcc-context-name">{branchName || (worktree ? shortFolderName(worktree) : branchLabel)}</span>
@@ -516,14 +478,12 @@ function ProjectControls({
         <X size={12} aria-hidden />
       </button>}
     </>}
-    {picker && <PickerPanel key={picker} id={panelId} label={labels[picker]}
+    {picker && picker !== 'project' && <PickerPanel key={picker} id={panelId} label={labels[picker]}
       anchor={anchor} close={close} last={opened.last}>
       {picker === 'location' && <LocationChoices active={active} onSelect={item => {
         setLocation(item);
         close(true);
       }} />}
-      {picker === 'project' && <ProjectChoices dir={dir} onSelect={choose}
-        onExpand={compactRow && onRequestExpand ? () => { close(true); onRequestExpand(); } : undefined} />}
       {picker === 'branch' && <BranchChoices context={context} info={info} onSelect={choose} />}
     </PickerPanel>}
   </div>;

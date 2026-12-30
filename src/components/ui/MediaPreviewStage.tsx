@@ -6,11 +6,12 @@
  * never renders as a silent broken icon.
  */
 
-import { memo, useEffect, useRef, useState, type RefObject } from 'react';
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject, type SyntheticEvent } from 'react';
 import { AlertCircle, Copy, ExternalLink, RotateCw, ZoomIn, ZoomOut } from 'lucide-react';
 import { openExternalUrl, openPathInOs } from '../../api/workbenchCommands';
 import { classifyVideoMediaError, type ClassifiedMediaError } from '../../lib/mediaPreview';
 import { detectPlatformCapabilities, isLoopbackHostname } from '../../platform/platformAdapter';
+import { VideoPreview } from './VideoPreview';
 import { mediaFrameAt, type VideoFrameReport } from './videoFrame';
 
 function externalMediaTarget(url: string | undefined, path: string | undefined, desktop: boolean) {
@@ -34,6 +35,10 @@ export interface MediaPreviewStageProps {
   mediaKind?: 'image' | 'video';
   videoRef?: RefObject<HTMLVideoElement | null>;
   videoLoop?: boolean;
+  /** Defaults to true. Restricted previews expose only in-panel recovery. */
+  allowExternalOpen?: boolean;
+  /** Seek once per video load after metadata arrives. Never starts playback. */
+  initialTimeSeconds?: number;
   /** Constant FPS declared by the host or source; omit for unknown/variable-rate media. */
   sourceFps?: number;
   /** True when workspace file pre-read failed (even without an HTTP status code). */
@@ -54,6 +59,8 @@ export const MediaPreviewStage = memo(function MediaPreviewStage({
   mediaKind = 'image',
   videoRef,
   videoLoop = true,
+  allowExternalOpen = true,
+  initialTimeSeconds,
   sourceFps,
   initialError,
   initialErrorStatus,
@@ -68,7 +75,6 @@ export const MediaPreviewStage = memo(function MediaPreviewStage({
   const [videoError, setVideoError] = useState<ClassifiedMediaError | null>(() =>
     hasInitialError ? classifyVideoMediaError(null, initialErrorStatus ?? null) : null,
   );
-  const [retryNonce, setRetryNonce] = useState(0);
   const [openError, setOpenError] = useState<string | null>(null);
   const errorProbeAbortRef = useRef<AbortController | null>(null);
 
@@ -76,21 +82,32 @@ export const MediaPreviewStage = memo(function MediaPreviewStage({
     setZoom(1);
     setFailed(hasInitialError);
     setVideoError(hasInitialError ? classifyVideoMediaError(null, initialErrorStatus ?? null) : null);
-    setRetryNonce(0);
     setOpenError(null);
     return () => {
       errorProbeAbortRef.current?.abort();
       errorProbeAbortRef.current = null;
     };
-  }, [url, hasInitialError, initialErrorStatus]);
+  }, [url, mediaKind, hasInitialError, initialErrorStatus]);
 
   const caps = detectPlatformCapabilities();
-  const externalTarget = externalMediaTarget(url, filePath, caps.isTauri && !caps.isRemoteOrigin);
+  const inlineOnly = !allowExternalOpen || (mediaKind === 'video' && caps.isAuroraDock);
+  const localDesktop = caps.isTauri && !caps.isRemoteOrigin;
+  const externalTarget = useMemo(() => failed && !inlineOnly
+    ? externalMediaTarget(url, filePath, localDesktop) : null, [failed, inlineOnly, url, filePath, localDesktop]);
+  const activeTarget = useRef<typeof externalTarget>(null);
+  useLayoutEffect(() => {
+    activeTarget.current = externalTarget;
+    return () => { activeTarget.current = null; };
+  }, [externalTarget]);
 
-  const handleOpenExternally = (target: string, useNativePath: boolean) => {
+  const handleOpenExternally = () => {
+    // A retained action must not survive a source or permission change.
+    if (!activeTarget.current || activeTarget.current !== externalTarget) return;
     setOpenError(null);
-    const op = useNativePath ? openPathInOs(target) : openExternalUrl(target);
+    const { target, local } = activeTarget.current;
+    const op = local ? openPathInOs(target) : openExternalUrl(target);
     void Promise.resolve(op).catch((err: unknown) => {
+      if (activeTarget.current !== externalTarget) return;
       const msg = err instanceof Error ? err.message : String(err);
       setOpenError(`外部打开失败：${msg}`);
     });
@@ -117,13 +134,15 @@ export const MediaPreviewStage = memo(function MediaPreviewStage({
       .catch(() => undefined);
   };
 
-  // Retry reloads the exact source (or asks the host to do so); never mutate opaque/signed URIs.
-  const effectiveUrl = url;
-  const displaySource = effectiveUrl || filePath || '';
+  const displaySource = url || filePath || '';
+
+  function reportFrame(event: SyntheticEvent<HTMLVideoElement>) {
+    onVideoFrameChange?.(mediaFrameAt(event.currentTarget.currentTime, sourceFps));
+  }
 
   const clampZoom = (next: number) => Math.round(Math.min(3, Math.max(0.5, next)) * 100) / 100;
 
-  if (!effectiveUrl && !failed) {
+  if (!url && !failed) {
     return (
       <div className="flex min-h-0 flex-1 items-center justify-center bg-[var(--dcc-viewport-bg)] p-6 text-[12.5px] text-[var(--dcc-muted)]">
         暂无可预览的媒体资源
@@ -138,7 +157,9 @@ export const MediaPreviewStage = memo(function MediaPreviewStage({
         e.preventDefault();
         setZoom((z) => clampZoom(z + (e.deltaY < 0 ? 0.2 : -0.2)));
       }}
-      className="relative flex min-h-0 flex-1 flex-col items-center justify-center overflow-auto bg-[var(--dcc-viewport-bg)] p-5"
+      className={mediaKind === 'video'
+        ? 'dcc-scroll-thin relative flex h-full w-full min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden overflow-y-auto bg-[var(--dcc-viewport-bg)]'
+        : 'relative flex min-h-0 flex-1 flex-col items-center justify-center overflow-auto bg-[var(--dcc-viewport-bg)] p-5'}
     >
       {mediaKind === 'image' && !failed && (
         <div className="absolute right-3 top-3 z-10 inline-flex items-center gap-0.5 rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)]/90 p-0.5 text-[10.5px] backdrop-blur-sm select-none">
@@ -174,7 +195,7 @@ export const MediaPreviewStage = memo(function MediaPreviewStage({
       {failed ? (
         <div
           role="alert"
-          className="max-w-[400px] space-y-3 rounded-[13px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] p-5 text-center text-[12.5px]"
+          className="m-auto w-full min-w-0 max-w-[400px] shrink-0 space-y-3 break-words rounded-[13px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] p-[min(5%,20px)] text-center text-[12.5px]"
         >
           <div className="mx-auto grid h-9 w-9 place-items-center rounded-full bg-[color-mix(in_srgb,var(--dcc-failed)_14%,transparent)] text-[var(--dcc-failed)]">
             <AlertCircle size={18} />
@@ -182,16 +203,20 @@ export const MediaPreviewStage = memo(function MediaPreviewStage({
           <div className="font-semibold text-[var(--dcc-text)]">
             {videoError?.title || '媒体资源加载失败'}
           </div>
-          {videoError?.detail && (
+          {inlineOnly ? (
+            <p className="text-xs leading-relaxed text-[var(--dcc-secondary)]">
+              {videoError?.kind === 'unsupported' ? '请检查文件格式和编码，或重新选择文件。' : '请检查文件和访问权限后重试。'}
+            </p>
+          ) : videoError?.detail && (
             <p className="text-[11.5px] leading-relaxed text-[var(--dcc-secondary)]">
               {videoError.detail}
             </p>
           )}
-          <div className="break-all font-mono-tabular text-[11px] text-[var(--dcc-muted)]">
+          {!inlineOnly && <div className="break-all font-mono-tabular text-[11px] text-[var(--dcc-muted)]">
             {displaySource}
-          </div>
+          </div>}
           <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
-            <button
+            {(!inlineOnly || url || onReload) && <button
               type="button"
               onClick={() => {
                 errorProbeAbortRef.current?.abort();
@@ -199,15 +224,13 @@ export const MediaPreviewStage = memo(function MediaPreviewStage({
                 if (onReload?.(displaySource)) return;
                 setFailed(false);
                 setVideoError(null);
-                // Remount the exact unchanged source instead of appending cache-busting query params.
-                setRetryNonce((n) => n + 1);
               }}
-              className="inline-flex h-[28px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[7px] bg-[var(--dcc-ink-btn)] px-3 text-[11.5px] font-medium text-[var(--dcc-ink-btn-fg)] hover:opacity-90"
+              className="inline-flex h-[28px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[7px] bg-[var(--dcc-ink-btn)] px-2 text-[11.5px] font-medium text-[var(--dcc-ink-btn-fg)] hover:opacity-90 [@media(pointer:coarse)]:h-11"
             >
               <RotateCw size={11.5} />
               <span>重试加载</span>
-            </button>
-            <button
+            </button>}
+            {!inlineOnly && <button
               type="button"
               onClick={() => {
                 void navigator.clipboard.writeText(displaySource).catch(() => undefined);
@@ -217,11 +240,11 @@ export const MediaPreviewStage = memo(function MediaPreviewStage({
             >
               <Copy size={11.5} />
               <span>复制地址</span>
-            </button>
+            </button>}
             {externalTarget && (
               <button
                 type="button"
-                onClick={() => handleOpenExternally(externalTarget.target, externalTarget.local)}
+                onClick={handleOpenExternally}
                 className="inline-flex h-[28px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[7px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-2.5 text-[11.5px] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]"
               >
                 <ExternalLink size={11.5} />
@@ -229,45 +252,39 @@ export const MediaPreviewStage = memo(function MediaPreviewStage({
               </button>
             )}
           </div>
-          {openError && (
+          {!inlineOnly && openError && (
             <p className="text-[11px] text-[var(--dcc-failed)]">{openError}</p>
           )}
         </div>
       ) : mediaKind === 'video' ? (
-        <video
-          ref={videoRef}
-          key={`${effectiveUrl}:${retryNonce}`}
-          src={effectiveUrl}
-          controls
+        <VideoPreview
+          key={url}
+          videoRef={videoRef}
+          title={title}
+          embedded={caps.isAuroraDock}
+          allowExternalOpen={allowExternalOpen}
+          initialTimeSeconds={initialTimeSeconds}
+          src={url}
           loop={videoLoop}
-          playsInline
-          preload="metadata"
           crossOrigin="anonymous"
           onError={(e) => {
             const code = e.currentTarget.error?.code ?? null;
             setVideoError(classifyVideoMediaError(code));
             setFailed(true);
-            if (effectiveUrl) {
-              probeVideoErrorStatus(effectiveUrl, code);
+            if (!inlineOnly && url) {
+              probeVideoErrorStatus(url, code);
             }
           }}
-          onTimeUpdate={(e) => {
-            if (!onVideoFrameChange) return;
-            onVideoFrameChange(mediaFrameAt(e.currentTarget.currentTime, sourceFps));
-          }}
-          onSeeked={(e) => {
-            if (!onVideoFrameChange) return;
-            onVideoFrameChange(mediaFrameAt(e.currentTarget.currentTime, sourceFps));
-          }}
-          className="max-h-full w-full max-w-[1120px] rounded-[12px] border border-[var(--dcc-card-border)] bg-[var(--dcc-viewport-panel)] object-contain shadow-2xl"
+          onTimeUpdate={reportFrame}
+          onSeeked={reportFrame}
         />
       ) : (
         <img
-          key={`${effectiveUrl}:${retryNonce}`}
-          src={effectiveUrl}
+          key={url}
+          src={url}
           alt={title}
           onError={() => setFailed(true)}
-          onClick={() => onZoomLightbox?.(effectiveUrl)}
+          onClick={() => onZoomLightbox?.(url)}
           style={{ transform: `scale(${zoom})`, transformOrigin: 'center center' }}
           className="max-h-full max-w-full cursor-zoom-in rounded-[12px] border border-[var(--dcc-card-border)] bg-[var(--dcc-viewport-panel)] object-contain shadow-xl transition-transform duration-100"
         />

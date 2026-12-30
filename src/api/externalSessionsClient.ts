@@ -1,7 +1,19 @@
 import { isTauriRuntime } from './workbenchCommands';
 import { cuemeshClient } from './cuemeshClient';
 import { loopbackAwareFetch } from './tauriLoopbackFetch';
-import { resolveCueMeshOrigin } from '../platform/platformAdapter';
+import { linkedDcc } from '../platform/linkedDcc';
+import {
+  extractCloudRelayNodePrefix,
+  isLoopbackHostname,
+  resolveCueMeshOrigin,
+} from '../platform/platformAdapter';
+import {
+  projectExternalDetail,
+  projectExternalDigest,
+  projectExternalProviders,
+  projectExternalSessions,
+  requireExternalPayload,
+} from './externalSessionsProjection';
 import {
   externalSourceLabel,
   normalizeExternalSourceId,
@@ -207,22 +219,105 @@ export function supportsNativeResumeProvider(source: LiveExternalSource): boolea
   return NATIVE_RESUME_PROVIDERS.has(normalizeExternalSourceId(source));
 }
 
-export async function fetchExternalProviders(): Promise<ExternalProviderDescriptor[]> {
-  try {
-    const resp = await fetch('/__external/providers', { cache: 'no-store' });
-    if (resp.ok) {
-      const data = (await resp.json()) as { providers?: ExternalProviderDescriptor[] };
-      if (Array.isArray(data.providers) && data.providers.length > 0) return data.providers;
-    }
-  } catch {
-    // Fallback static catalog when running offline in Tauri
-  }
+function offlineProviders(): ExternalProviderDescriptor[] {
   return OFFLINE_EXTERNAL_PROVIDERS.map((provider) => ({
     ...provider,
     aliases: [...provider.aliases],
     data_roots: [...provider.data_roots],
     capabilities: { ...provider.capabilities },
   }));
+}
+
+function sessionPath(source: string, externalId: string): string {
+  const provider = normalizeExternalSourceId(source);
+  if (!source.trim() || !externalId.trim() || [provider, externalId].some((s) => s === '.' || s === '..')) {
+    throw new Error('Invalid external session identity');
+  }
+  return `/${encodeURIComponent(provider)}/${encodeURIComponent(externalId)}`;
+}
+
+class ExternalReadError extends Error {
+  constructor(readonly status: number) {
+    super(`External sessions HTTP ${status}`);
+  }
+}
+
+function externalWebApi() {
+  if (typeof window === 'undefined' || !/^https?:$/.test(window.location.protocol)) {
+    throw new Error('External sessions require an HTTP origin');
+  }
+  const { origin, pathname, hostname, port } = window.location;
+  const relay = extractCloudRelayNodePrefix(pathname) ?? '';
+  const base = origin + relay;
+  let clientBase: string;
+  try {
+    // Normalize host casing and default ports, but compare the entire relay
+    // prefix. Userinfo, query strings and fragments must never match.
+    clientBase = new URL(cuemeshClient.getBaseUrl()).href.replace(/\/+$/, '');
+  } catch {
+    throw new Error('Invalid CueMesh connection');
+  }
+  // Only the local Vite server and preview install the development middleware.
+  const dev = clientBase !== base && !relay && isLoopbackHostname(hostname) &&
+    ['1420', '4173', '5173'].includes(port);
+  if (!dev && clientBase !== base) {
+    throw new Error('External sessions require the same CueMesh connection');
+  }
+  const revision = cuemeshClient.getConnectionRevision();
+  const root = dev ? '/__external' : base + '/api/v1/external-sessions';
+  async function request(path: string, body?: object) {
+    const url = root + path;
+    // These URLs carry search terms, session IDs and file hints. Keep them out
+    // of the shared HTTP telemetry and never surface a rejection body or URL.
+    let response: Response;
+    try {
+      response = await globalThis.fetch(url, {
+        method: body ? 'POST' : 'GET',
+        mode: 'same-origin',
+        credentials: dev ? 'omit' : 'same-origin',
+        redirect: 'error',
+        // The Vite bridge validates Origin on POST. Never include page parameters.
+        referrerPolicy: 'origin',
+        cache: 'no-store',
+        headers: {
+          Accept: 'application/json',
+          ...(!dev && cuemeshClient.getAuthHeaders()),
+          ...(body && { 'Content-Type': 'application/json' }),
+        },
+        ...(body && { body: JSON.stringify(body) }),
+      });
+    } catch {
+      throw new Error('External sessions request failed');
+    }
+    requireExternalPayload(
+      !response.redirected && (!response.url || response.url === new URL(url, origin).href),
+    );
+    if (!response.ok) throw new ExternalReadError(response.status);
+    requireExternalPayload(
+      dev || /^application\/json(?:\s*;|$)/i.test(response.headers.get('Content-Type') ?? ''),
+    );
+    const data: unknown = await response.json().catch(() => null);
+    requireExternalPayload(data && typeof data === 'object' && !Array.isArray(data));
+    if (revision !== cuemeshClient.getConnectionRevision() ||
+        relay !== (extractCloudRelayNodePrefix(window.location.pathname) ?? '')) {
+      throw new Error('CueMesh connection changed');
+    }
+    return data;
+  }
+  return { dev, request };
+}
+
+export async function fetchExternalProviders(): Promise<ExternalProviderDescriptor[]> {
+  if (isTauriRuntime()) return offlineProviders();
+  const api = externalWebApi();
+  if (!api.dev) return projectExternalProviders(await api.request('/providers'));
+  try {
+    const { providers } = await api.request('/providers') as { providers?: ExternalProviderDescriptor[] };
+    if (Array.isArray(providers) && providers.length) return providers;
+  } catch {
+    // Preserve the offline catalog for local development.
+  }
+  return offlineProviders();
 }
 
 export async function fetchLiveExternalSessions(
@@ -232,15 +327,13 @@ export async function fetchLiveExternalSessions(
   if (isTauriRuntime()) {
     return tauriInvoke<LiveExternalSessionsResponse>('list_live_external_sessions', { limit });
   }
+  const api = externalWebApi();
   const params = new URLSearchParams({ limit: String(limit) });
-  if (opts?.source && opts.source !== 'all') params.set('source', opts.source);
+  if (opts?.source && opts.source !== 'all') params.set('source', normalizeExternalSourceId(opts.source));
   if (opts?.q) params.set('q', opts.q);
   if (opts?.space) params.set('space', opts.space);
-  const resp = await fetch(`/__external/sessions?${params.toString()}`, { cache: 'no-store' });
-  if (!resp.ok) {
-    throw new Error(`external sessions HTTP ${resp.status}`);
-  }
-  return (await resp.json()) as LiveExternalSessionsResponse;
+  const data = await api.request(`${api.dev ? '/sessions' : ''}?${params}`);
+  return api.dev ? data as LiveExternalSessionsResponse : projectExternalSessions(data);
 }
 
 export async function fetchLiveExternalSessionDetail(params: {
@@ -255,16 +348,15 @@ export async function fetchLiveExternalSessionDetail(params: {
       filePath: params.filePath,
     });
   }
-  const qs = new URLSearchParams({
-    source: params.source,
-    external_id: params.externalId,
-    file_path: params.filePath,
-  });
-  const resp = await fetch(`/__external/session?${qs.toString()}`, { cache: 'no-store' });
-  if (!resp.ok) {
-    throw new Error(`external session detail HTTP ${resp.status}`);
+  const api = externalWebApi();
+  const { source, externalId, filePath } = params;
+  if (api.dev) {
+    const qs = new URLSearchParams({ source, external_id: externalId, file_path: filePath });
+    return await api.request(`/session?${qs}`) as LiveExternalSessionDetailResponse;
   }
-  return (await resp.json()) as LiveExternalSessionDetailResponse;
+  const hint = filePath ? '?' + new URLSearchParams({ file_path: filePath }) : '';
+  const data = await api.request(sessionPath(source, externalId) + hint);
+  return projectExternalDetail(data, source, externalId);
 }
 
 /**
@@ -276,23 +368,24 @@ export async function fetchExternalSessionDigest(
   maxChars = 4200,
 ): Promise<ExternalSessionDigest> {
   if (!isTauriRuntime()) {
-    try {
-      const resp = await fetch('/__external/digest', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          source: session.source,
-          external_id: session.external_id,
-          file_path: session.file_path,
-          max_chars: maxChars,
-        }),
+    const api = externalWebApi();
+    const { source, external_id, file_path } = session;
+    if (!api.dev) {
+      const data = await api.request(sessionPath(source, external_id) + '/digest', {
+        file_path: file_path || undefined, max_chars: maxChars,
       });
-      if (resp.ok) {
-        const data = (await resp.json()) as { digest?: ExternalSessionDigest };
-        if (data.digest) return data.digest;
+      return projectExternalDigest(data, source, external_id);
+    }
+    try {
+      const { digest } = await api.request('/digest', {
+        source, external_id, file_path, max_chars: maxChars,
+      }) as { digest?: ExternalSessionDigest };
+      if (digest) return digest;
+    } catch (error) {
+      // Only a missing or unavailable development digest may fall back to detail.
+      if (!(error instanceof ExternalReadError) || (error.status < 500 && ![404, 405].includes(error.status))) {
+        throw error;
       }
-    } catch {
-      // Fall back to client-side digest from read detail
     }
   }
   const detail = await fetchLiveExternalSessionDetail({
@@ -418,6 +511,16 @@ function normalizeOriginOrEmpty(raw?: string): string {
   }
 }
 
+// Neither continuation transport accepts a verified DCC binding. Keep the
+// existing read and citation APIs available without treating a URL as a grant.
+function requireUnlinkedContinuation() {
+  if (linkedDcc() !== undefined) {
+    throw new ExternalContinueError('External sessions are read-only in a linked DCC panel. Use @ in the main chat.', {
+      code: 'invalid_request',
+    });
+  }
+}
+
 /**
  * Call CueMesh `POST /api/v1/external-sessions/{source}/{external_id}/continue`.
  * Preserves unmodified parameters by omitting unset fields, propagates `Idempotency-Key`,
@@ -433,6 +536,7 @@ export async function continueExternalSessionViaCueMesh(params: {
   headers?: Record<string, string>;
   signal?: AbortSignal;
 }): Promise<ExternalContinueResponse> {
+  requireUnlinkedContinuation();
   const srcCanon = normalizeExternalSourceId(params.source);
   const extId = params.externalId.trim();
   const prompt = params.request.prompt.trim();
@@ -655,6 +759,7 @@ export async function resumeExternalSessionNative(params: {
   idempotencyKey?: string;
   cuemeshEndpoint?: string | null;
 }): Promise<NativeExternalResumeResult | null> {
+  requireUnlinkedContinuation();
   resolveContinuePlanChecked(
     params.source,
     params.targetBackend ?? params.source,

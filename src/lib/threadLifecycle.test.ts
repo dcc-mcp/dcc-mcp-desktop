@@ -1,4 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import en from '../locales/en-US.json';
+import ja from '../locales/ja-JP.json';
+import zh from '../locales/zh-CN.json';
 import type { ChatTurn, WorkbenchThread } from '../types/workbench';
 import {
   classifyTurnFailure,
@@ -100,6 +103,62 @@ describe('threadLifecycle', () => {
     expect(dccFailure.kind).toBe('dcc_cua');
     expect(dccFailure.canRetry).toBe(true);
     expect(dccFailure.suggestFreshStart).toBe(false);
+  });
+
+  it.each([
+    'Failed to authenticate: OAuth session expired and could not be refreshed',
+    'prompt.provider_failed: OAuth session expired and could not be refreshed',
+    'FAILED TO AUTHENTICATE',
+    'Authentication required',
+    'Authentication failed',
+    'Please sign in to continue',
+    'OAuth token has expired',
+    'Access token expired',
+    'Refresh token has expired',
+    'Failed to refresh OAuth session',
+    'OAuth token refresh failed',
+    'HTTP 401 Unauthorized: missing bearer token',
+    'auth_failed',
+  ])('classifies provider authentication errors without echoing diagnostics: %s', message => {
+    const failure = classifyTurnFailure(message + ' [private fixture detail]');
+    expect(failure).toMatchObject({
+      kind: 'auth', titleKey: 'chat.failure.authTitle', hintKey: 'chat.failure.authHint',
+      rawDetail: '', canRetry: true, suggestFreshStart: false,
+    });
+    expect(JSON.stringify(failure)).not.toContain('private fixture detail');
+    expect(failure.defaultTitle).toBe(en.chat.failure.authTitle);
+    expect(failure.defaultHint).toBe(en.chat.failure.authHint);
+  });
+
+  it('keeps reconciliation ahead of login guidance without disclosing the provider response', () => {
+    const error = 'needs_reconciliation: Failed to authenticate: OAuth session expired and could not be refreshed';
+    expect(classifyTurnFailure(error)).toMatchObject({ kind: 'reconciliation', rawDetail: '' });
+  });
+
+  it('keeps the sign-in guidance conditional and specific to the selected Desktop engine', () => {
+    for (const [catalog, login, config, conditional] of [
+      [en, /sign.in/i, /configuration|settings/i, /may|if needed/i],
+      [zh, /登录/, /配置/, /可能|必要时/],
+      [ja, /ログイン/, /設定/, /可能性|必要に応じて/],
+    ] as const) {
+      const { authTitle, authHint } = catalog.chat.failure;
+      expect(authHint).toContain('Desktop');
+      expect(authHint).toMatch(login);
+      expect(authHint).toMatch(config);
+      expect(authHint).toMatch(conditional);
+      expect(authTitle + authHint).not.toMatch(/Codex|Claude|OAuth|Bearer/i);
+    }
+  });
+
+  it.each([
+    ['Conversation session expired', 'generic'],
+    ['Invalid design input', 'generic'],
+    ['Failed to refresh engine settings', 'generic'],
+    ['OAuth provider configuration differs', 'generic'],
+    ['OAuth provider rate limit exceeded', 'rate_limit'],
+    ['The selected model is not supported', 'model_rejected'],
+  ])('does not infer an authentication failure from %s', (message, kind) => {
+    expect(classifyTurnFailure(message).kind).toBe(kind);
   });
 
   it.each([

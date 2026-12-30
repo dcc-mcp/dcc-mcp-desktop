@@ -1,4 +1,5 @@
 import { DCC_ECOSYSTEM_CATALOG, normalizeDccKey } from '../config/dccCatalog';
+import { linkedDcc, type LinkedDcc } from '../platform/linkedDcc';
 import type { BuddyInstance, DccInstanceBinding, DccRunIntent, LiveDccEndpoint } from '../types/workbench';
 
 // Different registrations can share an app, label, port or proxy endpoint. Keep
@@ -50,10 +51,47 @@ interface Selection {
   pendingDccBindings: Record<string, DccInstanceBinding>;
 }
 
+/** Queues and retries must prove their original destination. Never upgrade a label to a grant. */
+export function matchesLinkedRun(panel: LinkedDcc | null | undefined, intent?: DccRunIntent): boolean {
+  if (panel === undefined) return true;
+  if (!panel || intent?.target?.kind !== 'instance' || !Array.isArray(intent.refs)) return false;
+  const selected = intent.target.binding;
+  return selected?.id === panel.id && selected.app === panel.app && selected.pid === panel.pid &&
+    intent.refs.every(ref => ref === panel.id || ref === panel.app || ref === `dcc-target:${panel.app}`);
+}
+
+/** The wire context is also echoed by CueMesh in the admission receipt. */
+export function matchesLinkedContext(panel: LinkedDcc, context: unknown): boolean {
+  if (!context || typeof context !== 'object') return false;
+  const { kind, app, attrs } = context as { kind?: unknown; app?: unknown; attrs?: Record<string, unknown> };
+  return kind === 'dcc' && app === panel.app && attrs?.gateway_session === panel.id &&
+    attrs.instance_id === panel.id && attrs.dcc_lock === panel.id && attrs.pid === panel.pid;
+}
+
+export function matchesLinkedReceipt(
+  panel: LinkedDcc, receipt: unknown, sessionId: string, agentId: string, personal: boolean,
+): boolean {
+  if (!receipt || typeof receipt !== 'object') return false;
+  const run = receipt as Record<string, unknown>;
+  return typeof run.id === 'string' && /^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,199}$/.test(run.id) &&
+    run.session_id === sessionId && run.agent_id === agentId && matchesLinkedContext(panel, run.context) &&
+    (!personal || (run.dcc_lock === panel.id && run.personal_session_id === sessionId));
+}
+
 /** Capture once, before async work. Queues and retries must not borrow the next selection. */
 export function captureDccRun(state: Selection, surface: string): DccRunIntent {
   const refs = [...state.pendingDccRefs];
   const unavailable: DccRunIntent = { refs, target: { kind: 'unavailable' } };
+  const panel = linkedDcc();
+  if (panel !== undefined) {
+    // References add context; they never switch the owner of an embedded turn.
+    if (!panel || surface !== panel.app) return unavailable;
+    const { id, app, pid } = panel;
+    const previous = state.pendingDccBindings[id];
+    if (previous && (previous.id !== id || previous.pid !== pid || previous.app !== app)) return unavailable;
+    const intent: DccRunIntent = { refs, target: { kind: 'instance', binding: previous ?? { id, app, pid } } };
+    return matchesLinkedRun(panel, intent) ? intent : unavailable;
+  }
   const apps = new Set<string>();
   let explicit: DccInstanceBinding | undefined;
   for (const ref of refs) {
@@ -91,6 +129,8 @@ type Resolution =
   | { kind: 'online'; instance: BuddyInstance; binding: DccInstanceBinding; pid: number };
 
 export function resolveDccRun(intent: DccRunIntent, live: BuddyInstance[]): Resolution {
+  const panel = linkedDcc();
+  if (!matchesLinkedRun(panel, intent)) return { kind: 'unavailable' };
   const { target } = intent;
   if (!target) return { kind: 'unbound' };
   if (target.kind === 'unavailable') return target;
@@ -102,6 +142,9 @@ export function resolveDccRun(intent: DccRunIntent, live: BuddyInstance[]): Reso
   if (!matches.length && !previous) return { kind: 'unbound' };
   if (matches.length !== 1) return { kind: 'unavailable' };
   const [instance] = matches;
+  if (panel && (instance.hostPid !== panel.pid || instance.dccApp !== panel.app || instance.instanceType !== 'gui')) {
+    return { kind: 'unavailable' };
+  }
   const current = binding(instance);
   const { id, pid } = current;
   if (!id?.trim() || id === `${instance.dccApp}-${instance.port}` || instance.role === 'custom-endpoint'

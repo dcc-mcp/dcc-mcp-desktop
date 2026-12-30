@@ -1,0 +1,16 @@
+/* Copyright (c) 2026 Long Hao. MIT. Desktop pigments at ec6796699ce98a121c0c20948356b16e0194ece6.
+   The host's theme wins at any nonzero specificity. */
+:where(:root) {
+  --dcc-illustration-shadow: #263644;
+  --dcc-illustration-ice: #71adc7;
+  --dcc-illustration-snow: #d4edf4;
+  --dcc-illustration-vermilion: #dc4c39;
+  --dcc-illustration-silk: #ffe1b2;
+  --dcc-illustration-gold: #e6ad4d;
+  --dcc-illustration-lacquer: #733932;
+  --dcc-illustration-jade: #45aca6;
+  --dcc-illustration-foam: #cae9e3;
+  --dcc-illustration-ochre: #da915b;
+  --dcc-illustration-paper: #f4dec5;
+  --dcc-illustration-copper: #ecb269;
+}

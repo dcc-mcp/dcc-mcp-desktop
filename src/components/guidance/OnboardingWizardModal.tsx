@@ -18,7 +18,7 @@ import { WORKSPACE_MODE_LIST, type WorkspaceModeId } from '../../config/workspac
 import { getAvailableLocales } from '../../i18n';
 import { useOverlayOcclusion } from '../../lib/useOverlayOcclusion';
 import { useGuidanceStore } from '../../stores/useGuidanceStore';
-import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
+import { draftPermissionChoice, useWorkbenchStore } from '../../stores/useWorkbenchStore';
 import { CHAT_SKIN_PRESETS, skinLabel } from '../../windows/main/HybridComposer';
 import type { ReasoningDisplayMode } from '../../types/ecosystem';
 
@@ -145,6 +145,7 @@ export function OnboardingWizardModal() {
     requestSettingsTab,
   } = useGuidanceStore();
 
+  const workbench = useWorkbenchStore();
   const {
     workspaceMode,
     setWorkspaceMode,
@@ -154,14 +155,13 @@ export function OnboardingWizardModal() {
     setChatSkin,
     reasoningDisplayMode,
     setReasoningDisplayMode,
-    permissionMode,
     setPermissionMode,
     locale,
     setLocale,
     instances,
     setRailView,
     openDccSetupDrawer,
-  } = useWorkbenchStore();
+  } = workbench;
   const minimal = useWorkbenchStore(state => state.layoutOverrides.chatLayout === 'minimal');
   const updateLayout = useWorkbenchStore(state => state.updateLayoutOverride);
 
@@ -623,22 +623,24 @@ export function OnboardingWizardModal() {
                     {
                       id: 'approval' as const,
                       title: t('guidance.wizard.permApprovalTitle'),
-                      badge: t('guidance.common.recommended'),
+                      badge: '',
                       desc: t('guidance.wizard.permApprovalDesc'),
                     },
                     {
                       id: 'auto' as const,
-                      title: t('guidance.wizard.permAutoTitle'),
-                      badge: '',
-                      desc: t('guidance.wizard.permAutoDesc'),
+                      title: t('executionPolicy.workspaceDefault'),
+                      badge: t('guidance.common.recommended'),
+                      desc: t('executionPolicy.workspaceDefaultHint'),
                     },
                   ] as const
                 ).map((opt) => {
-                  const active = permissionMode === opt.id;
+                  const active = (draftPermissionChoice(workbench) === 'workspace-write' ? 'auto' : 'approval') === opt.id;
                   return (
                     <button
                       key={opt.id}
                       type="button"
+                      aria-pressed={active}
+                      data-permission-choice={opt.id}
                       onClick={() => setPermissionMode(opt.id)}
                       className={`flex flex-col gap-2 rounded-[13px] border p-4 text-left transition-colors ${
                         active

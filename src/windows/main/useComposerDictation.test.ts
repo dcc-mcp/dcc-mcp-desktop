@@ -3,12 +3,16 @@ import { create } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cuemeshClient, type CueMeshRawSession } from '../../api/cuemeshClient';
 import { isLocalVoiceReady, transcribeBlobViaLocalVoice } from '../../api/localVoiceClient';
+import { useLinkedInput } from '../../platform/linkedInput.js';
 import { publishedCatalog } from '../../stores/modelCatalog.fixture';
 import { useExternalSessionsStore } from '../../stores/useExternalSessionsStore';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
 import { useComposerDictation } from './useComposerDictation';
 
 vi.mock('../../lib/uiSounds', () => ({ playUiSound: vi.fn() }));
+vi.mock('../../platform/linkedInput.js', async load => ({
+  ...await load<typeof import('../../platform/linkedInput.js')>(), useLinkedInput: vi.fn(),
+}));
 vi.mock('../../api/localVoiceClient', () => ({
   isLocalVoiceReady: vi.fn(), transcribeBlobViaLocalVoice: vi.fn(),
 }));
@@ -94,6 +98,85 @@ afterEach(async () => {
   vi.restoreAllMocks();
   vi.resetAllMocks();
   vi.unstubAllGlobals();
+});
+
+describe('linked workbench dictation', () => {
+  type Client = NonNullable<ReturnType<typeof useLinkedInput>>;
+  const start = vi.fn<Client['startDictation']>();
+  const microphone = vi.fn();
+  const options = (): Parameters<Client['startDictation']>[0] => start.mock.lastCall![0] as Parameters<Client['startDictation']>[0];
+  function connect(languages: Client['capabilities']['languages']) {
+    Object.assign(window, { parent: {} });
+    vi.stubGlobal('navigator', { mediaDevices: { getUserMedia: microphone } });
+    vi.mocked(useLinkedInput).mockReturnValue({
+      capabilities: { folder: false, languages }, pickFolder: vi.fn(), startDictation: start,
+    });
+    start.mockReturnValue({ stop: vi.fn(async () => {}) });
+    useWorkbenchStore.setState({ locale: 'zh-CN' });
+    act(() => { view.update(createElement(Probe)); });
+  }
+
+  it('does not start any recorder before an explicit action or when no language is supported', async () => {
+    connect([]);
+    expect(dictation.available).toBe(false);
+    await act(async () => { await dictation.toggle(); });
+    expect(state().voiceListening).toBe(false);
+    expect(start).not.toHaveBeenCalled();
+    expect(microphone).not.toHaveBeenCalled();
+    expect(native.invoke).not.toHaveBeenCalled();
+  });
+
+  it('uses only advertised Windows speech, previews without saving, and commits once to the same draft', async () => {
+    connect(['en-US', 'zh-CN']);
+    expect(dictation.available).toBe(true);
+    expect(start).not.toHaveBeenCalled();
+    await listen();
+    const recording = options();
+    expect(recording.language).toBe('zh-CN');
+    expect(recording).not.toHaveProperty('sessionId');
+    expect(recording).not.toHaveProperty('openAiApiKey');
+    act(() => recording.onPreview('Q', 'A'));
+    expect(dictation.preview).toBe('Draft Q A');
+    expect(state().composerText).toBe('Draft');
+    act(() => { recording.onFinal('Q A'); recording.onFinal('late'); });
+    expect(state().composerText).toBe('Draft Q A');
+    expect(state().composerVoiceMeta).toMatchObject({ provider: 'windows-speech', locale: 'zh-CN' });
+    expect(state().voiceListening).toBe(false);
+    expect(microphone).not.toHaveBeenCalled();
+    expect(native.invoke).not.toHaveBeenCalled();
+  });
+
+  it.each(['draft', 'edit', 'cancel', 'disconnect'])('rejects late results after %s', async cause => {
+    connect(['en-US']);
+    await listen();
+    const recording = options();
+    expect(recording.language).toBe('en-US');
+    act(() => {
+      recording.onPreview('', 'provisional');
+      if (cause === 'draft') useWorkbenchStore.setState({ draftGeneration: state().draftGeneration + 1 });
+      if (cause === 'edit') state().setComposerText('Edited');
+      if (cause === 'cancel') dictation.cancel();
+      if (cause === 'disconnect') recording.onCancel();
+      recording.onFinal('stale');
+    });
+    expect(recording.signal.aborted).toBe(true);
+    expect(state().voiceListening).toBe(false);
+    expect(dictation.preview).toBeNull();
+    expect(state().composerText).toBe(cause === 'edit' ? 'Edited' : 'Draft');
+    expect(state().composerVoiceMeta).toBeNull();
+  });
+
+  it('reports native recognition errors and ignores stale errors after cancellation', async () => {
+    connect(['en-US']);
+    await listen();
+    const recording = options();
+    act(() => { recording.onError('permission_denied'); });
+    expect(dictation.error).toBeTruthy();
+    expect(state().voiceListening).toBe(false);
+    expect(state().composerText).toBe('Draft');
+    act(() => { recording.onError('unavailable'); });
+    expect(state().voiceListening).toBe(false);
+  });
 });
 
 describe('dictation while Muse assigns the new conversation ID', () => {

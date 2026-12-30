@@ -117,14 +117,29 @@ function classifyFailureStage(stageContext?: TimeoutStageContext): AcpTimeoutSta
   });
 }
 
+function isAuthenticationFailure(low: string): boolean {
+  return low.includes('unauthorized') ||
+    /\b(?:http\s*|status\s*[:=]?\s*)401\b/.test(low) ||
+    /\bsign[ -]in\b/.test(low) ||
+    low.includes('missing bearer') ||
+    low.includes('auth_failed') ||
+    /\b(?:failed to authenticate|authentication (?:failed|required))\b/.test(low) ||
+    /\b(?:oauth2? (?:session|token)|(?:access|refresh) token) (?:has )?expired\b/.test(low) ||
+    /\b(?:failed to refresh oauth2? (?:session|token)|oauth2? token refresh failed)\b/.test(low);
+}
+
 export function classifyTurnFailure(
   rawError: string,
   stageContext?: TimeoutStageContext,
 ): ClassifiedTurnFailure {
-  const detail = (rawError || '').trim();
-  const low = detail.toLowerCase();
+  const message = (rawError || '').trim();
+  const low = message.toLowerCase();
+  const auth = isAuthenticationFailure(low);
+  // Provider errors may include private diagnostics. Suppress them even when
+  // a higher-priority outcome (such as reconciliation) determines the card.
+  const detail = auth ? '' : message;
 
-  if (/^(?:CueMesh HTTP 422|Invalid run input)\b/.test(detail)) {
+  if (/^(?:CueMesh HTTP 422|Invalid run input)\b/.test(message)) {
     return {
       kind: 'input_rejected',
       titleKey: 'chat.failure.inputRejectedTitle',
@@ -239,19 +254,13 @@ export function classifyTurnFailure(
     };
   }
 
-  if (
-    low.includes('unauthorized') ||
-    /\b(?:http\s*|status\s*[:=]?\s*)401\b/.test(low) ||
-    low.includes('sign in') ||
-    low.includes('missing bearer') ||
-    low.includes('auth_failed')
-  ) {
+  if (auth) {
     return {
       kind: 'auth',
       titleKey: 'chat.failure.authTitle',
-      defaultTitle: 'Provider sign-in or credentials need attention',
+      defaultTitle: 'Check your sign-in for the selected engine',
       hintKey: 'chat.failure.authHint',
-      defaultHint: 'Reconnect your Codex / Claude account in Settings, then retry.',
+      defaultHint: 'Your sign-in may have expired. Check that the engine selected in Desktop and its settings match your usual setup. Sign in again if needed.',
       rawDetail: detail,
       canRetry: true,
       suggestFreshStart: false,

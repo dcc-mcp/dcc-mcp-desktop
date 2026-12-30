@@ -1,4 +1,13 @@
-import { createApprovalToolContext, isGenericApprovalTitle, resolveApprovalDescription, type ApprovalToolContext, type ApprovalDescriptionTranslate } from '../../../lib/approvalDescription.ts';
+import {
+  createApprovalToolContext,
+  isGenericApprovalTitle,
+  isNativeCommandApprovalContext,
+  isNativeCommandApprovalTitle,
+  parseCommandExecutionIdentity,
+  resolveApprovalDescription,
+  type ApprovalToolContext,
+  type ApprovalDescriptionTranslate,
+} from '../../../lib/approvalDescription.ts';
 import type { PromptEvent, RunApproval } from './client';
 import { validateStructuredApprovalUi } from './structuredApproval.ts';
 import { isGatewayApprovalTitle } from '../../../lib/gatewayApproval.ts';
@@ -27,6 +36,10 @@ export function applyApprovalEvents(
     const choices = data.options.filter((option) => option && typeof option.id === 'string' && typeof option.label === 'string');
     if (!choices.length) continue;
     const rawDetail = typeof data.detail === 'string' ? data.detail : '';
+    const commandExecution = parseCommandExecutionIdentity(data.command_execution);
+    const approvalKind = typeof data.approval_kind === 'string' && data.approval_kind.trim()
+      ? data.approval_kind.trim()
+      : undefined;
     const rawApproval: RunApproval = {
       run_id: runId,
       approval_id: data.approval_id,
@@ -36,6 +49,8 @@ export function applyApprovalEvents(
       options: choices,
       ui: data.ui,
       call_id: data.call_id ?? data.tool_call_id,
+      ...(approvalKind ? { approval_kind: approvalKind } : {}),
+      ...(commandExecution ? { command_execution: commandExecution } : {}),
     };
     const eventSessionId = typeof data.session_id === 'string' ? data.session_id : '';
     const effectiveSessionId = expectedSessionId || eventSessionId;
@@ -48,22 +63,34 @@ export function applyApprovalEvents(
       ? validation
       : undefined;
     const genericTitle = isGenericApprovalTitle(data.title.trim());
+    const nativeCommand = isNativeCommandApprovalContext({
+      title: data.title,
+      detail: rawDetail,
+      approvalKind,
+      commandExecution,
+      t,
+    });
     const matchToolCall = resolveApprovalDescription({
       title: data.title,
       detail: rawDetail,
       callId: data.call_id ?? data.tool_call_id,
       sessionId: effectiveSessionId,
+      approvalKind,
+      commandExecution,
       events: context.snapshot(),
       runId,
       t,
     }, choices);
-    const description = isGatewayApprovalTitle(data.title.trim()) || (genericTitle && matchToolCall.identified && matchToolCall.hasResolvedDetail)
+    const description = isGatewayApprovalTitle(data.title.trim()) || nativeCommand || (genericTitle && matchToolCall.identified && matchToolCall.hasResolvedDetail)
       ? matchToolCall
       : validatedProjection
         ? resolveApprovalDescription({
           title: validatedProjection.title,
           detail: validatedProjection.detail,
           callId: data.call_id ?? data.tool_call_id,
+          sessionId: effectiveSessionId,
+          approvalKind,
+          commandExecution,
           events: context.snapshot(),
           runId,
           t,
@@ -71,7 +98,12 @@ export function applyApprovalEvents(
         : matchToolCall;
     result = { run_id: runId, approval_id: data.approval_id, title: description.title,
       detail: description.detail, expires_at: data.expires_at, options: choices,
-      ui: data.ui, call_id: data.call_id ?? data.tool_call_id };
+      ui: data.ui, call_id: data.call_id ?? data.tool_call_id,
+      ...(approvalKind ? { approval_kind: approvalKind } : {}),
+      ...(commandExecution ? { command_execution: commandExecution } : {}),
+      ...(isNativeCommandApprovalTitle(description.title) && description.identified
+        ? { native_command_identified: true }
+        : {}) };
   }
   return result;
 }

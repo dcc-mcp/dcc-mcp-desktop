@@ -451,10 +451,11 @@ async fn dispatch_routes_input_and_blocks_busy_dictation() {
     let (runtime, scope, mock) = fixture().await;
     let grant = Arc::new(Grant {
         dictation: Default::default(),
+        workbench_input: Default::default(),
         peer: Default::default(),
         progress: Default::default(),
         scope: scope.clone(),
-        runtime: tokio::sync::Mutex::new(runtime),
+        runtime: tokio::sync::Mutex::new(runtime).into(),
         expires_at: String::new(),
     });
     let assistant = Arc::new(Assistant {

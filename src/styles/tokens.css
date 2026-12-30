@@ -31,8 +31,10 @@ html.dcc-theme-switching *::after {
   --dcc-divider: #303037;
   --dcc-ring: rgba(255, 255, 255, 0.07);
   --dcc-text: #ececef;
+  --dcc-chat-text: #f2f2f4;
   --dcc-secondary: #b4b4bc;
   --dcc-muted: #8e8e93;
+  --dcc-chat-activity: #8e8e93;
   --dcc-subtle: #5c5c62;
   --dcc-connected: #22c55e;
   --dcc-running: #3b82f6;
@@ -541,8 +543,10 @@ html[data-theme="light"] {
   --dcc-border-strong: rgba(13, 13, 13, 0.19);
   --dcc-focus-border: rgba(13, 13, 13, 0.3);
   --dcc-text: #0d0d0d;
+  --dcc-chat-text: #141413;
   --dcc-secondary: #414141;
   --dcc-muted: #59595e;
+  --dcc-chat-activity: #66666d;
   --dcc-subtle: #6e6e75;
   --dcc-connected: #15803d;
   --dcc-running: #1d4ed8;
@@ -848,7 +852,7 @@ button:focus-visible {
   font-size: var(--dcc-type-body, 14px);
   line-height: 1.68;
   letter-spacing: 0;
-  color: var(--dcc-text);
+  color: var(--dcc-chat-text, var(--dcc-text));
   overflow-wrap: anywhere;
   word-break: normal;
   font-variant-numeric: tabular-nums;

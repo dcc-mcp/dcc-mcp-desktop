@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Fragment>
+    <!-- Use Tauri's per-user registry component and the actual main executable. -->
+    <ComponentGroup Id="DccBuddyProtocol">
+      <ComponentRef Id="RegistryEntries" />
+    </ComponentGroup>
+    <SetProperty Id="DccBuddyProtocolCommand" After="CostFinalize" Sequence="execute"
+                 Value="&quot;[#Path]&quot; --protocol &quot;%1&quot;" />
+
+    <!-- Static Registry rows would unconditionally remove a replacement handler.
+         Schedule only owned values for this transaction. MSI handles writes and rollback. -->
+    <CustomAction Id="PlanDccBuddyProtocol" Script="jscript" Execute="immediate" Return="check"><![CDATA[
+      var HKCR = 0, HKCU = 1;
+      var scheme = "Software\\Classes\\dcc-buddy";
+      var command = scheme + "\\shell\\open\\command";
+      var removing = Session.ComponentRequestState("RegistryEntries") == 2;
+
+      function matches(key, name, expected) {
+        try {
+          return Session.Installer.RegistryValue(HKCU, key, name) === expected;
+        } catch (missing) {
+          return false;
+        }
+      }
+
+      // Only constants enter SQL. MSI expands the executable path as a formatted value.
+      function schedule(id, key, name, value) {
+        var view = Session.Database.OpenView(
+          "INSERT INTO `Registry` (`Registry`, `Root`, `Key`, `Name`, `Value`, `Component_`) " +
+          "VALUES ('DccBuddy" + id + "', 1, '" + key + "', '" + name + "', '" + value + "', 'RegistryEntries') TEMPORARY");
+        view.Execute();
+        view.Close();
+      }
+
+      var eligible = removing
+        ? matches(command, "", Session.Property("DccBuddyProtocolCommand"))
+        : !Session.Installer.RegistryValue(HKCR, "dcc-buddy");
+      if (eligible) {
+        schedule("Command", command, "", "[DccBuddyProtocolCommand]");
+        if (!removing || matches(scheme, "", "URL:DCC Buddy"))
+          schedule("Label", scheme, "", "URL:DCC Buddy");
+        if (!removing || matches(scheme, "URL Protocol", ""))
+          schedule("Marker", scheme, "URL Protocol", "");
+      }
+    ]]></CustomAction>
+    <InstallExecuteSequence>
+      <Custom Action="PlanDccBuddyProtocol" Before="RemoveRegistryValues">
+        $RegistryEntries = 2 OR ($RegistryEntries = 3 AND $Path = 3)
+      </Custom>
+    </InstallExecuteSequence>
+  </Fragment>
+</Wix>

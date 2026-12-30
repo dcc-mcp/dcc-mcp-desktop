@@ -118,6 +118,24 @@ describe('CueMeshClient model catalog recovery', () => {
     expect(catalog.currentModel).toBe('hy-eval/hy4-flash');
   });
 
+  it('does not let an older agent list replace a confirmed model write', async () => {
+    const origin = 'http://127.0.0.1:7474';
+    const client = new CueMeshClient(origin, origin);
+    const id = 'voxy-lead';
+    const before = 'hy-eval/hy4';
+    const after = 'hy-eval/hy4-flash';
+    let finish!: (value: Response) => void;
+    mockFetch.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+      .mockResolvedValueOnce(Response.json({ id, model: before }, { headers: { ETag: '"1"' } }))
+      .mockResolvedValueOnce(Response.json({ id, model: after }, { headers: { ETag: '"2"' } }))
+      .mockResolvedValueOnce(Response.json({ models: [before, after] }));
+    const listing = client.listAgents();
+    await client.setAgentModel(id, after);
+    finish(Response.json({ agents: [{ id, model: before }] }));
+    expect((await listing)[0].model).toBe(after);
+    expect((await client.discoverModelCatalog(id, 'new', 'claude-code')).currentModel).toBe(after);
+  });
+
   it('does not copy choices or credential material between accounts on one endpoint', async () => {
     const url = 'https://example.invalid';
     const client = new CueMeshClient(url, url, 'first-private-test-credential');

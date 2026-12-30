@@ -5,6 +5,7 @@ import { samePolicyPrincipal, SessionPolicyError, type SessionPolicy } from '../
 import { isIncompatibleModelBackendPair, resolveExecutionBackend } from '../../lib/modelCompatibility';
 import { resolveDispatchCatalog } from '../../lib/runOptions';
 import { liveAcpModel, type LiveAcpModel } from '../../stores/liveAcpModel';
+import { callModelChoices } from '../../stores/liveCallModels';
 import type { LiveCallPermission } from '../../stores/liveCallOptions';
 import { resolveSessionPolicyForDispatch, useSessionPolicyStore } from '../../stores/sessionPolicy';
 import { useLiveCallStore, type StartCallOptions } from '../../stores/useLiveCallStore';
@@ -88,15 +89,25 @@ async function resolveLiveChatPolicy(sessionId: string | null, agentId?: string 
   };
 }
 
+/** Use the same verified conversation catalog for settings, dial and redial. */
+export function callExecutionModels(chat: Chat, scope = conversation(chat)) {
+  if (scope.implicitAcp) return null;
+  if (!scope.current || chat.runtimeChangePending || chat.pendingModelWrite) return [];
+  return callModelChoices(chat.modelCatalog.models, scope.backend)
+    .filter(choice => !choice.disabled && !/^(default|auto)$/i.test(choice.value))
+    .map(({ value, label }) => ({ value, label }));
+}
+
 /** Both dial buttons resolve the confirmed catalog after draft materialization. */
 export function liveChatOptions(sessionId: string | null): Pick<StartCallOptions,
-  'sessionId' | 'model' | 'modelLabel' | 'effort' | 'resolvePolicy'> {
+  'sessionId' | 'model' | 'modelLabel' | 'effort' | 'resolvePolicy' | 'callModels'> {
   const chat = useWorkbenchStore.getState();
   const scope = conversation(chat);
   const catalog = scope.current && scope.sessionId === sessionId
     ? resolveDispatchCatalog(chat.modelCatalog, scope.profile?.model) : null;
   // Managed ACP already has a picker. Sending it as a per-turn override can reject the entire dial.
-  const base = { sessionId, resolvePolicy: resolveLiveChatPolicy };
+  const callModels = scope.sessionId === sessionId ? callExecutionModels(chat, scope) : [];
+  const base = { sessionId, resolvePolicy: resolveLiveChatPolicy, callModels };
   if (scope.implicitAcp) return { ...base, model: null, effort: null };
   if (!catalog || isIncompatibleModelBackendPair(catalog.currentModel, scope.backend)) {
     return base;
@@ -139,26 +150,35 @@ function acpSession(chat: Chat, call: Call, scope: ReturnType<typeof conversatio
 export function liveCallControls(chat: Chat, call: Call) {
   const scope = conversation(chat);
   const ownsChat = matches(call, scope);
-  const execution = acpSession(chat, call, scope);
+  const execution = call.liveModelRevision == null ? acpSession(chat, call, scope) : undefined;
   // A named call model is authoritative even before runtime discovery finishes.
   const inheritsPicker = ownsChat && scope.implicitAcp && call.liveModelRevision != null && !call.activeModel;
   const connected = call.phase === 'live' || call.phase === 'thinking';
-  const choices = ownsChat && scope.current ? chat.modelCatalog.models.map(item => ({
-    ...item, disabled: isIncompatibleModelBackendPair(item.value, scope.backend),
-  })) : [];
+  const choices = ownsChat && scope.current ? callModelChoices(chat.modelCatalog.models, scope.backend) : [];
   let modelUnavailable: 'conversation' | 'busy' | 'unavailable' | null = null;
   if (!ownsChat) modelUnavailable = 'conversation';
   else if (!connected || chat.runtimeChangePending || chat.pendingModelWrite) modelUnavailable = 'busy';
   else if (inheritsPicker || !choices.some(choice => !choice.disabled) ||
-      (chat.modelCatalog.source === 'acp_options' && !execution?.current())) modelUnavailable = 'unavailable';
+      (call.liveModelRevision == null && chat.modelCatalog.source === 'acp_options' &&
+        !execution?.current())) modelUnavailable = 'unavailable';
   const modelValue = call.activeModel ?? (inheritsPicker && scope.current ? chat.modelCatalog.currentModel : 'default');
   const brainModelLabel = choices.find(choice => choice.value === modelValue)?.label ||
     call.activeModelLabel || call.activeModel;
   const retryElsewhere = !!call.retrySessionId && call.retrySessionId !== scope.sessionId;
+  const connection = cuemeshClient.getConnectionRevision();
   const onSelectModel = (value: string) => {
     const choice = choices.find(item => item.value === value);
     if (modelUnavailable || !choice || choice.disabled || call.pendingModel) return;
-    if (execution && (!execution.current() || useLiveCallStore.getState().pendingModel)) return;
+    const next = useWorkbenchStore.getState();
+    const active = useLiveCallStore.getState();
+    const owner = conversation(next);
+    if (!owner.current || !matches(active, owner) || next.activeThreadId !== chat.activeThreadId ||
+        owner.agentId !== scope.agentId || owner.backend !== scope.backend || owner.protocol !== scope.protocol ||
+        active.activeAgentId !== call.activeAgentId || active.activeSessionId !== call.activeSessionId ||
+        active.audioStream !== call.audioStream || active.liveModelRevision !== call.liveModelRevision ||
+        active.pendingModel || (active.phase !== 'live' && active.phase !== 'thinking') ||
+        next.modelCatalog.models !== chat.modelCatalog.models || next.runtimeChangePending || next.pendingModelWrite ||
+        cuemeshClient.getConnectionRevision() !== connection || (execution && !execution.current())) return;
     void call.syncRunOptions({
       sessionId: call.activeSessionId, model: value, modelLabel: choice.label,
       ...(execution && { execution }),

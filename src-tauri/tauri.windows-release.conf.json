@@ -1,0 +1,10 @@
+{
+  "build": {
+    "beforeBundleCommand": "vx python -B scripts/packaging/windows_assistant.py --check"
+  },
+  "bundle": {
+    "resources": {
+      "binaries/dcc-assistant-web.zip": "dcc-assistant-web.zip"
+    }
+  }
+}

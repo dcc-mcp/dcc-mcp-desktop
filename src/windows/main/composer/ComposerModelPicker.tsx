@@ -13,6 +13,7 @@ import { findDetectedAgent, hasLocalProgram } from '../../../lib/agentInstallVie
 import { useWorkbenchStore } from '../../../stores/useWorkbenchStore';
 import type { ModelOptionItem, RuntimeAvailabilityStatus } from '../../../types/workbench';
 import { modelChoices } from './modelChoices';
+import { conversationTarget, needsBoundRuntime, openRuntimeConversation } from './runtimeConversation';
 import './modelPicker.css';
 
 interface ModelPickerProps {
@@ -79,6 +80,14 @@ export function ComposerModelPicker({ engine, agentId, agentName, selected, live
   const [browsing, setBrowsing] = useState<string | null>(null);
   const [catalog, setCatalog] = useState<EngineOptions | null>(null);
   const [candidate, setCandidate] = useState<EngineSelection | null>(null);
+  const [switching, setSwitching] = useState(false);
+  const [switchFailed, setSwitchFailed] = useState(false);
+  const switchingRef = useRef(false);
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
   const [reading, setReading] = useState(online && !live);
   const [failure, setFailure] = useState(false);
   const session = owner.sessionId;
@@ -109,11 +118,16 @@ export function ComposerModelPicker({ engine, agentId, agentName, selected, live
   const tab = tabs.find(item => item.id === (browsing ?? shownEngine)) ?? tabs[0];
   const offered = catalog?.engines.find(entry => entry.engine_id === tab.id);
   const native = live || (tab.id === engine && !catalog?.execution_required && configured === engine);
-  const canSwitch = !!offered?.available && !live;
+  const bound = useWorkbenchStore(needsBoundRuntime);
+  const runtimes = useWorkbenchStore(state => state.cuemeshRuntimes);
+  // A text-only engine selection cannot carry a registered DCC target.
+  const canSwitch = !!offered?.available && !live && !bound;
+  const separate = online && !live && !native && !canSwitch && tab.id !== shownEngine
+    ? conversationTarget(tab.id, agentId, { agents: cuemeshAgents, runtimes }, bound) : undefined;
   const offeredModels = native ? modelCatalog.models : canSwitch ? offered.models : null;
   const { direct, routes } = useMemo(() => modelChoices(offeredModels ?? [], selected, tab.id, query),
     [offeredModels, selected, tab.id, query]);
-  const busy = !!runtimeChangePending || !!pendingModelWrite;
+  const busy = switching || !!runtimeChangePending || !!pendingModelWrite;
   const externalBusy = busy || !!thread?.running || reading;
   const showEffort = native && !live && !plan && modelCatalog.source !== 'default' &&
     modelCatalog.efforts.length > 0 && !!modelCatalog.models.length;
@@ -123,6 +137,24 @@ export function ComposerModelPicker({ engine, agentId, agentName, selected, live
     const state = useWorkbenchStore.getState();
     const liveThread = state.threads.find(item => item.id === state.activeThreadId);
     return ownerKey(engineOwner(liveThread, state.activeAgentId || state.leadAgentId, cuemeshClient.getConnectionRevision())) === key;
+  }
+
+  async function newConversation() {
+    if (!separate || switchingRef.current || externalBusy || failure || !stillCurrent()) return;
+    switchingRef.current = true;
+    setSwitching(true);
+    setSwitchFailed(false);
+    try {
+      const opened = await openRuntimeConversation(separate, cuemeshClient, useWorkbenchStore.getState,
+        () => mounted.current && stillCurrent());
+      if (mounted.current && opened) onClose();
+      else if (mounted.current && stillCurrent()) setSwitchFailed(true);
+    } catch {
+      if (mounted.current && stillCurrent()) setSwitchFailed(true);
+    } finally {
+      switchingRef.current = false;
+      if (mounted.current) setSwitching(false);
+    }
   }
 
   function row(model: ModelOptionItem) {
@@ -173,10 +205,12 @@ export function ComposerModelPicker({ engine, agentId, agentName, selected, live
           <button key={item.id} id={id + item.id} role="tab" type="button" aria-label={item.label}
             aria-current={shownEngine === item.id ? 'true' : undefined} aria-controls={id + '-panel'}
             title={item.label} aria-selected={tab.id === item.id} tabIndex={tab.id === item.id ? 0 : -1}
+            disabled={switching}
             data-testid={'composer-runtime-' + item.id}
             onClick={() => {
               // Browsing has no effect on the agent, credentials or conversation.
               setBrowsing(item.id);
+              setSwitchFailed(false);
               setQuery('');
             }}>
             <ExternalSourceIcon source={item.id} size={18} />
@@ -238,7 +272,15 @@ export function ComposerModelPicker({ engine, agentId, agentName, selected, live
               </div>
             </fieldset>
           )}
-        </> : <div className="dcc-picker-details dcc-scroll-thin" role="status">
+        </> : separate ? <div className="dcc-picker-details dcc-scroll-thin">
+          <strong>{t('runtimePicker.separateTitle', { engine: tab.label })}</strong>
+          <span>{t('runtimePicker.separateHint')}</span>
+          {switchFailed && <span role="alert">{t(bound ? 'runtimePicker.hostUnavailable' : 'runtimePicker.switchFailed')}</span>}
+          <button type="button" disabled={externalBusy} aria-busy={switching} onClick={() => void newConversation()}
+            data-testid="composer-runtime-new-chat">
+            {t(switching ? 'runtimePicker.checking' : 'runtimePicker.newChat', { engine: tab.label })}
+          </button>
+        </div> : <div className="dcc-picker-details dcc-scroll-thin" role="status">
           <ExternalSourceIcon source={tab.id} size={28} />
           <strong>{t(tab.local && (tab.status === 'needs_verification' || tab.status === 'missing' ||
             tab.status === 'unknown' || tab.status === 'unavailable') ? 'runtimePicker.detected' :

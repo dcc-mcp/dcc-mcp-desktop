@@ -1,6 +1,7 @@
 """Offline release-asset acceptance tests. No daemon, remote release or credentials."""
 
 import hashlib
+import json
 from pathlib import Path
 import stat
 import sys
@@ -11,6 +12,7 @@ import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "packaging"))
 import stage_assistant_web as staging
+import windows_assistant as windows
 
 
 class AssistantWebTests(unittest.TestCase):
@@ -118,6 +120,120 @@ class AssistantWebTests(unittest.TestCase):
         for key, limit in (("MAX_ARCHIVE", 4), ("MAX_ENTRIES", 0), ("MAX_EXPANDED", 2)):
             with self.subTest(key=key), patch.object(staging, key, limit):
                 self.assert_rejected(pin)
+
+
+class WindowsAssistantTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.archive = self.root / "dcc-assistant-web-9.8.7.zip"
+        with zipfile.ZipFile(self.archive, "w") as bundle:
+            bundle.writestr("host.js", b"host")
+            bundle.writestr("assets/style.css", b"css")
+        data = self.archive.read_bytes()
+        digest = hashlib.sha256(data).hexdigest()
+        self.pin = {
+            "schema": "dcc-mcp/assistant-build-pin/v1",
+            "upstream_repository": "dcc-mcp/dcc-assistant",
+            "upstream_commit": "a" * 40, "upstream_ci_run": "123",
+            "version": "9.8.7", "archive": self.archive.name, "sha256": digest,
+        }
+        self.enterContext(patch.multiple(
+            windows, BUILD_PIN=self.root / "pin.json", NATIVE_PIN=self.root / "native.json",
+            RESOURCE=self.root / "binaries" / "dcc-assistant-web.zip",
+        ))
+        windows.BUILD_PIN.write_text(json.dumps(self.pin))
+        with zipfile.ZipFile(self.archive) as bundle:
+            inventory = staging.preview_inventory(bundle, len(data), digest)
+        windows.NATIVE_PIN.write_text(json.dumps(inventory))
+
+    def test_import_preserves_zip_and_offline_check_rejects_stale_bytes(self):
+        with patch.object(windows, "download", side_effect=AssertionError("Unexpected download")):
+            with self.assertRaisesRegex(ValueError, "Missing regular"):
+                windows.stage()
+            windows.stage(self.archive)
+            self.assertEqual(windows.RESOURCE.read_bytes(), self.archive.read_bytes())
+            windows.stage()
+            self.archive.write_bytes(b"other release")
+            with self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
+                windows.stage(self.archive)
+            windows.stage()
+            windows.RESOURCE.write_bytes(b"stale")
+            with self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
+                windows.stage()
+
+    def test_native_inventory_must_match_before_publishing(self):
+        inventory = json.loads(windows.NATIVE_PIN.read_text())
+        for change in ({"sha256": "0" * 64}, {"bytes": 1}, {"assets": {}}):
+            windows.NATIVE_PIN.write_text(json.dumps(inventory | change))
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "differs"):
+                windows.stage(self.archive)
+            self.assertFalse(windows.RESOURCE.exists())
+
+    def test_gh_uses_only_the_pinned_run_and_its_exact_artifact(self):
+        repo = self.pin["upstream_repository"]
+        run = {
+            "id": 123, "path": ".github/workflows/verify.yml", "status": "completed",
+            "head_repository": {"full_name": repo}, "repository": {"full_name": repo},
+            "conclusion": "success",
+            "head_sha": self.pin["upstream_commit"], "event": "push",
+        }
+        with (
+            patch.object(windows.subprocess, "check_output") as api,
+            patch.object(windows.subprocess, "run") as gh,
+        ):
+            for change in ({"upstream_ci_run": ""}, {"upstream_event": "pull_request"}):
+                with self.subTest(change=change), self.assertRaisesRegex(ValueError, "pinned CI"):
+                    windows.download(self.pin | change, self.root)
+            api.assert_not_called()
+            for change in (
+                {"conclusion": "failure"}, {"head_sha": "b" * 40}, {"id": 124},
+                {"path": "other.yml"}, {"head_repository": None}, {"event": "pull_request"},
+            ):
+                api.return_value = json.dumps(run | change)
+                with self.subTest(change=change), self.assertRaisesRegex(ValueError, "verify.yml"):
+                    windows.download(self.pin, self.root)
+            gh.assert_not_called()
+            for event, revision in (("push", "a" * 40), ("pull_request", "b" * 40)):
+                api.return_value = json.dumps(run | {"event": event})
+                pin = self.pin | {"upstream_event": event, "upstream_merge_commit": "b" * 40}
+                self.assertEqual(windows.download(pin, self.root), self.archive)
+                self.assertEqual(api.call_args.args[0], ["gh", "api", f"repos/{repo}/actions/runs/123"])
+                self.assertEqual(gh.call_args.args[0], [
+                    "gh", "run", "download", "123", "--repo", repo,
+                    "--name", f"dcc-assistant-web-{revision}", "--dir", str(self.root),
+                ])
+
+    def test_each_installer_must_contain_the_pinned_zip(self):
+        for name in ("nsis/buddy-setup.exe", "msi/buddy.msi"):
+            path = self.root / name
+            path.parent.mkdir()
+            path.touch()
+        data = self.archive.read_bytes()
+        with (
+            patch.object(windows, "msi_member", return_value="PathFile_x"),
+            patch.object(windows.subprocess, "check_output") as extract,
+        ):
+            extract.return_value = data
+            windows.verify_bundles(self.root)
+            self.assertEqual([call.args[0][-1] for call in extract.call_args_list],
+                             ["dcc-assistant-web.zip", "PathFile_x"])
+            for payloads in ([b""], [data, b"wrong version"]):
+                extract.side_effect = payloads
+                with self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
+                    windows.verify_bundles(self.root)
+
+    def test_only_release_bundling_adds_the_archive_at_the_install_root(self):
+        config = "src-tauri/tauri.windows-release.conf.json"
+        overlay = json.loads((windows.REPO / config).read_text(encoding="utf-8"))
+        self.assertEqual(overlay["bundle"]["resources"], {"binaries/dcc-assistant-web.zip": "dcc-assistant-web.zip"})
+        self.assertIn("windows_assistant.py --check", overlay["build"]["beforeBundleCommand"])
+        workflow = (windows.REPO / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        bundle = workflow.index("--config " + config)
+        verify = workflow.index("windows_assistant.py --verify-bundles")
+        self.assertLess(workflow.index("windows_assistant.py --from-ci"), bundle)
+        self.assertLess(bundle, verify)
+        self.assertLess(verify, workflow.index("stage-platform-artifacts.mjs"))
+        self.assertNotIn("dcc-assistant-web.zip", (windows.REPO / "src-tauri/tauri.conf.json").read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

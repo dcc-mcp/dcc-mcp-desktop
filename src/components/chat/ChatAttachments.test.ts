@@ -301,7 +301,102 @@ describe('DCC Buddy attachment projection', () => {
     expect(localPlayer(selected('application/octet-stream', 'fake.mp4'))).toBeUndefined();
   });
 
-  it.each([['video/mp4', 'video'], ['audio/mpeg', 'audio']])('opens %s from a local object URL only after a click', (mime, tag) => {
+  it.each([
+    ['video/quicktime', 'take.MOV'], ['video/quicktime', 'take'],
+    ['video/mp4; codecs="avc1.42E01E"', 'take.mp4'], ['video/webm', 'take.webm'],
+    ['video/ogg', 'take.ogv'], ['video/x-m4v', 'take.m4v'], ['video/m4v', 'take.m4v'],
+  ])('offers a local preview for %s without reading the whole file', async (type, name) => {
+    const local = new File(['sample'], name, { type });
+    const slice = vi.spyOn(local, 'slice');
+    const ref = localSelection(local, 'take');
+    expect(localPlayer(ref)).toBeUndefined();
+    const ready = await readSelection(ref) as AttachedFileRef;
+    expect(localPlayer(ready)).toBe('video');
+    expect(ready.localFile).toBe(local);
+    expect(slice).not.toHaveBeenCalled();
+    expect(localPlayer({ ...ready, metadataOnly: true })).toBeUndefined();
+    expect(localPlayer({ ...ready, readState: 'failed' })).toBeUndefined();
+    expect(localPlayer({ ...ready, localFile: undefined })).toBeUndefined();
+  });
+
+  // Synthetic container headers exercise recognition only. The player owns decoding.
+  const mov = '\x00\x00\x00\x14ftypqt  \x00\x00\x00\x00qt  ';
+  const mp4 = '\x00\x00\x00\x14ftypisom\x00\x00\x00\x00mp42';
+  const webm = '\x1a\x45\xdf\xa3\x87\x42\x82\x84webm';
+  const bytes = (header: string) => Uint8Array.from(header, char => char.charCodeAt(0));
+
+  it.each([
+    ['', '镜头#2.MOV', mov, 'video/quicktime'],
+    ['application/octet-stream', 'take.mov', mov, 'video/quicktime'],
+    ['binary/octet-stream', 'legacy.mov', '\x00\x00\x00\x10mdat12345678', 'video/quicktime'],
+    ['', 'padded.mov', '\x00\x00\x00\x08wide\x00\x00\x00\x10mdat12345678', 'video/quicktime'],
+    ['', 'take.mp4', mp4, 'video/mp4'],
+    ['application/octet-stream', 'take.MP4', mp4, 'video/mp4'],
+    ['application/octet-stream', 'take.m4v', mp4, 'video/mp4'],
+    ['', 'take.webm', webm, 'video/webm'],
+    ['application/octet-stream', 'take.WEBM', webm, 'video/webm'],
+  ])('recognizes a matching %s %s container using a bounded prefix', async (type, name, header, expected) => {
+    const original = new File([bytes(header), new Uint8Array(4096)], name, { type, lastModified: 123 });
+    const slice = vi.spyOn(original, 'slice');
+    const read = vi.spyOn(original, 'arrayBuffer');
+    const ref = localSelection(original, 'local');
+    expect(localPlayer(ref)).toBeUndefined();
+    const ready = await readSelection(ref) as AttachedFileRef;
+    expect(slice).toHaveBeenCalledOnce();
+    expect(slice.mock.calls[0][0]).toBe(0);
+    expect(slice.mock.calls[0][1]).toBeLessThanOrEqual(256);
+    expect(read).not.toHaveBeenCalled();
+    expect(localPlayer(ready)).toBe('video');
+    expect(ready.localFile).toMatchObject({ type: expected, name, size: original.size, lastModified: 123 });
+    expect(original.type).toBe(type);
+    expect(await ready.localFile!.slice(0, header.length).arrayBuffer()).toEqual(bytes(header).buffer);
+    expect(localPlayer(restoredFiles({ desktop_file_refs: fileMetadata([ready]) })[0])).toBeUndefined();
+  });
+
+  it.each([
+    ['text/plain', 'take.mov', mov], ['application/pdf', 'take.mp4', mp4],
+    ['application/unknown', 'take.webm', webm], ['not a mime', 'take.mov', mov],
+    ['video/quicktime', 'take.mov.exe', mov], ['video/webm', 'take.mov', webm],
+    ['video/quicktime', 'empty.mov', ''], ['video/unsupported', 'take.mp4', mp4],
+    ['', 'take.mov.exe', mov], ['', 'take.mov?ignored', mov], ['', 'take', mp4],
+    ['', 'take.mp4', webm], ['', 'take.webm', mov], ['', 'take.mov', '<html>not a movie'],
+    ['application/octet-stream', 'take.mp4', 'clip'], ['', 'truncated.mov', mov.slice(0, 12)],
+    ['', 'image.mp4', mp4.replace('isom', 'avif')], ['', 'other.webm', webm.replace('webm', 'junk')],
+    ['', 'wrong.mov', mp4], ['', 'wrong.mp4', mov], ['', 'wrong.webm', mp4],
+    ['', 'bad.mov', '\x00\x00\x00\x08wideNOT-A-MOV'],
+    ['', 'bad.mp4', '\x00\x00\x00\x08ftypisomxxxx'],
+  ])('does not promote conflicting or damaged %s %s to video', async (type, name, header) => {
+    const file = new File([bytes(header)], name, { type });
+    const ready = await readSelection(localSelection(file, 'bad')) as AttachedFileRef;
+    expect(localPlayer(ready)).toBeUndefined();
+    expect(ready.localFile).toBe(file);
+  });
+
+  it('does not read a placeholder or use conflicting attachment metadata to enable a movie', async () => {
+    const local = new File([bytes(mov)], 'take.mov');
+    const slice = vi.spyOn(local, 'slice');
+    const selected = localSelection(local, 'ref');
+    for (const override of [{ metadataOnly: true }, { mimeType: 'application/pdf' }, { name: 'different.mov' }]) {
+      const result = await readSelection({ ...selected, ...override }) as AttachedFileRef;
+      expect(localPlayer(result)).toBeUndefined();
+    }
+    expect(slice).not.toHaveBeenCalled();
+    const typed = localSelection(new File([bytes(mov)], 'take.mov', { type: 'video/quicktime' }), 'ref');
+    expect(localPlayer({ ...typed, readState: undefined, mimeType: 'text/plain' })).toBeUndefined();
+  });
+
+  it('keeps a failed read unavailable until an explicit retry can inspect the header', async () => {
+    const local = new File([bytes(mov)], 'take.mov');
+    vi.spyOn(local, 'slice').mockImplementationOnce(() => { throw new Error('unavailable'); });
+    const ref = localSelection(local, 'ref');
+    await expect(readSelection(ref)).rejects.toThrow('unavailable');
+    const failed = { ...ref, readState: 'failed' as const };
+    expect(localPlayer(failed)).toBeUndefined();
+    const retry = await readSelection(failed) as AttachedFileRef;
+    expect(localPlayer(retry)).toBe('video');
+  });
+
+  it.each([['video/mp4', 'video'], ['video/quicktime', 'video'], ['audio/mpeg', 'audio']])('opens %s from a local object URL only after a click', (mime, tag) => {
     const grant = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:fixture');
     const revoke = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
     const file = selected(mime, 'test');
@@ -327,6 +422,28 @@ describe('DCC Buddy attachment projection', () => {
     act(() => view.update(h(FileAttachment, { file: { ...file, localFile: undefined, metadataOnly: true } })));
     expect(revoke).toHaveBeenCalledWith('blob:fixture');
     expect(view.root.findAllByType('a')).toHaveLength(0);
+  });
+
+  it.each([
+    ['video/mp4', 'take.mp4', mp4], ['', 'take.mov', mov], ['application/octet-stream', 'take.webm', webm],
+  ])('hands %s %s to the review dialog only on request', async (type, name, header) => {
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:qa-movie');
+    const revoke = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    const local = new File([bytes(header)], name, { type });
+    const file = await readSelection(localSelection(local, 'local')) as AttachedFileRef;
+    const Review = vi.fn(() => null);
+    act(() => { view = create(h(FileAttachment, { file, reviewDialog: Review })); });
+    act(() => view.root.findByProps({ 'aria-label': 'chat.attachments.open: ' + name }).props.onClick());
+    expect(Review).not.toHaveBeenCalled();
+    act(() => view.root.findByProps({ 'aria-haspopup': 'dialog' }).props.onClick());
+    const props = view.root.findByType(Review).props;
+    expect(props.url).toBe('blob:qa-movie');
+    expect(props.title).toBe(name);
+    act(() => props.onClose());
+    expect(view.root.findAllByType(Review)).toHaveLength(0);
+    expect(revoke).not.toHaveBeenCalled();
+    act(() => view.update(h(FileAttachment, { file: { ...file, metadataOnly: true } })));
+    expect(revoke).toHaveBeenCalledWith('blob:qa-movie');
   });
 
   it('reveals the expanded excerpt in the composer tray without moving the conversation', () => {

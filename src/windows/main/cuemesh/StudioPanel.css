@@ -69,9 +69,9 @@
   justify-content: center;
 }
 
-.cm-workbench .cmp-studio .cm-preview-body > video {
-  max-height: 100%;
-  background: var(--dcc-viewport-bg);
+.cm-workbench .cmp-studio .cm-preview-body > .dcc-video-preview {
+  /* Keep both the picture and transport reachable in a scrolling file pane. */
+  min-height: 88px;
 }
 
 .cm-workbench .cmp-studio .cm-preview-body > audio {

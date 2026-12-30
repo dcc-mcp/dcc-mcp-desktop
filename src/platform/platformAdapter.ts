@@ -6,6 +6,8 @@
  * workbench is accessed remotely or from a mobile browser over HTTP/HTTPS.
  */
 
+import { linkedDcc } from './linkedDcc.ts';
+
 export type WorkbenchPlatformSurface =
   | 'desktop-tauri'
   | 'dcc-auroraview'
@@ -93,6 +95,9 @@ export function resolveCueMeshOrigin(): string {
   if (typeof window === 'undefined') {
     return DEFAULT_CUEMESH_ORIGIN;
   }
+  // A linked frame always uses the Desktop origin which supplied this page.
+  // Saved remote endpoints and dev query options cannot redirect an editor session.
+  if (linkedDcc() !== undefined) return window.location.origin;
 
   try {
     const qs = new URLSearchParams(window.location.search);
@@ -137,6 +142,7 @@ export function resolveCueMeshOrigin(): string {
  * route exclusively through CueMesh's single-port HTTP endpoints (`/api/v1/...`).
  */
 export function resolveLocalStudioBridgeOrigin(): string | null {
+  if (linkedDcc() !== undefined) return linkedDcc()?.origin ?? null;
   // The packaged desktop now owns the single authenticated CueMesh origin.
   // The historical 17475 bridge is optional and may be absent after a restart.
   // Keeping it as the default made workspace previews route into a dead port.

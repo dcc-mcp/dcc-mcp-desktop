@@ -1,0 +1,15 @@
+{
+  "format": "dcc-buddy/skill-shortcuts/v1",
+  "host": "maya",
+  "phase": "modeling",
+  "items": [
+    {
+      "skillId": "inspect-model",
+      "group": "gallery"
+    },
+    {
+      "skillId": "scene-inventory",
+      "group": "shortcuts"
+    }
+  ]
+}

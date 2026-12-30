@@ -1,5 +1,5 @@
 //! A workspace is an explicit capability of a single grant and conversation.
-//! Only the native picker can supply a path. The web surface sees the label and opaque ID.
+//! Only the native picker can supply a path. Portable sessions see the label and opaque ID.
 use super::{Failure, Scope};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -115,6 +115,44 @@ fn clean_label(value: &str) -> bool {
         && !value.chars().any(char::is_control)
 }
 
+// Check the unnormalized text too: Path::components can discard interior ".".
+fn workbench_path(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    if bytes.len() < 4
+        || !bytes[0].is_ascii_alphabetic()
+        || bytes[1] != b':'
+        || !matches!(bytes[2], b'\\' | b'/')
+        || path.encode_utf16().count() > 4096
+        || path.chars().any(char::is_control)
+        || path[2..].contains([':', '<', '>', '"', '|', '?', '*'])
+    {
+        return false;
+    }
+    path[3..].split(['\\', '/']).all(|component| {
+        let stem = component
+            .split('.')
+            .next()
+            .unwrap_or_default()
+            .trim_end()
+            .to_ascii_uppercase();
+        let device = stem
+            .strip_prefix("COM")
+            .or_else(|| stem.strip_prefix("LPT"));
+        !component.is_empty()
+            && !component.ends_with(['.', ' '])
+            && !matches!(
+                stem.as_str(),
+                "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+            )
+            && !device.is_some_and(|suffix| {
+                matches!(
+                    suffix,
+                    "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+                )
+            })
+    })
+}
+
 fn public_entry(name: &str, folder: bool) -> bool {
     if !clean_label(name) {
         return false;
@@ -224,6 +262,27 @@ impl Workspace {
         Ok(Some(Arc::new(root)))
     }
 
+    /// The workbench gets only the result of this picker invocation. It cannot
+    /// extract the path of a previously stored conversation workspace.
+    pub(super) async fn choose_for_workbench(scope: &Scope) -> Result<Option<String>, Failure> {
+        let Some(choice) = Self::choose(scope).await? else {
+            return Ok(None);
+        };
+        let directory = tokio::task::spawn_blocking(move || {
+            let path = choice
+                .root
+                .to_str()
+                .filter(|s| workbench_path(s))
+                .ok_or(Failure::InvalidRequest)?;
+            choice.verify()?;
+            Ok::<_, Failure>(path.to_owned())
+        })
+        .await
+        .map_err(|_| Failure::Unavailable)??;
+        scope.authorize()?;
+        Ok(Some(directory))
+    }
+
     pub(super) fn public(&self) -> Value {
         json!({"id":self.id,"label":self.label})
     }
@@ -288,6 +347,37 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn workbench_accepts_only_plain_local_drive_syntax() {
+        for path in [r"C:\Test Project", "D:/项目/scripts"] {
+            assert!(workbench_path(path));
+        }
+        for path in [
+            r"\\server\share\project",
+            r"\\?\C:\project",
+            r"\\.\C:\project",
+            "file:///C:/project",
+            r"C:relative",
+            "relative",
+            r"\rooted",
+            "C:/",
+            "C:/folder/..",
+            "C:/./folder",
+            "C:/one/../two",
+            "C:/one//two",
+            "D:/name:stream",
+            "E:/bad\nname/child",
+            "C:/PRN.txt",
+            "C:/COM1",
+            "C:/LPT²",
+            "C:/AUX /child",
+            "C:/name./child",
+        ] {
+            assert!(!workbench_path(path), "{path:?}");
+        }
+        assert!(!workbench_path(&format!("C:/{}", "x".repeat(4094))));
+    }
 
     #[test]
     fn picker_payload_has_no_path_or_permission_fields() {

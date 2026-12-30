@@ -1,10 +1,11 @@
 import type { AgentAttachment } from '@auroraview/agent-ui';
 import { detectFileArtifactKind } from '@auroraview/agent-ui/message-rich';
 import { publishedPictures } from '../vendor/conversation/images';
+import { maxTransferFiles } from '../vendor/conversation/attachment-files';
 import { classifyFileExtension, parseFileReference, type ParsedFileRef } from './fileUri';
 import type { AttachedFileRef, AttachedImageRef } from '../types/workbench';
 
-export const attachmentLimit = 12;
+export const attachmentLimit = maxTransferFiles;
 const uploadLimit = 1024 * 1024; // CueMesh MAX_IMAGE_BYTES, before Base64.
 export const imageSelectionLimit = 10 * 1024 * 1024;
 const textLimit = 3000;
@@ -207,8 +208,48 @@ async function compressImage(file: File, name: string, type?: string) {
   }
 }
 
+const videoExtensions = new Map([
+  ['video/mp4', ['.mp4', '.m4v']],
+  ['video/x-m4v', ['.m4v', '.mp4']],
+  ['video/m4v', ['.m4v', '.mp4']],
+  ['video/quicktime', ['.mov', '.qt']],
+  ['video/webm', ['.webm']],
+  ['video/ogg', ['.ogv', '.ogg']],
+]);
+
+/** A missing File.type is common on drops. Check a bounded container prefix
+ * before assigning a playback MIME; only the player can check the codec. */
+async function inferVideoType(file: File) {
+  const type = mediaType(file.type);
+  if (file.type && type !== 'application/octet-stream' && type !== 'binary/octet-stream') return;
+  const { ext, mediaKind } = classifyFileExtension(file.name);
+  if (!ext || mediaKind !== 'video' || file.size < 12) return;
+
+  const bytes = await file.slice(0, 256).arrayBuffer();
+  const header = String.fromCharCode(...new Uint8Array(bytes));
+  if (ext === '.webm') {
+    // EBML alone also matches Matroska. Require the WebM DocType element.
+    if (header.startsWith('\x1a\x45\xdf\xa3') && header.includes('\x42\x82\x84webm')) return 'video/webm';
+    return;
+  }
+
+  // QuickTime can put an eight-byte wide placeholder before its media atom.
+  const offset = ext === '.mov' && header.startsWith('\x00\x00\x00\x08wide') ? 8 : 0;
+  if (bytes.byteLength < offset + 8) return;
+  const boxSize = new DataView(bytes).getUint32(offset);
+  const box = header.slice(offset + 4, offset + 8);
+  if (boxSize > file.size - offset || boxSize <= 8) return;
+  if (ext === '.mov' && (box === 'moov' || box === 'mdat')) return 'video/quicktime';
+  if (box !== 'ftyp' || boxSize < 16) return;
+  const brand = header.slice(offset + 8, offset + 12);
+  if (ext === '.mov') return brand === 'qt  ' ? 'video/quicktime' : undefined;
+  // ISO BMFF also contains still images, so an ftyp box alone is insufficient.
+  if (/^(?:isom|iso[2-9]|mp4[12]|avc1|M4V |dash)$/.test(brand)) return 'video/mp4';
+}
+
 export async function readSelection(ref: AttachedFileRef): Promise<AttachedFileRef | AttachedImageRef> {
-  const file = ref.localFile!;
+  const file = ref.localFile;
+  if (!file || ref.metadataOnly) return ref;
   if (isRasterSelection(ref)) {
     const { blob, name, type } = file.size > uploadLimit
       ? await compressImage(file, ref.name, ref.mimeType)
@@ -225,6 +266,14 @@ export async function readSelection(ref: AttachedFileRef): Promise<AttachedFileR
       dataUrl: 'data:' + mimeType + ';base64,' + base64Data,
     };
   }
+  if (file.name === ref.name && (!ref.mimeType || ref.mimeType === mediaType(file.type))) {
+    const mimeType = await inferVideoType(file);
+    if (mimeType) {
+      // The object URL uses File.type. Reuse the bytes without buffering the movie in JS.
+      const localFile = new File([file], file.name, { type: mimeType, lastModified: file.lastModified });
+      return { ...ref, localFile, mimeType, readState: undefined };
+    }
+  }
   const preview = isPreviewText(ref) ? await file.slice(0, textLimit * 4).text() : '';
   const previewContent = preview && !/[\x00-\x08\x0e-\x1f\ufffd]/.test(preview)
     ? preview.slice(0, textLimit) : undefined;
@@ -232,10 +281,13 @@ export async function readSelection(ref: AttachedFileRef): Promise<AttachedFileR
 }
 
 export function localPlayer(file: AttachedFileRef) {
-  if (!file.localFile || file.metadataOnly || file.readState) return;
-  const type = mediaType(file.localFile.type);
+  const local = file.localFile;
+  if (!local?.size || file.metadataOnly || file.readState) return;
+  const type = mediaType(local.type);
   if (/^audio\/(?:mpeg|wav|x-wav|ogg|mp4|webm|flac)$/.test(type)) return 'audio';
-  if (/^video\/(?:mp4|webm|ogg)$/.test(type)) return 'video';
+  const extensions = videoExtensions.get(type);
+  if (!extensions || (file.mimeType && mediaType(file.mimeType) !== type)) return;
+  if (!local.name.includes('.') || extensions.includes(extension(local.name))) return 'video';
 }
 
 function isSafeLocalPath(path: string) {

@@ -72,6 +72,16 @@ describe('model preferences', () => {
     expect(loadModelPreference({ ...scope, userId: 'isolated' })?.model).toBe('private');
   });
 
+  it('keeps an ACP override local to the named session without replacing the ordinary default', () => {
+    const agent = { ...scope, sessionId: undefined };
+    saveModelPreference(agent, { model: 'sonnet', effort: 'medium' });
+    saveModelPreference(scope, { model: 'hy-eval/hy4-flash', effort: 'high' }, 'session');
+    saveModelPreference(agent, { model: 'unnamed' }, 'session');
+    expect(loadModelPreference(scope)).toMatchObject({ model: 'hy-eval/hy4-flash', effort: 'high' });
+    expect(loadModelPreference({ ...scope, sessionId: 'new' })).toMatchObject({ model: 'sonnet', effort: 'medium' });
+    expect(store.size).toBe(2);
+  });
+
   it('keeps keys unambiguous across scope boundaries and literal dashes', () => {
     const base = { ...scope, sessionId: undefined };
     saveModelPreference({ ...base, backend: 'codex:', agentId: 'agent' }, { model: 'trailing-colon' });

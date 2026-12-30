@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { listen } from '@tauri-apps/api/event';
 import {
   AlertCircle,
@@ -35,6 +36,7 @@ import {
 import { AgentWorkerEmblem } from '@auroraview/agent-ui/session-tree';
 import { formatRelativeIso } from '../../api/assayClient';
 import { cuemeshClient } from '../../api/cuemeshClient';
+import { linkedDcc } from '../../platform/linkedDcc';
 import {
   continueExternalSessionViaCueMesh,
   createContinuationIdempotencyKey,
@@ -632,6 +634,13 @@ export function ExternalSessionLiveView({
 }: {
   embeddedInSettings?: boolean;
 } = {}) {
+  const { i18n } = useTranslation();
+  const readOnly = linkedDcc() !== undefined;
+  const chinese = i18n?.language?.startsWith('zh');
+  const readOnlyHint = chinese
+    ? '跨端会话在此面板中只读。用 @ 引用到主对话，再向当前 DCC 发送。'
+    : 'External sessions are read-only here. Use @ to cite this session in the main chat, then send to the current DCC.';
+  const citeLabel = chinese ? '引用到主对话' : 'Cite in main chat';
   const {
     sessions,
     activeSession,
@@ -1481,9 +1490,20 @@ export function ExternalSessionLiveView({
   const citeInMainChat = async () => {
     const draftKey = resolveExternalRefDraftKey(useWorkbenchStore.getState().activeThreadId);
     await attachExternalRef(activeSession, draftKey);
+    if (readOnly) {
+      const current = useExternalSessionsStore.getState();
+      if (current.activeSession?.id !== activeSession.id) return;
+      const key = normalizeExternalSourceId(activeSession.source) + ':' + activeSession.external_id;
+      const ref = current.getExternalRefsForDraft(draftKey).find(item => item.key === key);
+      if (!ref || ref.loading) return;
+      if (ref.failed) {
+        showToast(chinese ? '摘要加载失败。请重试引用。' : 'Could not load the summary. Try citing it again.');
+        return;
+      }
+    }
     closeExternalSession();
     setRailView('home');
-    showToast(`已将「${activeSession.title}」压缩为 @ 引用胶囊`);
+    showToast(readOnly && !chinese ? 'Added the summary to the main chat.' : `已将「${activeSession.title}」压缩为 @ 引用胶囊`);
   };
 
   const submitContinuation = async (opts?: {
@@ -1496,6 +1516,10 @@ export function ExternalSessionLiveView({
   }) => {
     const sessionSnapshot = activeSession;
     const keySnapshot = sessionSnapshot.id;
+    if (readOnly || linkedDcc() !== undefined) {
+      showToast(readOnlyHint);
+      return;
+    }
     const text = (opts?.overridePrompt ?? replyDraftsBySession[keySnapshot] ?? '').trim();
     if (!text || Boolean(submittingBySession[keySnapshot])) return;
 
@@ -1787,7 +1811,7 @@ export function ExternalSessionLiveView({
     <div
       data-testid="external-session-live-view"
       data-source={normalizeExternalSourceId(activeSession.source)}
-      data-continue-mode={continuePlan.mode}
+      data-continue-mode={readOnly ? 'read-only' : continuePlan.mode}
       className="flex h-full min-h-0 flex-1 flex-col bg-[var(--dcc-canvas)] text-[var(--dcc-text)]"
     >
       {/* Minimal Header with Official Brand Icon, Sub-agent Badge, and Inspector Toggle */}
@@ -1846,14 +1870,15 @@ export function ExternalSessionLiveView({
             type="button"
             data-testid="external-cite-to-chat"
             onClick={() => void citeInMainChat()}
-            title="压缩成 @ 引用胶囊并回到主对话"
+            title={readOnly ? citeLabel : '压缩成 @ 引用胶囊并回到主对话'}
+            aria-label={readOnly ? citeLabel : undefined}
             className="inline-flex h-[27px] items-center gap-1 rounded-[7px] border border-[var(--dcc-divider)] bg-[var(--dcc-card)] px-2 text-[11px] text-[var(--dcc-secondary)] hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]"
           >
             <span className="font-mono-tabular font-semibold">@</span>
-            <span className="hidden md:inline">引用到主对话</span>
+            <span className="hidden md:inline">{readOnly ? citeLabel : '引用到主对话'}</span>
           </button>
 
-          {activeSession.resume_command && (
+          {!readOnly && activeSession.resume_command && (
             <button
               type="button"
               data-testid="external-copy-resume-cmd"
@@ -2072,7 +2097,7 @@ export function ExternalSessionLiveView({
                                 onQuoteImageToChat={(url, label) =>
                                   void captureBrowserImageToChat(url, label)
                                 }
-                                onSelectAgUiChoice={(choiceText) => {
+                                onSelectAgUiChoice={readOnly ? undefined : (choiceText) => {
                                   setSessionReplyDraft(choiceText);
                                   showToast('已将选项填入回复输入框');
                                 }}
@@ -2092,14 +2117,14 @@ export function ExternalSessionLiveView({
                                     <Copy size={12} />
                                   )}
                                 </button>
-                                <button
+                                {!readOnly && <button
                                   type="button"
                                   onClick={() => quoteMessageToReply(msg)}
                                   title="引用此回复到输入框"
                                   className="grid h-6 w-6 place-items-center rounded-[6px] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
                                 >
                                   <CornerDownLeft size={12} />
-                                </button>
+                                </button>}
                                 {clock && (
                                   <span className="ml-1 font-mono-tabular text-[10.5px]">
                                     {clock}
@@ -2251,7 +2276,11 @@ export function ExternalSessionLiveView({
               onSubmit={(e) => void handleContinueSubmit(e)}
               className="mx-auto max-w-[780px] space-y-2"
             >
-              <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-[11px]">
+              {readOnly ? (
+                <p role="status" className="min-w-0 break-words text-[14px] leading-[1.5] text-[var(--dcc-secondary)]">
+                  {readOnlyHint}
+                </p>
+              ) : <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-[11px]">
                 {/* Icon-First Engine Switcher: auto-selects Resume vs Fork */}
                 <div className="flex items-center gap-1.5">
                   <div className="inline-flex items-center gap-0.5 rounded-[8px] border border-[var(--dcc-divider)] bg-[var(--dcc-card)] p-0.5">
@@ -2320,7 +2349,7 @@ export function ExternalSessionLiveView({
                     {effectiveSpace.gitBranch && <span>({effectiveSpace.gitBranch})</span>}
                   </button>
                 )}
-              </div>
+              </div>}
 
               {activeUncertain && activeUncertain.status === 'unresolved' && (
                 <div
@@ -2356,7 +2385,7 @@ export function ExternalSessionLiveView({
                         恢复运行状态
                       </button>
                     )}
-                    {(() => {
+                    {!readOnly && (() => {
                       const originalRetryPrompt = getPendingRetryPrompt(
                         pendingRetryPromptsRef.current[sessionKey],
                         activeUncertain.idempotencyKey,
@@ -2408,7 +2437,7 @@ export function ExternalSessionLiveView({
                 </div>
               )}
 
-              <div className="flex items-end gap-2 rounded-[16px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] px-3.5 py-2.5">
+              {!readOnly && <div className="flex items-end gap-2 rounded-[16px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] px-3.5 py-2.5">
                 <textarea
                   rows={2}
                   value={replyDraft}
@@ -2441,7 +2470,7 @@ export function ExternalSessionLiveView({
                     <ArrowUp size={15} />
                   )}
                 </button>
-              </div>
+              </div>}
             </form>
           </div>
         </div>

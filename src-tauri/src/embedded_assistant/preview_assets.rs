@@ -26,9 +26,34 @@ const STREAM: &str = include_str!("preview-stream.json");
 const WORKSPACE: &str = include_str!("preview-workspace.json");
 const UNIFIED: &str = include_str!("preview-unified.json");
 const LINKED: &str = include_str!("preview-preferences.json");
-const CURRENT: &str = include_str!("preview-current.json");
-const RELEASE_PINS: [&str; 7] = [CURRENT, LINKED, UNIFIED, WORKSPACE, STREAM, HANDOFF, PIN];
+pub(super) const CURRENT: &str = include_str!("preview-current.json");
+const LINKS: &str = include_str!("preview-0.1.10.json");
+const RECONNECT: &str = include_str!("preview-0.1.9.json");
+const WORKBENCH: &str = include_str!("preview-0.1.8.json");
+const FOCUS: &str = include_str!("preview-0.1.7.json");
+const PREVIOUS: &str = include_str!("preview-0.1.6.json");
+const RELEASE_PINS: [&str; 12] = [
+    CURRENT, LINKS, RECONNECT, WORKBENCH, FOCUS, PREVIOUS, LINKED, UNIFIED, WORKSPACE, STREAM,
+    HANDOFF, PIN,
+];
 type Checked<T> = Result<T, &'static str>;
+
+/// Link capabilities are negotiated with the exact current web package.
+/// A legacy document must still receive its original closed capability shape.
+pub(super) fn supports_links(sha256: &str) -> bool {
+    static PINNED: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    PINNED
+        .get_or_init(|| {
+            let pin: serde_json::Value =
+                serde_json::from_str(include_str!("../../../docs/assistant-build-pin.json"))
+                    .ok()?;
+            let current: MotionPin = serde_json::from_str(CURRENT).ok()?;
+            (pin["version"] == "0.1.11" && pin["sha256"] == current.sha256)
+                .then_some(current.sha256)
+        })
+        .as_deref()
+        == Some(sha256)
+}
 
 #[derive(Deserialize)]
 struct MotionPin {
@@ -43,6 +68,13 @@ struct MotionPin {
 pub(super) struct PreviewAssets {
     pub(super) css: String,
     pub(super) files: HashMap<String, Vec<u8>>,
+}
+
+/// The archive and every public file come from the same bounded read.
+pub(super) struct PreviewSnapshot {
+    pub(super) assets: PreviewAssets,
+    pub(super) sha256: String,
+    pub(super) zip: Vec<u8>,
 }
 
 pub(super) fn mime(path: &str) -> Option<&'static str> {
@@ -81,7 +113,12 @@ fn read_limited(input: impl Read, limit: u64) -> Checked<Vec<u8>> {
 }
 
 impl PreviewAssets {
+    #[cfg(test)]
     pub(super) fn open(path: &Path) -> Checked<Self> {
+        Ok(Self::open_snapshot(path)?.assets)
+    }
+
+    pub(super) fn open_snapshot(path: &Path) -> Checked<PreviewSnapshot> {
         let file = File::open(path).map_err(|_| "Could not open the preview ZIP")?;
         let metadata = file
             .metadata()
@@ -92,7 +129,7 @@ impl PreviewAssets {
         Self::verify(file, metadata.len())
     }
 
-    fn verify(source: impl Read, len: u64) -> Checked<Self> {
+    fn verify(source: impl Read, len: u64) -> Checked<PreviewSnapshot> {
         let mut reviewed = None;
         for contents in RELEASE_PINS {
             let pin: MotionPin =
@@ -108,7 +145,8 @@ impl PreviewAssets {
             None => return Err("Unrecognized preview ZIP length"),
         };
         let bytes = read_limited(source, len)?;
-        if bytes.len() as u64 != len || format!("{:x}", Sha256::digest(&bytes)) != expected {
+        let sha256 = format!("{:x}", Sha256::digest(&bytes));
+        if bytes.len() as u64 != len || sha256 != expected {
             return Err("The preview ZIP does not match the pinned SHA-256");
         }
         let mut archive =
@@ -149,7 +187,11 @@ impl PreviewAssets {
             }
             files.insert(format!("/{path}"), payload);
         }
-        Ok(Self { css, files })
+        Ok(PreviewSnapshot {
+            assets: Self { css, files },
+            sha256,
+            zip: archive.into_inner().into_inner(),
+        })
     }
 }
 

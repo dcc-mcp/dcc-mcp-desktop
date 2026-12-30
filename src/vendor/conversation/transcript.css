@@ -133,12 +133,13 @@
 }
 .dc-transcript .dc-gallery[data-viewed]:is(:hover,:focus-within)::-webkit-scrollbar-thumb { background: var(--dc-rail); }
 .dc-transcript .dc-gallery[data-viewed] .dc-item {
-  flex: 0 0 auto; min-width: 0; scroll-snap-align: start;
+  flex: 0 0 auto; min-width: 0; max-width: 100%; scroll-snap-align: start;
 }
 .dc-transcript .dc-gallery[data-viewed] .dc-thumb {
   width: calc(var(--dc-rail-height) * var(--dc-image-ratio, 1));
+  max-width: 100%;
   height: var(--dc-rail-height);
-  min-width: 44px;
+  min-width: min(44px, 100%);
   aspect-ratio: auto;
   padding: 0;
   border-radius: 9px;

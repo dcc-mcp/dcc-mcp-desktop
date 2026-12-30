@@ -1,12 +1,30 @@
 import { useTranslation } from 'react-i18next';
 import { useSessionPolicyStore, sameSessionPolicyScope, sessionPolicyScope } from '../../../stores/sessionPolicy';
 import { includesFullAccess } from '../../../stores/foregroundPolicy';
-import { useWorkbenchStore } from '../../../stores/useWorkbenchStore';
+import { draftPermissionChoice, useWorkbenchStore } from '../../../stores/useWorkbenchStore';
+import { scopedExecutionSandbox, type SessionPolicy, type SessionPolicyChoice } from '../../../api/sessionPolicy';
+
+export function policySelection(policy: SessionPolicy): SessionPolicyChoice | null {
+  const values = policy.configured;
+  if (!values || policy.revoked) return null;
+  const scoped = scopedExecutionSandbox(policy);
+  if (scoped) return scoped === 'read-only' ? 'plan' : 'scoped';
+  if (values.sandbox === 'danger-full-access' || values.approval_policy === 'never') return null;
+  if (policy.provider === 'codex-app-server') {
+    const sandbox = values.sandbox ?? values.permission_mode;
+    if (values.approval_policy !== 'on-request') return null;
+    return sandbox === 'read-only' ? 'plan' : sandbox === 'workspace-write' ? 'approval' : null;
+  }
+  if (policy.provider !== 'claude-cli') return null;
+  if (values.permission_mode === 'acceptEdits') return 'workspace-write';
+  if (values.permission_mode === 'default') return 'approval';
+  return values.permission_mode === 'plan' ? 'plan' : null;
+}
 
 /** Never show a cached label for a different session, owner or engine. */
 export function usePermissionStatus(session: string | null, agent: string, locked: boolean) {
   const { t } = useTranslation();
-  const mode = useWorkbenchStore(state => state.permissionMode);
+  const draft = useWorkbenchStore(draftPermissionChoice);
   const current = useSessionPolicyStore(state => state.state);
   const scope = sessionPolicyScope(session, agent);
   const record = !locked && scope && sameSessionPolicyScope(scope, current.scope) && current.status === 'ready'
@@ -15,12 +33,7 @@ export function usePermissionStatus(session: string | null, agent: string, locke
   const title = t('executionPolicy.title');
   if (locked || scope && !record) return { title, label: '', elevated: false };
   if (full) return { title, label: t('accessReview.title'), elevated: true };
-  const values = record?.configured;
-  const permission = values?.permission_mode;
-  const label = !scope ? (mode === 'auto' ? 'workspace-write' : 'approval') :
-    record?.revoked || !values ? null :
-    permission === 'plan' || values.sandbox === 'read-only' ? 'plan' :
-    permission === 'acceptEdits' ? 'workspace-write' :
-    permission === 'default' || values.sandbox === 'workspace-write' ? 'approval' : null;
+  const label = !scope ? (draft === 'workspace-write' ? 'workspaceDefault' : 'approval') :
+    record ? policySelection(record) : null;
   return { title, label: label ? t('executionPolicy.' + label) : '', elevated: false };
 }

@@ -29,7 +29,10 @@ export function assistantPictures({ images, blocks }: Pick<CueMeshRawMessage, 'i
 /** Read only server-issued attachment IDs. Message text is never an attachment source. */
 export function sessionImageIds(attrs?: Record<string, unknown>): string[] {
   const attachments = attrs?.desktop_image_ids;
-  const ids = [attrs?.reference_image_id, ...(Array.isArray(attachments) ? attachments.slice(0, 12) : [])];
+  const references = attrs?.reference_image_ids;
+  const ids = [attrs?.reference_image_id,
+    ...(Array.isArray(references) ? references.slice(0, 12) : []),
+    ...(Array.isArray(attachments) ? attachments.slice(0, 12) : [])];
   return [...new Set(ids.filter((id): id is string => typeof id === 'string' && imageId.test(id)))].slice(0, 12);
 }
 

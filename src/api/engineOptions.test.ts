@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CueMeshClient } from './cuemeshClient';
-import { EngineSelectionError, startEngineRun, type EngineExecution, type EngineOptions } from './engineOptions';
+import { confirmDccRuntime, EngineSelectionError, startEngineRun, type EngineExecution, type EngineOptions } from './engineOptions';
 import { clearTelemetryLogs, getTelemetryLogs } from '../lib/telemetryLogger';
 
 const native = vi.hoisted(() => vi.fn());
@@ -9,6 +9,33 @@ vi.mock('@tauri-apps/api/core', async load => ({
 }));
 
 const origin = 'http://127.0.0.1:1';
+const target = { app: 'maya', id: 'a94f3356-2d82-41cf-a165-591a0172bb32', pid: 129 };
+const confirmation = { app: target.app, instance_id: target.id, host_pid: target.pid,
+  protocol: 'codex-app-server', scope: 'bound-read', agent_id: 'codex' };
+
+describe('bound runtime preflight', () => {
+  it('checks the exact source without sending a request to a different origin or app', async () => {
+    const { request, client } = fixture(() => Response.json(confirmation));
+    expect(await confirmDccRuntime(client, 'codex', confirmation.protocol, target)).toBe(true);
+    expect(request).toHaveBeenCalledWith(
+      origin + '/api/v1/agents/codex/dcc-runtime?app=maya&instance_id=' + target.id + '&host_pid=129',
+      expect.objectContaining({ method: 'GET', redirect: 'error', cache: 'no-store' }),
+    );
+  });
+  it.each([{ instance_id: 'a94f3356' }, { app: 'unreal' }, { host_pid: 130 }, { protocol: 'acp' },
+    { scope: 'text' }, { agent_id: 'voxy-lead' }])('rejects a different receipt %o', async patch => {
+    const { client } = fixture(() => Response.json({ ...confirmation, ...patch }));
+    expect(await confirmDccRuntime(client, 'codex', confirmation.protocol, target)).toBe(false);
+  });
+  it('cannot assume an older endpoint or a partial identity has the capability', async () => {
+    const { request, client } = fixture(() => new Response(null, { status: 404 }));
+    expect(await confirmDccRuntime(client, 'codex', confirmation.protocol, { ...target, pid: undefined })).toBe(false);
+    expect(await confirmDccRuntime(client, 'codex', 'acp', target)).toBe(false);
+    expect(request).not.toHaveBeenCalled();
+    expect(await confirmDccRuntime(client, 'codex', confirmation.protocol, target)).toBe(false);
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+});
 const agentId = 'reviewer';
 const sessionId = 's1';
 const model = 'model-one';

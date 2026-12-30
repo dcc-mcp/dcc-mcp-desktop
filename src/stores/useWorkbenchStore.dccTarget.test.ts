@@ -84,6 +84,15 @@ describe('workbench DCC dispatch', () => {
     });
   });
 
+  it('keeps ordinary Desktop text independent of failed DCC discovery', async () => {
+    useWorkbenchStore.setState({ instances: [] });
+    discover.mockRejectedValueOnce(new TypeError('fixture'));
+    await state().sendPrompt('Hello');
+    expect(cuemeshClient.startSessionRun).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      context: expect.objectContaining({ kind: 'other', app: 'desktop' }),
+    }));
+  });
+
   it('does not dispatch an ambiguous catalog target', async () => {
     state().togglePendingDccRef('dcc-target:maya');
     await state().sendPrompt('Check Maya');

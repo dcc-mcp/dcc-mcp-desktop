@@ -387,9 +387,8 @@ pub struct BrowserElementCommentPayload {
     pub dispatch: Option<bool>,
 }
 
-#[derive(Default)]
 pub struct EmbeddedBrowserState {
-    isolated_root: Option<PathBuf>,
+    profile_root: PathBuf,
     sync_gate: tokio::sync::Mutex<()>,
     last_url: Mutex<String>,
     last_theme: Mutex<String>,
@@ -839,34 +838,42 @@ pub struct BrowserAuthStatus {
     pub system_browsers: Vec<DetectedSystemBrowser>,
 }
 
+#[cfg(not(windows))]
+pub(crate) fn default_profile_root() -> PathBuf {
+    std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join(".dcc-buddy")
+}
+
 impl EmbeddedBrowserState {
-    pub fn new(isolated_root: Option<&Path>) -> Self {
+    pub fn new(profile_root: PathBuf) -> Self {
         Self {
-            isolated_root: isolated_root.map(Path::to_path_buf),
-            ..Self::default()
+            profile_root,
+            sync_gate: Default::default(),
+            last_url: Default::default(),
+            last_theme: Default::default(),
+            last_bounds: Default::default(),
+            is_loading: Default::default(),
+            #[cfg(target_os = "windows")]
+            pending_agent_ops: Default::default(),
         }
     }
 
-    fn profile_dir(&self, name: &str) -> PathBuf {
-        let root = self.isolated_root.clone().unwrap_or_else(|| {
-            std::env::var_os("USERPROFILE")
-                .or_else(|| std::env::var_os("HOME"))
-                .map(PathBuf::from)
-                .unwrap_or_else(std::env::temp_dir)
-                .join(".dcc-buddy")
-        });
-        let dir = root.join(name);
-        let _ = std::fs::create_dir_all(&dir);
-        dir
+    pub(crate) fn browser_profile_dir(&self) -> PathBuf {
+        self.profile_root.join("browser-profile")
     }
 
-    fn browser_profile_dir(&self) -> PathBuf {
-        self.profile_dir("browser-profile")
+    pub(crate) fn cdp_profile_dir(&self, browser_id: &str) -> PathBuf {
+        self.profile_root.join(format!("cdp-{browser_id}-profile"))
     }
+}
 
-    fn cdp_profile_dir(&self, browser_id: &str) -> PathBuf {
-        self.profile_dir(&format!("cdp-{browser_id}-profile"))
-    }
+fn prepare_profile(dir: PathBuf) -> Result<PathBuf, String> {
+    std::fs::create_dir_all(&dir)
+        .map_err(|error| format!("Cannot prepare browser profile: {error}"))?;
+    Ok(dir)
 }
 
 fn detect_system_browsers() -> Vec<DetectedSystemBrowser> {
@@ -1023,10 +1030,12 @@ pub fn launch_shared_cdp_browser(
         .or_else(|| detected.first())
         .ok_or_else(|| "No local Chrome or Edge installation found".to_string())?;
 
-    let cdp_profile = state.cdp_profile_dir(&target.id);
+    let cdp_profile = prepare_profile(state.cdp_profile_dir(&target.id))?;
+    let mut user_data_arg = std::ffi::OsString::from("--user-data-dir=");
+    user_data_arg.push(&cdp_profile);
     let mut cmd = Command::new(&target.executable);
     cmd.arg(format!("--remote-debugging-port={cdp_port}"))
-        .arg(format!("--user-data-dir={}", cdp_profile.to_string_lossy()))
+        .arg(user_data_arg)
         .arg("--no-first-run")
         .arg("--no-default-browser-check");
 
@@ -1191,7 +1200,7 @@ pub async fn sync_embedded_browser(
     // `Window::add_child` dispatches `run_on_main_thread` and pumps COM callbacks for
     // `CreateCoreWebView2EnvironmentWithOptions`. Running it from an `async` command inside
     // `spawn_blocking` ensures `WebMessageReceived` returns cleanly first and never deadlocks.
-    let profile_dir = state.browser_profile_dir();
+    let profile_dir = prepare_profile(state.browser_profile_dir())?;
     let bg_color = if is_dark {
         Color(15, 16, 18, 255)
     } else {
@@ -1265,7 +1274,9 @@ async fn warm_up_embedded_browser(app: &AppHandle<Wry>, state: &EmbeddedBrowserS
     let Ok(blank_url) = Url::parse("about:blank") else {
         return;
     };
-    let profile_dir = state.browser_profile_dir();
+    let Ok(profile_dir) = prepare_profile(state.browser_profile_dir()) else {
+        return;
+    };
     let app_for_dl = app.clone();
     let child_res = tauri::async_runtime::spawn_blocking(move || {
         let builder = WebviewBuilder::new(EMBEDDED_BROWSER_LABEL, WebviewUrl::External(blank_url))
@@ -1606,8 +1617,7 @@ pub async fn embedded_browser_agent_op(
     }
 }
 
-/// Tear down the embedded child WebView2 / WKWebView cleanly before application exit
-/// so sub-processes release `~/.dcc-buddy/browser-profile` locks cleanly.
+/// Tear down the child before exit so subprocesses can release the selected profile.
 pub fn destroy_embedded_browser<R: tauri::Runtime>(app: &AppHandle<R>) {
     if let Some(state) = app.try_state::<EmbeddedBrowserState>() {
         if let Ok(mut guard) = state.last_url.lock() {
@@ -1889,6 +1899,29 @@ mod tests {
     };
     use std::sync::mpsc;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn browser_and_cdp_reuse_their_own_directories_and_fail_closed() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("account");
+        let first = super::EmbeddedBrowserState::new(root.clone());
+        let sidebar = super::prepare_profile(first.browser_profile_dir()).unwrap();
+        let chrome = super::prepare_profile(first.cdp_profile_dir("chrome")).unwrap();
+        assert_ne!(sidebar, chrome);
+        let marker = sidebar.join("test-marker");
+        std::fs::write(&marker, b"session").unwrap();
+        drop(first);
+        let restarted = super::EmbeddedBrowserState::new(root);
+        assert_eq!(
+            super::prepare_profile(restarted.browser_profile_dir()).unwrap(),
+            sidebar
+        );
+        assert_eq!(restarted.cdp_profile_dir("chrome"), chrome);
+        assert_eq!(std::fs::read(&marker).unwrap(), b"session");
+        let blocked = super::EmbeddedBrowserState::new(marker);
+        assert!(super::prepare_profile(blocked.browser_profile_dir()).is_err());
+        assert!(super::prepare_profile(blocked.cdp_profile_dir("edge")).is_err());
+    }
 
     #[test]
     fn isolated_store_requires_macos_14_or_newer() {
