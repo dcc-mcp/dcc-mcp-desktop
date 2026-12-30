@@ -29,6 +29,7 @@ import {
   ImagePlus,
   Infinity as InfinityIcon,
   ListPlus,
+  LoaderCircle,
   MessageSquare,
   Mic,
   Minimize2,
@@ -111,6 +112,8 @@ import { AudioLines, Crosshair, GitPullRequest, Globe, History, PhoneCall } from
 import { extractStandaloneComposerHyperlink } from '../../lib/markdownLinks';
 import { readNativeClipboardFiles } from '../../api/clipboardClient';
 import { currentRuntime } from './composer/modelChoices';
+import { effortLabel, effortScale, effortTone } from '../../lib/effortScale';
+import '../../components/chat/effortSlider.css';
 import { attachmentBatch, hasAttachmentFiles, type AttachmentBatch } from '../../vendor/conversation/attachment-files.js';
 import { FocusComposer, FocusToolbar } from '../../vendor/conversation/FocusComposer.js';
 import '../../vendor/conversation/focus-composer.css';
@@ -377,18 +380,16 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
     !minimal && !home && effectiveLayout.showOngoingGoalBar && primaryOngoingGoal,
   );
 
-  const agentDisplayName = resolveAgentDisplayName({
-    runtimeConfig,
-    personalMemory,
-    cuemeshAgents,
-    leadAgentId,
-  });
-  const dictation = useComposerDictation(agentDisplayName);
-  const inputText = dictation.preview ?? composerText;
   const activeThread =
     threads.find((th) => th.id === activeThreadId) ??
     threads.find((th) => th.id === 'personal_voxy-lead') ??
     null;
+  const pickerAgent = activeThread?.agentId || activeAgentId || leadAgentId;
+  const agentDisplayName = resolveAgentDisplayName({
+    runtimeConfig, personalMemory, cuemeshAgents, leadAgentId,
+  }, pickerAgent);
+  const dictation = useComposerDictation(agentDisplayName);
+  const inputText = dictation.preview ?? composerText;
   const visibleQueuedPrompts = useMemo(
     () =>
       queuedPrompts.filter(qp => queuedForThread(qp, activeThread)),
@@ -1287,16 +1288,14 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [embedded, livePhase, toggleLiveMute]);
 
-  const pickerAgent = activeThread?.agentId || activeAgentId || leadAgentId;
   const activeBackend = currentRuntime(
     pickerAgent, cuemeshRuntimes,
     modelCatalog.preferenceScope?.agentId === pickerAgent ? modelCatalog.preferenceScope.backend : undefined,
     runtimeConfig?.backend,
   );
   const starting = bootstrapPhase !== 'ready';
-  const declaredModel = cuemeshAgents.find(agent =>
-    agent.id === (activeThread?.agentId || activeAgentId || leadAgentId))?.model?.trim();
-  const resolvedCurrentModelLabel =
+  const declaredModel = cuemeshAgents.find(agent => agent.id === pickerAgent)?.model?.trim();
+  const resolvedCurrentModelLabel = modelCatalog.unconfirmed ? t('chat.noModels') :
     modelCatalog.source === 'default'
       ? (declaredModel && declaredModel !== 'default' ? declaredModel : t(starting ? 'chat.loadingModels' : 'chat.noModels'))
       : (currentModelObj?.label || modelCatalog.currentModel || t('chat.loadingModels')).replace(/\s*\(Default Alias\)/i, '');
@@ -1306,17 +1305,21 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
     ? t('runtimePicker.' + (selectedPlan.status === 'admitted' ? 'waiting' :
       selectedPlan.status === 'selected' ? 'nextTurn' : 'unverified'))
     : '';
-  const displayedEffort = !selectedPlan && !liveControls.ownsChat && modelCatalog.source !== 'default'
-    ? modelCatalog.efforts.find(item => item.value === modelCatalog.currentEffort)?.label
+  const displayedEffort = !selectedPlan && !liveControls.ownsChat && !modelCatalog.unconfirmed && modelCatalog.source !== 'default'
+    ? effortLabel(modelCatalog.efforts.find(item => item.value === modelCatalog.currentEffort))
     : undefined;
+  const displayedTone = effortTone(effortScale(modelCatalog.efforts).levels, modelCatalog.currentEffort);
+  const synchronizingModel = liveControls.ownsChat ? !!liveCall.pendingModel :
+    workbench.pendingModelWrite === pickerAgent || !!modelCatalog.refreshing;
   const modelTriggerName = t('runtimePicker.open', { model: [displayedModel, displayedEffort].filter(Boolean).join(' · ') })
-    + (modelStatus ? ' · ' + modelStatus : '');
+    + (synchronizingModel ? ' · ' + t('runtimePicker.syncing') : modelStatus ? ' · ' + modelStatus : '');
   const sendTitle = submitMode
     ? `${t(isRunning ? 'composer.parallel' : 'composer.send')} (${submitShortcut(submitMode)})`
     : isRunning ? t('composer.parallel') : t('composer.sendTooltip');
   const policySession = activeThread?.isDraft || activeThread?.id !== activeThreadId
     ? null : activeThread?.cuemeshSessionId ?? null;
-  const permission = usePermissionStatus(policySession, pickerAgent, liveControls.ownsChat || !!selectedPlan);
+  const permission = usePermissionStatus(policySession, pickerAgent, liveControls.ownsChat || !!selectedPlan,
+    liveControls.activePermission);
   const permissionTitle = [permission.title, permission.label].filter(Boolean).join(' · ');
   const layered = (!embedded || home) && !minimal && !bottomDock;
   const existingThread = Boolean(
@@ -2723,7 +2726,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
                     setModelPopoverOpen((v) => !v);
                     setPlusMenuOpen(false);
                   }}
-                  aria-busy={liveControls.ownsChat && !!liveCall.pendingModel}
+                  aria-busy={synchronizingModel}
                   title={liveControls.ownsChat && liveCall.pendingModelLabel
                     ? t('liveCall.model.pending', { model: liveCall.pendingModelLabel }) : modelTriggerName}
                   className={`inline-flex h-[30px] max-w-full min-w-0 items-center gap-2 whitespace-nowrap rounded-full border px-2 text-[12px] transition-colors active:scale-[0.98] ${
@@ -2749,11 +2752,14 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
                   <span className="dcc-toolbar-model-label min-w-0 max-w-[172px] flex-1 truncate font-medium">
                     {displayedModel}
                   </span>
-                  {displayedEffort && <span aria-hidden className="dcc-model-effort dcc-toolbar-secondary-label">
+                  {displayedEffort && <span aria-hidden className="dcc-model-effort dcc-toolbar-secondary-label"
+                    data-motion="system" data-tone={displayedTone} data-peak={displayedTone === 'peak' || undefined}>
                     {displayedEffort}
                   </span>}
-                  {modelStatus && <span aria-hidden="true" className="dcc-model-pending" />}
-                  <ChevronDown size={11.5} className="shrink-0 opacity-70" />
+                  {modelStatus && !synchronizingModel && <span aria-hidden="true" className="dcc-model-pending" />}
+                  {synchronizingModel
+                    ? <LoaderCircle size={12} data-model-syncing aria-hidden className="shrink-0 motion-safe:animate-spin" />
+                    : <ChevronDown size={11.5} className="shrink-0 opacity-70" />}
                 </button>
 
                 <AnchoredPopover
@@ -2823,8 +2829,9 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
                       key={activeThreadId || activeAgentId}
                       sessionId={policySession}
                       agentId={activeThread?.agentId || activeAgentId || leadAgentId}
-                      busy={isRunning || workbench.runtimeChangePending || !!selectedPlan}
+                      busy={isRunning || workbench.runtimeChangePending || !!workbench.pendingModelWrite || !!selectedPlan}
                       live={liveControls.ownsChat}
+                      liveMode={liveControls.activePermission}
                       onClose={() => setPolicyOpen(false)} />
                   </Suspense>
                 </AnchoredPopover>

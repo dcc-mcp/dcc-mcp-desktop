@@ -44,6 +44,52 @@ afterEach(() => {
 });
 
 describe('materializeDraftThread concurrency ownership', () => {
+  it.each(['unmanaged', 'pending'] as const)('moves an inactive %s draft when creation finishes', async source => {
+    const draft = draftThread('draft:lead');
+    const other = { ...draftThread('draft:other'), agentId: 'other' };
+    let complete!: (session: Awaited<ReturnType<typeof cuemeshClient.createSession>>) => void;
+    vi.spyOn(cuemeshClient, 'createSession').mockImplementation(() => new Promise(resolve => { complete = resolve; }));
+    vi.spyOn(cuemeshClient, 'discoverModelCatalog').mockResolvedValue(blankCatalog());
+    vi.spyOn(cuemeshClient, 'getSessionMessages').mockResolvedValue({ messages: [], event_cursor: 0 });
+    vi.spyOn(cuemeshClient, 'listSessionApprovals').mockResolvedValue([]);
+    useWorkbenchStore.setState({
+      activeThreadId: draft.id, activeAgentId: draft.agentId, threads: [draft, other],
+      navHistory: [{ railView: 'home', threadId: draft.id }], navHistoryIndex: 0,
+      modelCatalog: source === 'pending' ? blankCatalog() : { ...blankCatalog(), source: 'run_options' },
+    });
+    const work = useWorkbenchStore.getState().materializeDraftThread(draft.id);
+    useWorkbenchStore.getState().setComposerText('belongs to the source');
+    await useWorkbenchStore.getState().selectThread(other.id);
+    useWorkbenchStore.getState().setComposerText('different note');
+    complete({ id: 'new-chat', agent_id: draft.agentId, updated_at: draft.updatedAt });
+    expect(await work).toBe('new-chat');
+    const after = useWorkbenchStore.getState();
+    expect(after.activeThreadId).toBe(other.id);
+    expect(after.composerText).toBe('different note');
+    expect(after.draftsByThreadId[draft.id]).toBeUndefined();
+    expect(after.draftsByThreadId['new-chat']).toBe('belongs to the source');
+    expect(after.navHistory[0].threadId).toBe('new-chat');
+    await after.navigateBack();
+    expect(useWorkbenchStore.getState()).toMatchObject({ activeThreadId: 'new-chat', composerText: 'belongs to the source' });
+  });
+
+  it.each(['closed', 'reused', 'reassigned'])('does not move local input to a %s receipt', async scenario => {
+    const draft = draftThread('draft:lead');
+    const peer = { ...draftThread('peer'), isDraft: false, agentId: 'other' };
+    vi.spyOn(cuemeshClient, 'createSession').mockResolvedValue({
+      id: scenario === 'reused' ? peer.id : 'new-chat', agent_id: draft.agentId, updated_at: draft.updatedAt,
+      status: scenario === 'closed' ? 'closed' : 'open',
+    });
+    useWorkbenchStore.setState({ threads: [draft, peer], activeAgentId: peer.agentId, activeThreadId: peer.id,
+      modelCatalog: blankCatalog(), draftsByThreadId: { [draft.id]: 'unsent', [peer.id]: 'peer' } });
+    const work = useWorkbenchStore.getState().materializeDraftThread(draft.id);
+    if (scenario === 'reassigned') useWorkbenchStore.setState({ threads: [{ ...draft, agentId: 'another' }, peer] });
+    expect(await work).toBeNull();
+    const after = useWorkbenchStore.getState();
+    expect(after.draftsByThreadId).toEqual({ [draft.id]: 'unsent', [peer.id]: 'peer' });
+    expect(after.activeThreadId).toBe(peer.id);
+  });
+
   it('does not hijack a thread the user switched to while a 404 fallback was in flight', async () => {
     vi.spyOn(cuemeshClient, 'createSession').mockRejectedValue(
       new Error('CueMesh HTTP 404 /api/v1/sessions not supported'),

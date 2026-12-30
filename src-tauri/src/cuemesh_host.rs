@@ -7,14 +7,19 @@
 //! and Magpie Interactive Review Artifacts (`/api/v1/artifacts`, `/a/{id}`)
 //! work out of the box with zero external daemon setup.
 
+#[cfg(test)]
+mod agent_contract;
 #[cfg(windows)]
 mod desktop_engines;
 mod foreground_review;
 mod listener;
+mod local_runtimes;
 #[cfg(any(windows, test))]
 pub(crate) mod management;
 mod ownership;
 mod web_assets;
+#[cfg(windows)]
+mod workbuddy_command;
 
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -620,6 +625,7 @@ impl<R: Runtime> CueMeshHostManager<R> {
 
         let canonical_manifests =
             fs::canonicalize(&active_manifest_dir).unwrap_or_else(|_| active_manifest_dir.clone());
+        #[cfg(windows)]
         let automatic_manifests = manifest_set.files.is_empty();
         let mut app_state = AppState::new(
             Directory::new(manifest_set),
@@ -635,9 +641,6 @@ impl<R: Runtime> CueMeshHostManager<R> {
         .map_err(|err| format!("Failed to configure CueMesh DCC-MCP Gateway URL: {err}"))?
         .with_owner_pid(Some(std::process::id()));
 
-        // Discovery must also run with desktop or user manifests. Keep their
-        // directory authoritative instead of adding duplicate default agents.
-        let configured_directory = Arc::clone(&app_state.directory);
         // Offer inert report bytes only from the embedded listener's own workspace.
         // A custom external root must not change the file grant implicitly.
         #[cfg(windows)]
@@ -648,10 +651,11 @@ impl<R: Runtime> CueMeshHostManager<R> {
         {
             app_state = app_state.with_desktop_html_previews(workspace_dir.clone());
         }
-        app_state = app_state.with_local_runtime_defaults(workspace_dir);
-        if !automatic_manifests {
-            app_state.directory = configured_directory;
-        }
+        app_state = local_runtimes::configure(
+            app_state,
+            workspace_dir,
+            !lan_enabled && actual_addr.ip().is_loopback() && active_manifest_dir == manifests_dir,
+        );
 
         #[cfg(windows)]
         let engine_pins = if let Some(scope) = engine_scope
@@ -1606,9 +1610,24 @@ mod tests {
                     .unwrap()
                     .is_empty());
                 let rows = runtimes["runtimes"].as_array().unwrap();
-                for id in ["voxy-lead", "dcc-main", "codex"] {
+                for id in [
+                    "voxy-lead",
+                    "dcc-main",
+                    "codex",
+                    "workbuddy-acp",
+                    "workbuddy",
+                ] {
                     assert_eq!(rows.iter().filter(|row| row["agent_id"] == id).count(), 1);
                 }
+                let code = rows
+                    .iter()
+                    .find(|row| row["agent_id"] == "workbuddy")
+                    .unwrap();
+                let acp = &code["entrypoints"]["acp"];
+                assert_eq!(acp["protocol"], "acp");
+                assert_eq!(acp["transport"], "command");
+                assert_eq!(acp["controls"]["model"], "session_options");
+                assert_eq!(acp["controls"]["effort"], "session_options");
             }
 
             // Mobile Network & QR Pairing

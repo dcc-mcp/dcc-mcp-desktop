@@ -4,6 +4,8 @@ import { SessionPolicyError, type SessionPolicy } from '../api/sessionPolicy';
 import { useSessionPolicyStore } from './sessionPolicy';
 import { publishedCatalog } from './modelCatalog.fixture';
 import { useWorkbenchStore as store } from './useWorkbenchStore';
+import { stageChoice } from './nextSessionChoice';
+import { submitDirectText } from './directText';
 
 vi.mock('../api/workbenchCommands', async load => ({
   ...await load<typeof import('../api/workbenchCommands')>(),
@@ -114,6 +116,59 @@ describe('scoped workbench dispatch', () => {
       revision: 6, sync_state: 'effective', proven_callable: true,
     });
     expect(client.updateSessionPolicy).not.toHaveBeenCalled();
+  });
+
+  it('keeps a second draft out of dispatch until a staged choice survives policy refresh', async () => {
+    select('work');
+    const scope = { sessionId: 'work', agentId: 'voxy-lead', connectionRevision: client.getConnectionRevision() };
+    const catalog = { ...publishedCatalog('qa'), currentModel: 'first', sessionManaged: true,
+      modelConfigId: 'model', source: 'acp_options' as const, models: [
+        { value: 'first', label: 'First' }, { value: 'second', label: 'Second' },
+      ] };
+    store.setState({ modelCatalog: catalog, cuemeshOnline: true });
+    // Changing the connection invalidates policy snapshots. Read it only once online.
+    await useSessionPolicyStore.getState().load(scope);
+    expect(useSessionPolicyStore.getState().state.status).toBe('ready');
+    vi.spyOn(client, 'isCurrentModelCatalog').mockReturnValue(true);
+    vi.spyOn(client, 'discoverModelCatalog').mockResolvedValue(catalog);
+    vi.spyOn(client, 'rememberModelSelection').mockImplementation(() => {});
+    const change = vi.spyOn(client, 'changeSessionChoice').mockResolvedValue({
+      catalog: { ...catalog, currentModel: 'second' }, resolvedDefault: false,
+    });
+    const run = { id: 'run-qa', session_id: 'work', agent_id: scope.agentId, status: 'running' };
+    vi.mocked(client.startSessionRun).mockResolvedValueOnce(run);
+    let release!: (policy: SessionPolicy) => void;
+    const waiting = new Promise<SessionPolicy>(resolve => { release = resolve; });
+    let startRefresh!: () => void;
+    const refreshing = new Promise<void>(resolve => { startRefresh = resolve; });
+    const refresh = vi.fn(() => { startRefresh(); return waiting; });
+    vi.spyOn(client, 'getSessionMessages').mockResolvedValue({ messages: [], event_cursor: -1 });
+    const watching = vi.spyOn(client, 'watchSessionRun').mockImplementationOnce(async () => {
+      expect(stageChoice(get(), run.id, 'model', 'second')).toBeDefined();
+      vi.mocked(client.getSessionPolicy).mockImplementationOnce(refresh);
+      return { ...run, status: 'completed', output: 'ok' } as never;
+    });
+    const sending = get().sendPrompt();
+    try {
+      await Promise.race([refreshing, sending]);
+      expect(watching).toHaveBeenCalledOnce();
+      expect(get().threads[0]?.turns.at(-1)?.errorText).toBeFalsy();
+      expect(refresh).toHaveBeenCalledOnce();
+      expect(get().pendingModelWrite).toBe(scope.agentId);
+      get().setComposerText('second draft');
+      await submitDirectText(get().sendPrompt);
+      expect(client.startSessionRun).toHaveBeenCalledOnce();
+      expect(get().composerText).toBe('second draft');
+      expect(change).not.toHaveBeenCalled();
+    } finally {
+      release({ ...managed('work'), revision: 6, last_source: 'native_readback',
+        effective: plan, sync_state: 'effective', proven_callable: true });
+      await sending;
+    }
+    expect(change).toHaveBeenCalledExactlyOnceWith(scope.agentId, scope.sessionId, 'model', 'second');
+    expect(get().modelCatalog.currentModel).toBe('second');
+    expect(get().pendingModelWrite).toBeNull();
+    expect(get().composerText).toBe('second draft');
   });
 
   it('does not cancel a running non-personal task before verifying the replacement policy', async () => {

@@ -90,6 +90,13 @@ afterEach(() => {
 });
 
 describe('persistent call model controls', () => {
+  it('shares conversation permissions without writing a second voice policy', async () => {
+    await mount();
+    expect(control('voice-session-access')).toBeDefined();
+    expect(markup()).not.toContain('voiceSettings.approvalAuto');
+    expect(writes).toEqual([]);
+  });
+
   it('offers only compatible execution choices, reloads both saved selections and preserves independent settings', async () => {
     await mount();
     expect(brain().findAllByType('option').map(item => item.props.value)).toEqual(['', 'gpt-first', 'gpt-next']);

@@ -209,6 +209,73 @@ describe('workbench model/backend compatibility guards', () => {
     );
   });
 
+  it.each(['accepted', 'denied', 'moved', 'changed-input'])(
+    'waits for the new managed task catalog and keeps the destination scoped (%s)', async outcome => {
+      const read = useWorkbenchStore.getState;
+      const agent = 'voxy-lead';
+      const personal = 'personal_voxy-lead';
+      const session = 'ses_code';
+      const managed = { ...publishedCatalog('script'), sessionManaged: true, source: 'acp_options' as const };
+      const waiting = { ...managed, unconfirmed: true, models: [], currentModel: '' };
+      let finish!: (value: SessionModelCatalog) => void;
+      const pending = new Promise<SessionModelCatalog>(resolve => { finish = resolve; });
+      const catalog = vi.spyOn(cuemeshClient, 'discoverModelCatalog')
+        .mockImplementation(async (_, id) => id === session ? pending : waiting);
+      const create = vi.spyOn(cuemeshClient, 'createSession').mockResolvedValue({
+        id: session, agent_id: agent, updated_at: '2026-01-01T00:00:00Z', status: 'open',
+      });
+      const send = vi.fn(async () => {});
+      useWorkbenchStore.setState({ cuemeshOnline: true, bootstrapPhase: 'ready', activeAgentId: agent, leadAgentId: agent,
+        activeThreadId: personal, threads: [makeThread({ id: personal, cuemeshSessionId: personal })],
+        modelCatalog: managed, sendPrompt: send, showToast: vi.fn() });
+      const dispatch = read().dispatchCodingTaskFromPersonal({ prompt: 'check the mesh', preserveDraft: true });
+      await vi.waitFor(() => expect(create).toHaveBeenCalledOnce(), { timeout: 600 });
+      await vi.waitFor(() => expect(catalog.mock.calls.some(([, id]) => id === session)).toBe(true));
+      expect(send).not.toHaveBeenCalled();
+      if (outcome === 'moved') useWorkbenchStore.setState({ activeThreadId: personal });
+      if (outcome === 'changed-input') read().setComposerText('newer');
+      finish(outcome === 'denied' ? waiting : managed);
+      expect(await dispatch).toBe(session);
+      if (outcome === 'accepted') {
+        expect(send).toHaveBeenCalledExactlyOnceWith('check the mesh', undefined, { preservePendingInputs: true });
+      } else {
+        expect(send).not.toHaveBeenCalled();
+        if (outcome === 'denied') expect(read().composerText).toBe('check the mesh');
+        if (outcome === 'changed-input') expect(read().composerText).toBe('newer');
+        if (outcome === 'moved') expect(read().activeThreadId).toBe(personal);
+      }
+    },
+  );
+
+  it.each(['back', 'other', 'disconnected'])('reconciles a write only for its exact returning session (%s)', async where => {
+    const read = useWorkbenchStore.getState;
+    const first = { ...publishedCatalog('one'), source: 'acp_options' as const, sessionManaged: true,
+      modelConfigId: 'model', models: [{ value: 'one', label: 'One' }, { value: 'two', label: 'Two' }] };
+    const next = { ...first, currentModel: 'two' };
+    let finish!: () => void;
+    let revision = 100;
+    vi.spyOn(cuemeshClient, 'getConnectionRevision').mockImplementation(() => revision);
+    const change = vi.spyOn(cuemeshClient, 'changeSessionChoice').mockImplementation(() =>
+      new Promise(resolve => { finish = () => resolve({ catalog: next, resolvedDefault: false }); }));
+    const refresh = vi.spyOn(cuemeshClient, 'discoverModelCatalog').mockResolvedValue(next);
+    const active = makeThread();
+    useWorkbenchStore.setState({ activeThreadId: active.id, activeAgentId: active.agentId,
+      threads: [active], modelCatalog: first, cuemeshOnline: true, pendingModelWrite: null });
+    const committed = read().selectModelOption('two');
+    expect(change).toHaveBeenCalledOnce();
+    useWorkbenchStore.setState({ activeThreadId: 'away' });
+    if (where !== 'other') useWorkbenchStore.setState({
+      activeThreadId: active.id, modelCatalog: { ...first }, modelCatalogRequestId: read().modelCatalogRequestId + 1,
+    });
+    if (where === 'disconnected') revision++;
+    finish();
+    await committed;
+    expect(read().pendingModelWrite).toBeNull();
+    expect(refresh).toHaveBeenCalledTimes(where === 'back' ? 1 : 0);
+    expect(read().modelCatalog.currentModel).toBe(where === 'back' ? 'two' : 'one');
+    expect(change).toHaveBeenCalledOnce();
+  });
+
   it('retains queued prompts when the queue drain encounters sonnet + codex', async () => {
     const startRun = vi.spyOn(cuemeshClient, 'startSessionRun').mockResolvedValue({
       id: 'run_ok',

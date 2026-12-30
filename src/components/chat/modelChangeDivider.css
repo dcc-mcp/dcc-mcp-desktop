@@ -1,0 +1,58 @@
+.dcc-model-change {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  margin-block: 14px 4px;
+  color: var(--dcc-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+  text-align: center;
+}
+.dcc-model-change::before,
+.dcc-model-change::after {
+  content: '';
+  flex: 1 1 24px;
+  min-width: 10px;
+  block-size: 1px;
+  background: var(--dcc-divider);
+}
+.dcc-model-change::before { margin-inline-end: 6px; }
+.dcc-model-change::after { margin-inline-start: 6px; }
+.dcc-model-change-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+}
+.dcc-model-change button {
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  margin-inline: -4px;
+  border-radius: 50%;
+  color: inherit;
+  cursor: help;
+}
+.dcc-model-change button:is(:focus-visible, :hover) {
+  background: var(--dcc-hover);
+  color: var(--dcc-text);
+}
+.dcc-model-change-tooltip:not([hidden]) {
+  position: absolute;
+  z-index: 2;
+  inset-inline: 0;
+  inset-block-end: calc(100% + 5px);
+  margin-inline: auto;
+  inline-size: fit-content;
+  max-inline-size: min(300px, 100%);
+  padding: 7px 12px;
+  text-align: center;
+  text-wrap: balance;
+  color: var(--dcc-text);
+  background: var(--dcc-popover, var(--dcc-elevated));
+  border-radius: 12px;
+  box-shadow: var(--dcc-shadow-pop);
+  pointer-events: none;
+}

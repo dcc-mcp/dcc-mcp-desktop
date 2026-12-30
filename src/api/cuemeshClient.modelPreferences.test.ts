@@ -44,20 +44,147 @@ function sessionPref(model: string): string {
 }
 
 describe('CueMeshClient model catalog recovery', () => {
+  const options = (currentValue: string) => ({ configOptions: [
+    { category: 'model', id: 'model', currentValue: 'art', options: [{ value: 'art' }] },
+    { category: 'thought_level', id: 'level', currentValue, options: [{ value: 'high' }, { value: 'enabled' }] },
+  ] });
+
+  it('shares concurrent lookups only until the next connection or native write', async () => {
+    const base = 'http://127.0.0.1:7474';
+    const client = new CueMeshClient(base, base);
+    const release: Array<() => void> = [];
+    mockFetch.mockImplementation(async (_url: string, init: RequestInit) => {
+      if (init.method === 'PUT') return jsonResponse(options('high'));
+      await new Promise<void>(resolve => release.push(resolve));
+      return jsonResponse(options('high'));
+    });
+    const read = () => client.discoverModelCatalog('codebuddy', 's1');
+    const before = [read(), read()];
+    await vi.waitFor(() => expect(release).toHaveLength(1));
+    await client.setSessionAcpOption('s1', 'level', 'high');
+    const after = [read(), read()];
+    await vi.waitFor(() => expect(release).toHaveLength(2));
+    release[0]();
+    await Promise.all(before);
+    after.push(read());
+    release[1]();
+    await Promise.all(after);
+    expect(release).toHaveLength(2);
+    const obsolete = read().catch(() => null);
+    await vi.waitFor(() => expect(release).toHaveLength(3));
+    client.setEndpoint('http://127.0.0.1:7475');
+    const fresh = read();
+    await vi.waitFor(() => expect(release).toHaveLength(4));
+    release.slice(2).forEach(resolve => resolve());
+    expect(await obsolete).toBeNull();
+    expect((await fresh).currentModel).toBe('art');
+  });
+
+  it('keeps a session catalog private to its connection, account, agent and thread', async () => {
+    const origin = 'http://127.0.0.1:7474';
+    const client = new CueMeshClient(origin, origin);
+    client.setEndpoint(origin, 'first');
+    mockFetch.mockImplementation(async (input: string) => {
+      if (input.endsWith('/accounts/me')) return jsonResponse({ account_id: 'first' });
+      if (input.endsWith('/runtimes')) return jsonResponse({ runtimes: [
+        { agent_id: 'custom', entrypoints: { acp: { controls: { model: 'session_options', effort: 'session_options' } } } },
+      ] });
+      if (input.endsWith('/sessions/s1/acp-options')) return jsonResponse(options('high'));
+      throw new Error('Unexpected route');
+    });
+    await client.listRuntimes();
+    const catalog = await client.discoverModelCatalog('custom', 's1');
+    expect(catalog.currentModel).toBe('art');
+    expect(client.isCurrentModelCatalog(catalog, 'custom', 's1')).toBe(true);
+    expect(client.isCurrentModelCatalog(catalog, 'other', 's1')).toBe(false);
+    expect(client.isCurrentModelCatalog(catalog, 'custom', 's2')).toBe(false);
+    expect(client.isCurrentModelCatalog({ ...catalog, preferenceScope: undefined }, 'custom', 's1')).toBe(false);
+    client.setEndpoint(origin, 'second');
+    expect(client.isCurrentModelCatalog(catalog, 'custom', 's1')).toBe(false);
+    expect(discoverHostModelsNative).not.toHaveBeenCalled();
+  });
+
+  it.each(['reply', 'lost', 'refused', 'malformed', 'changed'])(
+    'does not replay an option change or infer an effective default from a stale read (%s)', async status => {
+      const url = 'http://127.0.0.1:7474';
+      const client = new CueMeshClient(url, url);
+      const calls: string[] = [];
+      mockFetch.mockImplementation(async (input: string, init: RequestInit) => {
+        if (!input.endsWith('/sessions/s1/acp-options')) throw new Error('Unexpected route');
+        calls.push(init.method!);
+        if (init.method === 'PUT') {
+          if (status === 'changed') client.setEndpoint(url, 'changed');
+          if (status === 'lost') throw new Error('No receipt');
+          if (status === 'refused') return new Response(null, { status: 403 });
+          if (status === 'malformed') return jsonResponse({ ...options('high'), sessionId: 's2' });
+        }
+        return jsonResponse(options('high'));
+      });
+      const change = client.changeSessionChoice('codebuddy', 's1', 'level', 'enabled');
+      if (status === 'reply' || status === 'lost') {
+        await expect(change).resolves.toMatchObject({
+          catalog: { currentEffort: 'high' }, resolvedDefault: status === 'reply',
+        });
+      } else {
+        await expect(change).rejects.toThrow();
+      }
+      expect(calls).toEqual(status === 'lost' ? ['PUT', 'GET'] : ['PUT']);
+    },
+  );
+
+  it('never uses machine discovery for a missing, disabled or denied session', async () => {
+    const origin = 'http://127.0.0.1:7474';
+    const client = new CueMeshClient(origin, origin);
+    mockFetch.mockResolvedValueOnce(jsonResponse({ runtimes: [
+      { agent_id: 'workbuddy', access_mode: 'disabled', entrypoints: { acp: { protocol: 'acp' } } },
+    ] })).mockResolvedValue(new Response(null, { status: 403 }));
+    await client.listRuntimes();
+    for (const [agent, session] of [['workbuddy', 's1'], ['codex', 'draft:a'], ['codex', 's2']]) {
+      await expect(client.discoverModelCatalog(agent, session)).resolves.toMatchObject({
+        sessionManaged: true, unconfirmed: true, models: [], efforts: [],
+      });
+    }
+    await expect(client.changeSessionChoice('workbuddy', 's1', 'level', 'high')).rejects.toThrow();
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+    expect(discoverHostModelsNative).not.toHaveBeenCalled();
+  });
+
   it('bounds a stalled native catalog and ignores its late result without selecting a fake model', async () => {
     vi.useFakeTimers();
     try {
       let finish!: (catalog: unknown) => void;
       discoverHostModelsNative.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
       const client = new CueMeshClient('http://127.0.0.1:7474', 'http://127.0.0.1:7474');
-      const pending = client.discoverModelCatalog('codex', 'original', 'codex');
+      const pending = client.discoverModelCatalog('claude-code', 'original', 'claude-code');
       await vi.advanceTimersByTimeAsync(8000);
       const result = await pending;
       expect(result).toMatchObject({ models: [], currentModel: '', efforts: [] });
-      finish({ backend: 'codex', models: [{ value: 'late', label: 'Late' }] });
+      finish({ backend: 'claude-code', models: [{ value: 'late', label: 'Late' }] });
       await vi.advanceTimersByTimeAsync(0);
       expect(result.models).toEqual([]);
       expect(mockFetch).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('bounds slow Codex session discovery without consulting the ambient host or another provider', async () => {
+    vi.useFakeTimers();
+    try {
+      const origin = 'http://127.0.0.1:7474';
+      const client = new CueMeshClient(origin, origin);
+      let finish!: (value: Response) => void;
+      mockFetch.mockReturnValueOnce(new Promise<Response>(resolve => { finish = resolve; }));
+      const pending = client.discoverModelCatalog('codex', 'original', 'codex');
+      await vi.advanceTimersByTimeAsync(20000);
+      const result = await pending;
+      expect(result).toMatchObject({ models: [], currentModel: '', efforts: [], unconfirmed: true });
+      expect(mockFetch).toHaveBeenCalledExactlyOnceWith(origin + '/api/v1/sessions/original/acp-options',
+        expect.objectContaining({ method: 'GET', redirect: 'error' }));
+      finish(jsonResponse({ configOptions: [] }));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(result.models).toEqual([]);
+      expect(discoverHostModelsNative).not.toHaveBeenCalled();
     } finally {
       vi.useRealTimers();
     }

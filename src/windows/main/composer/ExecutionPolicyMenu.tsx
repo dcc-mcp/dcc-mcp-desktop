@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ArrowUpRight, Check, FolderPen, ListChecks, LockKeyhole, RotateCw, ShieldAlert } from 'lucide-react';
-import { useGuidanceStore } from '../../../stores/useGuidanceStore';
+import { Check, FolderPen, ListChecks, LockKeyhole, RotateCw, ShieldAlert } from 'lucide-react';
 import { draftPermissionChoice, useWorkbenchStore } from '../../../stores/useWorkbenchStore';
 import {
   sameSessionPolicyScope, sessionPolicyScope, useSessionPolicyStore,
@@ -19,6 +18,7 @@ interface Props {
   agentId: string;
   busy: boolean;
   live: boolean;
+  liveMode?: 'read-only' | 'workspace-write' | null;
   onClose: () => void;
 }
 
@@ -26,10 +26,10 @@ const localChoices: readonly SessionPolicyChoice[] = ['approval', 'workspace-wri
 
 const icons = { plan: LockKeyhole, approval: ListChecks, 'workspace-write': FolderPen, scoped: FolderPen };
 
-export function ExecutionPolicyMenu({ sessionId, agentId, busy, live, onClose }: Props) {
+export function ExecutionPolicyMenu({ sessionId, agentId, busy, live, liveMode, onClose }: Props) {
   const { t } = useTranslation();
   const workbench = useWorkbenchStore();
-  const { setPermissionMode, setPersistentMode, persistentMode, runCapabilities, liveRosterRevision, setRailView } = workbench;
+  const { setPermissionMode, setPersistentMode, persistentMode, runCapabilities, liveRosterRevision } = workbench;
   const { state, load, save } = useSessionPolicyStore();
   const scope = useMemo(() => sessionPolicyScope(sessionId, agentId), [sessionId, agentId, liveRosterRevision]);
   const [selection, setSelection] = useState<SessionPolicyChoice | null>(null);
@@ -47,7 +47,10 @@ export function ExecutionPolicyMenu({ sessionId, agentId, busy, live, onClose }:
   const configured = local ? draftPermissionChoice(workbench) :
     record ? policySelection(record) : null;
   const existingFull = includesFullAccess(record);
-  const full = !locked && !!scope && !!record && supportsFullAccess(record) && canConfirmFullAccess(scope, record);
+  const eligible = !!scope && !!record && supportsFullAccess(record);
+  const full = !locked && eligible && canConfirmFullAccess(scope, record);
+  const unavailable = !scope ? 'draft' : eligible && persistentMode ? 'continuous' :
+    existingFull || eligible ? 'unavailable' : 'noBridge';
   const confirmed = fullAccessConfirmed(scope, record);
   const pending = selection ?? configured;
   const changed = pending !== configured && pending !== null && choices.includes(pending);
@@ -86,14 +89,36 @@ export function ExecutionPolicyMenu({ sessionId, agentId, busy, live, onClose }:
   return <div className="dcc-policy-sheet dcc-scroll-thin" data-testid="execution-policy-panel">
     <header>
       <h3>{t('executionPolicy.title')}</h3>
-      <span>{t(local ? 'executionPolicy.draft' : 'executionPolicy.conversation')}</span>
+      <span>{live && liveMode ? t(liveMode === 'read-only' ? 'executionPolicy.callRead' : 'executionPolicy.callWorkspace')
+        : t(local ? 'executionPolicy.draft' : 'executionPolicy.conversation')}</span>
     </header>
     <p role="status">{rejected || (existingFull && !full && !busy && !live && !saving)
       ? t('accessReview.unavailable')
       : existingFull && !confirmed && full ? t('accessReview.reconfirm')
       : t('executionPolicy.status.' + message)}</p>
-    {!live && !busy && choices.length > 0 && (
+    {!live && !busy && status !== 'revoked' && (
       <div role="radiogroup" aria-label={t('executionPolicy.title')}>
+        <button type="button" className="dcc-policy-choice" data-policy-choice="full"
+          data-unavailable-access={full || saving ? undefined : unavailable}
+          role="radio" aria-haspopup={full ? 'dialog' : undefined} aria-checked={confirmed && !selection}
+          disabled={!full || confirmed || !!review}
+          onClick={() => {
+            if (!full || !scope || !record || review || confirmed) return;
+            const guard = captureFullAccessGuard(scope, record);
+            if (!guard()) {
+              setRejected(true);
+              return;
+            }
+            setSelection(null);
+            setReview({ scope, policy: record, current: guard });
+          }}>
+          <ShieldAlert size={16} aria-hidden />
+          <span className="min-w-0 flex-1">
+            <strong>{t('accessReview.title')}</strong>
+            <span>{t(full || saving ? 'accessReview.subtitle' : 'accessReview.' + unavailable)}</span>
+          </span>
+          {confirmed && <Check size={15} aria-hidden />}
+        </button>
         {choices.map(choice => {
           const Icon = icons[choice];
           const key = local && choice === 'workspace-write' ? 'workspaceDefault' :
@@ -109,27 +134,6 @@ export function ExecutionPolicyMenu({ sessionId, agentId, busy, live, onClose }:
             {pending === choice && <Check size={15} aria-hidden />}
           </button>;
         })}
-        {full && scope && record && (
-          <button type="button" className="dcc-policy-choice" data-policy-choice="full"
-            role="radio" aria-haspopup="dialog" aria-checked={confirmed && !selection}
-            disabled={confirmed || !!review}
-            onClick={() => {
-              const guard = captureFullAccessGuard(scope, record);
-              if (!guard()) {
-                setRejected(true);
-                return;
-              }
-              setSelection(null);
-              setReview({ scope, policy: record, current: guard });
-            }}>
-            <ShieldAlert size={16} aria-hidden />
-            <span className="min-w-0 flex-1">
-              <strong>{t('accessReview.title')}</strong>
-              <span>{t('accessReview.subtitle')}</span>
-            </span>
-            {confirmed && <Check size={15} aria-hidden />}
-          </button>
-        )}
       </div>
     )}
     {review && <AccessReview request={review} close={result => {
@@ -145,25 +149,19 @@ export function ExecutionPolicyMenu({ sessionId, agentId, busy, live, onClose }:
           void load(scope);
         }}><RotateCw size={14} />{t('executionPolicy.refresh')}</button>
       )}
-    {runCapabilities?.persistent && !live && !existingFull && (
+    {(runCapabilities?.persistent || persistentMode) && !live && (!existingFull || persistentMode) && (
       <button type="button" role="switch" disabled={locked} aria-checked={persistentMode}
         className="dcc-policy-continuation" onClick={() => setPersistentMode(!persistentMode)}>
         <span>{t('executionPolicy.continue')}</span>
         <span>{t(persistentMode ? 'executionPolicy.on' : 'executionPolicy.off')}</span>
       </button>
     )}
-    <footer>
-      <button type="button" disabled={saving} onClick={() => {
-        onClose();
-        useGuidanceStore.getState().requestSettingsTab('voice');
-        setRailView('settings');
-      }}>
-        {t('executionPolicy.voice')}<ArrowUpRight size={14} />
-      </button>
+    {!live && <footer>
+      <span className="min-w-0 flex-1">{t(full || existingFull ? 'accessReview.manual' : 'executionPolicy.voice')}</span>
       {choices.length > 0 && !live && !busy &&
         <button type="button" disabled={!canSave} data-policy-apply onClick={() => void apply()}>
           {t(saving ? 'executionPolicy.saving' : 'executionPolicy.apply')}
         </button>}
-    </footer>
+    </footer>}
   </div>;
 }

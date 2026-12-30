@@ -22,7 +22,8 @@ export function policySelection(policy: SessionPolicy): SessionPolicyChoice | nu
 }
 
 /** Never show a cached label for a different session, owner or engine. */
-export function usePermissionStatus(session: string | null, agent: string, locked: boolean) {
+export function usePermissionStatus(session: string | null, agent: string, locked: boolean,
+  liveMode?: 'read-only' | 'workspace-write' | null) {
   const { t } = useTranslation();
   const draft = useWorkbenchStore(draftPermissionChoice);
   const current = useSessionPolicyStore(state => state.state);
@@ -31,6 +32,10 @@ export function usePermissionStatus(session: string | null, agent: string, locke
     ? current.policy : null;
   const full = !!record && includesFullAccess(record);
   const title = t('executionPolicy.title');
+  if (liveMode && session) {
+    return { title, label: t(liveMode === 'read-only' ? 'executionPolicy.callRead' : 'executionPolicy.callWorkspace'),
+      elevated: false };
+  }
   if (locked || scope && !record) return { title, label: '', elevated: false };
   if (full) return { title, label: t('accessReview.title'), elevated: true };
   const label = !scope ? (draft === 'workspace-write' ? 'workspaceDefault' : 'approval') :

@@ -12,9 +12,8 @@ export function localPermissionMode(mode: PermissionMode): 'approval' | 'workspa
 /**
  * Options sent with a CueMesh run.
  *
- * The model, effort and tier are always forwarded: the catalog can come from
- * Studio Bridge (`run_options`), from live ACP options, or from a static list,
- * and the turn must still honour the user's pick in every one of those cases.
+ * Session-managed providers already have a confirmed model and effort in CueMesh.
+ * Sending them as run overrides can override that choice or be rejected by the adapter.
  */
 export interface RunOptions {
   skill_ids?: string[];
@@ -37,10 +36,7 @@ export interface RunOptions {
 }
 
 export interface RunOptionsInput {
-  modelCatalog: Pick<
-    SessionModelCatalog,
-    'currentModel' | 'currentEffort' | 'currentTier'
-  >;
+  modelCatalog: Pick<SessionModelCatalog, 'currentModel' | 'currentEffort' | 'currentTier' | 'sessionManaged'>;
   permissionMode?: PermissionMode;
   persistentMode?: boolean;
   orchestrationPolicy?: OrchestrationPolicy;
@@ -52,13 +48,14 @@ export function resolveDispatchCatalog(
   catalog: SessionModelCatalog,
   profileModel?: string | null,
 ): SessionModelCatalog | null {
+  if (catalog.unconfirmed) return null;
   const value = catalog.currentModel?.trim();
-  const offers = (model: string) => catalog.models.some(entry => entry.value === model);
+  const offers = (model: string) => catalog.models.some(entry => entry.value === model && !entry.disabled);
   if (value && offers(value) && (value !== 'default' || catalog.source !== 'default')) {
     return catalog;
   }
   const fallback = profileModel?.trim();
-  if (fallback && fallback !== 'default' && (catalog.source === 'default' || offers(fallback))) {
+  if (!catalog.sessionManaged && fallback && fallback !== 'default' && (catalog.source === 'default' || offers(fallback))) {
     return { ...catalog, currentModel: fallback };
   }
   return null;
@@ -73,14 +70,14 @@ export function buildRunOptions({
 }: RunOptionsInput): RunOptions {
   const options: RunOptions = {};
 
-  const model = modelCatalog.currentModel?.trim();
-  if (model && model !== 'default') options.model = model;
-
-  const effort = modelCatalog.currentEffort?.trim();
-  if (effort) options.effort = effort;
-
-  const tier = modelCatalog.currentTier?.trim();
-  if (tier) options.tier = tier;
+  if (!modelCatalog.sessionManaged) {
+    const model = modelCatalog.currentModel?.trim();
+    if (model && model !== 'default') options.model = model;
+    const effort = modelCatalog.currentEffort?.trim();
+    if (effort) options.effort = effort;
+    const tier = modelCatalog.currentTier?.trim();
+    if (tier) options.tier = tier;
+  }
 
   if (permissionMode) options.permission_mode = localPermissionMode(permissionMode);
   if (persistentMode) options.persistent = true;

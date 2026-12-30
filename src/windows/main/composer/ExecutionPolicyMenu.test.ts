@@ -7,7 +7,6 @@ import { sessionPolicyScope, useSessionPolicyStore } from '../../../stores/sessi
 import { useWorkbenchStore } from '../../../stores/useWorkbenchStore';
 import { ExecutionPolicyMenu } from './ExecutionPolicyMenu';
 import { policySelection, usePermissionStatus } from './PermissionStatus';
-import { useGuidanceStore } from '../../../stores/useGuidanceStore';
 
 const base: SessionPolicy = {
   provider: 'claude-cli', account_id: 'profile', session_id: 'shot', sync_state: 'configured',
@@ -68,7 +67,7 @@ describe('execution policy menu', () => {
     await mount();
     expect(choice('scoped').props['aria-checked']).toBe(true);
     expect(choice('approval').props['aria-checked']).toBe(false);
-    expect(view.root.findAllByProps({ 'data-policy-choice': 'full' })).toHaveLength(0);
+    expect(choice('full').props.disabled).toBe(true);
     select('approval');
     await act(async () => { apply().props.onClick(); });
     expect(choice('approval').props['aria-checked']).toBe(true);
@@ -153,26 +152,34 @@ it('only maps equivalent approval levels to visible choices', () => {
   expect(policySelection({ ...base, provider: 'model-api' })).toBeNull();
 });
 
-it('toggles continuation when supported and opens voice settings from the footer', async () => {
+it('keeps full access in the permission picker but never writes it from an unsupported host', async () => {
+  await mount();
+  const row = choice('full');
+  expect(row.props['data-unavailable-access']).toBe('noBridge');
+  expect(row.props.role).toBe('radio');
+  expect(row.props.disabled).toBe(true);
+  act(() => row.props.onClick());
+  expect(view.root.findAllByType('dialog')).toHaveLength(0);
+  expect(cuemeshClient.updateSessionPolicy).not.toHaveBeenCalled();
+});
+
+it('uses the current call receipt without a second permission editor', async () => {
+  await mount({ live: true, liveMode: 'workspace-write' });
+  expect(view.root.findAllByProps({ role: 'radiogroup' })).toHaveLength(0);
+  expect(view.root.findAllByProps({ 'data-unavailable-access': 'inCall' })).toHaveLength(0);
+  expect(view.root.findAllByType('button')).toHaveLength(0);
+  expect(cuemeshClient.getSessionPolicy).not.toHaveBeenCalled();
+});
+
+it('toggles continuation without opening independent voice permissions', async () => {
   const setPersistentMode = vi.fn();
   const setRailView = vi.fn();
-  const onClose = vi.fn();
-  const requestSettingsTab = vi.spyOn(useGuidanceStore.getState(), 'requestSettingsTab');
-  useWorkbenchStore.setState({
-    runCapabilities: { persistent: true },
-    persistentMode: false,
-    setPersistentMode,
-    setRailView,
-  });
-  await mount({ onClose });
+  useWorkbenchStore.setState({ runCapabilities: { persistent: true }, persistentMode: false, setPersistentMode, setRailView });
+  await mount();
   act(() => { view.root.findByProps({ role: 'switch' }).props.onClick(); });
   expect(setPersistentMode).toHaveBeenCalledWith(true);
-  const footer = view.root.findByType('footer');
-  const voiceButton = footer.findAllByType('button')[0];
-  act(() => { voiceButton.props.onClick(); });
-  expect(onClose).toHaveBeenCalledOnce();
-  expect(requestSettingsTab).toHaveBeenCalledWith('voice');
-  expect(setRailView).toHaveBeenCalledWith('settings');
+  expect(view.root.findByType('footer').findAllByType('button')).toEqual([apply()]);
+  expect(setRailView).not.toHaveBeenCalled();
 });
 
 describe('usePermissionStatus', () => {

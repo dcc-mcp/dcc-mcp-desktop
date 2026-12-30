@@ -95,6 +95,14 @@ function rejectedField(value: unknown, depth = 0): string | undefined {
     ?? rejectedField(record.error, depth + 1) ?? rejectedField(record.message, depth + 1);
 }
 
+/** An explicit refusal to admit a new turn, distinct from a lost execution receipt. */
+export class RunAdmissionDenied extends Error {
+  constructor(readonly status: 401 | 403) {
+    super('CueMesh HTTP ' + status);
+    this.name = 'RunAdmissionDenied';
+  }
+}
+
 export class RunInputError extends Error {
   constructor(field?: string, serverRejected = false) {
     const reason = serverRejected ? 'CueMesh HTTP 422' : 'Invalid run input';

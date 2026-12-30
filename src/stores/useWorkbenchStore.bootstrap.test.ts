@@ -68,6 +68,32 @@ describe('bootstrap with a different active assistant', () => {
     expect(cuemeshClient.listSessionApprovals).not.toHaveBeenCalled();
   });
 
+  it.each([true, false])('limits unsent input to its original connection on refresh (same %s)', async same => {
+    const revision = cuemeshClient.getConnectionRevision();
+    useWorkbenchStore.setState({
+      activeThreadId: null, activeAgentId: 'lead', composerText: 'written before discovery',
+      pendingSkillIds: ['local-skill'], liveRosterRevision: same ? revision : revision + 1,
+    });
+    vi.mocked(cuemeshClient.listSessions).mockResolvedValue([session]);
+    await useWorkbenchStore.getState().bootstrapEcosystem();
+    const state = useWorkbenchStore.getState();
+    expect(state.activeThreadId).toBe(session.id);
+    expect(state.composerText).toBe('');
+    expect(state.pendingSkillIds).toEqual([]);
+    const local = state.threads.find(thread => thread.agentId === 'lead' && thread.isDraft);
+    if (!same) {
+      expect(local).toBeUndefined();
+      expect(state.draftsByThreadId).toEqual({});
+      expect(state.attachmentDrafts).toEqual({});
+      return;
+    }
+    expect(local).toBeDefined();
+    await state.navigateBack();
+    expect(useWorkbenchStore.getState()).toMatchObject({
+      activeThreadId: local!.id, composerText: 'written before discovery', pendingSkillIds: ['local-skill'],
+    });
+  });
+
   it('loads the selected history and approvals before presenting the restored session', async () => {
     vi.mocked(cuemeshClient.listSessions).mockResolvedValue([session]);
     await useWorkbenchStore.getState().bootstrapEcosystem();

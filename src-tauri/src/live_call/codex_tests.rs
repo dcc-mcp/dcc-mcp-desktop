@@ -327,6 +327,11 @@ fn hanging_up_lets_the_process_exit() {
         &launch.envs,
     )
     .expect("stub starts");
+    // A fresh process may still be loading when spawn returns. Its exit
+    // handler must be installed before we can observe a graceful hangup.
+    client
+        .request("initialize", json!({}), launch.start_timeout)
+        .expect("voice server is ready before hangup");
     drop(client);
 
     let deadline = Instant::now() + Duration::from_secs(6);

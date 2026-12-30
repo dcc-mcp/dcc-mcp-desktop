@@ -197,6 +197,27 @@ describe('alternate connection policy', () => {
     } })).toBe(false);
   });
 
+  it('admits the local command registration without granting its identity to lookalikes', () => {
+    const agent = { id: 'workbuddy', type: 'workbuddy', available: true, can_chat: true };
+    const acp = { transport: 'command', protocol: 'acp', available: true, configured: true };
+    const runtime = { agent_id: agent.id, type: 'workbuddy', provider: 'codebuddy', entrypoints: { acp } };
+    expect(isLocalWorkBuddy(agent, runtime)).toBe(true);
+    const coding = { ...agent, id: 'codebuddy' };
+    expect(isLocalWorkBuddy(coding, { ...runtime, agent_id: coding.id, provider: 'workbuddy' })).toBe(true);
+    expect(isLocalWorkBuddy(coding, { ...runtime, agent_id: coding.id })).toBe(false);
+    expect(isLocalWorkBuddy({ ...agent, id: 'other' }, { ...runtime, agent_id: 'other' })).toBe(false);
+    for (const diff of [{ enabled: false }, { available: false }, { can_chat: false }, { available_pending: true }]) {
+      expect(isLocalWorkBuddy({ ...agent, ...diff }, runtime)).toBe(false);
+    }
+    for (const diff of [{ type: 'generic' }, { provider: 'other' }, { access_mode: 'disabled' }, { available: false }]) {
+      expect(isLocalWorkBuddy(agent, { ...runtime, ...diff })).toBe(false);
+    }
+    for (const diff of [{ protocol: 'other' }, { available: false }, { configured: false }, { transport: 'http' }]) {
+      expect(isLocalWorkBuddy(agent, { ...runtime, entrypoints: { acp: { ...acp, ...diff } } })).toBe(false);
+    }
+    expect(isLocalWorkBuddy(agent, { ...runtime, availability: 'needs_login' })).toBe(false);
+  });
+
   it('never downgrades a previously observed connection or borrows another reader for the same session', async () => {
     const client = connectionPolicyReader(connection, () => true);
     vi.mocked(invoke).mockResolvedValue({ data: proof });

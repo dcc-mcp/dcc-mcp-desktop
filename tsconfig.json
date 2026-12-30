@@ -29,5 +29,5 @@
       "@dcc-mcp/agent-screen/machine": ["packages/agent-screen/src/machine.ts"]
     }
   },
-  "include": ["src", "packages/live-call/src", "packages/agent-screen/src", "vite.config.ts"]
+  "include": ["src", "packages/live-call/src", "packages/agent-screen/src", "vite.config.ts", "scripts/agent-session.ts", "scripts/tests/agent-contract.ts"]
 }

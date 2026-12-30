@@ -53,7 +53,8 @@ async function listen() {
 function expectCommitted(provider: string) {
   expect(state().composerText).toBe('Draft Q A replay');
   expect(state().draftsByThreadId[sessionId]).toBe('Draft Q A replay');
-  expect(state().composerRevision[sessionId]).toBe(1);
+  // One original edit and exactly one committed dictation, across the ID change.
+  expect(state().composerRevision[sessionId]).toBe(2);
   expect(state().composerVoiceMeta).toMatchObject({ inputModality: 'voice_dictation', provider });
   expect(state().voiceListening).toBe(false);
   expect(dictation.preview).toBeNull();
@@ -63,7 +64,7 @@ function expectCommitted(provider: string) {
 
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  vi.stubGlobal('window', { __TAURI_INTERNALS__: {} });
+  vi.stubGlobal('window', { __TAURI_INTERNALS__: {}, setTimeout: globalThis.setTimeout });
   vi.stubGlobal('navigator', {});
   vi.stubGlobal('fetch', vi.fn(() => { throw new Error('Unexpected request'); }));
   vi.spyOn(cuemeshClient, 'discoverModelCatalog').mockResolvedValue(publishedCatalog());
@@ -189,7 +190,8 @@ describe('dictation while Muse assigns the new conversation ID', () => {
     expect(dictation.preview).toBe('Draft Q A');
     expect(state().voiceListening).toBe(phase === 'listening');
     expect(state().composerText).toBe('Draft');
-    expect(state().draftsByThreadId[sessionId]).toBeUndefined();
+    expect(state().draftsByThreadId[sessionId]).toBe('Draft');
+    expect(state().composerRevision[sessionId]).toBe(1);
     await act(async () => {
       if (phase === 'listening') expect(dictation.readyToSubmit(sessionId, 'Draft')).toBe(false);
       emit('final', 'Q A replay');

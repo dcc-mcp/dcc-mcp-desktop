@@ -1,4 +1,9 @@
 import type { Agent, AgentRuntime } from './client';
+import type { CueMeshRuntimeEntry } from '../../../types/workbench';
+
+type ModeAgent = Pick<Agent, 'id' | 'type' | 'available' | 'can_chat' | 'available_pending'> & { enabled?: boolean };
+type ModeRuntime = Partial<AgentRuntime> & Pick<CueMeshRuntimeEntry,
+  'type' | 'provider' | 'available' | 'availability' | 'access_mode'>;
 
 export type ApprovalPermissionMode = 'auto' | 'approval';
 
@@ -22,6 +27,8 @@ export type PermissionOptionCategory = 'mode' | 'model' | 'thought_level';
 
 export interface PermissionAcpOption {
   id: string;
+  readOnly?: boolean;
+  disabled?: boolean;
   name?: string;
   category?: PermissionOptionCategory | string;
   type?: string;
@@ -112,7 +119,7 @@ export function describePermissionModeFallback(
  * `GET/PUT /api/v1/sessions/{id}/acp-options`. Only CodeBuddy's workbuddy ACP
  * entrypoint opts in; generic ACP runtimes retain the existing approval flow.
  */
-export function supportsNativePermissionMode(agent?: Agent, runtime?: AgentRuntime): boolean {
+export function supportsNativePermissionMode(agent?: ModeAgent, runtime?: ModeRuntime): boolean {
   if (!agent || agent.type !== 'workbuddy') return false;
   const entrypoint = runtime?.entrypoints?.acp;
   if (!entrypoint || entrypoint.available === false) return false;
@@ -121,6 +128,58 @@ export function supportsNativePermissionMode(agent?: Agent, runtime?: AgentRunti
     || entrypoint.transport === 'workbuddy-local-assistant') return false;
   if ((runtime?.runtime_provider?.availability?.login as string | undefined) === 'required') return false;
   return true;
+}
+
+export function boundedAcpPermission(value: string): boolean {
+  return ['default', 'plan', 'read-only', 'acceptEdits', 'workspace-write'].includes(value);
+}
+
+/** Only a matched local WorkBuddy runtime has a native mode selector. */
+export function isLocalWorkBuddy(agent?: ModeAgent, runtime?: ModeRuntime): boolean {
+  if (!agent || !runtime || agent.id !== runtime.agent_id || !supportsNativePermissionMode(agent, runtime)) return false;
+  const entry = runtime.entrypoints?.acp;
+  if (!entry?.available || entry.configured === false || agent.enabled === false || agent.can_chat === false ||
+      agent.available === false || agent.available_pending || runtime.available === false ||
+      runtime.access_mode === 'disabled' || (runtime.availability && runtime.availability !== 'available')) return false;
+  for (const provider of [runtime.runtime_contract, runtime.runtime_provider]) {
+    if (provider?.execution === 'remote' || provider?.registered === false || provider?.capabilities?.prompt === false ||
+        provider?.availability?.can_submit === false || provider?.availability?.configured === false ||
+        (provider?.availability?.login as string | undefined) === 'required') return false;
+  }
+  // The built-in local command and the HTTP-based assistant are distinct registrations.
+  if (entry.transport === 'command') {
+    const known = (agent.id === 'workbuddy' && runtime.provider === 'codebuddy') ||
+      (agent.id === 'codebuddy' && runtime.provider === 'workbuddy');
+    return known && runtime.type === 'workbuddy' && entry.protocol === 'acp' && entry.configured === true &&
+      agent.available === true && agent.can_chat === true;
+  }
+  return (!entry.transport || ['acp', 'stdio'].includes(entry.transport)) &&
+    (!entry.protocol || ['acp', 'codebuddy-acp'].includes(entry.protocol));
+}
+
+/** Narrow the advertised selector before negotiation. Raw Auto and unrecognized values are never candidates. */
+export function boundedWorkBuddyMode(options: PermissionAcpOption[], desired: 'approval' | 'auto'): PermissionAcpOption | null {
+  const modes = options.filter(option => option.id === 'mode' || option.category === 'mode');
+  if (!modes.length) return null;
+  const [mode] = modes;
+  if (modes.length !== 1 || mode.id !== 'mode' || mode.category !== 'mode' || !isPermissionAcpOption(mode)) {
+    throw new Error('Invalid WorkBuddy permission selector');
+  }
+  const available = flattenPermissionOptionValues(mode);
+  const edits = available.includes('workspace-write') ? 'workspace-write' : 'acceptEdits';
+  const approved = desired === 'auto' ? [edits] : ['default', 'plan', 'read-only'];
+  const choices = approved.filter(value => available.includes(value));
+  if (!choices.length) throw new Error('Unsupported WorkBuddy permission mode');
+  return { ...mode, options: choices.map(value => ({ value })) };
+}
+
+export function confirmWorkBuddyMode(data: unknown, value: string): void {
+  const options = (data as { configOptions?: PermissionAcpOption[] } | null)?.configOptions;
+  const modes = Array.isArray(options) ? options.filter(item => item?.id === 'mode' || item?.category === 'mode') : [];
+  const mode = modes[0];
+  if (!boundedAcpPermission(value) || modes.length !== 1 || mode.id !== 'mode' || mode.category !== 'mode' ||
+      !isPermissionAcpOption(mode) || mode.currentValue !== value || !Array.isArray(mode.options) ||
+      !flattenPermissionOptionValues(mode).includes(value)) throw new Error('Unconfirmed WorkBuddy permission');
 }
 
 export function resolvePermissionModeNegotiation(params: {

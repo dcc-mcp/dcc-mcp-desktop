@@ -49,9 +49,11 @@ import { isCuratedArticle, isFeedTimestamp, requireFeedSnapshot, withFeedDeadlin
 import { isDesktopHtmlOrigin, readWorkspaceHtmlPreview } from './workspaceHtmlPreview';
 import { isIncompatibleModelBackendPair, pickCompatibleModel } from '../lib/modelCompatibility';
 import { loadModelPreference, saveModelPreference } from '../lib/modelPreferences';
+import { sessionModelCatalog, unavailableSessionModels, usesSessionModels } from '../lib/sessionModels';
 import {
   cueMeshRunOptions,
   resolveRunCapabilities,
+  RunAdmissionDenied,
   RunInputError,
   type CueMeshRunCapabilities,
 } from './runAdmission';
@@ -117,6 +119,7 @@ import type {
 } from '../types/workbench';
 
 export interface CueMeshRuntimeSummary {
+  instance_id?: string;
   product?: string;
   mode?: string;
   bind?: string;
@@ -137,6 +140,7 @@ export interface CueMeshRawSession {
   id: string;
   agent_id: string;
   status?: string;
+  archived?: boolean;
   title?: string | null;
   pinned?: boolean;
   project_dir?: string | null;
@@ -357,32 +361,6 @@ export interface CueMeshDccGatewayInstance {
   files?: string[];
 }
 
-interface RawAcpOption {
-  id: string;
-  name: string;
-  category: 'model' | 'thought_level' | string;
-  currentValue?: string | null;
-  options?: Array<
-    | { value: string; name: string }
-    | { group?: string; name?: string; options?: Array<{ value: string; name: string }> }
-  >;
-}
-
-function flattenAcpChoices(raw: RawAcpOption['options']): ModelOptionItem[] {
-  if (!Array.isArray(raw)) return [];
-  const items: ModelOptionItem[] = [];
-  for (const entry of raw) {
-    if ('value' in entry && typeof entry.value === 'string') {
-      items.push({ value: entry.value, label: entry.name || entry.value });
-    } else if ('options' in entry && Array.isArray(entry.options)) {
-      for (const nested of entry.options) {
-        items.push({ value: nested.value, label: nested.name || nested.value });
-      }
-    }
-  }
-  return items;
-}
-
 function makeIdempotencyKey(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     return crypto.randomUUID();
@@ -481,6 +459,12 @@ export class CueMeshClient {
   private preferenceAccount?: Promise<string | null>;
   private readonly profileModels = new Map<string, { model: string | null; order: number; revision?: number }>();
   private modelOrder = 0;
+  private readonly modelRuntimes = new Map<string, CueMeshRuntimeEntry>();
+  private readonly catalogReads = new Map<string, {
+    identity: string;
+    request: Promise<SessionModelCatalog>;
+  }>();
+  private runtimeOrder = 0;
   private endpointGeneration = 0;
   private htmlBridgeGeneration = 0;
   private currentPreferenceScopes = new WeakSet<ModelPreferenceScope>();
@@ -538,9 +522,11 @@ export class CueMeshClient {
   isCurrentModelCatalog(
     catalog: SessionModelCatalog, agentId: string, sessionId?: string | null,
   ): boolean {
+    if (catalog.refreshing) return false;
     const scope = catalog.preferenceScope;
     // Unscoped catalogs are usable in memory only. A scoped catalog must have
     // been issued by this client since the last credential or endpoint change.
+    if (catalog.sessionManaged && !scope) return false;
     return !scope || (this.currentPreferenceScopes.has(scope) &&
       scope.agentId === agentId && (!scope.sessionId || scope.sessionId === sessionId));
   }
@@ -569,6 +555,9 @@ export class CueMeshClient {
       this.preferenceAccount = undefined;
       this.currentPreferenceScopes = new WeakSet();
       this.profileModels.clear();
+      this.modelRuntimes.clear();
+      this.catalogReads.clear();
+      this.runtimeOrder++;
     }
     this.baseUrl = clean;
     // The packaged Desktop has two local contracts. CueMesh owns the main
@@ -627,6 +616,8 @@ export class CueMeshClient {
       signal: init?.signal,
     });
     if (!resp.ok) {
+      if ((resp.status === 401 || resp.status === 403) && init?.method === 'POST' &&
+          /^\/api\/v1\/(?:sessions|personal)\/[^/]+\/runs$/.test(path)) throw new RunAdmissionDenied(resp.status);
       if (resp.status === 422 && init?.method === 'POST' && /\/runs(?:\/[^/]+\/steer)?$/.test(path)) {
         throw await RunInputError.fromResponse(resp);
       }
@@ -646,6 +637,18 @@ export class CueMeshClient {
   async getRuntime(): Promise<CueMeshRuntimeSummary> {
     const { data } = await this.requestJson<CueMeshRuntimeSummary>('/api/v1/runtime');
     return data;
+  }
+
+  async schedulerHealth(signal?: AbortSignal) {
+    const revision = this.endpointGeneration;
+    const { data } = await this.requestJson<{
+      product?: string; instance_id?: string; status?: string; last_tick?: string;
+    }>('/api/v1/scheduler', { signal, cache: 'no-store', redirect: 'error' });
+    if (revision !== this.endpointGeneration || data?.product !== 'CueMesh' ||
+        typeof data.instance_id !== 'string' || !data.instance_id) throw new Error('Unverified scheduler');
+    const tick = typeof data.last_tick === 'string' ? Date.parse(data.last_tick) : NaN;
+    return { instance: data.instance_id, tick: Number.isFinite(tick) ? tick : null,
+      status: data.status === 'running' ? 'running' : data.status === 'starting' ? 'starting' : 'degraded' };
   }
 
   async getRunCapabilities(): Promise<CueMeshRunCapabilities> {
@@ -719,20 +722,34 @@ export class CueMeshClient {
     return typeof data?.default_agent_id === 'string' ? data.default_agent_id : null;
   }
 
-  async listRuntimes(refresh = false): Promise<{
+  async listRuntimes(refresh = false, signal?: AbortSignal): Promise<{
     inventory: AssistantInventory;
     runtimes: CueMeshRuntimeEntry[];
     installedCommands: Array<{ id: string; name: string; command: string }>;
     runtimeDiscovery?: RuntimeDiscoveryEntry[];
     discoveryPending?: boolean;
   }> {
+    const revision = this.endpointGeneration;
+    const order = ++this.runtimeOrder;
     const { data } = await this.requestJson<{
       runtimes?: CueMeshRuntimeEntry[];
       installed_commands?: Array<{ id: string; name: string; command: string }>;
       local_discovery?: Parameters<typeof readInventory>[0]['local_discovery'];
       discovery_pending?: boolean;
       default_agent_id?: string;
-    }>(refresh ? '/api/v1/runtimes?refresh=true' : '/api/v1/runtimes', { signal: AbortSignal.timeout(5000) });
+    }>(refresh ? '/api/v1/runtimes?refresh=true' : '/api/v1/runtimes', {
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(5000)]) : AbortSignal.timeout(5000),
+      cache: 'no-store', redirect: 'error',
+    });
+    signal?.throwIfAborted();
+    if (revision !== this.endpointGeneration) throw new Error('CueMesh endpoint changed');
+    const runtimes = Array.isArray(data?.runtimes) ? data.runtimes : [];
+    if (order === this.runtimeOrder) {
+      this.modelRuntimes.clear();
+      for (const runtime of runtimes) {
+        if (runtime?.agent_id) this.modelRuntimes.set(runtime.agent_id, runtime);
+      }
+    }
     const localDiscovery = Array.isArray(data?.local_discovery?.runtimes)
       ? data.local_discovery.runtimes.map((runtime) => ({
           id: String(runtime.id ?? ''),
@@ -744,7 +761,7 @@ export class CueMeshClient {
       : [];
     return {
       inventory: readInventory(data ?? {}),
-      runtimes: Array.isArray(data?.runtimes) ? data.runtimes : [],
+      runtimes,
       installedCommands: Array.isArray(data?.installed_commands) ? data.installed_commands : [],
       runtimeDiscovery: localDiscovery,
       discoveryPending: Boolean(data?.discovery_pending),
@@ -1228,15 +1245,40 @@ export class CueMeshClient {
     sessionId?: string,
     backendOverride?: PersonalAgentBackend,
   ): Promise<SessionModelCatalog> {
+    const runtime = this.modelRuntimes.get(agentId);
+    if (!sessionId || !usesSessionModels(agentId, runtime)) {
+      return this.queryModelCatalog(agentId, sessionId, backendOverride);
+    }
+    // A warm-up may take seconds. Share only concurrent reads, never results
+    // from a different account, runtime or an earlier point in a write.
+    const identity = JSON.stringify([agentId, backendOverride, runtime?.provider,
+      runtime?.access_mode, runtime?.type, runtime?.entrypoints?.acp]);
+    const existing = this.catalogReads.get(sessionId);
+    if (existing?.identity === identity) return existing.request;
+    const request = this.queryModelCatalog(agentId, sessionId, backendOverride);
+    this.catalogReads.set(sessionId, { identity, request });
+    try {
+      return await request;
+    } finally {
+      if (this.catalogReads.get(sessionId)?.request === request) this.catalogReads.delete(sessionId);
+    }
+  }
+
+  private async queryModelCatalog(
+    agentId: string, sessionId?: string, backendOverride?: PersonalAgentBackend,
+  ): Promise<SessionModelCatalog> {
     const generation = this.endpointGeneration;
+    const managed = usesSessionModels(agentId, this.modelRuntimes.get(agentId));
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     const deadline = new Promise<SessionModelCatalog>((resolve) => {
       timer = setTimeout(() => {
         controller.abort();
-        resolve({ source: 'default', models: [], currentModel: '', efforts: [], currentEffort: '',
-          tiers: [], currentTier: 'standard' });
-      }, 8000);
+        resolve(managed ? unavailableSessionModels() : {
+          source: 'default', models: [], currentModel: '', efforts: [], currentEffort: '',
+          tiers: [], currentTier: 'standard',
+        });
+      }, managed ? 20000 : 8000);
     });
     try {
       const catalog = await Promise.race([
@@ -1256,6 +1298,7 @@ export class CueMeshClient {
     backendOverride?: PersonalAgentBackend,
   ): Promise<SessionModelCatalog> {
     const generation = this.endpointGeneration;
+    const runtime = this.modelRuntimes.get(agentId);
     const preferenceScope = await this.preferenceScope(agentId, sessionId, backendOverride);
     const assertCurrent = () => {
       signal.throwIfAborted();
@@ -1294,7 +1337,6 @@ export class CueMeshClient {
       const scope = preferenceScope && { ...preferenceScope, backend: effectiveBackend };
       if (scope) this.currentPreferenceScopes.add(scope);
       const saved = scope ? loadModelPreference(scope) : null;
-      const sessionCurrent = catalog.source === 'acp_options';
       const accepted = (values: string[], ...candidates: (string | undefined | null)[]) =>
         candidates.find((value): value is string => !!value && values.includes(value)) ?? values[0];
       const profile = this.profileModels.get(agentId)?.model;
@@ -1310,14 +1352,12 @@ export class CueMeshClient {
         : modelValues[0];
       const model =
         [
-          filterCatalogDefault(sessionCurrent ? catalog.currentModel : undefined),
           // Ordinary runs share the confirmed agent choice across origins and sessions.
           filterOverride(profile),
           filterOverride(saved?.model),
           filterCatalogDefault(catalog.currentModel),
         ].find((value): value is string => !!value && modelValues.includes(value)) ?? modelFallback;
       const effort = accepted(catalog.efforts.map((entry) => entry.value),
-        sessionCurrent ? catalog.currentEffort : undefined,
         saved?.effort, catalog.currentEffort, 'medium');
       return {
         ...catalog,
@@ -1346,6 +1386,34 @@ export class CueMeshClient {
         tiers, currentTier: tiers[0],
       });
     };
+
+    const readSession = async () => {
+      if (!sessionId || sessionId.startsWith('draft:')) return null;
+      assertCurrent();
+      const { data } = await this.requestJson<unknown>(
+        `/api/v1/sessions/${encodeURIComponent(sessionId)}/acp-options`,
+        { signal, redirect: 'error', cache: 'no-store' },
+      );
+      assertCurrent();
+      const options = sessionModelCatalog(data, sessionId, agentId, runtime);
+      if (!options || !preferenceScope) return null;
+      // An ACP snapshot, including a committed routing group, wins over every local preference.
+      this.currentPreferenceScopes.add(preferenceScope);
+      return { ...options, preferenceScope };
+    };
+
+    if (usesSessionModels(agentId, runtime)) {
+      const entry = runtime?.entrypoints?.acp;
+      if (!preferenceScope || runtime?.access_mode === 'disabled' || entry?.configured === false) {
+        return unavailableSessionModels();
+      }
+      try {
+        return await readSession() ?? unavailableSessionModels();
+      } catch {
+        assertCurrent();
+        return unavailableSessionModels();
+      }
+    }
 
     // 0. The server validates personal runs against the agent's ACP-advertised
     //    run-options, independent of the desktop's remembered runtime backend.
@@ -1440,34 +1508,9 @@ export class CueMeshClient {
       // Fall through to direct CueMesh discovery
     }
 
-    // 2. Try session ACP options (Codex app-server live model + reasoning effort discovery)
     if (sessionId) {
-      try {
-        assertCurrent();
-        const { data } = await this.requestJson<{ configOptions?: RawAcpOption[] }>(
-          `/api/v1/sessions/${encodeURIComponent(sessionId)}/acp-options`, { signal },
-        );
-        const options = Array.isArray(data?.configOptions) ? data.configOptions : [];
-        const modelOpt = options.find((o) => o.category === 'model');
-        const effortOpt = options.find((o) => o.category === 'thought_level');
-        const models = flattenAcpChoices(modelOpt?.options);
-        const efforts = flattenAcpChoices(effortOpt?.options);
-        if (models.length > 0) {
-          return remember({
-            source: 'acp_options',
-            models,
-            currentModel: modelOpt?.currentValue || '',
-            efforts: effortOpt?.id ? efforts : [],
-            currentEffort: effortOpt?.currentValue || '',
-            tiers: ['standard'],
-            currentTier: 'standard',
-            modelConfigId: modelOpt?.id || 'model',
-            effortConfigId: effortOpt?.id,
-          });
-        }
-      } catch {
-        // Fall through to agent run-options
-      }
+      const session = await readSession().catch(() => null);
+      if (session) return session;
     }
 
     if (isCliHostAgent && agentId) {
@@ -1494,11 +1537,59 @@ export class CueMeshClient {
     };
   }
 
-  async setSessionAcpOption(sessionId: string, configId: string, value: string): Promise<void> {
-    await withModelDeadline(8000, signal => this.requestJson(`/api/v1/sessions/${encodeURIComponent(sessionId)}/acp-options`, {
-      method: 'PUT', signal, redirect: 'error',
-      jsonBody: { configId, value },
-    }));
+  private async writeSessionOption<T>(session: string, write: () => Promise<T>): Promise<T> {
+    this.catalogReads.delete(session);
+    try {
+      return await write();
+    } finally {
+      this.catalogReads.delete(session);
+    }
+  }
+
+  async setSessionAcpOption(sessionId: string, configId: string, value: string): Promise<unknown> {
+    return this.writeSessionOption(sessionId, async () => {
+      const { data } = await withModelDeadline(12_000, signal => this.requestJson(
+        `/api/v1/sessions/${encodeURIComponent(sessionId)}/acp-options`, {
+          method: 'PUT', signal, redirect: 'error', jsonBody: { configId, value },
+        }));
+      return data;
+    });
+  }
+
+  /** A lost response can be reconciled with a single read. Never replay the mutation. */
+  async changeSessionChoice(agent: string, session: string, configId: string, value: string) {
+    const revision = this.endpointGeneration;
+    const current = () => {
+      if (revision !== this.endpointGeneration) throw new Error('CueMesh endpoint changed');
+    };
+    const runtime = this.modelRuntimes.get(agent);
+    if (runtime?.access_mode === 'disabled' || runtime?.entrypoints?.acp?.configured === false) {
+      throw new Error('Unavailable session runtime');
+    }
+    let receipt: unknown;
+    try {
+      receipt = await this.setSessionAcpOption(session, configId, value);
+    } catch (error) {
+      current();
+      if (error instanceof Error && /CueMesh HTTP 4\d\d\b/.test(error.message)) throw error;
+    }
+    current();
+    const acknowledged = receipt != null;
+    if (!acknowledged) {
+      const path = `/api/v1/sessions/${encodeURIComponent(session)}/acp-options`;
+      const { data } = await withModelDeadline(8000, signal =>
+        this.requestJson(path, { signal, redirect: 'error', cache: 'no-store' }));
+      current();
+      receipt = data;
+    }
+    const catalog = sessionModelCatalog(receipt, session, agent, this.modelRuntimes.get(agent));
+    if (!catalog) throw new Error('Unconfirmed session options');
+    // The CodeBuddy adapter can explicitly confirm a default toggle as a concrete level.
+    // A read after a lost write cannot prove that resolution.
+    const resolvedDefault = acknowledged && value === 'enabled' && configId === catalog.effortConfigId &&
+      (runtime?.type === 'workbuddy' || agent === 'codebuddy') &&
+      /^(minimal|low|medium|high|xhigh|max)$/.test(catalog.currentEffort);
+    return { catalog, resolvedDefault };
   }
 
   /** Perform a native ACP option request for the workbench permission-mode sync. */
@@ -1513,15 +1604,18 @@ export class CueMeshClient {
       baseUrl && baseUrl.replace(/\/$/, '') !== this.baseUrl
         ? this.requestJsonAt<R>(baseUrl.replace(/\/$/, '') + targetPath, targetPath, init)
         : this.requestJson<R>(targetPath, init);
+    const init = { redirect: 'error', signal: AbortSignal.timeout(16_000), cache: 'no-store' } as const;
     if (operation.kind === 'session_acp_options') {
-      const { data } = await requestJson<T>(path);
+      const { data } = await requestJson<T>(path, init);
       return data;
     }
-    const { data } = await requestJson<T>(path, {
-      method: 'PUT',
-      jsonBody: { configId: operation.config_id, value: operation.value },
+    return this.writeSessionOption(operation.session_id, async () => {
+      const { data } = await requestJson<T>(path, {
+        ...init, method: 'PUT',
+        jsonBody: { configId: operation.config_id, value: operation.value },
+      });
+      return data;
     });
-    return data;
   }
 
   async getSessionImage(sessionId: string, id: string, signal: AbortSignal): Promise<SessionImage> {
@@ -1555,6 +1649,7 @@ export class CueMeshClient {
 
   async startSessionRun(params: {
     sessionId: string;
+    requestId?: string;
     agentId?: string;
     content: string;
     options?: Record<string, unknown>;
@@ -1562,7 +1657,9 @@ export class CueMeshClient {
     context?: Record<string, unknown>;
   }): Promise<CueMeshRunRecord> {
     const options = cueMeshRunOptions(params.options, params.capabilities, params);
-    if ('execution' in options) return startEngineRun(this, 'session', params, options, makeIdempotencyKey());
+    const key = params.requestId ?? makeIdempotencyKey();
+    if (params.requestId !== undefined && !/^[a-zA-Z0-9_-]{16,96}$/.test(key)) throw new Error('Invalid request ID');
+    if ('execution' in options) return startEngineRun(this, 'session', params, options, key);
     const body: Record<string, unknown> = {
       content: params.content,
       options,
@@ -1574,7 +1671,8 @@ export class CueMeshClient {
       `/api/v1/sessions/${encodeURIComponent(params.sessionId)}/runs`,
       {
         method: 'POST',
-        extraHeaders: { 'Idempotency-Key': makeIdempotencyKey() },
+        ...(params.requestId !== undefined && { redirect: 'error' as const, signal: AbortSignal.timeout(15_000) }),
+        extraHeaders: { 'Idempotency-Key': key },
         jsonBody: body,
       },
     );
@@ -1583,13 +1681,32 @@ export class CueMeshClient {
 
   private async readSessionReview(sessionId: string, agentId: string) {
     const { data } = await this.requestJson<RunResume>(
-      `/api/v1/sessions/${encodeURIComponent(sessionId)}/resume`, { signal: AbortSignal.timeout(10_000), redirect: 'error' },
+      `/api/v1/sessions/${encodeURIComponent(sessionId)}/resume`, {
+        signal: AbortSignal.timeout(10_000), redirect: 'error', cache: 'no-store',
+      },
     );
     return { snapshot: data, pending: reviewRunIds(data, sessionId, agentId) };
   }
 
   async getUnresolvedRuns(sessionId: string, agentId: string) {
     return (await this.readSessionReview(sessionId, agentId)).pending;
+  }
+
+  async sessionActivityState(sessionId: string, agentId: string) {
+    return (await this.sessionActivity(sessionId, agentId)).state;
+  }
+
+  async sessionActivity(sessionId: string, agentId: string) {
+    const { snapshot, pending } = await this.readSessionReview(sessionId, agentId);
+    if (pending.length) return { state: 'needs_reconciliation' as const, runId: null };
+    if (!Array.isArray(snapshot.active_tasks) || !Array.isArray(snapshot.pending_approval_ids) ||
+        snapshot.truncated?.unresolved_run_ids !== false || snapshot.truncated.active_tasks !== false ||
+        snapshot.truncated.pending_approval_ids !== false) return { state: 'unverified' as const, runId: null };
+    if (snapshot.pending_approval_ids.length) return { state: 'awaiting_approval' as const, runId: null };
+    const [task] = snapshot.active_tasks as Array<{ id?: unknown; status?: string; kind?: string }>;
+    const runId = snapshot.active_tasks.length === 1 && task?.status === 'running' &&
+      task.kind === 'prompt' && typeof task.id === 'string' && /^[\w-]{1,160}$/.test(task.id) ? task.id : null;
+    return { state: snapshot.active_tasks.length ? 'busy' as const : 'idle' as const, runId };
   }
 
   /** Only the interruption the user reviewed may be acknowledged. Never resubmit a prompt here. */
