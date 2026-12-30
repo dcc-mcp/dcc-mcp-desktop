@@ -10,7 +10,9 @@ export interface SessionPolicyScope {
   readonly connectionRevision: number;
 }
 
-export type SessionPolicyChoice = 'plan' | 'approval' | 'workspace-write';
+export type SessionPolicyChoice = 'plan' | 'approval' | 'workspace-write' | 'scoped';
+type BoundedSandbox = 'read-only' | 'workspace-write';
+type ExecutionClass = 'scoped_non_interactive' | 'interactive_bounded' | 'elevated_bypass' | 'unsupported';
 export type PolicyProvider = 'codex-app-server' | 'claude-cli' | 'generic-acp' | 'model-api';
 export type PolicySyncState = 'declared' | 'configured' | 'effective' | 'pending' |
   'drift' | 'rejected' | 'revoked' | 'unsupported';
@@ -29,6 +31,7 @@ export interface SessionPolicy {
   provider: PolicyProvider;
   revision: number;
   sync_state: PolicySyncState;
+  execution_class?: ExecutionClass;
   desired: PolicyValues | null;
   configured: PolicyValues | null;
   effective: PolicyValues | null;
@@ -45,6 +48,8 @@ export interface SessionPolicy {
     can_apply_permission_mode: boolean;
     can_apply_sandbox: boolean;
     can_apply_approval_policy: boolean;
+    can_apply_scoped_non_interactive?: boolean;
+    supported_scoped_non_interactive_sandboxes?: BoundedSandbox[];
     supported_permission_modes: string[];
     supported_permission_aliases: string[];
     supported_sandboxes: string[];
@@ -67,22 +72,51 @@ export function isManagedPolicy(policy: SessionPolicy): boolean {
     policy.capabilities.can_apply_permission_mode;
 }
 
-function nativeMode(provider: PolicyProvider, choice: SessionPolicyChoice): string {
+function nativeMode(provider: PolicyProvider, choice: Exclude<SessionPolicyChoice, 'scoped'>): string {
   if (provider === 'codex-app-server') return choice === 'plan' ? 'read-only' : 'workspace-write';
   return choice === 'approval' ? 'default' : choice === 'workspace-write' ? 'acceptEdits' : 'plan';
+}
+
+/** A provider must advertise both the pair and its independent controls. */
+export function supportsScopedExecution(policy: SessionPolicy, sandbox: BoundedSandbox): boolean {
+  const caps = policy.capabilities;
+  return isManagedPolicy(policy) && caps.provider === policy.provider &&
+    caps.can_apply_scoped_non_interactive === true &&
+    caps.supported_scoped_non_interactive_sandboxes?.includes(sandbox) === true &&
+    caps.can_apply_sandbox && caps.supported_sandboxes.includes(sandbox) &&
+    caps.supported_permission_modes.includes(sandbox) &&
+    caps.can_apply_approval_policy && caps.supported_approval_policies.includes('never');
+}
+
+/** "never" alone is still elevated. Only a complete, matching session contract is bounded. */
+export function scopedExecutionSandbox(policy: SessionPolicy): BoundedSandbox | null {
+  const { desired, configured, effective, sync_state: state } = policy;
+  const sandbox = desired?.sandbox;
+  if (policy.execution_class !== 'scoped_non_interactive' || policy.revoked || policy.revision <= 0 ||
+      (sandbox !== 'workspace-write' && sandbox !== 'read-only') || !supportsScopedExecution(policy, sandbox) ||
+      desired.approval_policy !== 'never' || (desired.permission_mode !== undefined && desired.permission_mode !== sandbox)) {
+    return null;
+  }
+  const matches = (value: PolicyValues | null) => value?.sandbox === sandbox &&
+    value.permission_mode === sandbox && value.approval_policy === 'never';
+  if (!matches(configured)) return null;
+  if (state === 'configured' && !effective && !policy.proven_callable) return sandbox;
+  return state === 'effective' && policy.last_source === 'native_readback' && matches(effective) ? sandbox : null;
 }
 
 export function policyChoices(policy: SessionPolicy): SessionPolicyChoice[] {
   if (!isManagedPolicy(policy) || policy.revoked || policy.sync_state === 'revoked' || policy.sync_state === 'pending') return [];
   const caps = policy.capabilities;
-  const choices: SessionPolicyChoice[] = ['plan', 'approval', 'workspace-write'];
-  return choices.filter(choice => {
+  const choices: Exclude<SessionPolicyChoice, 'scoped'>[] = ['plan', 'approval', 'workspace-write'];
+  const available: SessionPolicyChoice[] = choices.filter(choice => {
     const native = nativeMode(policy.provider, choice);
     return caps.supported_permission_modes.includes(native) &&
       (native === choice || caps.supported_permission_aliases.includes(choice)) &&
       (policy.provider === 'claude-cli' || (caps.can_apply_sandbox && caps.can_apply_approval_policy &&
         caps.supported_sandboxes.includes(native) && caps.supported_approval_policies.includes('on-request')));
   });
+  if (supportsScopedExecution(policy, 'workspace-write')) available.push('scoped');
+  return available;
 }
 
 const providers: PolicyProvider[] = ['codex-app-server', 'claude-cli', 'generic-acp', 'model-api'];
@@ -91,6 +125,7 @@ const fieldValues = ['plan', 'read-only', 'approval', 'default', 'acceptEdits', 
   'auto', 'danger-full-access', 'bypassPermissions'];
 const sandboxes = ['read-only', 'workspace-write', 'danger-full-access'];
 const approvals = ['untrusted', 'on-failure', 'on-request', 'never'];
+const executionClasses: ExecutionClass[] = ['scoped_non_interactive', 'interactive_bounded', 'elevated_bypass', 'unsupported'];
 
 function record(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value);
@@ -134,12 +169,15 @@ function parsePolicy(raw: unknown, scope: SessionPolicyScope, account: string): 
   const caps = raw.capabilities;
   const provider = providers.find(p => p === raw.provider);
   const sync = states.find(s => s === raw.sync_state);
+  const executionClass = executionClasses.find(value => value === raw.execution_class);
   if (!provider || !sync || !record(caps) || caps.provider !== provider ||
+      (raw.execution_class != null && !executionClass) ||
       typeof raw.revision !== 'number' || !Number.isSafeInteger(raw.revision) || raw.revision < 0 ||
       typeof raw.revoked !== 'boolean' || typeof raw.proven_callable !== 'boolean') throw new SessionPolicyError('invalid');
   return {
     provider, session_id: scope.sessionId, account_id: account, revision: raw.revision,
     sync_state: sync, revoked: raw.revoked, proven_callable: raw.proven_callable,
+    ...(executionClass && { execution_class: executionClass }),
     ...(raw.last_source === 'native_readback' || raw.last_source === 'http' || raw.last_source === 'session_reset'
       ? { last_source: raw.last_source } : {}),
     desired: values(raw.desired), configured: values(raw.configured), effective: values(raw.effective),
@@ -148,6 +186,11 @@ function parsePolicy(raw: unknown, scope: SessionPolicyScope, account: string): 
       can_apply_permission_mode: caps.can_apply_permission_mode === true,
       can_apply_sandbox: caps.can_apply_sandbox === true,
       can_apply_approval_policy: caps.can_apply_approval_policy === true,
+      ...(caps.can_apply_scoped_non_interactive === true && {
+        can_apply_scoped_non_interactive: true,
+        supported_scoped_non_interactive_sandboxes: supported(caps.supported_scoped_non_interactive_sandboxes,
+          ['read-only', 'workspace-write']) as BoundedSandbox[],
+      }),
       supported_permission_modes: supported(caps.supported_permission_modes, fieldValues),
       supported_permission_aliases: supported(caps.supported_permission_aliases, fieldValues),
       supported_sandboxes: supported(caps.supported_sandboxes, sandboxes),
@@ -161,7 +204,9 @@ type PolicySource = Pick<SessionPolicyReader, 'getConnectionRevision'>;
 type Connection = PolicySource & Pick<CueMeshClient, 'getBaseUrl' | 'getAuthHeaders'>;
 const missingRoute = Symbol('missing policy route');
 // Keep principal identity out of serializable state and reject copied or cross-client write grants.
-const issued = new WeakMap<SessionPolicy, { client: PolicySource; revision: number; agent: string; subject: string }>();
+const issued = new WeakMap<SessionPolicy, {
+  client: PolicySource; revision: number; agent: string; subject: string; localChat: boolean;
+}>();
 // Bind the local owner's read to the original projection. A copied or edited policy cannot grant consent.
 const localOwnerReads = new WeakMap<SessionPolicy, string>();
 
@@ -186,12 +231,12 @@ function origin(client: Connection): string {
   return url.origin;
 }
 
-interface BoundedUpdate {
+type BoundedUpdate = {
   session_id: string;
   account_id: string;
   expected_revision: number;
-  permission_mode: SessionPolicyChoice;
-}
+} & ({ permission_mode: Exclude<SessionPolicyChoice, 'scoped'> } |
+  { sandbox: 'workspace-write'; approval_policy: 'never' });
 
 async function request(client: Connection, scope: SessionPolicyScope, path: string, body?: BoundedUpdate): Promise<unknown> {
   checkScope(client, scope);
@@ -270,7 +315,13 @@ function projectPolicy(
   const member = subject.startsWith('member:') && (me.auth_method === 'static_token' || me.auth_method === 'static-token');
   policy.can_write = writable && !!subject.trim() && Array.isArray(me.roles) &&
     (me.roles.includes('owner') || (member && me.roles.includes('approver')));
-  issued.set(policy, { client, revision: scope.connectionRevision, agent: scope.agentId, subject });
+  const localChat = policy.can_write && me.account_id === 'default' && subject === 'local-owner' &&
+    (me.auth_method === 'loopback' || me.auth_method === 'static_token') &&
+    Array.isArray(me.scopes) && (me.scopes.includes('*') || me.scopes.includes('account:write')) &&
+    (session.archived === undefined || session.archived === false) && session.closed_at == null &&
+    session.external_id == null && session.forked_from == null &&
+    (session.thread_kind == null || session.thread_kind === 'chat') && !session.has_voice && !session.is_default_inbox;
+  issued.set(policy, { client, revision: scope.connectionRevision, agent: scope.agentId, subject, localChat });
   // A public-only host has no private review and must not retain owner snapshots for one.
   if (foregroundPolicyClient && policy.can_write && me.account_id === 'default' &&
       subject === 'local-owner' && me.auth_method === 'loopback' &&
@@ -284,10 +335,28 @@ function projectPolicy(
   return policy;
 }
 
+function canInitialize(policy: SessionPolicy): boolean {
+  return issued.get(policy)?.localChat === true && policy.revision === 0 && policy.sync_state === 'declared' &&
+    !policy.last_source && !policy.execution_class && !policy.revoked && !policy.proven_callable &&
+    !policy.configured && !policy.desired && !policy.effective && supportsScopedExecution(policy, 'workspace-write');
+}
+
+/** Called only by the owner of a successful local chat creation, never by history load or retry. */
+export async function initializeNewChatPolicy(
+  client: Connection, scope: SessionPolicyScope, provider: PolicyProvider,
+  choice: 'scoped' | 'approval', current: () => boolean,
+): Promise<SessionPolicy> {
+  if (!current()) throw new SessionPolicyError('stale');
+  const policy = await readSessionPolicy(client, scope);
+  if (!current() || policy.provider !== provider) throw new SessionPolicyError('stale');
+  if (!canInitialize(policy)) return policy;
+  return writeSessionPolicy(client, scope, choice, policy, current, true);
+}
+
 /** A policy PUT can restore a revoked grant. Re-read ownership and never retry a stale write. */
 export async function writeSessionPolicy(
   client: Connection, scope: SessionPolicyScope, choice: SessionPolicyChoice,
-  previous: SessionPolicy, current: () => boolean,
+  previous: SessionPolicy, current: () => boolean, initializing = false,
 ): Promise<SessionPolicy> {
   if (!current() || scope.sessionId !== previous.session_id) throw new SessionPolicyError('stale');
   const grant = issued.get(previous);
@@ -302,25 +371,34 @@ export async function writeSessionPolicy(
   if (!fresh.can_write) throw new SessionPolicyError('forbidden');
   if (fresh.revoked || fresh.sync_state === 'revoked') throw new SessionPolicyError('revoked');
   if (fresh.revision !== previous.revision) throw new SessionPolicyError('conflict');
+  if (initializing && !canInitialize(fresh)) throw new SessionPolicyError('stale');
   if (!policyChoices(fresh).includes(choice)) throw new SessionPolicyError('unsupported');
-  const raw = await request(client, scope, policyPath(scope), {
-    session_id: scope.sessionId, account_id: fresh.account_id, expected_revision: fresh.revision, permission_mode: choice,
-  });
+  const binding = { session_id: scope.sessionId, account_id: fresh.account_id, expected_revision: fresh.revision };
+  const raw = await request(client, scope, policyPath(scope), choice === 'scoped'
+    ? { ...binding, sandbox: 'workspace-write', approval_policy: 'never' }
+    : { ...binding, permission_mode: choice });
   if (!current()) throw new SessionPolicyError('stale');
   const saved = parsePolicy(raw, scope, fresh.account_id);
-  const native = nativeMode(fresh.provider, choice);
-  const config = saved.configured;
   if (saved.provider !== fresh.provider || saved.revision !== fresh.revision + 1 ||
       saved.sync_state !== 'configured' || saved.revoked || saved.effective || saved.proven_callable ||
-      !policyChoices(saved).includes(choice) || saved.desired?.permission_mode !== choice || requestsElevatedAccess(saved.desired) ||
-      config?.permission_mode !== native ||
-      (saved.provider === 'codex-app-server' ? config.sandbox !== native || config.approval_policy !== 'on-request'
-        : config.sandbox !== undefined || config.approval_policy !== undefined)) {
+      !policyChoices(saved).includes(choice) || !matchesSavedChoice(saved, choice)) {
     throw new SessionPolicyError('unverified');
   }
   saved.can_write = fresh.can_write;
   issued.set(saved, grant);
   return saved;
+}
+
+function matchesSavedChoice(saved: SessionPolicy, choice: SessionPolicyChoice): boolean {
+  if (choice === 'scoped') return scopedExecutionSandbox(saved) === 'workspace-write' &&
+    saved.desired?.permission_mode === undefined;
+  const config = saved.configured;
+  const native = nativeMode(saved.provider, choice);
+  return (!saved.execution_class || saved.execution_class === 'interactive_bounded') &&
+    saved.desired?.permission_mode === choice && !saved.desired.sandbox && !saved.desired.approval_policy &&
+    config?.permission_mode === native &&
+    (saved.provider === 'codex-app-server' ? config.sandbox === native && config.approval_policy === 'on-request'
+      : config.sandbox === undefined && config.approval_policy === undefined);
 }
 
 export interface SessionPolicyDispatch {
@@ -341,15 +419,14 @@ export interface ResolvedSessionPolicy {
 
 export function nativePolicyIssue(policy: SessionPolicy): 'unverified' | 'unsafe' | null {
   const { desired, configured, effective } = policy;
+  if (scopedExecutionSandbox(policy)) return null;
+  if (policyRequiresElevation(policy)) return 'unsafe';
+  if (policy.execution_class === 'scoped_non_interactive' || policy.execution_class === 'unsupported') return 'unverified';
   if (!isManagedPolicy(policy) || !['declared', 'configured', 'effective'].includes(policy.sync_state) ||
       (desired && !configured) || (policy.sync_state === 'configured' && !configured) ||
       (policy.sync_state === 'effective' && !effective)) return 'unverified';
   for (const value of [configured, effective]) {
     if (!value) continue;
-    if (value.sandbox === 'danger-full-access' || value.approval_policy === 'never' ||
-        ['auto', 'danger-full-access', 'bypassPermissions'].includes(value.permission_mode ?? '')) {
-      return 'unsafe';
-    }
     const caps = policy.capabilities;
     if ((!value.permission_mode && !value.sandbox && !value.approval_policy) ||
         (value.permission_mode && !caps.supported_permission_modes.includes(value.permission_mode)) ||
@@ -373,6 +450,11 @@ export function nativePolicyIssue(policy: SessionPolicy): 'unverified' | 'unsafe
 function requestsElevatedAccess(value: PolicyValues | null) {
   return value?.sandbox === 'danger-full-access' || value?.approval_policy === 'never' ||
     ['auto', 'danger-full-access', 'bypassPermissions'].includes(value?.permission_mode ?? '');
+}
+
+export function policyRequiresElevation(policy: SessionPolicy): boolean {
+  return policy.execution_class === 'elevated_bypass' ||
+    ([policy.desired, policy.configured, policy.effective].some(requestsElevatedAccess) && !scopedExecutionSandbox(policy));
 }
 
 function exactCodexFull(value: PolicyValues | null) {
@@ -466,7 +548,6 @@ export async function resolveBoundSessionPolicy({
     }
     return { source: 'unsupported', policy };
   }
-  if (requestsElevatedAccess(policy.desired)) throw new SessionPolicyError('unsafe');
   const issue = nativePolicyIssue(policy);
   if (issue) throw new SessionPolicyError(issue);
   return { source: 'session', policy };

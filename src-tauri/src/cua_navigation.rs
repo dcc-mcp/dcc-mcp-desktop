@@ -44,6 +44,8 @@ struct Request {
 #[serde(rename_all = "lowercase")]
 enum Page {
     Outside,
+    #[serde(rename = "assistant/workbench")]
+    AssistantWorkbench,
     General,
     Appearance,
     Language,
@@ -256,7 +258,14 @@ async fn exchange(
         .ok_or("invalid_request")
         .and_then(|r| r.validate(hwnd, token))
     {
-        Ok(action) => execute(action, |request| bridge.dispatch(window, request)).await,
+        Ok(action) => {
+            if action.tab == Some(Page::AssistantWorkbench) {
+                // Reuse the normal tray restore path. This only changes native window
+                // visibility/focus and never synthesizes mouse input.
+                crate::tray::show_main_window(window.app_handle());
+            }
+            execute(action, |request| bridge.dispatch(window, request)).await
+        }
         Err(code) => Err(code),
     };
     let reply = format!("{}\n", response(hwnd, id, result));
@@ -330,13 +339,14 @@ mod tests {
     }
 
     #[test]
-    fn only_six_destinations_and_revision_required() {
+    fn settings_and_workbench_destinations_require_a_revision() {
         let mut r = request();
         r.op = "navigate".into();
         r.tab = Some("general".into());
         assert!(r.validate(123, &r.token).is_err());
         r.revision = Some(Uuid::new_v4().to_string());
         for tab in [
+            "assistant/workbench",
             "general",
             "appearance",
             "language",

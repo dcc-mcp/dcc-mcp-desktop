@@ -200,7 +200,10 @@ export function computeCoverageSchedule({
   const reserveForInput = needsInput ? 1 : 0;
   const reserveForModal = needsModal ? 1 : 0;
   const forceShortcut = shortcutDeficit > 0 && remainingSteps <= shortcutDeficit;
-  const forceModal = needsModal && !forceShortcut && remainingSteps <= shortcutDeficit + reserveForInput + 2;
+  // The home composer exposes safe dialog triggers. Explore one before
+  // navigation can leave the rest of the schedule on rails without dialogs.
+  const forceModal = needsModal && !forceShortcut &&
+    (step === 1 || remainingSteps <= shortcutDeficit + reserveForInput + 2);
   const forceControl = controlDeficit > 0 && !forceShortcut && !forceModal &&
     remainingSteps <= controlDeficit + shortcutDeficit + reserveForInput + reserveForModal;
   return {

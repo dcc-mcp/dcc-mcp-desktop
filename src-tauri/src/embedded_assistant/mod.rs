@@ -738,9 +738,11 @@ async fn handle(
         .parse::<SocketAddr>()
         .map_err(|_| Failure::Unavailable)?;
     let pid = envelope.instance.pid;
-    if !tokio::task::spawn_blocking(move || local_peer::matches(peer, listener, pid))
-        .await
-        .map_err(|_| Failure::Unavailable)?
+    let preview_bound = preview::identity_matches(&envelope.instance);
+    if !preview_bound
+        && !tokio::task::spawn_blocking(move || local_peer::matches(peer, listener, pid))
+            .await
+            .map_err(|_| Failure::Unavailable)?
     {
         return Err(Failure::Unauthorized);
     }

@@ -3,6 +3,7 @@ import { create } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
 import * as commands from '../../api/workbenchCommands';
+import * as platform from '../../platform/platformAdapter';
 import { useGuidanceStore } from '../../stores/useGuidanceStore';
 import { chatChrome, resolveEffectiveLayoutConfig } from '../../config/workspaceModes';
 import { WORKBENCH_PREFS } from '../../lib/companionPreferences';
@@ -78,6 +79,20 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.useRealTimers();
   vi.unstubAllGlobals();
+});
+
+it('uses the same local default in setup and the composer and preserves an explicit Ask choice', () => {
+  vi.spyOn(platform, 'usesManagedCueMeshOrigin').mockReturnValue(true);
+  useWorkbenchStore.setState({ implicitPermissionMode: true });
+  useGuidanceStore.setState({ wizardOpen: true, wizardStep: 4 });
+  act(() => { view = create(h(OnboardingWizardModal)); });
+  const choice = (mode: string) => view.root.findByProps({ 'data-permission-choice': mode });
+  expect(choice('auto').props['aria-pressed']).toBe(true);
+  expect(choice('approval').props['aria-pressed']).toBe(false);
+  act(() => choice('approval').props.onClick());
+  expect(choice('auto').props['aria-pressed']).toBe(false);
+  expect(choice('approval').props['aria-pressed']).toBe(true);
+  expect(JSON.parse(saved.get(WORKBENCH_PREFS)!)).toMatchObject({ permissionMode: 'approval' });
 });
 
 it('offers Minimal in first-run setup without changing the underlying workspace, permissions or draft', () => {
@@ -209,6 +224,34 @@ it('keeps an exiting drawer inert, handles rapid toggles and never changes prefe
   Object.assign(window, { matchMedia: () => ({ matches: true }) });
   act(() => { chat.toggleSidebar(); });
   expect(find({ 'data-chat-drawer': true })).toHaveLength(0);
+});
+
+it('keeps exiting drawer inert and aria-hidden during repeated hide/show and compact/wide resizes', () => {
+  mount(1080);
+  for (let i = 0; i < 2; i += 1) {
+    click({ 'data-drawer-toggle': 'collapse' });
+    expect(chat).toMatchObject({ expanded: false, compactRail: true, leftWidth: 52 });
+    const exiting = view.root.findByProps({ 'data-chat-drawer': true });
+    expect(exiting.props.inert).toBe(true);
+    expect(exiting.props['aria-hidden']).toBe(true);
+    expect(find({ 'data-chat-rail': true })).toHaveLength(1);
+    act(() => { vi.advanceTimersByTime(260); });
+    expect(find({ 'data-chat-drawer': true })).toHaveLength(0);
+    click({ 'data-drawer-toggle': 'expand' });
+    expect(chat).toMatchObject({ expanded: true, compactRail: false });
+    const openDrawer = view.root.findByProps({ 'data-chat-drawer': true });
+    expect(openDrawer.props.inert).toBe(false);
+    expect(openDrawer.props['aria-hidden']).toBe(false);
+  }
+
+  // Collapse in compact-1080, resize down below compact threshold and back up to wide.
+  click({ 'data-drawer-toggle': 'collapse' });
+  expect(view.root.findByProps({ 'data-chat-drawer': true }).props.inert).toBe(true);
+  act(() => { view.update(h(Fixture, { width: 960 })); });
+  expect(chat).toMatchObject({ expanded: false, compactRail: true, leftWidth: 52 });
+  act(() => { view.update(h(Fixture, { width: 1440 })); vi.advanceTimersByTime(260); });
+  expect(find({ 'data-chat-drawer': true })).toHaveLength(0);
+  expect(find({ 'data-chat-rail': true })).toHaveLength(1);
 });
 
 it('preserves the editor focus on pointer toggles and keeps native controls when the header is hidden', async () => {

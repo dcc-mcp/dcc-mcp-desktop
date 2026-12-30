@@ -5,8 +5,8 @@ import { cuemeshClient } from '../../../api/cuemeshClient';
 import { SessionPolicyError, type SessionPolicy } from '../../../api/sessionPolicy';
 import { sessionPolicyScope, useSessionPolicyStore } from '../../../stores/sessionPolicy';
 import { useWorkbenchStore } from '../../../stores/useWorkbenchStore';
-import { ExecutionPolicyMenu, policySelection } from './ExecutionPolicyMenu';
-import { usePermissionStatus } from './PermissionStatus';
+import { ExecutionPolicyMenu } from './ExecutionPolicyMenu';
+import { policySelection, usePermissionStatus } from './PermissionStatus';
 import { useGuidanceStore } from '../../../stores/useGuidanceStore';
 
 const base: SessionPolicy = {
@@ -48,6 +48,36 @@ afterEach(() => {
 });
 
 describe('execution policy menu', () => {
+  it('distinguishes a verified workspace default from Ask and hides it on a legacy provider', async () => {
+    const limited = { permission_mode: 'workspace-write', sandbox: 'workspace-write', approval_policy: 'never' };
+    const record: SessionPolicy = {
+      ...base, provider: 'codex-app-server', execution_class: 'scoped_non_interactive', revision: 3,
+      desired: { sandbox: 'workspace-write', approval_policy: 'never' }, configured: limited,
+      sync_state: 'effective', effective: limited, last_source: 'native_readback', proven_callable: true,
+      capabilities: { ...base.capabilities, provider: 'codex-app-server', can_apply_sandbox: true,
+        can_apply_approval_policy: true, can_apply_scoped_non_interactive: true,
+        supported_scoped_non_interactive_sandboxes: ['workspace-write'], supported_sandboxes: ['workspace-write'],
+        supported_permission_modes: ['workspace-write'], supported_approval_policies: ['on-request', 'never'] },
+    };
+    vi.mocked(cuemeshClient.getSessionPolicy).mockResolvedValueOnce(record);
+    vi.mocked(cuemeshClient.updateSessionPolicy).mockResolvedValueOnce({
+      ...record, revision: 4, execution_class: 'interactive_bounded', desired: { permission_mode: 'approval' },
+      configured: { ...limited, approval_policy: 'on-request' }, effective: null, sync_state: 'configured',
+      proven_callable: false,
+    });
+    await mount();
+    expect(choice('scoped').props['aria-checked']).toBe(true);
+    expect(choice('approval').props['aria-checked']).toBe(false);
+    expect(view.root.findAllByProps({ 'data-policy-choice': 'full' })).toHaveLength(0);
+    select('approval');
+    await act(async () => { apply().props.onClick(); });
+    expect(choice('approval').props['aria-checked']).toBe(true);
+    expect(choice('scoped').props['aria-checked']).toBe(false);
+    expect(cuemeshClient.updateSessionPolicy).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ sessionId: 'shot' }), 'approval', record, expect.any(Function));
+    expect(policySelection({ ...record, capabilities: { ...record.capabilities, can_apply_scoped_non_interactive: false } })).toBeNull();
+  });
+
   it('writes only on explicit apply, including a zero revision and a separate engine acknowledgment', async () => {
     vi.mocked(cuemeshClient.updateSessionPolicy).mockResolvedValue({
       ...base, revision: 1, configured: { permission_mode: 'plan' }, desired: { permission_mode: 'plan' },

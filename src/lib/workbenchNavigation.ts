@@ -151,7 +151,7 @@ export function resolveThreadStatusGlyph(
   const latestTurn = thread.turns.length > 0 ? thread.turns[thread.turns.length - 1] : null;
   const hasError = Boolean(
     latestTurn?.errorText?.trim() ||
-      latestTurn?.steps?.some((st) => st.status === 'failed'),
+      latestTurn?.steps?.some((st) => st.status === 'failed' && !st.cancelled),
   );
   const hasCompletedReply = Boolean(latestTurn?.replyMarkdown?.trim()) && !hasError;
   const isBranch = Boolean(thread.worktreePath || thread.forkedFrom);

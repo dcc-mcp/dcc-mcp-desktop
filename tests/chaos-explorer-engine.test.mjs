@@ -275,6 +275,22 @@ test('buildReproducerCommand preserves custom distDir when supplied and omits it
   assert.doesNotMatch(withoutDist, /--dist\b/);
 });
 
+test('guided exploration attempts a dialog on the initial rail and still requires observed coverage', () => {
+  const first = { steps: 30, step: 1, coverageGuided: true, modalsEncountered: 0 };
+  assert.equal(computeCoverageSchedule(first).forceModal, true);
+  assert.equal(computeCoverageSchedule({ ...first, modalsEncountered: 1 }).forceModal, false);
+  assert.equal(computeCoverageSchedule({ ...first, coverageGuided: false }).forceModal, false);
+  assert.equal(computeCoverageSchedule({ ...first, steps: 7 }).forceModal, false);
+  const summary = {
+    uniqueControlsClicked: 20, uniqueInputsFuzzed: 2, shortcutsDispatched: 3,
+    modalsEncountered: 0, railViews: ['home', 'settings'], viewports: ['compact', 'desktop'],
+    workspaceModes: ['muse'], rangesDragged: 0,
+  };
+  const result = evaluateChaosCoverage(summary, { steps: 30, checkedStates: 31 });
+  assert.equal(result.adequate, false);
+  assert.deepEqual(result.gaps, ['modalsEncountered 0/1']);
+});
+
 test('computeCoverageSchedule reserves a deterministic modal slot before forceShortcut starves it', () => {
   const beforeModal = computeCoverageSchedule({
     steps: 30,

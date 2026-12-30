@@ -89,8 +89,9 @@ import {
   type PermissionAcpOption,
 } from '../windows/main/cuemesh/permissionModes';
 import { boundedWorkBuddyMode, confirmWorkBuddyMode, isLocalWorkBuddy, policyProviderForRuntime, type Agent, type AgentRuntime } from '../windows/main/cuemesh/client';
+import { resolveRuntimeProvider } from '../windows/main/cuemesh/runtimeContract';
 import { permissionModeSyncBlocksDispatch, syncPermissionMode } from '../windows/main/cuemesh/permissionModeSync';
-import { notifyWorkbenchPermissionMode } from './workbenchPermissionMode';
+import { notifyWorkbenchPermissionMode, readPermissionPreference } from './workbenchPermissionMode';
 import { loadContinuousExecution } from '../lib/continuousExecutionPrefs';
 
 /**
@@ -1328,6 +1329,7 @@ export interface WorkbenchState {
   runtimeChangePending: boolean;
   modelCatalogRequestId: number;
   permissionMode: 'auto' | 'approval';
+  implicitPermissionMode: boolean;
   persistentMode: boolean;
   composerStatusOpen: boolean;
   runCapabilities: CueMeshRunCapabilities;
@@ -2968,6 +2970,26 @@ function dispatchCatalog(
   return catalog;
 }
 
+/** This is a draft preference. Only a fresh, capable local session may apply it. */
+export function draftPermissionChoice(state: Pick<WorkbenchState, 'permissionMode' | 'implicitPermissionMode'>) {
+  const useDefault = state.implicitPermissionMode && resolveCurrentSurfaceSource() === 'desktop' &&
+    usesManagedCueMeshOrigin(cuemeshClient.getBaseUrl());
+  return useDefault || state.permissionMode === 'auto' ? 'workspace-write' : 'approval';
+}
+
+function localChatProvider(state: WorkbenchState, agentId: string, connection: number) {
+  if (state.liveRosterRevision !== connection || !state.cuemeshOnline || state.runtimeChangePending ||
+      resolveCurrentSurfaceSource() !== 'desktop' || !usesManagedCueMeshOrigin(cuemeshClient.getBaseUrl())) return;
+  const entries = state.cuemeshRuntimes.filter(runtime => runtime.agent_id === agentId);
+  if (entries.length !== 1) return;
+  const runtime = entries[0] as AgentRuntime;
+  const contract = resolveRuntimeProvider(runtime);
+  const entry = runtime.entrypoints?.acp;
+  if (contract?.execution === 'remote' || contract?.registered === false || entries[0].available === false ||
+      !entry?.available || entry.configured === false || !['command', 'stdio'].includes(entry.transport ?? '')) return;
+  return policyProviderForRuntime(state.cuemeshAgents.find(agent => agent.id === agentId) as Agent | undefined, runtime);
+}
+
 function captureDispatchPolicy(
   state: WorkbenchState, thread: WorkbenchThread, connection: number, draft = false,
   foreground?: { verify(current: () => boolean): Promise<void> },
@@ -3213,6 +3235,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   pendingModelWrite: null,
   runtimeChangePending: false,
   permissionMode: initialPrefs.permissionMode === 'auto' ? 'auto' : 'approval',
+  implicitPermissionMode: readPermissionPreference() === undefined,
   persistentMode: loadContinuousExecution(),
   composerStatusOpen: false,
   runCapabilities: { persistent: false },
@@ -3731,7 +3754,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
   setPermissionMode: (permissionMode) => {
     savePrefs({ permissionMode });
-    set({ permissionMode });
+    set({ permissionMode, implicitPermissionMode: false });
     notifyWorkbenchPermissionMode(permissionMode);
   },
 
@@ -4629,6 +4652,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         if (sess.agent_id !== agentId) {
           throw new Error(i18n.t('chat.failure.notReady'));
         }
+        const newLocalChat = !handoff && !target?.createdByPersonal && !target?.scheduledJobId &&
+          !target?.dispatchedFromThreadId && !target?.sourceChannel && !target?.turns.length &&
+          !sess.id.startsWith('personal_') && !sess.external_id && !sess.has_voice &&
+          (!sess.thread_kind || sess.thread_kind === 'chat') &&
+          !get().threads.some(item => item.cuemeshSessionId === sess.id);
         if (handoff) {
           const now = get();
           const draft = now.threads.find(item => item.id === targetId);
@@ -4690,6 +4718,18 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
           useExternalSessionsStore.getState().migrateExternalRefDraftKey(targetId, sess.id);
         }
         if (get().activeThreadId !== sess.id) return sess.id;
+        const provider = newLocalChat && localChatProvider(get(), agentId, connection);
+        if (provider) {
+          const choice = () => draftPermissionChoice(get()) === 'workspace-write' ? 'scoped' : 'approval';
+          const selected = choice();
+          const current = () => get().activeThreadId === sess.id && get().activeAgentId === agentId &&
+            localChatProvider(get(), agentId, connection) === provider && choice() === selected;
+          const policy = await useSessionPolicyStore.getState().initialize(
+            { sessionId: sess.id, agentId, connectionRevision: connection }, provider, selected, current,
+          );
+          if (get().activeThreadId !== sess.id || connection !== cuemeshClient.getConnectionRevision()) return sess.id;
+          if (policy.error && policy.status !== 'unsupported') get().showToast(policyFailureMessage(new SessionPolicyError(policy.error)));
+        }
         const draftCatalogRequestId = get().modelCatalogRequestId + 1;
         set({ modelCatalogRequestId: draftCatalogRequestId });
         void cuemeshClient

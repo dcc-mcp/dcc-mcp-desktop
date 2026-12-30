@@ -117,6 +117,18 @@ jobs:
           include-hidden-files: true
           if-no-files-found: warn
 
+  installed-upgrade:
+    name: Published Windows updater packages
+    needs: scope
+    if: needs.scope.outputs.mode != 'docs'
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/windows-upgrade.yml
+    with:
+      mode: published
+      source_commit: ${{ github.sha }}
+
   desktop-smoke:
     name: Desktop smoke (${{ matrix.platform }})
     needs: [scope, contract]
@@ -181,7 +193,7 @@ jobs:
 
   result:
     name: Desktop CI result
-    needs: [macos-label-gate, scope, contract, ai-ui-audit, desktop-smoke, desktop-smoke-macos]
+    needs: [macos-label-gate, scope, contract, ai-ui-audit, desktop-smoke, desktop-smoke-macos, installed-upgrade]
     if: always() && needs.macos-label-gate.result != 'skipped'
     runs-on: ubuntu-latest
     env:
@@ -191,12 +203,18 @@ jobs:
       UI: ${{ needs.ai-ui-audit.result }}
       SMOKE: ${{ needs.desktop-smoke.result }}
       MAC: ${{ needs.desktop-smoke-macos.result }}
+      UPGRADE: ${{ needs.installed-upgrade.result }}
       EVENT: ${{ github.event_name }}
       HAS_MAC_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'ci:macos') }}
     steps:
       - name: Require all checks selected for this change
         run: |
           test "$SCOPE" = success && test "$CONTRACT" = success || exit 1
+          if [ "$MODE" = docs ]; then
+            test "$UPGRADE" = skipped || exit 1
+          else
+            test "$UPGRADE" = success || exit 1
+          fi
           case "$MODE" in
             docs) test "$UI/$SMOKE/$MAC" = skipped/skipped/skipped ;;
             web)  test "$UI/$SMOKE/$MAC" = success/success/skipped ;;
