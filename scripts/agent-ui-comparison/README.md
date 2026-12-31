@@ -55,11 +55,11 @@ The fixture is deliberately synthetic and labels itself as such. It is a reprodu
 
 ## Dependency and license notes
 
-- AuroraView Agent UI: MIT, consumed directly from `https://github.com/try-auroraview/auroraview-agent-ui` as a pinned release package (`@auroraview/agent-ui`). Both the obsolete `vendor/auroraview-agent-ui` snapshot and the former in-repository `try-auroraview/auroraview-agent-ui` mirror have been removed.
+- AuroraView Agent UI and Icons are MIT packages installed from npm. Desktop pins both versions and verifies their lockfile integrity.
 - assistant-ui: MIT, `0.15.38`, explicitly declared by the Desktop package.
 - 21st.dev Agent Elements: MIT, shadcn-style registry rather than one npm package. A full `AgentChat` install requires missing `ai`, `@tabler/icons-react`, and `tailwind-merge` plus Tailwind v4/shadcn source. Only the visual/interaction slice needed for this comparison is adapted here.
 - Pierre Diffs: Apache-2.0, `1.7.1`. It is currently present as a transitive dependency of `@lobehub/ui`, so this harness may import it only because the existing lockfile supplies it. Production adoption needs a direct dependency decision.
-- `react-resizable-panels`: MIT, `4.27.0`, explicitly declared by the vendored AuroraView package.
+- Agent UI declares `react-resizable-panels` 4.27.0 (MIT) as a dependency.
 - DeepSeek Harness: MIT. The observed global CLI was `@deepseek-ai/dsh 0.2.2-rc.5`; the installed package tree is large and the Web UI is plugin-host coupled. No integration is claimed.
 
 See `source-audit.json` and `THIRD_PARTY_NOTICES.md` for source links and attribution.

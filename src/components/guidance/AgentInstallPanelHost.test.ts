@@ -30,9 +30,7 @@ vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (_key: string, fallback?: string) => fallback ?? _key }),
 }));
 
-vi.mock('../../vendor/agent-install-panel/agent-install-panel.css', () => ({}));
-
-vi.mock('../../vendor/agent-install-panel/agent-install-panel', () => ({
+vi.mock('@auroraview/agent-ui/agent-install-panel', () => ({
   AgentInstallPanel: ({ tools, onAction, testId }: {
     tools: Array<{ id: string; displayName: string }>;
     onAction: (action: { type: 'install'; toolId: string }) => void;
@@ -151,10 +149,14 @@ describe('AgentInstallPanelHost', () => {
     expect(onAgentsChanged).toHaveBeenLastCalledWith([updatedAgent]);
   });
 
-  it('keeps the vendored install panel stylesheet imported and populated', () => {
+  it('loads install panel styles once through the shared Agent UI stylesheet', () => {
     const hostSource = readFileSync(resolve('src/components/guidance/AgentInstallPanelHost.tsx'), 'utf8');
-    const cssSource = readFileSync(resolve('src/vendor/agent-install-panel/agent-install-panel.css'), 'utf8');
-    expect(hostSource).toContain("import '../../vendor/agent-install-panel/agent-install-panel.css';");
-    expect(cssSource).toContain('.av-agent-install-panel');
+    const tokens = readFileSync(resolve('src/styles/tokens.css'), 'utf8');
+    const shared = readFileSync(resolve('node_modules/@auroraview/agent-ui/src/styles.css'), 'utf8');
+    const panel = readFileSync(resolve('node_modules/@auroraview/agent-ui/src/agent-install-panel.css'), 'utf8');
+    expect(tokens).toContain('@auroraview/agent-ui/styles.css');
+    expect(shared.match(/agent-install-panel\.css/g)).toHaveLength(1);
+    expect(panel).toContain('.av-agent-install-panel');
+    expect(hostSource).not.toContain('agent-install-panel.css');
   });
 });

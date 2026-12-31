@@ -1,8 +1,9 @@
 # DCC Buddy host icon pack
 
-Desktop consumes the [Agent UI 0.8.0](https://github.com/try-auroraview/auroraview-agent-ui/releases/tag/v0.8.0)
-and [Icons 0.1.0](https://github.com/try-auroraview/auroraview-agent-ui/releases/tag/icons-v0.1.0)
-release archives. Desktop owns the authorized vendor inventory. A client can consume the
+Desktop and the embedded assistant install [Agent UI 0.8.1](https://www.npmjs.com/package/@auroraview/agent-ui/v/0.8.1)
+and [Icons 0.1.1](https://www.npmjs.com/package/@auroraview/icons/v/0.1.1)
+from npm. The assistant sync checks both lockfiles for matching versions, registry URLs
+and SHA-512 integrity. Desktop owns the authorized vendor inventory. A client can consume the
 same files through AuroraView, a native image loader or a static asset server.
 Run the following after installing from the Desktop lockfile. Use a new
 output directory outside the checkout.
@@ -38,7 +39,7 @@ After building the SDK, run
 `node scripts/check-host-icon-pack.mjs <pack-directory>` from its root.
 This checks the digests and aliases through both resolver implementations.
 
-The production Desktop dependency remains release-pinned. The exporter
+The production npm dependencies remain pinned to exact versions. The exporter
 uses existing local inputs and requires no unpublished SDK, runtime session,
 credential, or network fetch. Keep generated assets out of public SDK packages.
 

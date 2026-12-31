@@ -8,7 +8,7 @@ import { allAgentInstallPlans } from '../../lib/agentInstallPlan';
 import type { DetectedAgent } from '../../types/agent';
 import { AgentInstallPanelHost } from './AgentInstallPanelHost';
 import { agentInstallCopy } from './agentInstallCopy';
-import { AgentInstallPanel } from '../../vendor/agent-install-panel/agent-install-panel';
+import { AgentInstallPanel } from '@auroraview/agent-ui/agent-install-panel';
 
 const api = vi.hoisted(() => ({
   language: 'en-US',

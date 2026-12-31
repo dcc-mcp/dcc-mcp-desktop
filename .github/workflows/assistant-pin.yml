@@ -112,8 +112,8 @@ jobs:
           import { appendFileSync, readFileSync } from 'node:fs';
           import { verifyAssistantRelease } from './scripts/ci/auroraview-release.mjs';
           const read = file => JSON.parse(readFileSync(file, 'utf8'));
-          const pin = verifyAssistantRelease(read('upstream-package.json'), read('upstream-package-lock.json'));
-          appendFileSync(process.env.GITHUB_OUTPUT, 'ui_version=' + pin.version + '\nui_url=' + pin.resolved + '\n');
+          const pins = verifyAssistantRelease(read('upstream-package.json'), read('upstream-package-lock.json'));
+          appendFileSync(process.env.GITHUB_OUTPUT, 'packages=' + JSON.stringify(pins) + '\n');
           NODE
           vx node scripts/ci/npm-install.mjs
           vx node scripts/ci/node-env.mjs node node_modules/esbuild/install.js
@@ -127,8 +127,7 @@ jobs:
           UPSTREAM_COMMIT: ${{ steps.pin.outputs.upstream_commit }}
           CI_RUN_ID: ${{ steps.pin.outputs.ci_run_id }}
           BASE_SHA: ${{ steps.base.outputs.sha }}
-          UI_VERSION: ${{ steps.base.outputs.ui_version }}
-          UI_URL: ${{ steps.base.outputs.ui_url }}
+          SHARED_PACKAGES: ${{ steps.base.outputs.packages }}
         run: |
           set -euo pipefail
           # Scope the proposal branch to the verified upstream commit so distinct
@@ -155,23 +154,23 @@ jobs:
           git -C assistant-source ls-files -s -- LICENSE package.json src/conversation | awk '$1 != "100644" {exit 1}'
           vx node scripts/vendor-conversation.mjs assistant-source
           vx node scripts/vendor-conversation.mjs assistant-source --check
-          cat > docs/assistant-build-pin.json <<JSON
-          {
-            "schema": "dcc-mcp/assistant-build-pin/v1",
-            "upstream_repository": "dcc-mcp/dcc-assistant",
-            "upstream_commit": "$UPSTREAM_COMMIT",
-            "upstream_ci_run": "$CI_RUN_ID",
-            "version": "$VERSION",
-            "archive": "$ARCHIVE",
-            "sha256": "$SHA256",
-            "shared_component": {
-              "name": "@auroraview/agent-ui",
-              "version": "$UI_VERSION",
-              "resolved": "$UI_URL"
-            },
-            "policy": "exact-pin-only; never resolve latest; pull request only; no auto-merge"
-          }
-          JSON
+          vx node --input-type=module <<'NODE'
+          import { writeFileSync } from 'node:fs';
+          const { UPSTREAM_COMMIT, CI_RUN_ID, VERSION, ARCHIVE, SHA256, SHARED_PACKAGES } = process.env;
+          const pin = {
+            schema: 'dcc-mcp/assistant-build-pin/v1',
+            upstream_repository: 'dcc-mcp/dcc-assistant',
+            upstream_commit: UPSTREAM_COMMIT,
+            upstream_ci_run: CI_RUN_ID,
+            version: VERSION,
+            archive: ARCHIVE,
+            sha256: SHA256,
+            ...JSON.parse(SHARED_PACKAGES),
+            policy: 'exact-pin-only; never resolve latest; pull request only; no auto-merge',
+            upstream_event: 'push',
+          };
+          writeFileSync('docs/assistant-build-pin.json', JSON.stringify(pin, null, 2) + '\n');
+          NODE
           cp "$RUNNER_TEMP/assistant-preview.json" src-tauri/src/embedded_assistant/preview-current.json
           git add docs/assistant-build-pin.json src-tauri/src/embedded_assistant/preview-current.json src/vendor/conversation
           if git diff --cached --quiet; then
@@ -200,6 +199,6 @@ jobs:
           else
             gh pr create --base main --head "$branch" \
               --title "chore: pin verified shared assistant build $VERSION" \
-              --body "Pin the exact verified dcc-assistant static build from upstream commit \`$UPSTREAM_COMMIT\` (CI run \`$CI_RUN_ID\`, SHA-256 \`$SHA256\`). Shared component \`@auroraview/agent-ui\` $UI_VERSION stays pinned to the same verified tarball and lock integrity in both repositories. Clean install and strict ZIP staging were validated. This is an exact-pin proposal only: no latest resolution, no default UI cutover, and no auto-merge." \
+              --body "Pin the verified dcc-assistant build from \`$UPSTREAM_COMMIT\` (CI run \`$CI_RUN_ID\`). Both clients use matching npm versions and integrity for Agent UI and Icons. Clean install and ZIP staging passed." \
               --label chore
           fi

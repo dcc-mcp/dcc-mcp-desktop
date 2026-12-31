@@ -5,8 +5,7 @@ import {
   AgentInstallPanel,
   type AgentInstallAction,
   type AgentInstallTool,
-} from '../../vendor/agent-install-panel/agent-install-panel';
-import '../../vendor/agent-install-panel/agent-install-panel.css';
+} from '@auroraview/agent-ui/agent-install-panel';
 import './agentInstall.css';
 import IntegrationIcon from '../IntegrationIcon';
 import { agentBrandMark } from '../agentBrandMarks';

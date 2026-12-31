@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { emitTo, listen } from '@tauri-apps/api/event';
 import { MessageNotSentError } from '@assistant-ui/react';
+import { AgentWorkspace } from '@auroraview/agent-ui';
 import { Blocks, Bot, ChevronDown, Circle, ListChecks, Settings2, UsersRound, Waypoints } from 'lucide-react';
 import { DockRightIcon } from '@auroraview/icons/ui/dock-right';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -3142,5 +3143,3 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
     </section>
   </AgentWorkspace>;
 }
-import { AgentWorkspace } from '@auroraview/agent-ui';
-import '@auroraview/agent-ui/styles.css';
