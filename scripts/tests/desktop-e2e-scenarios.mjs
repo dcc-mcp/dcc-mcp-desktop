@@ -313,6 +313,17 @@ export async function submitPromptWithRunReviewSupport({
     typeof expectedCancelledRunId === 'string' && expectedCancelledRunId.length > 0
       ? expectedCancelledRunId.slice(-8)
       : null;
+  const confirmButtonPattern = '/allow sending|允许发送|送信を許可/i';
+  const expectedSuffixLiteral = JSON.stringify(expectedSuffix);
+  const summarizeProbe = (p) => ({
+    present: Boolean(p?.present),
+    busy: Boolean(p?.busy),
+    buttonPresent: Boolean(p?.buttonPresent),
+    buttonDisabled: Boolean(p?.buttonDisabled),
+    isConfirmButton: Boolean(p?.isConfirmButton),
+    hasExpectedCancelledRun: Boolean(expectedSuffix),
+    hasExpectedSuffix: Boolean(p?.hasExpectedSuffix),
+  });
 
   const probeRunReviewExpr = `(() => {
     const el = document.querySelector('[data-testid="run-review"]');
@@ -322,10 +333,9 @@ export async function submitPromptWithRunReviewSupport({
     const buttonText = btn ? (btn.textContent || '').trim() : '';
     const busy = el.getAttribute('aria-busy') === 'true';
     const buttonDisabled = btn ? Boolean(btn.disabled) : true;
-    const isConfirmButton = /allow sending|允许发送|送信を許可/i.test(buttonText);
-    const hasExpectedSuffix = ${JSON.stringify(expectedSuffix)}
-      ? text.includes(${JSON.stringify(expectedSuffix)})
-      : false;
+    const isConfirmButton = ${confirmButtonPattern}.test(buttonText);
+    const expectedSuffix = ${expectedSuffixLiteral};
+    const hasExpectedSuffix = Boolean(expectedSuffix && text.includes(expectedSuffix));
     return {
       present: true,
       busy,
@@ -333,19 +343,34 @@ export async function submitPromptWithRunReviewSupport({
       buttonPresent: Boolean(btn),
       isConfirmButton,
       hasExpectedSuffix,
-      text: text.slice(0, 200),
-      buttonText: buttonText.slice(0, 80),
     };
   })()`;
 
   const clickRunReviewExpr = `(() => {
     const el = document.querySelector('[data-testid="run-review"]');
     if (!el || !el.isConnected) return { ok: false, reason: 'missing' };
+    if (el.getAttribute('aria-busy') === 'true') return { ok: false, reason: 'busy' };
     const btn = el.querySelector('button');
     if (!btn || btn.disabled) return { ok: false, reason: 'button_disabled' };
+    const buttonText = (btn.textContent || '').trim();
+    if (!${confirmButtonPattern}.test(buttonText)) return { ok: false, reason: 'not_confirm_button' };
+    const expectedSuffix = ${expectedSuffixLiteral};
+    const text = (el.textContent || '').trim();
+    if (!expectedSuffix || !text.includes(expectedSuffix)) {
+      return { ok: false, reason: 'suffix_mismatch' };
+    }
     btn.click();
     return { ok: true };
   })()`;
+
+  const checkSingleNewRun = async () => {
+    const ids = await listRuns(origin, sessionId);
+    const added = ids.filter((id) => !knownRunIds.has(id));
+    if (added.length > 1) {
+      throw new Error(`Expected exactly 1 new run for ${label}, observed ${added.length}: ${JSON.stringify(added)}`);
+    }
+    return added.length === 1 ? added[0] : null;
+  };
 
   await submitPrompt(evalJs, promptText, { expectedSessionId: sessionId });
 
@@ -353,21 +378,14 @@ export async function submitPromptWithRunReviewSupport({
     const deadline = Date.now() + timeoutMs;
     let nonConfirmableSince = null;
     while (Date.now() < deadline) {
-      const ids = await listRuns(origin, sessionId);
-      const added = ids.filter((id) => !knownRunIds.has(id));
-      if (added.length > 1) {
-        throw new Error(`Expected exactly 1 new run for ${label}, observed ${added.length}: ${JSON.stringify(added)}`);
-      }
-      if (added.length === 1) return { runId: added[0], reviewProbe: null };
+      const admittedRunId = await checkSingleNewRun();
+      if (admittedRunId) return { runId: admittedRunId, reviewProbe: null };
 
       const probe = await evalJs(probeRunReviewExpr);
       if (probe?.present) {
         if (!allowReview) {
           throw new Error(
-            `Run review banner reappeared after confirmation for ${label}: ${JSON.stringify({
-              text: probe.text,
-              buttonText: probe.buttonText,
-            })}`,
+            `Run review banner reappeared after confirmation for ${label}: ${JSON.stringify(summarizeProbe(probe))}`,
           );
         }
         if (!probe.busy) {
@@ -398,18 +416,12 @@ export async function submitPromptWithRunReviewSupport({
   const probe = first.reviewProbe;
   if (!probe.buttonPresent || probe.buttonDisabled || !probe.isConfirmButton) {
     throw new Error(
-      `Non-confirmable run-review banner for ${label}: ${JSON.stringify({
-        text: probe.text,
-        buttonText: probe.buttonText,
-        buttonDisabled: probe.buttonDisabled,
-      })}`,
+      `Non-confirmable run-review banner for ${label}: ${JSON.stringify(summarizeProbe(probe))}`,
     );
   }
-  if (expectedSuffix && !probe.hasExpectedSuffix) {
+  if (!expectedSuffix || !probe.hasExpectedSuffix) {
     throw new Error(
-      `Run review banner did not match cancelled run suffix ${expectedSuffix} for ${label}: ${JSON.stringify({
-        text: probe.text,
-      })}`,
+      `Run review banner did not match expected cancelled run for ${label}: ${JSON.stringify(summarizeProbe(probe))}`,
     );
   }
 
@@ -424,8 +436,13 @@ export async function submitPromptWithRunReviewSupport({
     evalJs,
     `document.querySelector('[data-testid="run-review"]') === null`,
     timeoutMs,
-    `run-review banner cleared after confirming ${expectedSuffix ?? 'interrupted run'} (${label})`,
+    `run-review banner cleared after confirming ${expectedSuffix} (${label})`,
   );
+
+  const lateAdmittedRunId = await checkSingleNewRun();
+  if (lateAdmittedRunId) {
+    return { runId: lateAdmittedRunId, reconciledRunReview: true };
+  }
 
   await submitPrompt(evalJs, promptText, { expectedSessionId: sessionId });
   const second = await waitForRunOrReview(false);

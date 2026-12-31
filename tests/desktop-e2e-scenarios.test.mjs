@@ -1942,6 +1942,30 @@ test('waitForComposerModelReady waits until session model is confirmed and fails
 });
 
 test('submitPromptWithRunReviewSupport handles direct admission, expected run review recovery, and fail-closed errors', async () => {
+  const createMockEval = (getBanner, onBannerClick) => {
+    const mockDocument = {
+      querySelector(selector) {
+        if (selector !== '[data-testid="run-review"]') return null;
+        const banner = getBanner();
+        if (!banner) return null;
+        return {
+          isConnected: banner.isConnected ?? true,
+          textContent: banner.text ?? '',
+          getAttribute: (name) => (name === 'aria-busy' ? String(Boolean(banner.busy)) : null),
+          querySelector: (childSelector) => {
+            if (childSelector !== 'button' || banner.buttonPresent === false) return null;
+            return {
+              textContent: banner.buttonText ?? '',
+              disabled: Boolean(banner.buttonDisabled),
+              click: () => onBannerClick?.(banner),
+            };
+          },
+        };
+      },
+    };
+    return async (expr) => new Function('document', `return (${expr});`)(mockDocument);
+  };
+
   // 1. Direct admission without run-review banner.
   const directSubmits = [];
   const direct = await submitPromptWithRunReviewSupport({
@@ -1949,7 +1973,7 @@ test('submitPromptWithRunReviewSupport handles direct admission, expected run re
     sessionId: 'ses-1',
     promptText: 'TRIGGER_APPROVAL check',
     knownRunIds: new Set(['run-old']),
-    evalJs: async () => ({ present: false }),
+    evalJs: createMockEval(() => null),
     label: 'direct',
     timeoutMs: 100,
     pollIntervalMs: 5,
@@ -1962,9 +1986,10 @@ test('submitPromptWithRunReviewSupport handles direct admission, expected run re
   assert.equal(directSubmits.length, 1);
   assert.equal(directSubmits[0].opts.expectedSessionId, 'ses-1');
 
-  // 2. Banner appears for expected cancelled run suffix, confirms once, clears, resubmits once.
+  // 2. Banner appears for expected cancelled run suffix, confirms once, clears, rechecks runs, resubmits once.
   let stage = 'review';
   const recoverySubmits = [];
+  const recoveryListReads = [];
   let clicks = 0;
   const recovered = await submitPromptWithRunReviewSupport({
     origin: 'http://127.0.0.1:1234',
@@ -1976,43 +2001,38 @@ test('submitPromptWithRunReviewSupport handles direct admission, expected run re
     timeoutMs: 200,
     pollIntervalMs: 5,
     reviewGraceMs: 20,
-    listRuns: async () =>
-      stage === 'admitted'
+    listRuns: async () => {
+      recoveryListReads.push(stage);
+      return stage === 'admitted'
         ? ['run_3b2444f9066b40a3b4fbb0bea0c92eac', 'run-approved']
-        : ['run_3b2444f9066b40a3b4fbb0bea0c92eac'],
+        : ['run_3b2444f9066b40a3b4fbb0bea0c92eac'];
+    },
     submitPrompt: async (_evalFn, text, opts) => {
       recoverySubmits.push({ text, opts });
       if (recoverySubmits.length === 2) stage = 'admitted';
     },
-    evalJs: async (expr) => {
-      if (expr.includes('btn.click()')) {
+    evalJs: createMockEval(
+      () =>
+        stage === 'review'
+          ? {
+              text: 'Run a0c92eac was interrupted. Check for changes before sending a new message.',
+              buttonText: 'I checked, allow sending',
+            }
+          : null,
+      () => {
         clicks += 1;
         stage = 'cleared';
-        return { ok: true };
-      }
-      if (expr.includes('=== null')) {
-        return stage !== 'review';
-      }
-      if (stage === 'review') {
-        return {
-          present: true,
-          busy: false,
-          buttonDisabled: false,
-          buttonPresent: true,
-          isConfirmButton: true,
-          hasExpectedSuffix: true,
-          text: 'Run a0c92eac was interrupted. Check for changes before sending a new message.',
-          buttonText: 'I checked, allow sending',
-        };
-      }
-      return { present: false };
-    },
+      },
+    ),
   });
   assert.deepEqual(recovered, { runId: 'run-approved', reconciledRunReview: true });
   assert.equal(clicks, 1);
   assert.equal(recoverySubmits.length, 2);
+  assert.ok(recoveryListReads.includes('cleared'));
 
-  // 3. Fail-closed on unexpected run suffix and non-confirmable banner.
+  // 3. Fail-closed on unexpected run suffix without leaking raw banner text.
+  const secretMarker = 'SYNTHETIC_NOTICE_MARKER_DEAD_BEEF';
+  let mismatchClicks = 0;
   await assert.rejects(
     () =>
       submitPromptWithRunReviewSupport({
@@ -2027,20 +2047,188 @@ test('submitPromptWithRunReviewSupport handles direct admission, expected run re
         reviewGraceMs: 10,
         listRuns: async () => [],
         submitPrompt: async () => {},
-        evalJs: async () => ({
-          present: true,
-          busy: false,
-          buttonDisabled: false,
-          buttonPresent: true,
-          isConfirmButton: true,
-          hasExpectedSuffix: false,
-          text: 'Run deadbeef was interrupted.',
-          buttonText: 'I checked, allow sending',
-        }),
+        evalJs: createMockEval(
+          () => ({
+            text: `Run ${secretMarker} was interrupted.`,
+            buttonText: 'I checked, allow sending',
+          }),
+          () => {
+            mismatchClicks += 1;
+          },
+        ),
       }),
-    /did not match cancelled run suffix a0c92eac/,
+    (err) => {
+      assert.match(err.message, /did not match expected cancelled run/);
+      assert.match(err.message, /"hasExpectedSuffix":false/);
+      assert.ok(!err.message.includes(secretMarker));
+      assert.ok(!err.message.includes('I checked, allow sending'));
+      return true;
+    },
+  );
+  assert.equal(mismatchClicks, 0);
+
+  // 4. Fail-closed when no expectedCancelledRunId is supplied (e.g. deny branch).
+  let noExpectedClicks = 0;
+  await assert.rejects(
+    () =>
+      submitPromptWithRunReviewSupport({
+        origin: 'http://127.0.0.1:1234',
+        sessionId: 'ses-1',
+        promptText: 'TRIGGER_APPROVAL deny',
+        knownRunIds: new Set(),
+        expectedCancelledRunId: null,
+        label: 'deny-no-expected',
+        timeoutMs: 200,
+        pollIntervalMs: 5,
+        reviewGraceMs: 10,
+        listRuns: async () => [],
+        submitPrompt: async () => {},
+        evalJs: createMockEval(
+          () => ({
+            text: `Run ${secretMarker} was interrupted.`,
+            buttonText: 'I checked, allow sending',
+          }),
+          () => {
+            noExpectedClicks += 1;
+          },
+        ),
+      }),
+    (err) => {
+      assert.match(err.message, /did not match expected cancelled run/);
+      assert.match(err.message, /"hasExpectedCancelledRun":false/);
+      assert.ok(!err.message.includes(secretMarker));
+      return true;
+    },
+  );
+  assert.equal(noExpectedClicks, 0);
+
+  // 5. TOCTOU: banner replaced between probe and click must not click the unrelated notice.
+  let probeCalls = 0;
+  let otherClicks = 0;
+  const toctouEval = createMockEval(
+    () =>
+      probeCalls === 1
+        ? {
+            text: 'Run a0c92eac was interrupted.',
+            buttonText: 'I checked, allow sending',
+          }
+        : {
+            text: `Run ${secretMarker} was interrupted.`,
+            buttonText: 'I checked, allow sending',
+          },
+    (banner) => {
+      if (banner.text.includes(secretMarker)) otherClicks += 1;
+    },
+  );
+  await assert.rejects(
+    () =>
+      submitPromptWithRunReviewSupport({
+        origin: 'http://127.0.0.1:1234',
+        sessionId: 'ses-1',
+        promptText: 'TRIGGER_APPROVAL replaced',
+        knownRunIds: new Set(['run_expected_a0c92eac']),
+        expectedCancelledRunId: 'run_expected_a0c92eac',
+        label: 'replaced',
+        timeoutMs: 200,
+        pollIntervalMs: 5,
+        reviewGraceMs: 10,
+        listRuns: async () => ['run_expected_a0c92eac'],
+        submitPrompt: async () => {},
+        evalJs: async (expr) => {
+          probeCalls += 1;
+          return toctouEval(expr);
+        },
+      }),
+    /suffix_mismatch/,
+  );
+  assert.equal(otherClicks, 0);
+
+  // 6. Late admission after banner clears avoids duplicate resubmission.
+  let lateStage = 'review';
+  const lateSubmits = [];
+  let lateClicks = 0;
+  const late = await submitPromptWithRunReviewSupport({
+    origin: 'http://127.0.0.1:1234',
+    sessionId: 'ses-1',
+    promptText: 'TRIGGER_APPROVAL late',
+    knownRunIds: new Set(['run_expected_a0c92eac']),
+    expectedCancelledRunId: 'run_expected_a0c92eac',
+    label: 'late',
+    timeoutMs: 200,
+    pollIntervalMs: 5,
+    reviewGraceMs: 10,
+    listRuns: async () =>
+      lateStage === 'cleared' ? ['run_expected_a0c92eac', 'run-late'] : ['run_expected_a0c92eac'],
+    submitPrompt: async (_evalFn, text, opts) => {
+      lateSubmits.push({ text, opts });
+    },
+    evalJs: createMockEval(
+      () =>
+        lateStage === 'review'
+          ? {
+              text: 'Run a0c92eac was interrupted.',
+              buttonText: 'I checked, allow sending',
+            }
+          : null,
+      () => {
+        lateClicks += 1;
+        lateStage = 'cleared';
+      },
+    ),
+  });
+  assert.deepEqual(late, { runId: 'run-late', reconciledRunReview: true });
+  assert.equal(lateClicks, 1);
+  assert.equal(lateSubmits.length, 1);
+
+  // 7. Reappeared banner after confirmation fails closed without leaking raw text.
+  let repeatStage = 'review';
+  const repeatSubmits = [];
+  await assert.rejects(
+    () =>
+      submitPromptWithRunReviewSupport({
+        origin: 'http://127.0.0.1:1234',
+        sessionId: 'ses-1',
+        promptText: 'TRIGGER_APPROVAL repeat',
+        knownRunIds: new Set(['run_expected_a0c92eac']),
+        expectedCancelledRunId: 'run_expected_a0c92eac',
+        label: 'repeat',
+        timeoutMs: 200,
+        pollIntervalMs: 5,
+        reviewGraceMs: 10,
+        listRuns: async () => ['run_expected_a0c92eac'],
+        submitPrompt: async (_evalFn, text) => {
+          repeatSubmits.push(text);
+          if (repeatSubmits.length === 2) repeatStage = 'reappeared';
+        },
+        evalJs: createMockEval(
+          () => {
+            if (repeatStage === 'review') {
+              return {
+                text: 'Run a0c92eac was interrupted.',
+                buttonText: 'I checked, allow sending',
+              };
+            }
+            if (repeatStage === 'reappeared') {
+              return {
+                text: `Run ${secretMarker} reappeared.`,
+                buttonText: 'I checked, allow sending',
+              };
+            }
+            return null;
+          },
+          () => {
+            repeatStage = 'cleared';
+          },
+        ),
+      }),
+    (err) => {
+      assert.match(err.message, /reappeared after confirmation/);
+      assert.ok(!err.message.includes(secretMarker));
+      return true;
+    },
   );
 
+  // 8. Non-confirmable banner fails closed without leaking raw button or banner text.
   await assert.rejects(
     () =>
       submitPromptWithRunReviewSupport({
@@ -2048,23 +2236,23 @@ test('submitPromptWithRunReviewSupport handles direct admission, expected run re
         sessionId: 'ses-1',
         promptText: 'TRIGGER_APPROVAL unavailable',
         knownRunIds: new Set(),
+        expectedCancelledRunId: 'run_expected_a0c92eac',
         label: 'unavailable',
         timeoutMs: 200,
         pollIntervalMs: 5,
         reviewGraceMs: 15,
         listRuns: async () => [],
         submitPrompt: async () => {},
-        evalJs: async () => ({
-          present: true,
-          busy: false,
-          buttonDisabled: false,
-          buttonPresent: true,
-          isConfirmButton: false,
-          hasExpectedSuffix: false,
-          text: 'Could not verify the previous run.',
+        evalJs: createMockEval(() => ({
+          text: `Could not verify ${secretMarker}.`,
           buttonText: 'Check again',
-        }),
+        })),
       }),
-    /Non-confirmable run-review banner/,
+    (err) => {
+      assert.match(err.message, /Non-confirmable run-review banner/);
+      assert.ok(!err.message.includes(secretMarker));
+      assert.ok(!err.message.includes('Check again'));
+      return true;
+    },
   );
 });
