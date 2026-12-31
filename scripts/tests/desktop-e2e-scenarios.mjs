@@ -886,16 +886,42 @@ export async function waitForComposerModelReady({
     await new Promise((r) => setTimeout(r, pollIntervalMs));
   }
 
+const KNOWN_MODEL_READY_REASONS = new Set([
+  'session_mismatch',
+  'composer_missing',
+  'model_trigger_missing',
+  'model_syncing',
+  'model_pending_or_unverified',
+  'model_label_mismatch',
+  'probe_empty',
+]);
+
   const sanitized = lastProbe && typeof lastProbe === 'object'
     ? {
-        ...lastProbe,
-        modelTriggerLabel:
-          typeof lastProbe.modelTriggerLabel === 'string'
-            ? redactDiagnosticText(lastProbe.modelTriggerLabel)
-            : null,
+        ready: false,
+        reason:
+          typeof lastProbe.reason === 'string' && KNOWN_MODEL_READY_REASONS.has(lastProbe.reason)
+            ? lastProbe.reason
+            : 'unknown',
+        sessionMatched:
+          expectedSessionId != null && typeof lastProbe.activeThreadId === 'string'
+            ? lastProbe.activeThreadId === expectedSessionId
+            : lastProbe.reason !== 'session_mismatch',
+        composerFound: Boolean(lastProbe.composerFound),
+        buttonFound: Boolean(lastProbe.buttonFound),
+        ariaBusy: Boolean(lastProbe.ariaBusy),
+        syncingIcon: Boolean(lastProbe.syncingIcon),
+        pendingDot: Boolean(lastProbe.pendingDot),
+        statusReady: !lastProbe.modelStatus || lastProbe.modelStatus === 'confirmed',
+        labelReady: expectedModelLabel
+          ? lastProbe.modelLabel === expectedModelLabel
+          : Boolean(lastProbe.modelLabel),
+        modelLabelPresent: typeof lastProbe.modelLabel === 'string' && lastProbe.modelLabel.length > 0,
+        modelTriggerLabelPresent:
+          typeof lastProbe.modelTriggerLabel === 'string' && lastProbe.modelTriggerLabel.length > 0,
         attempts,
       }
-    : { ready: false, reason: 'probe_empty', expectedSessionId, expectedModelLabel, attempts };
+    : { ready: false, reason: 'probe_empty', attempts };
   const err = new Error(
     `Timed out after ${timeoutMs}ms waiting for composer model readiness (${sanitized.reason || 'unknown'}): ${JSON.stringify(sanitized)}`,
   );
@@ -1022,7 +1048,10 @@ export const REQUIRED_E2E_SCENARIO_NAMES = [
  * Verify streaming evidence recorded on Scenario 1 when present or required for real-window ACP runs.
  * Returns `{ ok: true }` or `{ ok: false, reason: string }`.
  */
-export function evaluateScenarioStreamingEvidence(scenarios) {
+export function evaluateScenarioStreamingEvidence(
+  scenarios,
+  { requireRealWindowTransport = false } = {},
+) {
   const list = Array.isArray(scenarios) ? scenarios : [];
   const sendScenario = list.find(
     (entry) =>
@@ -1031,7 +1060,22 @@ export function evaluateScenarioStreamingEvidence(scenarios) {
   );
   if (!sendScenario || sendScenario.status !== 'pass') return { ok: true };
   const detail = sendScenario.detail;
-  if (!detail || typeof detail !== 'object') return { ok: true };
+  if (!detail || typeof detail !== 'object') {
+    if (requireRealWindowTransport) {
+      return {
+        ok: false,
+        reason: 'Scenario 1 real-window ACP run is missing detail and transport evidence.',
+      };
+    }
+    return { ok: true };
+  }
+  if (requireRealWindowTransport && detail.transport !== 'isolated-local-acp-real-window') {
+    return {
+      ok: false,
+      reason:
+        'Scenario 1 real-window ACP run is missing expected isolated-local-acp-real-window transport evidence.',
+    };
+  }
   if (detail.transport === 'isolated-local-acp-real-window') {
     if (
       !Array.isArray(detail.streamingObserved) ||
@@ -1061,7 +1105,10 @@ export function evaluateScenarioStreamingEvidence(scenarios) {
   return { ok: true };
 }
 
-export function summarizeScenarioReport(scenarios, { requireExecuted = false } = {}) {
+export function summarizeScenarioReport(
+  scenarios,
+  { requireExecuted = false, requireRealWindowTransport = false } = {},
+) {
   const list = Array.isArray(scenarios) ? scenarios : [];
   const total = list.length;
   const passed = list.filter((s) => s?.status === 'pass').length;
@@ -1077,7 +1124,9 @@ export function summarizeScenarioReport(scenarios, { requireExecuted = false } =
   const optionalPassed = optionalScenarios.filter((s) => s?.status === 'pass').length;
   const optionalSkipped = optionalScenarios.filter((s) => s?.status === 'skipped').length;
   const optionalFailed = optionalScenarios.filter((s) => s?.status === 'fail').length;
-  const streamingCheck = evaluateScenarioStreamingEvidence(list);
+  const streamingCheck = evaluateScenarioStreamingEvidence(list, {
+    requireRealWindowTransport,
+  });
   const missingRequiredScenarios = requireExecuted
     ? REQUIRED_E2E_SCENARIO_NAMES.filter(
         (name) => !list.some((s) => s?.name === name && s?.status === 'pass'),
@@ -1114,8 +1163,15 @@ export function summarizeScenarioReport(scenarios, { requireExecuted = false } =
   };
 }
 
-export function finalizeScenarioReportOnError(report, error, { requireExecuted = false } = {}) {
-  const baseSummary = summarizeScenarioReport(report?.scenarios, { requireExecuted });
+export function finalizeScenarioReportOnError(
+  report,
+  error,
+  { requireExecuted = false, requireRealWindowTransport = report?.mode === 'real-window-cdp' } = {},
+) {
+  const baseSummary = summarizeScenarioReport(report?.scenarios, {
+    requireExecuted,
+    requireRealWindowTransport,
+  });
   const message = error instanceof Error ? error.message : String(error);
   const isIncompleteQualificationError =
     baseSummary.failed === 0 &&
@@ -3002,7 +3058,10 @@ async function runScenarios(argv) {
 
     report.finishedAt = new Date().toISOString();
     if (!opts.allowRuntimeIssues) runtimeTripwire.assertClean(suiteIssueMark, 'E2E suite');
-    report.summary = summarizeScenarioReport(report.scenarios, { requireExecuted });
+    report.summary = summarizeScenarioReport(report.scenarios, {
+      requireExecuted,
+      requireRealWindowTransport: report.mode === 'real-window-cdp',
+    });
     report.qualificationStatus = report.summary.qualificationStatus;
     report.releaseQualified = report.summary.releaseQualified;
     report.executedPassed = report.summary.executedPassed;

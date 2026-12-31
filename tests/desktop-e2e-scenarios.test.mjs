@@ -405,6 +405,42 @@ test('buildRealWindowSummary refuses false pass when required scenarios are skip
   assert.equal(terminalOnlyParent.releaseQualified, false);
   assert.equal(terminalOnlyParent.qualificationStatus, 'fail');
   assert.match(terminalOnlyParent.error, /streaming evidence/i);
+
+  // Real-window mode with all 6 passing but Scenario 1 missing detail or transport must fail qualification.
+  for (const [label, detail] of [
+    ['null', null],
+    ['empty', {}],
+    ['undefined', undefined],
+    ['single-turn', { transport: 'isolated-local-acp-real-window', streamingObserved: [true] }],
+  ]) {
+    const scenarios = allSixScenarios.map((entry, index) =>
+      index === 0 ? { ...entry, detail } : entry,
+    );
+    const parent = buildRealWindowSummary({
+      desktopBin: 'dcc-mcp-desktop.exe',
+      cuemeshOrigin: 'http://127.0.0.1:12345',
+      runtimeStatus: { version: '0.1.7' },
+      cdpEndpoint: 'http://127.0.0.1:9333',
+      bootChecksPassed: true,
+      scenariosReport: {
+        mode: 'real-window-cdp',
+        passed: true,
+        summary: summarizeScenarioReport(scenarios, { requireExecuted: true }),
+        scenarios,
+      },
+    });
+    assert.equal(parent.releaseQualified, false, `Case ${label} must not qualify`);
+    assert.equal(parent.qualificationStatus, 'fail', `Case ${label} must fail`);
+    assert.equal(parent.scenariosSummary.streamingEvidenceValid, false, `Case ${label} must mark streaming invalid`);
+  }
+
+  // Standalone non-window summarizeScenarioReport keeps independent semantics when detail is omitted.
+  const nonWindowScenarios = allSixScenarios.map((entry, index) =>
+    index === 0 ? { ...entry, detail: undefined } : entry,
+  );
+  const nonWindowSummary = summarizeScenarioReport(nonWindowScenarios, { requireExecuted: true });
+  assert.equal(nonWindowSummary.releaseQualified, true);
+  assert.equal(nonWindowSummary.qualificationStatus, 'qualified');
 });
 
 test('createAcpFixtureHandler covers streaming, continuation, cancel, and allow/deny permissions', () => {
@@ -1652,13 +1688,18 @@ test('waitForComposerModelReady waits until session model is confirmed and fails
   assert.equal(readyResult.modelLabel, ISOLATED_ACP_FIXTURE_MODEL_LABEL);
   assert.equal(readyResult.attempts, 3);
 
-  // Negative/boundary cases fail closed with structured diagnostics.
+  // Negative/boundary cases fail closed with enum/boolean/count diagnostics only (no raw strings).
+  const syntheticPathMarker = 'C:\\Users\\bob\\model.json';
+  const syntheticTokenMarker = 'mat_secret123';
+  const syntheticModelMarker = `Model ${syntheticTokenMarker} at ${syntheticPathMarker}`;
   for (const [reason, extra] of [
     ['session_mismatch', { activeThreadId: 'ses-other', composerFound: false, buttonFound: false }],
     ['model_pending_or_unverified', { modelStatus: 'admitted', pendingDot: false }],
-    ['model_label_mismatch', { modelLabel: 'Wrong Model' }],
+    ['model_label_mismatch', { modelLabel: syntheticModelMarker }],
     ['model_trigger_missing', { buttonFound: false }],
+    ['unexpected_reason_raw', { modelLabel: syntheticModelMarker }],
   ]) {
+    const expectedReason = reason === 'unexpected_reason_raw' ? 'unknown' : reason;
     await assert.rejects(
       () =>
         waitForComposerModelReady({
@@ -1673,9 +1714,10 @@ test('waitForComposerModelReady waits until session model is confirmed and fails
             syncingIcon: false,
             pendingDot: false,
             modelStatus: null,
-            modelLabel: ISOLATED_ACP_FIXTURE_MODEL_LABEL,
+            modelLabel: syntheticModelMarker,
             expectedModelLabel: ISOLATED_ACP_FIXTURE_MODEL_LABEL,
-            modelTriggerLabel: 'Token mat_secret123 at C:\\Users\\bob\\model.json',
+            modelTriggerLabel: `Token ${syntheticTokenMarker} at ${syntheticPathMarker}`,
+            unexpectedExtra: syntheticPathMarker,
             ...extra,
           }),
           expectedSessionId: 'ses-1',
@@ -1683,12 +1725,36 @@ test('waitForComposerModelReady waits until session model is confirmed and fails
           pollIntervalMs: 10,
         }),
       (err) => {
-        assert.match(err.message, new RegExp(reason));
-        assert.equal(err.diagnostics?.reason, reason);
-        assert.equal(
-          err.diagnostics?.modelTriggerLabel,
-          'Token [redacted-token] at [path]',
-        );
+        assert.match(err.message, new RegExp(expectedReason));
+        assert.equal(err.diagnostics?.reason, expectedReason);
+        assert.equal(err.diagnostics?.modelLabelPresent, true);
+        assert.equal(err.diagnostics?.modelTriggerLabelPresent, true);
+        assert.equal('modelLabel' in (err.diagnostics ?? {}), false);
+        assert.equal('modelTriggerLabel' in (err.diagnostics ?? {}), false);
+        assert.equal('expectedModelLabel' in (err.diagnostics ?? {}), false);
+        assert.equal('activeThreadId' in (err.diagnostics ?? {}), false);
+        assert.equal('expectedSessionId' in (err.diagnostics ?? {}), false);
+        assert.equal('modelStatus' in (err.diagnostics ?? {}), false);
+        assert.equal('unexpectedExtra' in (err.diagnostics ?? {}), false);
+        const subReport = { mode: 'real-window-cdp', passed: false, scenarios: [] };
+        finalizeScenarioReportOnError(subReport, err, { requireExecuted: true });
+        const parentReport = buildRealWindowSummary({
+          desktopBin: 'dcc-mcp-desktop.exe',
+          cuemeshOrigin: 'http://127.0.0.1:12345',
+          cdpEndpoint: 'http://127.0.0.1:9333',
+          bootChecksPassed: true,
+          scenariosReport: subReport,
+          runError: err,
+        });
+        const serialized = JSON.stringify({
+          message: err.message,
+          diagnostics: err.diagnostics,
+          subReport,
+          parentReport,
+        });
+        assert.equal(serialized.includes(syntheticPathMarker), false);
+        assert.equal(serialized.includes(syntheticTokenMarker), false);
+        assert.equal(serialized.includes(syntheticModelMarker), false);
         return true;
       },
     );

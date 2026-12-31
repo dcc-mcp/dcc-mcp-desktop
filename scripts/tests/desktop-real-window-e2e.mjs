@@ -127,10 +127,12 @@ export function buildRealWindowSummary({
     Boolean(reportError && !isIncompleteOnlyError(reportError)) ||
     Boolean(runnerError && !isIncompleteOnlyError(runnerError));
   const scenarioList = Array.isArray(scenariosReport?.scenarios) ? scenariosReport.scenarios : [];
-  const streamingCheck = evaluateScenarioStreamingEvidence(scenarioList);
   const missingRequiredScenarios = REQUIRED_E2E_SCENARIO_NAMES.filter(
     (name) => !scenarioList.some((entry) => entry?.name === name && entry?.status === 'pass'),
   );
+  const streamingCheck = evaluateScenarioStreamingEvidence(scenarioList, {
+    requireRealWindowTransport: bootChecksPassed === true && missingRequiredScenarios.length === 0,
+  });
   const hasError =
     hasFatalError ||
     !streamingCheck.ok ||
