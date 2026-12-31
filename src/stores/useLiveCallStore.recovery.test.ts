@@ -5,6 +5,7 @@ import {
   type CueMeshLiveSessionResponse, type subscribeCueMeshLiveEvents,
 } from '../api/liveCallClient';
 import { clearTelemetryLogs, getTelemetryLogs } from '../lib/telemetryLogger';
+import { resolveCueMeshOrigin } from '../platform/platformAdapter';
 import { configureLiveCallTransportForTest, useLiveCallStore } from './useLiveCallStore';
 
 vi.mock('../lib/uiSounds', () => ({ playUiSound: vi.fn() }));
@@ -153,6 +154,180 @@ describe('models used for a new voice connection', () => {
       model: clear ? 'chat' : 'speech-brain', voiceModel: clear ? null : 'new-audio',
       voice: clear ? null : 'coral', effort: clear ? 'medium' : 'high',
     }));
+  });
+
+  it('uses provider default speech service with an explicit execution model and preserves verified voice receipts', async () => {
+    const f = fixture();
+    configureLiveCallTransportForTest({
+      ...f.hooks,
+      getLiveConfig: async () => ({
+        approval: config.approval,
+        voice_model: null,
+        voice: 'coral',
+        execution_model: 'speech-brain',
+        execution_effort: 'high',
+      }),
+    });
+    f.start.mockResolvedValueOnce({
+      ...receipt('call_default_audio', 'speech-brain'),
+      voiceModel: 'provider-audio-id',
+      voiceModelVerified: true,
+    });
+    await state().toggleCall(options);
+    expect(f.start).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      model: 'speech-brain', effort: 'high', voice: 'coral', voiceModel: null,
+    }));
+    expect(state()).toMatchObject({
+      activeModel: 'speech-brain',
+      activeEffort: 'high',
+      voiceModel: 'provider-audio-id',
+      voiceModelVerified: true,
+      modelFeedback: null,
+    });
+  });
+
+  it('refuses to omit model on dial when an unlisted default exists and no composer fallback is available', async () => {
+    const f = fixture();
+    configureLiveCallTransportForTest({
+      ...f.hooks,
+      getLiveConfig: async () => ({
+        approval: config.approval,
+        execution_model: 'foreign-default',
+      }),
+    });
+    await state().toggleCall({ ...options, callModels: [], model: null, effort: null });
+    expect(f.start).not.toHaveBeenCalled();
+    expect(state()).toMatchObject({ phase: 'error', retrySessionId: sessionId });
+  });
+
+  it.each([
+    ['server_error', new CueMeshLiveError('http_500', 'Config read failed', 500), 'error'],
+    ['auth_denied', new CueMeshLiveError('forbidden', 'Denied', 403), 'error'],
+    ['network_error', new Error('offline'), 'error'],
+    ['legacy_404', new CueMeshLiveError('http_404', 'Not found', 404), 'live'],
+    ['legacy_405', new CueMeshLiveError('http_405', 'Method not allowed', 405), 'live'],
+    ['legacy_501', new CueMeshLiveError('http_501', 'Not implemented', 501), 'live'],
+  ] as const)('handles initial config read %s without silently substituting defaults', async (_name, error, expectedPhase) => {
+    const f = fixture();
+    configureLiveCallTransportForTest({
+      ...f.hooks,
+      getLiveConfig: async () => { throw error; },
+    });
+    await state().toggleCall(options);
+    expect(state().phase).toBe(expectedPhase);
+    if (expectedPhase === 'error') {
+      expect(f.start).not.toHaveBeenCalled();
+    } else {
+      expect(f.start).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        model: 'chat', effort: 'medium', voice: null, voiceModel: null,
+      }));
+    }
+  });
+
+  it('prepares an offline managed listener outside the config deadline before reading live config', async () => {
+    const f = fixture();
+    let online = false;
+    const events: string[] = [];
+    const prepareLiveOrigin = vi.fn(async (pinListener = false) => {
+      expect(pinListener).toBe(false);
+      events.push('prepare:start');
+      await new Promise(resolve => setTimeout(resolve, 4000));
+      online = true;
+      events.push('prepare:done');
+      return 'http://127.0.0.1:7474';
+    });
+    configureLiveCallTransportForTest({
+      ...f.hooks,
+      prepareLiveOrigin,
+      getLiveConfig: async () => {
+        events.push(`config:${online ? 'online' : 'offline'}`);
+        if (!online) throw new Error('offline');
+        return config;
+      },
+    });
+    const dialing = state().toggleCall(options);
+    await vi.advanceTimersByTimeAsync(4000);
+    await dialing;
+    expect(prepareLiveOrigin).toHaveBeenCalledOnce();
+    expect(events).toEqual(['prepare:start', 'prepare:done', 'config:online']);
+    expect(state().phase).toBe('live');
+    expect(f.start).toHaveBeenCalledOnce();
+  });
+
+  it('pins the listener only when a retry holds a captured connection', async () => {
+    const f = fixture();
+    const prepareLiveOrigin = vi.fn(async (pinListener = false) => {
+      if (prepareLiveOrigin.mock.calls.length === 1) {
+        throw new CueMeshLiveError('runtime_unreachable', 'offline', 0);
+      }
+      if (pinListener) {
+        throw new CueMeshLiveError('runtime_changed', 'port changed', 0);
+      }
+      return 'http://127.0.0.1:19787';
+    });
+    configureLiveCallTransportForTest({
+      ...f.hooks,
+      prepareLiveOrigin,
+    });
+    // First dial fails during listener preparation before any offer/connection.
+    await state().toggleCall(options);
+    expect(state().phase).toBe('error');
+    expect(prepareLiveOrigin).toHaveBeenNthCalledWith(1, false);
+
+    // Retry with preflight-only context must not pin, so it can adopt the new port.
+    f.start.mockResolvedValueOnce({
+      ...receipt('call_pin', 'speech-brain'),
+      origin: resolveCueMeshOrigin(),
+    });
+    await state().toggleCall(options);
+    expect(state().phase).toBe('live');
+    expect(prepareLiveOrigin).toHaveBeenNthCalledWith(2, false);
+    expect(f.start).toHaveBeenCalledOnce();
+
+    // Fail the live connection so the retry context holds a captured connection.
+    f.change('failed');
+    expect(state().phase).toBe('error');
+
+    // Retry with a captured connection must pin the listener.
+    await state().toggleCall(options);
+    expect(state().phase).toBe('error');
+    expect(prepareLiveOrigin).toHaveBeenNthCalledWith(3, true);
+    expect(f.start).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ['model_mismatch', { ...receipt('call_m', 'substituted-model'), modelRevision: 0 }, 'unconfirmed'],
+    ['receipt_mismatch', {
+      ...receipt('call_r', 'speech-brain'),
+      modelRevision: 0,
+      lastModelReceipt: {
+        callId: 'call_r', sourceCallId: 'call_r', sessionId, runId: 'run_1',
+        model: 'speech-brain', modelRevision: 0, reportedModel: 'other', status: 'mismatch' as const,
+      },
+    }, 'unconfirmed'],
+    ['verified_reported_model_mismatch', {
+      ...receipt('call_v', 'speech-brain'),
+      modelRevision: 0,
+      lastModelReceipt: {
+        callId: 'call_v', sourceCallId: 'call_v', sessionId, runId: 'run_3',
+        model: 'speech-brain', modelRevision: 0, reportedModel: 'other', status: 'verified' as const,
+      },
+    }, 'unconfirmed'],
+    ['receipt_rejected', {
+      ...receipt('call_x', 'speech-brain'),
+      modelRevision: 0,
+      lastModelReceipt: {
+        callId: 'call_x', sourceCallId: 'call_x', sessionId, runId: 'run_2',
+        model: 'speech-brain', modelRevision: 0, reportedModel: 'other', status: 'rejected' as const,
+      },
+    }, 'rejected'],
+  ])('surfaces %s on dial receipt instead of reporting the requested model as confirmed', async (_name, reply, expectedFeedback) => {
+    const f = fixture();
+    configureLiveCallTransportForTest({ ...f.hooks, getLiveConfig: async () => config });
+    f.start.mockResolvedValueOnce(reply);
+    await state().toggleCall(options);
+    expect(state().modelFeedback).toBe(expectedFeedback);
+    expect(state().activeModel).toBe(reply.model);
   });
 });
 

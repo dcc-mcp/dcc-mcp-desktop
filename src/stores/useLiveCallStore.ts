@@ -16,6 +16,7 @@ import {
   isLiveConnectionCurrent,
   interruptCueMeshLiveSession,
   postCueMeshLiveUtterance,
+  prepareCueMeshLiveOrigin,
   startCueMeshLiveSession,
   subscribeCueMeshLiveEvents,
   updateCueMeshLiveSession,
@@ -74,6 +75,7 @@ import { logTelemetry } from '../lib/telemetryLogger';
  */
 export interface LiveCallTransportHooks {
   voiceDeps?: VoiceDeps;
+  prepareLiveOrigin?: typeof prepareCueMeshLiveOrigin;
   getLiveConfig?: () => Promise<Awaited<ReturnType<typeof getCueMeshLiveConfig>> | null>;
   getLiveSession?: typeof getCueMeshLiveSession;
   startLiveSession?: typeof startCueMeshLiveSession;
@@ -97,6 +99,8 @@ export function liveCallUnavailableMessage(): string | null {
 
 function resolveLiveClient() {
   return {
+    prepareOrigin: transportHooks?.prepareLiveOrigin ??
+      (transportHooks?.getLiveConfig ? undefined : prepareCueMeshLiveOrigin),
     getConfig: transportHooks?.getLiveConfig ?? getCueMeshLiveConfig,
     getSession: transportHooks?.getLiveSession ?? getCueMeshLiveSession,
     startSession: transportHooks?.startLiveSession ?? startCueMeshLiveSession,
@@ -1185,10 +1189,19 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
       dialed.setMuted(get().muted);
       set({ audioStream: dialed.stream as unknown as MediaStream });
 
-      const liveCfg = await withLiveDeadline(resolveLiveClient().getConfig(), 3000, signal).catch(cause => {
-        // An offline retry must not displace an unresolved offer. Older servers may lack config.
-        if (!owner.recovery.connection || (cause instanceof CueMeshLiveError &&
-            [404, 405, 501].includes(cause.status))) return null;
+      const client = resolveLiveClient();
+      if (client.prepareOrigin) {
+        // Prepare the managed listener outside the 3000 ms config deadline so
+        // fresh dials without a server session start an offline listener first.
+        // Pin only when the retry context holds a captured connection.
+        const pinListener = !!(previous?.connection ?? previous?.recovery.connection);
+        await withLiveDeadline(client.prepareOrigin(pinListener), 30_000, signal);
+        if (cancelled()) return;
+      }
+      const liveCfg = await withLiveDeadline(client.getConfig(), 3000, signal).catch(cause => {
+        // Older servers may lack /api/v1/live/config. Never swallow transient or
+        // auth failures and silently dial with substituted models or voice.
+        if (cause instanceof CueMeshLiveError && [404, 405, 501].includes(cause.status)) return null;
         throw cause instanceof CueMeshLiveError ? cause
           : new CueMeshLiveError('runtime_unreachable', 'Voice service is unavailable.', 0);
       });
@@ -1199,7 +1212,7 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
       } = dialModels(options, liveCfg, previous?.resume);
       owner.modelDefaults = { configured, composer };
       // Omitting the model on the wire would still apply the account default.
-      if (options.callModels === null && configured) {
+      if (options.callModels !== undefined && effectiveModel === null && configured) {
         fail('start', false, [i18n.t('liveCall.model.unavailable'), i18n.t('voiceSettings.execModelFollow')].join(' '));
         return;
       }
@@ -1311,6 +1324,16 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
       activeTurns = turns;
       const resolvedModel = started.model === undefined ? effectiveModel : started.model;
       const resolvedLabel = resolvedModel === effectiveModel ? requestedLabel : resolvedModel;
+      const modelMismatch = effectiveModel != null && started.model !== undefined && started.model !== effectiveModel;
+      const startReceipt = started.lastModelReceipt;
+      const startReceiptStatus = startReceipt?.status;
+      const startModelFeedback = startReceiptStatus === 'rejected'
+        ? 'rejected'
+        : modelMismatch ||
+          (startReceiptStatus !== undefined &&
+            (startReceiptStatus !== 'verified' || startReceipt?.reportedModel !== started.model))
+          ? 'unconfirmed'
+          : null;
       installOptionSync(owner, started.callId, started.sessionId, started);
       set({
         provider: started.provider,
@@ -1324,6 +1347,7 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
         activeModelLabel: resolvedLabel,
         activeEffort: started.effort ?? effectiveEffort,
         activePermissionMode: owner.policy?.mode ?? started.permissionMode ?? null,
+        modelFeedback: startModelFeedback,
       });
 
       await withLiveDeadline(dialed.applyAnswer(started.sdp), 15_000, signal);
