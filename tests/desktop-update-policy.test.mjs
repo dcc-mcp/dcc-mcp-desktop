@@ -168,7 +168,7 @@ test('Windows checks the bundled image before download and holds the reservation
     native.indexOf('pub fn prepare_for_desktop_update('));
   const steps = [
     'require_previewed_version(',
-    'drop(resident::reserve_bundled_cua()?);',
+    'resident::check_bundled_cua()?;',
     '.download(',
     'cua_reservation_slot.store(resident::reserve_bundled_cua()?);',
     'write_update_handoff_marker(',
