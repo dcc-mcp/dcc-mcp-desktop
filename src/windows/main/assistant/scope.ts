@@ -13,7 +13,7 @@ export interface DesktopReadScope {
   roster: () => ReturnType<typeof materialThreads>;
 }
 
-function sameCredentials() {
+export function sameCredentials() {
   try {
     const token = typeof window === 'undefined' ? null : window.localStorage?.getItem('cuemesh_token')?.trim();
     return (token ? 'Bearer ' + token : undefined) === cuemeshClient.getAuthHeaders().Authorization;

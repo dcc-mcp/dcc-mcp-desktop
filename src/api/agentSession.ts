@@ -1,9 +1,10 @@
 import type { CueMeshClient, CueMeshRawMessage, CueMeshRunRecord } from './cuemeshClient';
 import {
-  nativePolicyIssue, policyChoices, resolveBoundSessionPolicy, samePolicyPrincipal, SessionPolicyError,
+  nativePolicyIssue, reviewPrerequisite, policyChoices, resolveBoundSessionPolicy, samePolicyPrincipal, SessionPolicyError,
   type SessionPolicy, type SessionPolicyErrorCode, type SessionPolicyScope,
 } from './sessionPolicy';
 import { nativeSessionMode } from './nativeSessionMode';
+import { describeReview } from './accessReview';
 import { logTelemetry } from '../lib/telemetryLogger';
 import { confirmsSessionChoice, validateSelection, type SessionSelection } from './sessionModelChoice';
 
@@ -27,6 +28,7 @@ function projectPolicy(policy: SessionPolicy) {
   const issue = nativePolicyIssue(policy);
   return {
     provider: policy.provider, revision: policy.revision, state: policy.sync_state,
+    fullAccess: describeReview(reviewPrerequisite(policy) ?? 'hostRequired'),
     executionClass: policy.execution_class ?? null,
     desired: policy.desired?.permission_mode ?? null,
     configured: policy.configured?.sandbox ?? policy.configured?.permission_mode ?? null,

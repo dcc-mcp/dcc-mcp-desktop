@@ -5,6 +5,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useS
 import { version as desktopVersion } from '../../../package.json';
 import { attachPersonalSidebar, isSidebarAvailable, sidebarPanel } from '../../api/manageSidebar';
 import { dispatchScopedAction, scopedSession, type ScopedResult } from './assistant/scopedActions';
+import { boundConversation, conversationSnapshot } from './assistant/conversationActions';
 import { inspectContent, verifyAppearance, verifyPanels, verifyReport } from './verifySurface';
 import { registerAppContractReader } from '../../lib/appContract';
 import { installEmbeddedBrowserAgentGlobal } from '../../lib/embeddedBrowserAgent';
@@ -382,6 +383,7 @@ export default function MainWorkbench() {
   useEffect(() => desktopSurface ? attachPersonalSidebar() : undefined, [desktopSurface]);
   const sidebarAvailable = useSyncExternalStore(sidebarPanel.subscribe, isSidebarAvailable, () => false);
   const session = desktopSurface ? scopedSession(workbench) : null;
+  const conversationSession = desktopSurface && !!boundConversation(workbench);
   const activeSessionId = session || threads.find(thread => thread.id === activeThreadId)?.cuemeshSessionId || activeThreadId || null;
   const supportsRightPaneInView = supportsRightSplit && !host.isEmbeddedDcc;
   const liveCallActive = useLiveCallStore((s) => isLiveCallActive(s.phase));
@@ -397,10 +399,12 @@ export default function MainWorkbench() {
         supportsRightPane: supportsRightPaneInView,
         activeCall: liveCallActive,
         scopedSession: Boolean(session),
+        conversationSession,
         sidebarAvailable,
         targetedDispatch,
       }),
-    [cuemeshOnline, isMobileHttpLayout, supportsRightPaneInView, liveCallActive, session, sidebarAvailable, targetedDispatch],
+    [cuemeshOnline, isMobileHttpLayout, supportsRightPaneInView, liveCallActive, session, conversationSession,
+      sidebarAvailable, targetedDispatch],
   );
   const callableActionIds = useMemo(() => resolvedActionCatalog
     .filter(entry => entry.callable && entry.currentlyAvailable).map(entry => entry.id), [resolvedActionCatalog]);
@@ -656,6 +660,8 @@ export default function MainWorkbench() {
           return;
         }
         switch (ev.action) {
+          case 'inspect_conversation':
+          case 'set_conversation_display':
           case 'get_collaboration_state':
           case 'list_collaboration_items':
           case 'open_collaboration_item':
@@ -1359,6 +1365,7 @@ export default function MainWorkbench() {
       const activeTurnHasDuplicateIds = new Set(turnIds).size !== turnIds.length;
       const activeRight = st.rightTabs.find((tb) => tb.id === st.activeRightTabId) ?? st.rightTabs[0] ?? null;
       return {
+        conversation: conversationSnapshot(st),
         workspaceMode: st.workspaceMode,
         railView: st.railView,
         theme: st.theme,

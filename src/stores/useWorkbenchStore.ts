@@ -266,6 +266,7 @@ import { speakCompanionReply } from '../api/voiceClient';
 import i18n, { getLocaleMeta, normalizeLocaleCode, setAppLocale } from '../i18n';
 import type { DetectedAgent, IngressMode } from '../types/agent';
 import type { ReasoningDisplayMode } from '../types/ecosystem';
+import { isConversationDisplay } from '../lib/conversationDisplay';
 import {
   getBuiltInRuntimeOption,
   planRuntimeSwitch,
@@ -445,6 +446,7 @@ interface PersistedPrefs {
   chatFont?: ChatFontPreset;
   chatTextSize?: ChatTextSize;
   reasoningDisplayMode?: ReasoningDisplayMode;
+  reasoningDisplayModeExplicit?: boolean;
   locale?: UiLocale;
   voiceEngine?: VoiceEngineId;
   openAiApiKey?: string;
@@ -469,6 +471,12 @@ function loadPrefs(): PersistedPrefs {
   } catch {
     return {};
   }
+}
+
+export function readSavedConversationDisplay(): ReasoningDisplayMode | null {
+  const { reasoningDisplayMode, reasoningDisplayModeExplicit } = loadPrefs();
+  return reasoningDisplayModeExplicit === true && isConversationDisplay(reasoningDisplayMode)
+    ? reasoningDisplayMode : null;
 }
 
 export function readSavedTheme(): ThemePreference | null {
@@ -1337,6 +1345,7 @@ export interface WorkbenchState {
   chatFont: ChatFontPreset;
   chatTextSize: ChatTextSize;
   reasoningDisplayMode: ReasoningDisplayMode;
+  reasoningDisplayModeExplicit: boolean;
   locale: UiLocale;
   oraPhase: OraPhase;
   runActivity: ReadonlyMap<string, { sessionId: string; state: PersonaState }>;
@@ -1561,7 +1570,7 @@ export interface WorkbenchState {
   setChatSkin: (chatSkin: ChatSkinId) => void;
   setChatFont: (chatFont: ChatFontPreset) => void;
   setChatTextSize: (chatTextSize: ChatTextSize) => void;
-  setReasoningDisplayMode: (mode: ReasoningDisplayMode) => void;
+  setReasoningDisplayMode: (mode: ReasoningDisplayMode, options?: { requirePersistence?: boolean }) => void;
   setLocale: (locale: UiLocale) => void;
   setVoiceEngine: (engine: VoiceEngineId) => void;
   setOpenAiApiKey: (key: string) => void;
@@ -2411,10 +2420,7 @@ const initialChatTextSize: ChatTextSize =
     ? initialPrefs.chatTextSize
     : 'standard';
 const initialReasoningDisplayMode: ReasoningDisplayMode =
-  initialPrefs.reasoningDisplayMode === 'hidden' ||
-  initialPrefs.reasoningDisplayMode === 'minimal' ||
-  initialPrefs.reasoningDisplayMode === 'steps_only' ||
-  initialPrefs.reasoningDisplayMode === 'expanded'
+  isConversationDisplay(initialPrefs.reasoningDisplayMode)
     ? initialPrefs.reasoningDisplayMode
     : initialEffectiveLayout.recommendedReasoningMode;
 const initialLocale = normalizeLocaleCode(initialPrefs.locale ?? i18n.language ?? 'zh-CN');
@@ -3394,6 +3400,9 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   chatFont: initialChatFont,
   chatTextSize: initialChatTextSize,
   reasoningDisplayMode: initialReasoningDisplayMode,
+  reasoningDisplayModeExplicit: isConversationDisplay(initialPrefs.reasoningDisplayMode) &&
+    (initialPrefs.reasoningDisplayModeExplicit === true || (initialPrefs.reasoningDisplayModeExplicit == null &&
+      initialReasoningDisplayMode !== initialEffectiveLayout.recommendedReasoningMode)),
   locale: initialLocale,
   oraPhase: 'idle',
   runActivity: new Map(),
@@ -3625,7 +3634,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     const nextOverrides: WorkspaceLayoutOverrides = applyDefaults ? {} : get().layoutOverrides;
     const effective = resolveEffectiveLayoutConfig(canonicalMode, nextOverrides);
     const nextChatSkin = applyDefaults ? effective.recommendedChatSkin : get().chatSkin;
-    const nextReasoning = applyDefaults
+    const nextReasoning = applyDefaults && !get().reasoningDisplayModeExplicit
       ? effective.recommendedReasoningMode
       : get().reasoningDisplayMode;
 
@@ -3911,9 +3920,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     set({ chatTextSize });
   },
 
-  setReasoningDisplayMode: (reasoningDisplayMode) => {
-    savePrefs({ reasoningDisplayMode });
-    set({ reasoningDisplayMode });
+  setReasoningDisplayMode: (reasoningDisplayMode, options) => {
+    if (!isConversationDisplay(reasoningDisplayMode)) return;
+    const saved = savePrefs({ reasoningDisplayMode, reasoningDisplayModeExplicit: true });
+    if (options?.requirePersistence && (!saved || readSavedConversationDisplay() !== reasoningDisplayMode)) return;
+    set({ reasoningDisplayMode, reasoningDisplayModeExplicit: true });
   },
 
   setLocale: (rawLocale) => {

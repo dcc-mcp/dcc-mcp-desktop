@@ -7,7 +7,7 @@ use std::{path::Path, sync::Arc};
 use tauri::{AppHandle, Manager, Runtime, Webview};
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
-fn production() -> bool {
+pub(super) fn production() -> bool {
     !cfg!(any(test, debug_assertions))
         && !tauri::is_dev()
         && !crate::desktop_lifecycle::is_isolated_mode()

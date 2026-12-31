@@ -3,6 +3,7 @@ import type { CueMeshClient } from './cuemeshClient';
 import { localPermissionMode, type PermissionMode } from '../lib/runOptions';
 import { isDraftThreadId } from '../lib/threadLifecycle';
 import { foregroundPolicyClient } from './foregroundPolicyClient';
+import { rememberReviewBlock, reviewBlock, type AccessReviewBlock } from './accessReview';
 import { inheritedChoice, nativePermission, supportsNativeAsk, type NativeAsk, type NativePermission } from './nativePermission';
 
 export interface SessionPolicyScope {
@@ -302,7 +303,7 @@ export async function readSessionPolicy(client: Connection, scope: SessionPolicy
   if (!record(index) || !Array.isArray(index.sessions)) throw new SessionPolicyError('invalid');
   const owned = index.sessions.filter(s => s?.id === scope.sessionId);
   if (owned.length !== 1) throw new SessionPolicyError('stale');
-  return projectPolicy(client, scope, me, owned[0], raw, true);
+  return projectPolicy(client, scope, me, owned[0], raw, true, !!client.getAuthHeaders().Authorization);
 }
 
 /** Only the selected bridge can resolve its hosted credential. A bridge error is never a legacy grant. */
@@ -330,6 +331,7 @@ export async function readPolicyProof(
 
 function projectPolicy(
   client: PolicySource, scope: SessionPolicyScope, me: unknown, session: unknown, raw: unknown, writable: boolean,
+  authenticatedTransport = false,
 ): SessionPolicy {
   checkScope(client, scope);
   if (!record(me) || !identifier(me.account_id) || !record(session) ||
@@ -351,16 +353,17 @@ function projectPolicy(
     session.external_id == null && session.forked_from == null &&
     (session.thread_kind == null || session.thread_kind === 'chat') && !session.has_voice && !session.is_default_inbox;
   issued.set(policy, { client, revision: scope.connectionRevision, agent: scope.agentId, subject, localChat });
-  // A public-only host has no private review and must not retain owner snapshots for one.
-  if (foregroundPolicyClient && policy.can_write && me.account_id === 'default' &&
-      subject === 'local-owner' && me.auth_method === 'loopback' &&
-      Array.isArray(me.roles) && me.roles.includes('owner') && Array.isArray(me.scopes) &&
-      (me.scopes.includes('*') || me.scopes.includes('account:write')) &&
-      (session.archived === undefined || session.archived === false) && session.closed_at == null &&
-      session.external_id == null && session.forked_from == null &&
-      (session.thread_kind == null || session.thread_kind === 'chat')) {
-    localOwnerReads.set(policy, JSON.stringify(policy));
-  }
+  // Bind an explanation to the same verified read as the private eligibility check.
+  const block = !policy.can_write ? 'readOnly' :
+    authenticatedTransport || me.auth_method !== 'loopback' ? 'localConnection' :
+    me.account_id !== 'default' || subject !== 'local-owner' || !Array.isArray(me.roles) || !me.roles.includes('owner') ||
+      !Array.isArray(me.scopes) || (!me.scopes.includes('*') && !me.scopes.includes('account:write')) ? 'localOwner' :
+    (session.archived !== undefined && session.archived !== false) || session.closed_at != null ||
+      session.external_id != null || session.forked_from != null ||
+      (session.thread_kind != null && session.thread_kind !== 'chat') ? 'localChat' : null;
+  if (block) rememberReviewBlock(policy, block);
+  // A public-only host must not retain a private owner snapshot.
+  if (!block && foregroundPolicyClient) localOwnerReads.set(policy, JSON.stringify(policy));
   return policy;
 }
 
@@ -534,6 +537,20 @@ function exactCodexFull(value: PolicyValues | null) {
     value.sandbox === 'danger-full-access' && value.approval_policy === 'never';
 }
 
+/** Public clients may explain the prerequisites, never infer a local confirmation. */
+export function reviewPrerequisite(policy: SessionPolicy): AccessReviewBlock | null {
+  if (policy.revoked || policy.sync_state === 'revoked') return 'revoked';
+  if (!isManagedPolicy(policy)) return 'provider';
+  if (!policy.can_write) return 'readOnly';
+  if (isDraftThreadId(policy.session_id)) return 'draft';
+  if (policy.session_id.startsWith('personal_')) return 'localChat';
+  const reason = reviewBlock(policy);
+  if (reason) return reason;
+  if (!foregroundPolicyClient) return 'hostRequired';
+  if (!policyChoices(policy).length) return 'pending';
+  return null;
+}
+
 /** Classify a private review candidate. Neither UI state nor a public capability can authorize a run. */
 export function fullAccessTransition(policy: SessionPolicy): 'select' | 'reconfirm' | null {
   if (!foregroundPolicyClient) return null;
@@ -579,11 +596,7 @@ export interface SessionFullAccess {
   verify(stillCurrent: () => boolean): Promise<void>;
 }
 
-/** A normal owner read is necessary for the picker but cannot supply the private review itself. */
-export async function prepareSessionFullAccess(
-  client: Connection, selection: SessionPolicyScope, policy: SessionPolicy,
-): Promise<SessionFullAccess | null> {
-  if (!foregroundPolicyClient) return null;
+function ownerRead(client: Connection, selection: SessionPolicyScope, policy: SessionPolicy) {
   const grant = issued.get(policy);
   if (!grant || grant.client !== client || grant.revision !== selection.connectionRevision ||
       client.getConnectionRevision() !== selection.connectionRevision || grant.agent !== selection.agentId ||
@@ -591,11 +604,35 @@ export async function prepareSessionFullAccess(
       selection.sessionId.startsWith('personal_') || localOwnerReads.get(policy) !== JSON.stringify(policy) ||
       !policy.can_write || !policyChoices(policy).length) return null;
   const origin = client.getBaseUrl();
-  const result = await foregroundPolicyClient.prepare(Object.freeze({ ...selection }), policy, {
+  return {
     origin,
     current: () => client.getConnectionRevision() === selection.connectionRevision && client.getBaseUrl() === origin,
     read: () => readSessionPolicy(client, selection),
+  };
+}
+
+/** No selection, elevation or native confirmation is created by this diagnostic read. */
+export async function inspectSessionReview(
+  client: Connection, scope: SessionPolicyScope, policy: SessionPolicy, current: () => boolean,
+): Promise<AccessReviewBlock | null> {
+  const block = reviewPrerequisite(policy);
+  if (block) return block;
+  const owner = ownerRead(client, scope, policy);
+  if (!owner || !current()) return 'stale';
+  if (!foregroundPolicyClient) return 'hostRequired';
+  return foregroundPolicyClient.inspect(scope, policy, {
+    origin: owner.origin, current: () => current() && owner.current(),
   });
+}
+
+/** A normal owner read is necessary for the picker but cannot supply the private review itself. */
+export async function prepareSessionFullAccess(
+  client: Connection, selection: SessionPolicyScope, policy: SessionPolicy,
+): Promise<SessionFullAccess | null> {
+  if (!foregroundPolicyClient) return null;
+  const owner = ownerRead(client, selection, policy);
+  if (!owner) return null;
+  const result = await foregroundPolicyClient.prepare(Object.freeze({ ...selection }), policy, owner);
   return result && fullAccessTransition(policy) ? result : null;
 }
 

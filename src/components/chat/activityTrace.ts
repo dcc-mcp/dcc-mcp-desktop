@@ -2,9 +2,10 @@ import type { AgentActivity, AgentSourceItem, AgentStreamingStatus } from '@auro
 import { activitySources, publicActivities, publicActivityText } from '../../lib/chatActivity';
 import { isPublicProgressStep } from '../../lib/publicProgress';
 import type { ExecutionStep } from '../../types/workbench';
+import { publicCommandLabel } from '../../lib/publicOperation.mjs';
 
 export type TraceKind = 'command' | 'read' | 'tool' | 'delegate' | 'progress';
-type TraceItem = Exclude<AgentActivity, { kind: 'diff' }>;
+type TraceItem = Exclude<AgentActivity, { kind: 'diff' }> & { resultUnknown?: boolean };
 
 export interface TraceGroup {
   key: string;
@@ -14,7 +15,7 @@ export interface TraceGroup {
 }
 
 const reads = new Set(['read', 'read_file', 'readfile', 'read_text_file', 'read_multiple_files']);
-const commands = new Set(['exec_command', 'run_command', 'shell', 'bash', 'powershell']);
+const commands = new Set(['exec_command', 'commandexecution', 'run_command', 'shell', 'bash', 'powershell']);
 const assignments = new Set(['spawn_agent', 'spawn_subagent', 'assign_subagent', 'delegate_to_agent', 'subagent.assign']);
 
 // Only a structured tool identifier or a receipt establishes the operation.
@@ -51,7 +52,7 @@ function detail(item: AgentActivity, kind: TraceKind, fallback: string): TraceIt
   const { id, status } = item;
   if (kind === 'command') {
     const code = item.kind === 'command' ? item.exitCode : undefined;
-    return { id, status, kind: 'command', command: label,
+    return { id, status, kind: 'command', command: publicCommandLabel(name) || label,
       output: item.kind === 'command' ? publicReceiptText(item.output) : undefined,
       exitCode: Number.isSafeInteger(code) ? code : undefined };
   }
@@ -61,12 +62,29 @@ function detail(item: AgentActivity, kind: TraceKind, fallback: string): TraceIt
 }
 
 /** The caller supplies visibleActivitySteps for just one turn, in stream order. */
-export function traceGroups(visible: readonly ExecutionStep[], active: boolean, labels: Record<TraceKind, string>) {
-  const nonSummary = visible.filter(step => step.kind !== 'summary');
-  const groups: TraceGroup[] = [];
+interface ProgressGroup {
+  kind: 'summary';
+  key: string;
+  text: string;
+  items: [];
+  sources: [];
+}
+
+export function traceGroups(visible: readonly ExecutionStep[], active: boolean, labels: Record<TraceKind, string>,
+  inline = false) {
+  const groups: Array<TraceGroup | ProgressGroup> = [];
   const seen = new Set<string>();
-  publicActivities(nonSummary, active).forEach((item, index) => {
-    const step = nonSummary[index];
+  const activities = publicActivities(visible, active);
+  let next = 0;
+  visible.forEach((step, index) => {
+    if (step.kind === 'summary') {
+      if (inline) {
+        const text = publicActivityText(step.text);
+        if (text) groups.push({ key: JSON.stringify(['summary', step.id, index]), kind: 'summary', text, items: [], sources: [] });
+      }
+      return;
+    }
+    const item = activities[next++];
     const kind = isPublicProgressStep(step) ? 'progress' : operation(item, step.toolName);
     let group = groups.at(-1);
     if (!group || group.kind !== kind) {
@@ -76,7 +94,9 @@ export function traceGroups(visible: readonly ExecutionStep[], active: boolean, 
     // If the projection removed any content, do not offer a partial copy.
     const projected = item.kind === 'command' && item.output !== step.command?.output?.trim()
       ? { ...item, output: undefined } : item;
-    group.items.push(detail(projected, kind, labels[kind]));
+    const row = detail(projected, kind, labels[kind]);
+    if (step.resultUnknown) row.resultUnknown = true;
+    group.items.push(row);
     if (seen.size < 12 && !/[{}]/.test(step.text)) {
       for (const source of activitySources([step])) {
         if (!source.url || seen.has(source.url)) continue;

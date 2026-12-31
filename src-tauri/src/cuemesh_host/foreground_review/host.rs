@@ -21,6 +21,7 @@ pub(crate) struct Host {
     instance: String,
     router: Router,
     proof: DesktopForeground,
+    launchers: Vec<(String, String)>,
     active: tokio::sync::Mutex<()>,
 }
 
@@ -80,6 +81,10 @@ pub(crate) fn attach(
         instance: protected.instance_id.clone(),
         router: cuemesh_server::router(protected.clone()),
         proof,
+        launchers: entries
+            .iter()
+            .map(|(agent, provider, _, _)| ((*agent).to_owned(), (*provider).to_owned()))
+            .collect(),
         active: tokio::sync::Mutex::new(()),
     };
     Ok((protected, Some(Arc::new(host))))
@@ -202,8 +207,15 @@ impl Host {
         main: usize,
         current: impl Fn() -> bool + Send + Sync + 'static,
     ) -> Result<Value, &'static str> {
-        let _active = self.active.try_lock().map_err(|_| DENIED)?;
+        let _active = self.active.try_lock().map_err(|_| "policy_busy")?;
         let selected = mode(&scope)?;
+        if !self
+            .launchers
+            .iter()
+            .any(|(agent, provider)| agent == &scope.agent_id && provider == &scope.provider)
+        {
+            return Err("policy_no_launcher");
+        }
         let content = action.content()?.map(str::to_owned);
         if !current() {
             return Err(STALE);
@@ -355,7 +367,7 @@ pub(crate) async fn desktop_foreground_policy(
         .map_err(|_| STALE)?
         .as_ref()
         .and_then(|server| server.foreground.clone())
-        .ok_or(DENIED)?;
+        .ok_or("policy_no_launcher")?;
     if owner.instance != instance {
         return Err(STALE);
     }
@@ -438,6 +450,12 @@ mod tests {
             let (state, host) = attach(f.state.clone(), Some(1), &programs).unwrap();
             let host = host.unwrap();
             let scope = scope(provider);
+            let mut missing = scope.clone();
+            missing.agent_id = "another-agent".into();
+            assert_eq!(
+                host.invoke(missing, Action::Inspect {}, 1, || true).await,
+                Err("policy_no_launcher")
+            );
             let selected = mode(&scope).unwrap();
             let read = host
                 .invoke(scope.clone(), Action::Inspect {}, 1, || true)

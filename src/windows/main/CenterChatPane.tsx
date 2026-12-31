@@ -64,6 +64,7 @@ import { playUiSound } from '../../lib/uiSounds';
 import { AttachedFileCardList } from '../../components/AgUiWidgets';
 import { BotGeometricAvatar } from '../../components/BotGeometricAvatar';
 import { ActivityTraceDisclosure } from '../../components/chat/ActivityTraceDisclosure';
+import { useThreadActivity } from './useThreadActivity';
 import { TurnOutputAction, TurnOutputScope } from '../../components/chat/TurnOutputScope';
 import { resolveAssistantTurnPresentation } from '../../lib/assistantTurnPresentation';
 import { GeneratedImageCard } from '../../components/chat/GeneratedImageCard';
@@ -1338,10 +1339,12 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
   );
   const isSpecialistActive = Boolean(activeAgentObj && activeAgentObj.id !== leadAgentId);
   const chatAgentId = activeAgentObj?.id || activeThread?.agentId || leadAgentId;
-  const turns = useMemo(
+  const visibleTurns = useMemo(
     () => (activeThread?.turns ?? []).filter((turn) => !isProactiveTurn(turn)),
     [activeThread?.turns],
   );
+  const { turns, status: activityHistory } = useThreadActivity(activeThread, visibleTurns, workbench.liveRosterRevision,
+    workbench.cuemeshOnline && reasoningDisplayMode !== 'hidden');
   const activeSessionId = activeThread?.cuemeshSessionId ?? '';
   const connection = cuemeshClient.getConnectionRevision();
   const lastChange = workbench.modelChanges?.at(-1);
@@ -1557,6 +1560,8 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
     <main ref={paneRef} data-conversation-start={showWelcome && !embedded && !bottomDock ? true : undefined}
       data-creative-home={landing || undefined}
       data-session-id={activeSessionId || undefined}
+      data-conversation-display={reasoningDisplayMode}
+      data-activity-history={activityHistory}
       data-session-draft={activeThread?.isDraft ? 'true' : 'false'}
       className="dcc-chat-pane relative flex min-w-0 flex-1 flex-col overflow-hidden bg-[var(--dcc-canvas)]">
       <AttachmentDropHint active={dropActive} />
@@ -2205,7 +2210,7 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
                     : 'transition-all'
                 }
               >
-                <TurnOutputScope key={JSON.stringify([activeSessionId, turn.runId || turn.id])}>
+                <TurnOutputScope key={JSON.stringify([activeSessionId, turn.runId || turn.id, reasoningDisplayMode])}>
                   <TurnItem turn={turn} sessionId={activeSessionId}
                     portrait={(mobile || embedded) && turn === latestTurn && turn.agentId === leadAgentId}
                     outcome={turn === latestTurn && turn.runId && lastResult?.runId === turn.runId &&

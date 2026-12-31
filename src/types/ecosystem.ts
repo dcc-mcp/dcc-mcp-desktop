@@ -1,4 +1,5 @@
-export type ReasoningDisplayMode = 'hidden' | 'minimal' | 'steps_only' | 'expanded';
+export const conversationDisplayModes = ['hidden', 'minimal', 'steps_only', 'expanded'] as const;
+export type ReasoningDisplayMode = typeof conversationDisplayModes[number];
 
 export interface WecomInstallation {
   id: string;

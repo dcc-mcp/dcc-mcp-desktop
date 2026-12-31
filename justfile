@@ -1,6 +1,9 @@
 set windows-shell := ["powershell.exe", "-NoLogo", "-Command"]
 set shell := ["sh", "-cu"]
 
+rust-runner := "vx node scripts/ci/verify-rust-toolchain.mjs"
+native-target := if os_family() == "windows" { "x86_64-pc-windows-msvc" } else if os() == "macos" { arch() + "-apple-darwin" } else { "x86_64-unknown-linux-gnu" }
+
 default:
     @just --list
 
@@ -47,7 +50,7 @@ test-ai-ui-audit out=".audit-output": build-frontend
 
 # Local autonomous seeded chaos explorer (fresh seed every run, responsive resize + optional fault injection)
 test-chaos steps="45" seed="" fault_rate="0": build-frontend
-    vx node scripts/bombadil-chaos-verify.mjs --serve-dist --steps "{{steps}}" --resize {{ if seed != "" { "--seed " + seed } else { "" } }} {{ if fault_rate != "0" { "--fault-rate " + fault_rate } else { "" } }}
+    vx node scripts/bombadil-chaos-verify.mjs --serve-dist --steps "{{steps}}" --resize --coverage-guided {{ if seed != "" { "--seed " + seed } else { "" } }} {{ if fault_rate != "0" { "--fault-rate " + fault_rate } else { "" } }}
 
 # Synthetic CueMesh transport, real store transitions. No GUI or credentials.
 test-workbench-chaos *args:
@@ -146,6 +149,29 @@ agent-session-stream:
 # Offline client contracts. The live variant requires authenticated local providers.
 test-agent-session:
     vx node node_modules/vitest/vitest.mjs run src/api/agentSession.test.ts src/lib/clientHealth.test.ts src/windows/main/composer/runtimeConversation.test.ts src/windows/main/composer/runtimeDiscovery.test.ts src/stores/useWorkbenchStore.modelCompatibility.test.ts src/stores/projectThread.test.ts src/api/sessionPolicy.test.ts src/stores/useWorkbenchStore.assistantSwitch.test.ts src/windows/main/composer/useRuntimeRefresh.test.ts src/windows/main/cuemesh/client.policy.test.ts src/stores/sessionPolicyDispatch.test.ts src/stores/sessionChoice.test.ts src/api/cuemeshClient.modelPreferences.test.ts src/components/chat/EffortSlider.test.ts
+
+# Keyboard-free activity rendering and local permission diagnostics.
+test-agent-conversation: test-agent-session
+    vx node node_modules/vitest/vitest.mjs run src/windows/main/ConversationDisplay.dom.test.tsx src/windows/main/ConversationDisplay.bridge.test.tsx src/windows/main/ConversationBehavior.test.ts src/components/chat/ActivityTraceDisclosure.test.ts src/windows/main/composer/ExecutionPolicyMenu.test.ts src/api/foregroundPolicyClient.test.ts src/lib/sessionActivity.test.ts src/stores/foregroundPolicy.test.ts src/lib/interfaceActionCatalog.test.ts
+    vx node scripts/check-locales.mjs
+
+# Real CueMesh HTTP, SSE, MCP and SQLite. No model, microphone or window.
+test-agent-conversation-live cuemesh:
+    vx node scripts/tests/run-conversation-contract.mjs "{{cuemesh}}"
+
+# Build native prerequisites once per invocation, without reinstalling npm packages.
+prepare-agent-native: (fetch-sidecars native-target)
+    {{ rust-runner }} cargo build --locked --manifest-path src-tauri/Cargo.toml -p dcc-voice-bridge --bin dcc-voice-bridge --target {{native-target}} --release
+    vx node scripts/ci/stage-voice-bridge.mjs {{native-target}}
+    vx node node_modules/vite/bin/vite.js build
+
+# No echoes. Each dependent recipe owns and cleans up its own service.
+test-agent-automation cuemesh: test-agent-conversation (test-agent-conversation-live cuemesh) prepare-agent-native test-codebuddy-switch test-agent-session-live test-agent-session-drafts
+
+# Explicit local installation check. No launcher is started or authorized.
+[windows]
+test-agent-launchers: prepare-agent-native
+    {{ rust-runner }} cargo test --locked --manifest-path src-tauri/Cargo.toml --bin dcc-mcp-desktop -- --include-ignored cuemesh_host::desktop_engines::policy_program:: cuemesh_host::foreground_review:: --test-threads=1
 
 test-agent-session-live:
     vx node scripts/tests/run-agent-contract.mjs

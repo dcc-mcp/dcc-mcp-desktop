@@ -39,7 +39,8 @@ function codexBin() {
 }
 
 function testBinary() {
-  const result = spawnSync('vx', ['cargo', 'test', '--manifest-path', 'src-tauri/Cargo.toml',
+  const result = spawnSync(process.execPath, ['scripts/ci/verify-rust-toolchain.mjs', 'cargo', 'test',
+    '--manifest-path', 'src-tauri/Cargo.toml',
     '--locked', '--bin', 'dcc-mcp-desktop', '--no-run', '--message-format=json'], {
     env: { ...process.env, RUSTUP_AUTO_INSTALL: '0' }, encoding: 'utf8', windowsHide: true,
     maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'inherit'],
@@ -86,7 +87,8 @@ await runContract(async ({ root, launchHost, launchClient }) => {
     CUEMESH_PERSONAL_DIR: join(root, 'personal'), CUEMESH_ARTIFACTS_DIR: join(root, 'artifacts'),
     CUEMESH_AUTO_UPGRADE: 'false', DCC_MCP_DISABLE_UPDATE_CHECK: '1', DISABLE_AUTOUPDATER: '1',
     TEMP: root, TMP: root, TMPDIR: root, DCC_BUDDY_CONTRACT_PATH: path.join(delimiter),
-    DCC_BUDDY_CONTRACT_TOKEN: secret, DCC_BUDDY_CONTRACT_FALLBACK: find('codebuddy') || find('workbuddy-code') || '',
+    DCC_BUDDY_CONTRACT_TOKEN: secret,
+    ...(!windows && { DCC_BUDDY_CONTRACT_FALLBACK: find('codebuddy') || find('workbuddy-code') || '' }),
     ...(codebuddy && { DCC_BUDDY_CONTRACT_AGENT: 'codebuddy' }),
     ...(echo && { DCC_BUDDY_CONTRACT_ECHO: nonce }),
   });

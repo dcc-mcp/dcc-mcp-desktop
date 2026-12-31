@@ -48,7 +48,8 @@ const contract = {
   commands: {
     targets: { scope: 'connection' },
     readiness: { scope: 'connection', readOnly: true, mayConsumeQuota: false },
-    inspect: { scope: 'session' },
+    inspect: { scope: 'session', readOnly: true, mayConsumeQuota: false,
+      permissionStatus: 'policy.fullAccess', agentCanGrant: false },
     select: { scope: 'session', required: ['kind', 'value', 'expectedModel', 'expectedEffort', 'expectedRevision'],
       kinds: ['model', 'effort'], optionalInStream: ['afterRunId'] },
     switch: { scope: 'session', streamOnly: true, destination: 'existing-session' },

@@ -10,8 +10,7 @@ import {
 import type { SessionPolicyErrorCode } from '../../../api/sessionPolicy';
 import { policySelection } from './PermissionStatus';
 import { AccessReview, type AccessReviewRequest } from './AccessReview';
-import { fullAccessConfirmed, supportsFullAccess } from '../../../stores/sessionPolicy';
-import { canConfirmFullAccess, captureFullAccessGuard, includesFullAccess } from '../../../stores/foregroundPolicy';
+import { accessReviewStatus, captureFullAccessGuard, includesFullAccess } from '../../../stores/foregroundPolicy';
 import './executionPolicy.css';
 
 interface Props {
@@ -51,11 +50,11 @@ export function ExecutionPolicyMenu({ sessionId, agentId, busy, live, liveMode, 
   const configured = local ? draftPermissionChoice(workbench) :
     record ? policySelection(record) : null;
   const existingFull = includesFullAccess(record);
-  const eligible = !!scope && !!record && supportsFullAccess(record);
-  const full = !locked && eligible && canConfirmFullAccess(scope, record);
-  const unavailable = !scope ? 'draft' : eligible && persistentMode ? 'continuous' :
-    existingFull || eligible ? 'unavailable' : 'noBridge';
-  const confirmed = fullAccessConfirmed(scope, record);
+  const access = accessReviewStatus(scope, busy, live);
+  const full = access.state === 'needs_local_review' || access.state === 'confirmed';
+  const confirmed = access.state === 'confirmed';
+  const unavailable = access.reason;
+  const retryable = ['background', 'stale', 'readFailed', 'pending', 'unverified', 'runtime'].includes(unavailable ?? '');
   const pending = selection ?? configured;
   const changed = pending !== configured && pending !== null && choices.includes(pending);
   const canSave = !locked && changed && (local || current?.canSave);
@@ -73,6 +72,15 @@ export function ExecutionPolicyMenu({ sessionId, agentId, busy, live, liveMode, 
     setRejected(false);
     if (scope && !live) void load(scope);
   }, [scope, load, live]);
+
+  useEffect(() => {
+    // The host never activates a window to inspect privileges. Re-read only when
+    // the operator returns to this already-open picker.
+    if (!scope || busy || live || unavailable !== 'background' || typeof window === 'undefined') return;
+    const returned = () => { void load(scope); };
+    window.addEventListener('focus', returned);
+    return () => window.removeEventListener('focus', returned);
+  }, [scope, busy, live, unavailable, load]);
 
   useEffect(() => {
     if (review && (!sameSessionPolicyScope(scope, review.scope) || live || busy ||
@@ -96,22 +104,23 @@ export function ExecutionPolicyMenu({ sessionId, agentId, busy, live, liveMode, 
 
   return <div className="dcc-policy-sheet dcc-scroll-thin" data-testid="execution-policy-panel"
     data-policy-binding={sessionPolicyBindingKey(scope)} data-policy-session-id={scope?.sessionId ?? undefined}
-    data-policy-agent-id={scope?.agentId ?? undefined}>
+    data-policy-agent-id={scope?.agentId ?? undefined}
+    data-access-state={access.state} data-access-reason={access.reason ?? undefined}>
     <header>
       <h3>{t('executionPolicy.title')}</h3>
       <span>{live && liveMode ? t(liveMode === 'read-only' ? 'executionPolicy.callRead' : 'executionPolicy.callWorkspace')
         : t(local ? 'executionPolicy.draft' : 'executionPolicy.conversation')}</span>
     </header>
-    <p role="status">{!locked && persistentMode && supportsFullAccess(record) && !full && !changed
-      ? t('accessReview.disableContinuation')
-      : rejected || (existingFull && !full && !busy && !live && !saving && !changed)
-      ? t('accessReview.unavailable')
+    <p role="status">{rejected ? t('accessReview.unverified')
       : existingFull && !confirmed && full && !changed ? t('accessReview.reconfirm')
       : t('executionPolicy.status.' + message)}</p>
+    {(busy || live || status === 'revoked') && unavailable && (
+      <p data-locked-access={unavailable}><strong>{t('accessReview.title')}</strong> · {t('accessReview.' + unavailable)}</p>
+    )}
     {!live && !busy && status !== 'revoked' && (
       <div role="radiogroup" aria-label={t('executionPolicy.title')}>
         <button type="button" className="dcc-policy-choice" data-policy-choice="full"
-          data-unavailable-access={full || saving ? undefined : unavailable}
+          data-unavailable-access={unavailable ?? undefined}
           role="radio" aria-haspopup={full ? 'dialog' : undefined} aria-checked={confirmed && !selection}
           disabled={!full || confirmed || !!review}
           onClick={() => {
@@ -127,7 +136,7 @@ export function ExecutionPolicyMenu({ sessionId, agentId, busy, live, liveMode, 
           <ShieldAlert size={16} aria-hidden />
           <span className="min-w-0 flex-1">
             <strong>{t('accessReview.title')}</strong>
-            <span>{t(full || saving ? 'accessReview.subtitle' : 'accessReview.' + unavailable)}</span>
+            <span>{t(unavailable ? 'accessReview.' + unavailable : 'accessReview.subtitle')}</span>
           </span>
           {confirmed && <Check size={15} aria-hidden />}
         </button>
@@ -153,7 +162,7 @@ export function ExecutionPolicyMenu({ sessionId, agentId, busy, live, liveMode, 
       setRejected(result === 'unavailable');
       if (result === 'confirmed') onClose();
     }} />}
-    {scope && !live && !busy && (current?.error || failure || status === 'ready' && !current?.canSave) &&
+    {scope && !live && !busy && !saving && (current?.error || failure || retryable || status === 'ready' && !current?.canSave) &&
       status !== 'revoked' && status !== 'unsupported' && (
         <button type="button" className="dcc-policy-reload" onClick={() => {
           setSelection(null);

@@ -1,4 +1,5 @@
-//! Native foreground dispatch never follows a shell shim or searches PATH.
+//! The service selects the launcher. Native dispatch accepts only an independently
+//! verified installation and never executes a command shim.
 use super::{local::Pinned, signature, trust::Engine};
 use std::path::{Path, PathBuf};
 use windows::Win32::{
@@ -105,18 +106,14 @@ pub(super) fn workbuddy() -> Option<(PathBuf, PathBuf, Vec<Pinned>)> {
         return None;
     }
     let programs = system_programs()?;
-    let node_root = if let Some(explicit) = std::env::var_os("WORKBUDDY_CODE_BIN") {
-        let path = PathBuf::from(explicit);
-        if path.file_name()? != "codebuddy.cmd" {
-            return None;
-        }
-        let canonical = path.canonicalize().ok()?;
-        Path::new(canonical.to_str()?.strip_prefix(r"\\?\")?)
-            .parent()?
-            .to_path_buf()
-    } else {
-        system_packages()?.parent()?.to_path_buf()
-    };
+    // CueMesh may have skipped a stale npm shim. Match its selected Node
+    // installation, not the system default or an arbitrary fallback.
+    let launcher = cuemesh_server::desktop_codebuddy_launcher()?;
+    if !launcher.is_absolute() || launcher.file_name()? != "codebuddy.cmd" {
+        return None;
+    }
+    let root = launcher.parent()?.canonicalize().ok()?;
+    let node_root = Path::new(root.to_str()?.strip_prefix(r"\\?\")?).to_path_buf();
     if !system_node_root(&programs, &node_root) {
         return None;
     }
