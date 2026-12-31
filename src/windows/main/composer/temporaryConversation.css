@@ -1,0 +1,43 @@
+.dcc-temporary {
+  box-sizing: border-box;
+  width: min(38rem, calc(100vw - 24px));
+  height: min(32rem, calc(100vh - 32px));
+  max-width: calc(100vw - 24px);
+  max-height: calc(100vh - 32px);
+  margin: auto;
+  padding: clamp(12px, 2vw, 20px);
+  border: 1px solid var(--dcc-border-strong);
+  border-radius: 18px;
+  background: var(--dcc-card);
+  color: var(--dcc-text);
+  box-shadow: var(--dcc-shadow-pop);
+}
+
+.dcc-temporary[open] { display: flex; }
+.dcc-temporary::backdrop { background-color: color-mix(in srgb, var(--dcc-canvas) 76%, transparent); }
+.dcc-temporary-line {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+  line-height: 1.6;
+  color: var(--dcc-chat-text);
+}
+
+.dcc-temporary-line[data-speaker="user"] {
+  width: fit-content;
+  max-width: 86%;
+  margin-inline-start: auto;
+  padding: 8px 13px;
+  border-radius: 16px;
+  background: var(--dcc-user);
+  color: var(--dcc-text);
+}
+
+.dcc-temporary-editor {
+  border-radius: 15px;
+  border: 1px solid var(--dcc-border-strong);
+  background: var(--dcc-canvas);
+  color: var(--dcc-text);
+}
+.dcc-temporary-editor:focus-within { border-color: var(--dcc-secondary); }
+.dcc-temporary-editor textarea { outline: none; color: inherit; }

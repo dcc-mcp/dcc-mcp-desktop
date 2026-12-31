@@ -1,4 +1,7 @@
-import { SessionPolicyError, isManagedPolicy, managedAcp, policyChoices, scopedExecutionSandbox, type PolicyValues, type SessionPolicy } from './sessionPolicy';
+import {
+  SessionPolicyError, isManagedPolicy, managedAcp, nativePolicyIssue, policyChoices, scopedExecutionSandbox,
+  type PolicyValues, type SessionPolicy,
+} from './sessionPolicy';
 
 export type LivePermission = 'read-only' | 'workspace-write';
 
@@ -56,8 +59,18 @@ export function liveSessionPermission(policy: SessionPolicy | null): LivePermiss
         (policy.provider === 'generic-acp' || policy.provider === 'model-api')) return 'read-only';
     throw new SessionPolicyError('unsupported');
   }
-  // Send the verified sandbox, never the raw "never" approval flag. The
-  // legacy call wire can require another confirmation inside that scope.
+  // A fallback receipt cannot grant permissions on a different provider.
+  // The sole portable plan is a verified read-only policy on both sides.
+  if (policy.readbackProvider) {
+    if (policy.sync_state !== 'effective' || policy.revision < 1 || !policy.proven_callable ||
+        policy.last_source !== 'native_readback' || policy.execution_class !== 'interactive_bounded' ||
+        !policy.configured || !policy.effective || nativePolicyIssue(policy) ||
+        nativePermission(policy.provider, policy.configured) !== 'read-only' ||
+        nativePermission(policy.readbackProvider, policy.effective) !== 'read-only' ||
+        !policyChoices(policy).includes('plan')) throw new SessionPolicyError('unverified');
+    return 'read-only';
+  }
+  // The service resolves the saved approval rule only for a matching call sandbox.
   const scoped = scopedExecutionSandbox(policy);
   if (scoped) {
     if (scoped === 'workspace-write' && policy.can_write !== true) throw new SessionPolicyError('forbidden');

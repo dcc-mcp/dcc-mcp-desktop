@@ -80,6 +80,21 @@ impl RpcClient {
     ) -> Result<Arc<Self>, RpcError> {
         let resolved = resolve_program(program);
         let mut command = Command::new(resolved.as_deref().unwrap_or(program));
+        command.args(args);
+        if let Some(cwd) = cwd {
+            command.current_dir(cwd);
+        }
+        for (key, value) in envs {
+            command.env(key, value);
+        }
+        Self::launch(command, false)
+    }
+
+    /// Callers supplying a preconfigured child still use the same pipe and tree cleanup.
+    pub(crate) fn launch(
+        mut command: Command,
+        reject_callbacks: bool,
+    ) -> Result<Arc<Self>, RpcError> {
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -92,16 +107,9 @@ impl RpcClient {
             command.process_group(0);
         }
         command
-            .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
-        if let Some(cwd) = cwd {
-            command.current_dir(cwd);
-        }
-        for (key, value) in envs {
-            command.env(key, value);
-        }
         for key in STRIPPED_ENV {
             command.env_remove(key);
         }
@@ -142,6 +150,13 @@ impl RpcClient {
                     let Ok(value) = serde_json::from_str::<Value>(trimmed) else {
                         continue;
                     };
+                    // Never confuse a provider request with the reply to our own numeric ID.
+                    if reject_callbacks
+                        && value.get("method").is_some()
+                        && value.get("id").is_some()
+                    {
+                        break;
+                    }
                     if let Some(id) = value.get("id").and_then(Value::as_u64) {
                         let waiter = pending.lock().expect("pending map poisoned").remove(&id);
                         if let Some(waiter) = waiter {

@@ -113,6 +113,7 @@ import { readNativeClipboardFiles } from '../../api/clipboardClient';
 import { currentRuntime } from './composer/modelChoices';
 import { getBuiltInRuntimeOption } from '../../lib/runtimeCatalog';
 import { useModelWarmup } from './composer/modelDirectory';
+import { TemporaryEntry } from './composer/TemporaryEntry';
 import { effortLabel, effortScale, effortTone } from '../../lib/effortScale';
 import '../../components/chat/effortSlider.css';
 import { attachmentBatch, hasAttachmentFiles, type AttachmentBatch } from '../../vendor/conversation/attachment-files.js';
@@ -126,6 +127,7 @@ import { currentLinkedDcc, linkedDcc } from '../../platform/linkedDcc';
 import { cuemeshClient } from '../../api/cuemeshClient';
 import { engineOwner, ownerKey, pendingFor, useEngineSelections } from '../../stores/engineSelection';
 
+const TemporaryConversation = lazy(() => import('./composer/TemporaryConversation'));
 const ExecutionPolicyMenu = lazy(() => import('./composer/ExecutionPolicyMenu')
   .then(module => ({ default: module.ExecutionPolicyMenu })));
 const loadModelPicker = () => import('./composer/ComposerModelPicker');
@@ -278,6 +280,8 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
     showToast,
   } = workbench;
 
+  const [temporary, setTemporary] = useState<(import('../../api/temporaryConversation').TemporaryTarget & { scope: string }) | null>(null);
+  const dismissTemporary = useCallback(() => setTemporary(null), []);
   const [plusMenuOpen, setPlusMenuOpen] = useState(false);
   const [plusSubView, setPlusSubView] = useState<'root' | 'dcc'>('root');
   const [dccFilterQuery, setDccFilterQuery] = useState('');
@@ -1350,9 +1354,39 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
       (activeThread.turns.length > 0 || activeThread.running || Boolean(activeThread.activeRunId)),
   );
   const showContext = layered && !workspaceBarExpanded && !existingThread;
+  const privateScope = JSON.stringify([ownerKey(owner), pickerAgent, modelCatalog.currentModel, activeBackend]);
+  const privateBlocked = voiceListening || isLiveCallActive(livePhase) || linkedFollowUp || !workbench.cuemeshOnline;
+  const closeTemporary = privateBlocked || (!!temporary && temporary.scope !== privateScope);
+  useEffect(() => {
+    if (closeTemporary && temporary) dismissTemporary();
+  }, [closeTemporary, temporary, dismissTemporary]);
+
+  function temporaryCandidate() {
+    const model = modelCatalog.currentModel;
+    return !embedded && !!pickerAgent && !!model && activeBackend === 'codex' && !selectedPlan &&
+      !privateBlocked && !synchronizingModel && !modelCatalog.unconfirmed &&
+      modelCatalog.models.some(item => item.value === model && !item.disabled) &&
+      cuemeshClient.isCurrentModelCatalog(modelCatalog, pickerAgent, policySession);
+  }
+
+  function beginTemporary() {
+    closePicker();
+    const model = modelCatalog.currentModel;
+    if (!pickerAgent || !model || !temporaryCandidate()) {
+      showToast(t('temporary.choose'));
+      return;
+    }
+    setTemporary({
+      scope: privateScope, agent: pickerAgent, model, label: displayedModel, origin: cuemeshClient.getBaseUrl(),
+      connection: cuemeshClient.getConnectionRevision(),
+    });
+  }
 
   return (
     <div ref={rootContainerRef} className="dcc-composer shrink-0 px-3 pb-4 pt-1 sm:px-5 lg:px-6">
+      {temporary && !closeTemporary && <Suspense fallback={null}>
+        <TemporaryConversation target={temporary} dismiss={dismissTemporary} />
+      </Suspense>}
       <div className="relative mx-auto w-full max-w-[min(840px,100%)]">
         {/* Queued Messages Card (strictly scoped to the active thread) */}
         {visibleQueuedPrompts.length > 0 && (
@@ -2446,6 +2480,11 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
                             </span>
                           </span>
                         </button>
+                        {plusMenuOpen && pickerAgent && temporaryCandidate() && (
+                          <TemporaryEntry agent={pickerAgent} scope={privateScope}
+                            origin={cuemeshClient.getBaseUrl()} connection={cuemeshClient.getConnectionRevision()}
+                            onOpen={beginTemporary} />
+                        )}
 
                         <button
                           type="button"

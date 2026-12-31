@@ -1181,6 +1181,16 @@ pub struct DccSetupReceipt {
     verified: bool,
 }
 
+pub(crate) fn trusted_main_webview(webview: &tauri::Webview) -> bool {
+    let Ok(url) = webview.url() else { return false };
+    let dev = if tauri::is_dev() {
+        webview.app_handle().config().build.dev_url.as_ref()
+    } else {
+        None
+    };
+    dcc_setup_caller(webview.label(), webview.window().label(), &url, dev)
+}
+
 fn dcc_setup_caller(label: &str, window: &str, url: &Url, dev: Option<&Url>) -> bool {
     if label != "main"
         || window != "main"
@@ -1240,13 +1250,7 @@ pub async fn verify_dcc_setup_host(
     request: DccSetupCheck,
 ) -> Result<DccSetupReceipt, &'static str> {
     const DENIED: &str = "DCC setup host is unavailable";
-    let dev = if tauri::is_dev() {
-        webview.app_handle().config().build.dev_url.as_ref()
-    } else {
-        None
-    };
-    let url = webview.url().map_err(|_| DENIED)?;
-    if !dcc_setup_caller(webview.label(), webview.window().label(), &url, dev) {
+    if !trusted_main_webview(&webview) {
         return Err(DENIED);
     }
     dcc_setup_receipt(

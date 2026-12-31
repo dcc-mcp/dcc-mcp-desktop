@@ -760,6 +760,94 @@ describe('recovering an interrupted voice conversation', () => {
 
 const select = (model: string) => state().syncRunOptions({ sessionId, model, modelLabel: model.toUpperCase() });
 
+describe('voice approval receipts', () => {
+  const approval = { callId: 'call_a', sessionId, runId: 'run_one', approvalId: 'card_one' };
+  const closed = { ...approval, accepted: true, approvalResolved: true, decision: 'approved' };
+  async function start() {
+    const voice = fixture();
+    await state().toggleCall(dial);
+    const events = new EventTarget();
+    const resolved = vi.fn();
+    const requested = vi.fn();
+    events.addEventListener('dcc:live-approval-requested', requested);
+    events.addEventListener('dcc:live-approval-resolved', resolved);
+    vi.stubGlobal('window', Object.assign(events, { setTimeout, clearTimeout, setInterval, clearInterval }));
+    const announce = (data = approval) => voice.event('live.approval.requested', { ...data, title: 'Read the file' });
+    return { voice, resolved, requested, announce };
+  }
+
+  it('clears exactly one pending card on a POST receipt without waiting for the stream', async () => {
+    const { voice, resolved, requested, announce } = await start();
+    announce();
+    announce();
+    voice.post.mockResolvedValueOnce(closed);
+    voice.speak('同意');
+    await vi.advanceTimersByTimeAsync(1);
+    expect(resolved).toHaveBeenCalledOnce();
+    expect(resolved.mock.calls[0][0].detail).toEqual({ sessionId, runId: 'run_one', approvalId: 'card_one' });
+    expect(state().progressLabel).toBe('');
+    voice.event('live.approval.audit', closed);
+    voice.event('live.approval.resolved', approval);
+    announce();
+    expect(resolved).toHaveBeenCalledOnce();
+    expect(requested).toHaveBeenCalledOnce();
+    expect(voice.post).toHaveBeenCalledOnce();
+  });
+
+  it('handles a durable denial before the HTTP response without clearing newer progress', async () => {
+    const { voice, resolved, announce } = await start();
+    announce();
+    const pending = deferred<typeof closed>();
+    voice.post.mockReturnValueOnce(pending.promise);
+    voice.speak('拒绝');
+    voice.event('live.approval.resolved', approval);
+    expect(resolved).toHaveBeenCalledOnce();
+    voice.event('live.run.progress', { runId: 'new_run', detail: 'Checking next file' });
+    pending.resolve({ ...closed, decision: 'denied' });
+    await vi.advanceTimersByTimeAsync(1);
+    expect(state().progressLabel).toBe('Checking next file');
+    expect(resolved).toHaveBeenCalledOnce();
+  });
+
+  it('keeps ambiguous cards visible and accepts only a later matching committed decision', async () => {
+    const { voice, resolved, announce } = await start();
+    announce();
+    announce({ ...approval, approvalId: 'card_two' });
+    const ambiguous = { accepted: true, requiresUi: true, approvalResolved: false, reason: 'ambiguous_approval',
+      callId: 'call_a', sessionId };
+    voice.post.mockResolvedValueOnce(ambiguous);
+    voice.speak('同意');
+    await vi.advanceTimersByTimeAsync(1);
+    expect(state().caption).toMatch(/多个|多项|more than one|multiple|複数/i);
+    expect(resolved).not.toHaveBeenCalled();
+    for (const refused of [
+      { ...closed, approvalResolved: false }, { ...closed, accepted: false },
+      { ...closed, callId: 'other' }, { ...closed, sessionId: 'other' },
+      { ...closed, session_id: 'other' }, { ...closed, run_id: 'other' },
+    ]) voice.event('live.approval.audit', refused);
+    expect(resolved).not.toHaveBeenCalled();
+    voice.event('live.approval.audit', { ...closed, decision: 'denied' });
+    expect(resolved).toHaveBeenCalledOnce();
+    expect(state().progressLabel).toBe('Read the file');
+  });
+
+  it('never accepts a mismatched or retired utterance receipt, even on a reused approval ID', async () => {
+    const { voice, resolved, announce } = await start();
+    announce();
+    const other = { ...closed, sessionId: 'another' };
+    voice.post.mockResolvedValueOnce(other);
+    voice.speak('同意');
+    await vi.advanceTimersByTimeAsync(1);
+    const pending = deferred<typeof closed>();
+    voice.post.mockReturnValueOnce(pending.promise);
+    voice.speak('拒绝');
+    await state().hangUp();
+    pending.resolve(closed);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(resolved).not.toHaveBeenCalled();
+  });
+});
+
 describe('confirmed execution options', () => {
   it('keeps the previous model while pending and never writes a stale override on spoken turns', async () => {
     const voice = fixture();

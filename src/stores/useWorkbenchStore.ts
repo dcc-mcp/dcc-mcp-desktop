@@ -171,6 +171,7 @@ import {
   type NavHistoryEntry,
 } from '../lib/workbenchNavigation';
 import {
+  classifyTurnFailure,
   createDraftThreadId,
   isDraftThreadId,
   isRawSessionIdTitle,
@@ -7409,10 +7410,13 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       const withdrawn = err instanceof SessionPolicyError && !panelAttempt && !useOwnInputs &&
         overrideText === undefined && admitting.get(turnId) === admission &&
         ((!admission.submitted && err.code === 'unsafe') || (err.code === 'cancelled' && !!foreground));
+      // A provider may echo user input in a rejected response. Preserve only
+      // the failure category and the same closed detail shown in the chat.
+      const failure = classifyTurnFailure(message);
       endSpan(turnSpan.spanId, withdrawn ? { status: 'ok', meta: { withdrawn: true } } : {
         status: 'error',
         ttftMs: firstTokenMs,
-        meta: { error: message },
+        meta: { error: failure.kind, detail: failure.rawDetail || undefined },
       });
       if (engineTurn) engineTurn.finish(false);
       if (panelAttempt && (connection !== cuemeshClient.getConnectionRevision() ||

@@ -72,6 +72,25 @@ describe('session approval binding', () => {
     }
   });
 
+  it('does not resurrect a voice decision from a racing GET or the next session refresh', async () => {
+    const control = store.getState();
+    const peer = card('a', 'other-run');
+    control.upsertPendingApproval(peer);
+    let release!: (rows: CueMeshPendingApproval[]) => void;
+    const read = vi.mocked(client.listSessionApprovals);
+    read.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+    const refresh = control.refreshSessionApprovals('a');
+    control.removePendingApproval('a', 'run-a', 'callback');
+    release([card('a', 'run-a'), peer]);
+    await refresh;
+    expect(pending('a').map(row => row.run_id)).toEqual(['other-run']);
+    read.mockResolvedValueOnce([card('a', 'run-a'), peer]);
+    await control.refreshSessionApprovals('a');
+    expect(pending('a').map(row => row.run_id)).toEqual(['other-run']);
+    expect(pending('b').map(row => row.run_id)).toEqual(['run-b']);
+    expect(client.decideRunApproval).not.toHaveBeenCalled();
+  });
+
   it('only clears the matching run when two pending callbacks share an ID', () => {
     store.getState().upsertPendingApproval(card('a', 'other-run'));
     store.getState().removePendingApproval('a', 'run-a', 'callback');

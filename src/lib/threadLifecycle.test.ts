@@ -393,6 +393,17 @@ describe('threadLifecycle', () => {
     expect(JSON.stringify(rejected)).not.toContain('LEAK_TOKEN_991');
   });
 
+  it.each(['CueMesh HTTP 422', 'Invalid run input'])('limits replayed %s fields to the run schema', prefix => {
+    for (const field of ['private-file.txt', 'PRIVATE_MARKER_49', 'options.fake_code', 'options.model.foo']) {
+      const failure = classifyTurnFailure(`${prefix} (${field}): selected model not supported`);
+      expect(failure.rawDetail).toBe(prefix);
+      expect(failure.canRetry).toBe(false);
+    }
+    for (const field of ['options.model', 'content', 'options.skill_ids', 'options.permission_mode']) {
+      expect(classifyTurnFailure(`${prefix} (${field}): private-file.txt`).rawDetail).toBe(`${prefix} (${field})`);
+    }
+  });
+
   it('projects closed diagnostics for rate_limit, model_rejected, reconciliation, and dcc_cua failures', () => {
     expect(classifyTurnFailure('CueMesh HTTP 500 (/api/v1/sessions/ses_42900401/runs): upstream panic').rawDetail).toBe('HTTP 500');
     expect(classifyTurnFailure('window_already_held_on_connection: queue_unavailable /tmp/secret').rawDetail).toBe('window_already_held_on_connection, queue_unavailable');

@@ -751,9 +751,7 @@ const TurnItem = memo(function TurnItem({
                     {t('chat.runFailedCompact', '执行失败，请重试')}
                   </div>
                   <div className="text-[11.5px] leading-relaxed text-[var(--dcc-secondary)]">
-                    {turn.steps.find((st) => st.status === 'failed')?.text ||
-                      turn.steps.find((st) => st.status === 'failed')?.toolName ||
-                      '当前模型执行中断或未返回有效内容，可直接重试或切换其他模型后再试。'}
+                    {t('chat.failure.genericHint')}
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5 pt-1">
                     <button

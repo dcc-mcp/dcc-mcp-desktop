@@ -442,6 +442,55 @@ it('can select a verified existing chat while excluding placeholders and unrelat
   expect(globalThis.fetch).not.toHaveBeenCalled();
 });
 
+it('offers the exact paired chat before either side sends another message', async () => {
+  selectOnlineThread();
+  const current = useWorkbenchStore.getState();
+  const first = { ...current.threads[0], agentId: 'workbuddy', id: 'pair-a', cuemeshSessionId: 'ses_pair_a' };
+  const other = { ...first, id: 'unrelated', cuemeshSessionId: 'ses_unrelated', title: 'Another conversation' };
+  const empty = { ...first, agentId: 'codex', id: 'pair-b', cuemeshSessionId: 'ses_pair_b', turns: [] };
+  const agents = ['workbuddy', 'codex'].map(id => ({
+    ...current.cuemeshAgents[0], id, name: id, can_chat: true, available: true,
+  }));
+  const runtimes = agents.map(({ id }) => ({ agent_id: id, type: id, entrypoints: { acp: {
+    protocol: id === 'codex' ? 'codex-app-server' : 'acp', transport: 'command', available: true, configured: true,
+  } } }));
+  const createChat = vi.fn(async () => {
+    useWorkbenchStore.setState({ activeThreadId: empty.id, activeAgentId: empty.agentId,
+      composerText: '', threads: [other, empty, first] });
+    return empty.id;
+  });
+  const resume = vi.fn(async (threadId: string) => {
+    useWorkbenchStore.setState({ activeThreadId: threadId, activeAgentId: first.agentId });
+  });
+  useWorkbenchStore.setState({ activeThreadId: first.id, activeAgentId: first.agentId, threads: [other, first],
+    cuemeshAgents: agents, cuemeshRuntimes: runtimes, createRuntimeThread: createChat, selectThread: resume });
+  vi.spyOn(cuemeshClient, 'getEngineOptions').mockResolvedValue({ ...engineCatalog, current_engine: 'other', engines: [] });
+  vi.spyOn(cuemeshClient, 'listAgents').mockResolvedValue(agents);
+  vi.spyOn(cuemeshClient, 'listRuntimes').mockResolvedValue({
+    runtimes, inventory: { installed: [], probes: [], pending: false }, installedCommands: [],
+  });
+  vi.spyOn(cuemeshClient, 'getSessionMeta').mockResolvedValue({
+    id: first.cuemeshSessionId, agent_id: first.agentId, updated_at: '2026-01-01T00:00:00Z', status: 'open',
+  });
+  await act(async () => { show({ engine: first.agentId, agentId: first.agentId }); });
+  click('composer-runtime-codex');
+  click('composer-runtime-default');
+  await act(async () => { click('composer-runtime-new-chat'); });
+  expect(createChat).toHaveBeenCalledOnce();
+  act(() => view.unmount());
+  await act(async () => { show({ engine: empty.agentId, agentId: empty.agentId }); });
+  click('composer-runtime-workbuddy');
+  expect(view.root.findAllByProps({ 'data-testid': 'composer-runtime-default' })).toHaveLength(0);
+  expect(createChat).toHaveBeenCalledOnce();
+  click('composer-runtime-resume');
+  const choices = view.root.findByProps({ 'aria-label': 'runtimePicker.destination' }).findAllByType('button');
+  expect(choices.find(button => button.props['aria-pressed'])?.props.title).toBe(first.title);
+  expect(resume).not.toHaveBeenCalled();
+  await act(async () => { click('composer-runtime-new-chat'); });
+  expect(resume).toHaveBeenCalledExactlyOnceWith(first.id, { focusComposer: true });
+  expect(createChat).toHaveBeenCalledOnce();
+});
+
 it('leaves the running model selected while a next-turn change is staged and cancellable', async () => {
   selectOnlineThread();
   vi.spyOn(cuemeshClient, 'getEngineOptions').mockResolvedValue(null);
