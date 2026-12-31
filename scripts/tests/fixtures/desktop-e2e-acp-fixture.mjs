@@ -16,6 +16,9 @@ import { createInterface } from 'node:readline';
 
 const LONG_STREAM_INTERVAL_MS = 120;
 const LONG_STREAM_MAX_TICKS = 400;
+const MAX_TURN_MARKER_LENGTH = 80;
+const SYNTHETIC_MARKER_RE = /\bE2E_TURN_MARKER:[A-Za-z0-9._-]{1,64}\b/;
+const PATH_LIKE_RE = /(?:[A-Za-z]:\\[^\s"'<>|]+|\/(?:Users|home|private|tmp|var)\/[^\s"'<>|]+)/g;
 
 export function extractPromptText(prompt) {
   if (typeof prompt === 'string') return prompt;
@@ -28,6 +31,39 @@ export function extractPromptText(prompt) {
     })
     .filter(Boolean)
     .join(' ');
+}
+
+export function extractBoundedTurnMarker(prompt) {
+  const fullText = extractPromptText(prompt);
+  const explicitMatch = fullText.match(SYNTHETIC_MARKER_RE);
+  if (explicitMatch) {
+    return explicitMatch[0].slice(0, MAX_TURN_MARKER_LENGTH);
+  }
+
+  const candidateText =
+    Array.isArray(prompt) && prompt.length > 0
+      ? (() => {
+          const textParts = prompt
+            .map((part) => {
+              if (typeof part === 'string') return part.trim();
+              if (part && typeof part === 'object' && typeof part.text === 'string') return part.text.trim();
+              return '';
+            })
+            .filter(Boolean);
+          return textParts.length > 0 ? textParts[textParts.length - 1] : fullText;
+        })()
+      : fullText;
+
+  const lines = candidateText
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .filter((line) => !/^(?:<\/?[A-Za-z][\w-]*|\[(?:system|runtime|context|instructions)\b|(?:cwd|workspace|workdir|project_dir)\s*:)/i.test(line));
+
+  const selected = (lines.length > 0 ? lines[lines.length - 1] : '')
+    .replace(PATH_LIKE_RE, '[path]')
+    .trim();
+  return selected.slice(0, MAX_TURN_MARKER_LENGTH);
 }
 
 export function createAcpFixtureHandler({
@@ -129,7 +165,7 @@ export function createAcpFixtureHandler({
       const text = extractPromptText(params?.prompt);
       const turnNumber = state.turns.length + 1;
       const previousPrompt = state.turns.length > 0 ? state.turns[state.turns.length - 1] : null;
-      state.turns.push(text.slice(0, 80));
+      state.turns.push(extractBoundedTurnMarker(params?.prompt));
 
       activePrompt = { id, sessionId, timer: null };
 

@@ -4,10 +4,16 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import {
+  assertRunAdmissionResponse,
   classifyScenarioOutcome,
   executeScenario,
+  extractDispatchedActionId,
   finalizeScenarioReportOnError,
+  isRunAdmissionStatus,
+  matchPendingApprovalEvent,
   summarizeScenarioReport,
+  unwrapSurfaceActionReceipt,
+  verifyStableSessionHistory,
 } from '../scripts/tests/desktop-e2e-scenarios.mjs';
 import {
   buildRealWindowSummary,
@@ -15,6 +21,7 @@ import {
 } from '../scripts/tests/desktop-real-window-e2e.mjs';
 import {
   createAcpFixtureHandler,
+  extractBoundedTurnMarker,
   extractPromptText,
 } from '../scripts/tests/fixtures/desktop-e2e-acp-fixture.mjs';
 
@@ -431,4 +438,212 @@ test('writeIsolatedAcpFixtureManifest emits a valid CueMesh Team manifest', () =
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('run admission helpers accept native CueMesh 202 and fail closed on invalid identity', () => {
+  for (const okStatus of [200, 201, 202]) {
+    assert.equal(isRunAdmissionStatus(okStatus), true);
+    const id = assertRunAdmissionResponse(
+      { status: okStatus, body: { id: `run-${okStatus}`, session_id: 'sess-1' } },
+      'sess-1',
+      'test-run',
+    );
+    assert.equal(id, `run-${okStatus}`);
+  }
+  for (const badStatus of [400, 404, 409, 500, undefined]) {
+    assert.equal(isRunAdmissionStatus(badStatus), false);
+    assert.throws(
+      () => assertRunAdmissionResponse({ status: badStatus, body: { id: 'run-x' } }, 'sess-1', 'bad-status'),
+      /admission failed/,
+    );
+  }
+  assert.throws(
+    () => assertRunAdmissionResponse({ status: 202, body: { session_id: 'sess-1' } }, 'sess-1', 'missing-id'),
+    /non-empty run id/,
+  );
+  assert.throws(
+    () => assertRunAdmissionResponse({ status: 202, body: { id: 'run-1', session_id: 'sess-other' } }, 'sess-1', 'wrong-sess'),
+    /session_id mismatch/,
+  );
+});
+
+test('extractBoundedTurnMarker avoids runtime preamble and filesystem paths across continuation turns', () => {
+  const preamble = '<runtime_context>\ncwd: C:\\synthetic\\workspace\n</runtime_context>\n';
+  assert.equal(
+    extractBoundedTurnMarker([
+      { type: 'text', text: `${preamble}Inspect UV mirrors (E2E_TURN_MARKER:turn1_uv_mirrors)` },
+    ]),
+    'E2E_TURN_MARKER:turn1_uv_mirrors',
+  );
+
+  const withoutMarker = extractBoundedTurnMarker([
+    { type: 'text', text: `${preamble}Check /Users/demo/hero.ma seam` },
+  ]);
+  assert.equal(withoutMarker.includes('runtime_context'), false);
+  assert.equal(withoutMarker.includes('/Users/demo'), false);
+  assert.equal(withoutMarker, 'Check [path] seam');
+
+  const overlong = extractBoundedTurnMarker(`x`.repeat(150));
+  assert.equal(overlong.length, 80);
+
+  const frames = [];
+  const handle = createAcpFixtureHandler({ send: (msg) => frames.push(msg) });
+  handle({ jsonrpc: '2.0', id: 1, method: 'session/new' });
+  const sessionId = frames.at(-1).result.sessionId;
+  handle({
+    jsonrpc: '2.0',
+    id: 2,
+    method: 'session/prompt',
+    params: {
+      sessionId,
+      prompt: [{ type: 'text', text: `${preamble}Inspect UV (E2E_TURN_MARKER:turn1_check)` }],
+    },
+  });
+  const beforeTurn2 = frames.length;
+  handle({
+    jsonrpc: '2.0',
+    id: 3,
+    method: 'session/prompt',
+    params: { sessionId, prompt: [{ type: 'text', text: 'Follow up' }] },
+  });
+  const turn2Text = frames
+    .slice(beforeTurn2)
+    .filter((f) => f.method === 'session/update')
+    .map((f) => f.params.update.content.text)
+    .join('');
+  assert.match(turn2Text, /turn=2/);
+  assert.match(turn2Text, /E2E_TURN_MARKER:turn1_check/);
+  assert.equal(turn2Text.includes('runtime_context'), false);
+  assert.equal(turn2Text.includes('C:\\synthetic\\workspace'), false);
+});
+
+test('Surface Bridge helpers read native event.id and unwrap inner body.result receipts strictly', () => {
+  assert.equal(extractDispatchedActionId({ event: { id: 'evt_123', seq: 7 } }), 'evt_123');
+  assert.equal(extractDispatchedActionId({ action: { id: 'act_456' } }), 'act_456');
+  assert.equal(extractDispatchedActionId({ id: 'legacy_789' }), 'legacy_789');
+  assert.equal(extractDispatchedActionId({ ok: true }), null);
+  assert.equal(extractDispatchedActionId(null), null);
+
+  // Outer lookup ok=true must not mask inner action ok=false.
+  const failedInner = unwrapSurfaceActionReceipt(
+    {
+      ok: true,
+      result: { actionId: 'evt_1', action: 'set_appearance', seq: 3, ok: false, error: 'invalid_theme_preference' },
+    },
+    { actionId: 'evt_1', action: 'set_appearance', seq: 3 },
+  );
+  assert.equal(failedInner.ok, false);
+  assert.equal(failedInner.error, 'invalid_theme_preference');
+
+  // Pending / not-yet-ready result returns null.
+  assert.equal(unwrapSurfaceActionReceipt({ ok: true, result: null }, { actionId: 'evt_1' }), null);
+
+  // Mismatched identity or missing boolean ok fails closed.
+  assert.throws(
+    () =>
+      unwrapSurfaceActionReceipt(
+        { ok: true, result: { actionId: 'evt_other', action: 'get_appearance', seq: 1, ok: true } },
+        { actionId: 'evt_1', action: 'get_appearance', seq: 1 },
+      ),
+    /actionId mismatch/,
+  );
+  assert.throws(
+    () =>
+      unwrapSurfaceActionReceipt(
+        { ok: true, result: { actionId: 'evt_1', action: 'other_action', seq: 1, ok: true } },
+        { actionId: 'evt_1', action: 'get_appearance', seq: 1 },
+      ),
+    /action mismatch/,
+  );
+  assert.throws(
+    () =>
+      unwrapSurfaceActionReceipt(
+        { ok: true, result: { actionId: 'evt_1', action: 'get_appearance', seq: 9, ok: true } },
+        { actionId: 'evt_1', action: 'get_appearance', seq: 1 },
+      ),
+    /seq mismatch/,
+  );
+  assert.throws(
+    () =>
+      unwrapSurfaceActionReceipt(
+        { ok: true, result: { actionId: 'evt_1', action: 'get_appearance', seq: 1 } },
+        { actionId: 'evt_1' },
+      ),
+    /missing boolean ok flag/,
+  );
+});
+
+test('matchPendingApprovalEvent enforces strict approval_requested identity and pending options', () => {
+  const validEvent = {
+    type: 'approval_requested',
+    data: {
+      approval_id: 'appr-1',
+      run_id: 'run-1',
+      session_id: 'sess-1',
+      options: [
+        { optionId: 'allow_once', name: 'Allow once' },
+        { optionId: 'reject_once', name: 'Decline' },
+      ],
+    },
+  };
+  const matched = matchPendingApprovalEvent(validEvent, { sessionId: 'sess-1', runId: 'run-1' });
+  assert.ok(matched);
+  assert.equal(matched.approvalId, 'appr-1');
+  assert.deepEqual(matched.optionIds, ['allow_once', 'reject_once']);
+
+  // Already seen approval rejected.
+  assert.equal(
+    matchPendingApprovalEvent(validEvent, { sessionId: 'sess-1', runId: 'run-1', seenApprovalIds: new Set(['appr-1']) }),
+    null,
+  );
+  // Missing run_id rejected.
+  assert.equal(
+    matchPendingApprovalEvent(
+      { type: 'approval_requested', data: { approval_id: 'appr-2', options: [{ optionId: 'allow_once' }] } },
+      { sessionId: 'sess-1', runId: 'run-1' },
+    ),
+    null,
+  );
+  // Generic event with options rejected.
+  assert.equal(
+    matchPendingApprovalEvent(
+      { type: 'approval', data: { approval_id: 'appr-3', run_id: 'run-1', options: [{ optionId: 'allow_once' }] } },
+      { sessionId: 'sess-1', runId: 'run-1' },
+    ),
+    null,
+  );
+  // Mismatched run_id / session_id / empty options rejected.
+  assert.equal(matchPendingApprovalEvent(validEvent, { sessionId: 'sess-1', runId: 'run-other' }), null);
+  assert.equal(matchPendingApprovalEvent(validEvent, { sessionId: 'sess-other', runId: 'run-1' }), null);
+  assert.equal(
+    matchPendingApprovalEvent(
+      { type: 'approval_requested', data: { approval_id: 'appr-4', run_id: 'run-1', options: [] } },
+      { sessionId: 'sess-1', runId: 'run-1' },
+    ),
+    null,
+  );
+});
+
+test('verifyStableSessionHistory requires identical ordered message IDs and unchanged run count', () => {
+  const first = [{ id: 'm1', role: 'user' }, { id: 'm2', role: 'assistant' }];
+  const second = [{ id: 'm1', role: 'user' }, { id: 'm2', role: 'assistant' }];
+  const verified = verifyStableSessionHistory(first, second, 1, 1);
+  assert.deepEqual(verified, { messageIds: ['m1', 'm2'], runCount: 1 });
+
+  assert.throws(
+    () => verifyStableSessionHistory(first, [{ id: 'm2' }, { id: 'm1' }], 1, 1),
+    /exact ordered message IDs/,
+  );
+  assert.throws(
+    () => verifyStableSessionHistory([{ role: 'user' }], [{ role: 'user' }], 1, 1),
+    /stable string id/,
+  );
+  assert.throws(
+    () => verifyStableSessionHistory(first, second, 1, 2),
+    /must not trigger a new run/,
+  );
+  assert.throws(
+    () => verifyStableSessionHistory([], [], 0, 0),
+    /must be non-empty/,
+  );
 });
