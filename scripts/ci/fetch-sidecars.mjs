@@ -102,6 +102,9 @@ export async function main() {
   await mkdir(outputDir, { recursive: true });
 
   for (const binary of config.binaries) {
+    if (binary.format !== 'static-executable') {
+      throw new Error(`${binary.name} must declare static-executable format`);
+    }
     const descriptor = binary.targets[target];
     if (!descriptor) {
       throw new Error(`no ${binary.name} sidecar configured for ${target}`);

@@ -59,6 +59,9 @@ test-assistant-web:
 fetch-sidecars target:
     vx node scripts/ci/fetch-sidecars.mjs {{target}}
 
+verify-static-sidecars target: (fetch-sidecars target)
+    vx node scripts/ci/verify-static-sidecars.mjs {{target}}
+
 fetch-sidecars-windows:
     just fetch-sidecars x86_64-pc-windows-msvc
 
@@ -280,10 +283,10 @@ test-ui-real-window out=".real-window-e2e":
 test-native-tray-close out=".tray-e2e-output":
     vx node scripts/tests/native-tray-close-e2e.mjs --out "{{out}}"
 
-test-sidecars-1to1 target="x86_64-pc-windows-msvc": (fetch-sidecars target)
+test-sidecars-1to1 target="x86_64-pc-windows-msvc": (verify-static-sidecars target)
     vx node scripts/ci/smoke-sidecars.mjs {{target}}
 
-test-packaged-1to1 screenshot="": (fetch-sidecars "x86_64-pc-windows-msvc")
+test-packaged-1to1 screenshot="": (verify-static-sidecars "x86_64-pc-windows-msvc")
     powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File scripts/tests/packaged-1to1-e2e.ps1 -ScreenshotOutputPath "{{screenshot}}"
 
 lint target="x86_64-unknown-linux-gnu": fmt-check (clippy target)
@@ -292,8 +295,7 @@ build: build-frontend check-rust
 
 validate target="x86_64-unknown-linux-gnu": check-versions test-assistant-web test-maya-bound-live-diagnostics build-frontend fmt-check (clippy target) test-frontend (test-rust target) check-rust
 
-desktop-smoke target: install
-    just fetch-sidecars {{target}}
+desktop-smoke target: install (verify-static-sidecars target)
     just build-voice-bridge {{target}}
     vx node node_modules/@tauri-apps/cli/tauri.js build --target {{target}} --no-bundle
 
@@ -301,8 +303,7 @@ build-voice-bridge target:
     vx cargo build --manifest-path src-tauri/Cargo.toml -p dcc-voice-bridge --bin dcc-voice-bridge --target {{target}} --release
     vx node scripts/ci/stage-voice-bridge.mjs {{target}}
 
-desktop-bundle target bundles: install
-    just fetch-sidecars {{target}}
+desktop-bundle target bundles: install (verify-static-sidecars target)
     just build-voice-bridge {{target}}
     vx node node_modules/@tauri-apps/cli/tauri.js build --target {{target}} --bundles {{bundles}}
 

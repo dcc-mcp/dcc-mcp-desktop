@@ -253,7 +253,9 @@ jobs:
           fi
       - name: Start all pinned sidecars on the target OS
         if: matrix.platform != 'x86_64-apple-darwin'
-        run: vx node scripts/ci/smoke-sidecars.mjs ${{ matrix.platform }}
+        run: |
+          vx just verify-static-sidecars ${{ matrix.platform }}
+          vx node scripts/ci/smoke-sidecars.mjs ${{ matrix.platform }}
       - name: Verify bundle outputs & updater signatures
         run: vx just verify-bundle ${{ matrix.validation }} ${{ matrix.platform }}
       - name: Verify the embedded Assistant ZIP in NSIS and MSI

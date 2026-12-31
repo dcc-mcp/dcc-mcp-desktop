@@ -1084,6 +1084,33 @@ fn install_verified_binary_to_path(target_path: &Path, binary_bytes: &[u8]) -> R
     })
 }
 
+/// Every managed runtime component is shipped as one native executable per
+/// target. Reject a DLL, script, or archive before the atomic replacement.
+fn validate_static_sidecar_bytes(component_id: &str, bytes: &[u8]) -> Result<(), String> {
+    let native = if cfg!(windows) {
+        bytes.starts_with(b"MZ")
+    } else if cfg!(target_os = "linux") {
+        bytes.starts_with(b"\x7fELF")
+    } else if cfg!(target_os = "macos") {
+        matches!(
+            bytes.get(..4),
+            Some([0xcf, 0xfa, 0xed, 0xfe])
+                | Some([0xfe, 0xed, 0xfa, 0xcf])
+                | Some([0xca, 0xfe, 0xba, 0xbe])
+                | Some([0xbe, 0xba, 0xfe, 0xca])
+        )
+    } else {
+        false
+    };
+    if native {
+        Ok(())
+    } else {
+        Err(format!(
+            "{component_id} update is not a native static sidecar for this platform"
+        ))
+    }
+}
+
 fn asset_spec_for_component(
     component_id: &str,
     rel: &ReleaseRef,
@@ -1266,6 +1293,7 @@ async fn download_and_install_release(
         .map_err(|err| format!("archive extraction task failed: {err}"))??,
     };
 
+    validate_static_sidecar_bytes(component_id, &binary_bytes)?;
     install_verified_targets(lease, targets.to_vec(), &rel.version, binary_bytes).await
 }
 
@@ -2007,6 +2035,30 @@ pub async fn update_dcc_cua<R: Runtime>(app: &AppHandle<R>) -> Result<RuntimeUpd
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejects_non_native_sidecar_payloads_before_install() {
+        assert!(validate_static_sidecar_bytes("dcc-cua", b"#!/bin/sh").is_err());
+        assert!(validate_static_sidecar_bytes("dcc-cua", b"static executable").is_err());
+    }
+
+    #[test]
+    fn accepts_the_current_platform_native_header() {
+        let header = if cfg!(windows) {
+            b"MZ synthetic".to_vec()
+        } else if cfg!(target_os = "linux") {
+            b"\x7fELF synthetic".to_vec()
+        } else if cfg!(target_os = "macos") {
+            vec![0xcf, 0xfa, 0xed, 0xfe, 0, 0, 0, 0]
+        } else {
+            Vec::new()
+        };
+        if header.is_empty() {
+            assert!(validate_static_sidecar_bytes("dcc-cua", &header).is_err());
+        } else {
+            assert!(validate_static_sidecar_bytes("dcc-cua", &header).is_ok());
+        }
+    }
 
     #[test]
     fn normalizes_component_aliases_and_repositories() {
