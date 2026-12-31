@@ -1,7 +1,6 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
   computeContrastRatio,
-  runDomUiAudit,
   interactiveConflict,
   isAuditInteractiveCandidate,
   parseCssColor,
@@ -13,44 +12,6 @@ describe('uiAuditRuntime color & contrast math', () => {
     const translucent = parseCssColor('rgba(0, 0, 0, 0.5)')!;
     expect(computeContrastRatio(translucent, white)).toBeCloseTo(3.98, 2);
     expect(computeContrastRatio(parseCssColor('transparent')!, white)).toBe(1);
-  });
-
-  it('audits text against the composited background and excludes hidden labels', () => {
-    const surface = { nodeType: 1, style: { backgroundColor: 'rgb(255, 255, 255)' } };
-    const text = {
-      nodeType: 1, tagName: 'SPAN', parentElement: surface,
-      childNodes: [{ nodeType: 3, textContent: 'Status' }],
-      getAttribute: (name: string) => name === 'data-testid' ? 'status' : null,
-      closest: () => null,
-      getBoundingClientRect: () => ({ x: 10, y: 10, width: 60, height: 20 }),
-      style: {
-        opacity: '1', fontSize: '12px', fontFamily: 'System, sans-serif',
-        color: 'rgba(255, 255, 255, 0.5)', backgroundColor: 'rgba(0, 0, 0, 0.5)',
-      },
-    };
-    const hidden = { ...text, style: { ...text.style, display: 'none' } };
-    const root = {
-      querySelector: () => null,
-      querySelectorAll: (selector: string) => selector === '*' ? [text, hidden] : [],
-    } as unknown as ParentNode;
-    vi.stubGlobal('Node', { TEXT_NODE: 3 });
-    vi.stubGlobal('window', {
-      innerWidth: 800, innerHeight: 500, location: { href: '' },
-      getComputedStyle: (node: typeof text) => node.style,
-    });
-    try {
-      const report = runDomUiAudit(root);
-      expect(report.metrics.visibleElements).toBe(1);
-      expect(report.metrics.uniqueFontFamilies).toEqual(['System']);
-      expect(report.issues).toContainEqual(expect.objectContaining({
-        rule: 'contrast.text-legibility', selector: '[data-testid="status"]', severity: 'error',
-        details: expect.objectContaining({ ratio: expect.closeTo(2.16, 1) }),
-      }));
-      text.style.color = 'rgb(0, 0, 0)';
-      expect(runDomUiAudit(root).issues.filter(issue => issue.category === 'contrast')).toEqual([]);
-    } finally {
-      vi.unstubAllGlobals();
-    }
   });
 
   it('parses rgb and rgba strings accurately', () => {

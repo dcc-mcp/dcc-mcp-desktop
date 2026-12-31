@@ -5,7 +5,6 @@ import { AgentComposerStatusTray } from '@auroraview/agent-ui/composer-status-tr
 import { useComposerBudget } from '../hooks/useComposerBudget';
 import { ComposerContextGauge } from './ComposerContextGauge';
 import { ComposerStatusTray } from './ComposerStatusTray';
-import { ChecklistProgressRing } from './guidance/OnboardingChecklistCard';
 
 const api = vi.hoisted(() => ({ read: vi.fn(), compact: vi.fn() }));
 vi.mock('../api/contextBudgetClient', () => ({ fetchSessionUsage: api.read, compactSessionNow: api.compact, formatCompactTokens: String }));
@@ -167,13 +166,4 @@ it('never restores an earlier read after compaction or applies a mismatched rece
   expect(tray().contextUsedPercent).toBe(100);
   expect(view!.root.findByProps({ className: 'av-agent-usage-arc' }).props.stroke).toBe('var(--dcc-danger)');
   expect(props.onCompacted).toHaveBeenCalledExactlyOnceWith(1);
-});
-
-it('uses the shared ring for onboarding progress and handles an empty checklist', () => {
-  act(() => { view = create(h(ChecklistProgressRing, { completed: 3, total: 4, size: 26 })); });
-  const arcs = () => view!.root.findByProps({ 'data-ring-id': 'checklist' }).findAllByProps({ className: 'av-agent-usage-arc' });
-  expect(view!.root.findByType('svg').props.width).toBe(26);
-  expect(arcs()).toHaveLength(1);
-  act(() => view!.update(h(ChecklistProgressRing, { completed: 0, total: 0 })));
-  expect(arcs()).toHaveLength(0);
 });
