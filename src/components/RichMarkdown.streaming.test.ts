@@ -279,6 +279,47 @@ describe('RichMarkdown stream', () => {
     expect(onOpenFile.mock.calls).toEqual([[path]]);
   });
 
+  it.each(['notes.md', 'review.pdf', 'sheet.xlsx'])(
+    'only enables an inline %s card while the host can actually open it', file => {
+      const path = 'D:/workspace/' + file;
+      const content = '[Review](file:///' + path + ')';
+      const actions = () => tree.root.findAllByProps({ 'data-testid': 'agent-artifact-open-btn' });
+      render(content);
+      expect(output()).toContain('agent-file-artifact-card');
+      expect(actions()).toHaveLength(0);
+      expect(output()).not.toContain('D:/workspace/');
+      const onOpenFile = vi.fn();
+      parses.length = 0;
+      render(content, { onOpenFile });
+      expect(output()).not.toContain('D:/workspace/');
+      expect(onOpenFile).not.toHaveBeenCalled();
+      act(() => actions()[0].props.onClick());
+      expect(onOpenFile).toHaveBeenCalledExactlyOnceWith(path);
+      render(content);
+      expect(actions()).toHaveLength(0);
+      expect(parses).toEqual([]);
+    },
+  );
+
+  it('keeps the original document destination off the card and routes the office menu via the host', () => {
+    Object.assign(window, { addEventListener: vi.fn(), removeEventListener: vi.fn(), innerWidth: 800, innerHeight: 600 });
+    const path = 'D:/workspace/proposal.pdf';
+    const content = '[' + path + '](file:///' + path + ')';
+    const onOpenFile = vi.fn();
+    const targets = () => tree.root.findAll(node => typeof node.type === 'string' && !!node.props.onContextMenu);
+    render(content);
+    expect(targets()).toHaveLength(0);
+    render(content, { onOpenFile });
+    expect(output()).toContain('proposal.pdf');
+    expect(output()).not.toContain('D:/workspace/');
+    const event = { preventDefault: vi.fn(), stopPropagation: vi.fn(), clientX: 100, clientY: 80 };
+    act(() => targets()[0].props.onContextMenu(event));
+    expect(onOpenFile).not.toHaveBeenCalled();
+    expect(event.preventDefault).toHaveBeenCalledOnce();
+    act(() => tree.root.findByProps({ 'data-action-id': 'open-file' }).props.onClick());
+    expect(onOpenFile).toHaveBeenCalledExactlyOnceWith(path);
+  });
+
   it('tracks the current host opener without reparsing a settled card', () => {
     const content = fileCard('file:///C:/private/report.pdf');
     render(content);

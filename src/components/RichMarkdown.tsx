@@ -74,7 +74,6 @@ import {
   type MermaidRenderStatus,
   type MermaidSurface,
 } from '../lib/mermaidVerification';
-import { AgentFileArtifactCard } from '@auroraview/agent-ui/message-rich';
 import { parseRichRefUri } from '../lib/richRefs';
 import { parseFileReference, safeMarkdownUrlTransform } from '../lib/fileUri';
 import {
@@ -525,6 +524,22 @@ function remarkSceneLinks({ pending, embedded, reply }: { pending: boolean; embe
 
 type SceneActions = Pick<RichMarkdownProps, 'onDccDeepLink' | 'onOpenFile'>;
 const SceneActionContext = createContext<SceneActions>({});
+
+function MarkdownDocumentCard({ label, path, onMenu }: {
+  label: string;
+  path: string;
+  onMenu?: (event: React.MouseEvent, path: string, name: string) => void;
+}) {
+  const { onOpenFile } = useContext(SceneActionContext);
+  const name = !label || label === path || parseFileReference(label)?.isAbsolute
+    ? attachmentName(path) : label;
+  const card = <DocumentPreviewCard name={name} path={path}
+    onOpen={onOpenFile ? () => onOpenFile(path) : undefined} />;
+  if (!onMenu) return card;
+  return <div className="contents" onContextMenu={onOpenFile ? event => onMenu(event, path, name) : undefined}>
+    {card}
+  </div>;
+}
 
 function ChatFileCard({ path, name, sizeBytes }: { path: string; name?: string; sizeBytes?: number }) {
   const { t } = useTranslation();
@@ -1412,29 +1427,9 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
           }
 
           if (parsedLinkFile.mediaKind === 'document' && !parsedLinkFile.line) {
-            const isSpreadsheetOrOffice = /\.(?:xlsx?|csv|tsv|pdf|docx?|pptx?)$/i.test(
-              parsedLinkFile.ext,
-            );
-            if (isSpreadsheetOrOffice) {
-              return (
-                <AgentFileArtifactCard
-                  name={textLabel || parsedLinkFile.basename}
-                  path={parsedLinkFile.path}
-                  openLabel="打开"
-                  onOpen={(fp) => cbRef.current.onOpenFile?.(fp)}
-                  onOpenMenu={(e, fp) =>
-                    openFileActionMenu(e, fp, textLabel || parsedLinkFile.basename)
-                  }
-                />
-              );
-            }
-            return (
-              <DocumentPreviewCard
-                name={textLabel || parsedLinkFile.basename}
-                path={parsedLinkFile.path}
-                onOpen={(fp) => cbRef.current.onOpenFile?.(fp)}
-              />
-            );
+            const hasMenu = /\.(?:xlsx?|csv|tsv|pdf|docx?|pptx?)$/i.test(parsedLinkFile.ext);
+            return <MarkdownDocumentCard label={textLabel} path={parsedLinkFile.path}
+              onMenu={hasMenu ? openFileActionMenu : undefined} />;
           }
 
           return (
@@ -1467,15 +1462,7 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
           const cleanPath = cleanHref
             .split(/[?#]/)[0]
             .replace(/^https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?\/artifacts\//i, 'P:/tmp/dcc_buddy_e2e/');
-          const isCompactSheet = /\.(csv|tsv)$/i.test(cleanPath);
-          return (
-            <DocumentPreviewCard
-              name={textLabel || cleanPath.split(/[/\\]/).pop() || cleanPath}
-              path={cleanPath}
-              compact={isCompactSheet}
-              onOpen={(fp) => cbRef.current.onOpenFile?.(fp)}
-            />
-          );
+          return <MarkdownDocumentCard label={textLabel === cleanHref ? '' : textLabel} path={cleanPath} />;
         }
 
         // Fallback relative links not matched by known extensions
