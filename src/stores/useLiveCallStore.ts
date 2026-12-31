@@ -1457,9 +1457,11 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
                 return;
               }
               const classified = classifyTurnFailure(text);
-              const friendly = classified.rawDetail
-                ? `${classified.defaultTitle}: ${classified.rawDetail.slice(0, 140)}`
-                : classified.defaultTitle;
+              const friendly = [
+                i18n.t(classified.titleKey, classified.defaultTitle),
+                i18n.t(classified.hintKey, classified.defaultHint),
+                classified.rawDetail,
+              ].filter(Boolean).join(' ');
               captionBuffer = friendly.slice(-240);
               set({ caption: captionBuffer });
               finalizeAssistantTranscriptTurn(friendly);

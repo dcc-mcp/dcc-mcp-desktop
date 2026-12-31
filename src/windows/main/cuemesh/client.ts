@@ -1,4 +1,5 @@
 import type { CueMeshAgentAdmission } from '../../../types/workbench';
+import { turnDiagnostic } from '../../../lib/turnDiagnostic.ts';
 import type { ToolEventData } from '../../../lib/assistantExecution';
 import type { SessionEventPosition } from '../../../lib/cueMeshCursor';
 import type { PolicyProvider, SessionPolicyReader } from '../../../api/sessionPolicy';
@@ -787,8 +788,18 @@ export function errorMessage(cause: unknown) {
     'turn ended with an unrecognized status': 'Codex 返回了无法识别的运行状态。',
   };
   const codexFailure = /Codex app-server: ([^\r\n]+)$/.exec(detail)?.[1];
-  if (codexFailure && codexFailures[codexFailure]) return codexFailures[codexFailure];
-  return detail.includes('412') ? '内容已在其他窗口更新，请刷新后重试。' : detail;
+  if (codexFailure && Object.hasOwn(codexFailures, codexFailure)) return codexFailures[codexFailure];
+  if (/\bHTTP 412\b/i.test(detail)) return '内容已在其他窗口更新，请刷新后重试。';
+  if (/gateway offline/i.test(detail)) return 'CueMesh 网关离线，请检查连接后重试。';
+  if (/\b(?:connection lost|network request failed|failed to fetch)\b/i.test(detail)) {
+    return '连接中断，请检查网络和服务状态后重试。';
+  }
+  const failure = turnDiagnostic(detail);
+  if (failure.kind === 'auth') return '请检查当前引擎的登录状态和配置。';
+  if (failure.kind === 'rate_limit') return '请求受限，请稍后重试或切换模型。';
+  if (failure.kind === 'model_rejected') return '当前模型无法完成请求，请检查模型设置。';
+  if (failure.kind === 'reconciliation') return '请先核对上一次运行的结果，再决定是否重试。';
+  return ['操作未完成，请检查当前状态后重试。', failure.technicalDetail].filter(Boolean).join(' ');
 }
 
 export async function subagentAssignmentKey(
@@ -829,6 +840,7 @@ export function subagentAssignmentErrorMessage(cause: unknown) {
     if (/no longer current|active prompt|newer message/i.test(detail)) {
       return '父会话仍有运行中的任务或已有更新的消息，请等待完成并基于最新回复重新交接。';
     }
+    return '交接状态有冲突，请刷新父会话并核对最新回复后重试。';
   }
   if (/not enabled for delegation/i.test(detail)) {
     return '当前父 Agent 未启用任务分派，请先在 Agent 配置中启用父会话分派能力。';

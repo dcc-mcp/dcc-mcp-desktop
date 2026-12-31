@@ -5,6 +5,7 @@ import zh from '../locales/zh-CN.json';
 import type { ChatTurn, WorkbenchThread } from '../types/workbench';
 import {
   classifyTurnFailure,
+  storedTurnFailure,
   createDraftThreadId,
   isDraftThreadId,
   isOrphanEmptySideThread,
@@ -172,6 +173,38 @@ describe('threadLifecycle', () => {
       canRetry: false,
       suggestFreshStart: false,
     });
+  });
+
+  it.each([
+    ['HTTP 400 invalid_request_error', 'HTTP 400 (invalid_request_error)'],
+    ['unexpected status 400', 'HTTP 400'],
+    ['CueMesh HTTP 422 (options.model)', 'CueMesh HTTP 422 (options.model)'],
+    ['Invalid run input (options.effort)', 'Invalid run input (options.effort)'],
+    ['CueMesh HTTP 422 (options.private_field)', 'CueMesh HTTP 422'],
+    ['model_not_found', 'model_not_found'],
+    ['window_already_held', 'window_already_held'],
+    ['quota exhausted', ''],
+    ['blocked_by_uncertain_predecessor', 'blocked_by_uncertain_predecessor'],
+    ['needs_reconciliation', 'needs_reconciliation'],
+    ['timeout', ''],
+    ['context_length_exceeded', 'context_length_exceeded'],
+    ['rate_limit_exceeded', 'rate_limit_exceeded'],
+    ['other', ''],
+  ])('projects known diagnostics from %s without retaining the rest', (prefix, expected) => {
+    const privateText = 'folder/synthetic.asset\ncommand --sample-argument';
+    const error = prefix + ' ' + privateText;
+    const original = classifyTurnFailure(error);
+    const saved = storedTurnFailure(error);
+    expect(original.rawDetail).toBe(expected);
+    expect(classifyTurnFailure(saved).kind).toBe(original.kind);
+    expect(storedTurnFailure(saved)).toBe(saved);
+    expect(JSON.stringify([saved, original])).not.toMatch(/folder|synthetic|sample-argument|private_field/);
+  });
+
+  it('does not report a missing model when the provider only confirmed an incomplete turn', () => {
+    const incomplete = storedTurnFailure('The selected model did not complete the turn');
+    expect(classifyTurnFailure(incomplete)).toMatchObject({ kind: 'model_rejected', rawDetail: '' });
+    expect(storedTurnFailure('HTTP 400 model_not_found')).toBe('HTTP 400 (model_not_found)');
   });
 
   it('distinguishes a cancelled run from an approval wait or idle timeout', () => {

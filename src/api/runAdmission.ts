@@ -1,4 +1,5 @@
 import { engineRunOptions, type EngineRunOptions } from './engineOptions';
+import { runFields, scalarOptions } from './runFields';
 
 // CueMesh deserializes RunOptions with deny_unknown_fields. Server capabilities are
 // discovered from /api/v1/runtime; desktop-only preferences such as orchestration
@@ -13,7 +14,6 @@ export type CueMeshRuntimeCapabilitiesSource = {
   features?: Record<string, unknown> | null;
 };
 
-const scalarOptions = ['model', 'effort', 'tier', 'permission_mode'] as const;
 type StandardOptions = Partial<Record<typeof scalarOptions[number], string>> & {
   skill_ids?: string[];
   persistent?: boolean;
@@ -69,11 +69,6 @@ export function describeRunPolicy(
   if (!persistentMode) return 'standard';
   return capabilities.persistent ? 'active' : 'unsupported';
 }
-
-const runFields = new Set([
-  'content', 'context', 'source', 'lane', 'parent_run_id', 'dcc_lock', 'note', 'mode', 'options',
-  ...[...scalarOptions, 'skill_ids', 'orchestration', 'mobile_emulator', 'persistent'].map(key => 'options.' + key),
-]);
 
 // Only field identifiers from the known schema may reach a turn, telemetry or a toast.
 // Both framework rejection text and JSON detail objects can echo private input.

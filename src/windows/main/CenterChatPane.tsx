@@ -334,6 +334,16 @@ const TurnItem = memo(function TurnItem({
       turn.approvalExpiresAtMs,
     ],
   );
+  const failureTitle = !classifiedFailure ? '' : sendFailure?.unconfirmed
+    ? [t('chat.failure.panelUnconfirmedTitle'), classifiedFailure.rawDetail].filter(Boolean).join(' · ')
+    : sendFailure ? t('chat.failure.inputRejectedTitle')
+      : t(classifiedFailure.titleKey, classifiedFailure.defaultTitle);
+  const failureHint = !classifiedFailure ? '' : sendFailure?.unconfirmed
+    ? t('chat.failure.panelUnconfirmedHint')
+    : sendFailure ? sendFailure.notice || t('chat.failure.inputRejectedHint')
+      : t(classifiedFailure.hintKey, classifiedFailure.defaultHint);
+  const failureDetail = !sendFailure || classifiedFailure?.kind === 'input_rejected'
+    ? classifiedFailure?.rawDetail : undefined;
   const requiresRunReview = Boolean(
     turn.errorText &&
       !turn.runReviewResolved &&
@@ -892,13 +902,10 @@ const TurnItem = memo(function TurnItem({
                   <AlertCircle size={15} className="mt-0.5 shrink-0 text-[#ef4444]" />
                   <div className="min-w-0 flex-1 space-y-1">
                     <div className="font-medium leading-snug text-[var(--dcc-text)]">
-                      {sendFailure?.unconfirmed ? turn.errorText : sendFailure
-                        ? t('chat.failure.inputRejectedTitle') : t(classifiedFailure.titleKey, classifiedFailure.defaultTitle)}
+                      {failureTitle}
                     </div>
                     <div className="text-[11.5px] leading-relaxed text-[var(--dcc-secondary)]">
-                      {sendFailure?.unconfirmed ? t('chat.failure.panelUnconfirmedHint')
-                        : sendFailure && classifiedFailure.kind !== 'input_rejected' ? turn.errorText
-                          : t(classifiedFailure.hintKey, classifiedFailure.defaultHint)}
+                      {failureHint}
                     </div>
                     <div className="flex flex-wrap items-center gap-1.5 pt-1">
                       {sendFailure ? (
@@ -938,13 +945,13 @@ const TurnItem = memo(function TurnItem({
                         </button>
                       )}
                     </div>
-                    {classifiedFailure.rawDetail && (!sendFailure || classifiedFailure.kind === 'input_rejected') && (
+                    {failureDetail && (
                       <details className="pt-1 text-[11px] text-[var(--dcc-muted)]">
                         <summary className="cursor-pointer select-none hover:text-[var(--dcc-secondary)]">
                           {t('chat.failure.detailsToggle', 'Technical details')}
                         </summary>
                         <pre className="mt-1 max-h-[120px] overflow-auto whitespace-pre-wrap break-all rounded-[7px] border border-[var(--dcc-divider)] bg-[var(--dcc-canvas)] px-2 py-1.5 font-mono-tabular text-[10.5px] text-[var(--dcc-secondary)]">
-                          {classifiedFailure.rawDetail}
+                          {failureDetail}
                         </pre>
                       </details>
                     )}
@@ -1030,12 +1037,7 @@ const TurnItem = memo(function TurnItem({
               type="button"
               onMouseDown={event => event.preventDefault()}
               onClick={() => copyText(
-                turn.replyMarkdown ||
-                  (classifiedFailure
-                    ? [t(classifiedFailure.titleKey, classifiedFailure.defaultTitle), classifiedFailure.rawDetail]
-                        .filter(Boolean)
-                        .join(': ')
-                    : ''),
+                turn.replyMarkdown || [failureTitle, failureHint, failureDetail].filter(Boolean).join('\n'),
                 'reply',
               )}
               aria-label={copiedKind === 'reply' ? t('chat.copied') : t('chat.copyReply')}

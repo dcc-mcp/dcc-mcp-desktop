@@ -1,0 +1,163 @@
+import { runFields } from '../api/runFields.ts';
+
+export type TurnFailureKind =
+  | 'input_rejected'
+  | 'reconciliation'
+  | 'cancelled'
+  | 'predecessor_blocked'
+  | 'rate_limit'
+  | 'auth'
+  | 'model_rejected'
+  | 'timeout'
+  | 'dcc_cua'
+  | 'generic';
+
+function isAuthenticationFailure(low: string): boolean {
+  return low.includes('unauthorized') ||
+    /\b(?:http\s*|status\s*[:=]?\s*)401\b/.test(low) ||
+    /\bsign[ -]in\b/.test(low) ||
+    low.includes('missing bearer') ||
+    low.includes('auth_failed') ||
+    /\b(?:failed to authenticate|authentication (?:failed|required))\b/.test(low) ||
+    /\b(?:oauth2? (?:session|token)|(?:access|refresh) token) (?:has )?expired\b/.test(low) ||
+    /\b(?:failed to refresh oauth2? (?:session|token)|oauth2? token refresh failed)\b/.test(low);
+}
+
+// Never copy excerpts from an error into a turn, the clipboard or a voice transcript.
+// Older services can include the entire upstream response in an error string.
+const PUBLIC_FAILURE_CODES = [
+  'invalid_request_error',
+  'model_not_found',
+  'rate_limit_exceeded',
+  'context_length_exceeded',
+  'insufficient_quota',
+  'server_error',
+  'overloaded_error',
+  'needs_reconciliation',
+  'blocked_by_uncertain_predecessor',
+  'window_already_held_on_connection',
+  'window_already_held',
+  'queue_unavailable',
+  'target_minimized',
+  'foreground_activation_refused',
+] as const;
+
+const SAFE_INPUT_REJECTION_REASONS = new Set([
+  'selected model not supported',
+  'selected model is not supported',
+  'model not supported',
+  'attachment upload timed out',
+  'invalid model',
+  'unsupported attachment',
+]);
+
+function formatInputRejectedDetail(message: string): string {
+  const match = message.match(
+    /^(CueMesh HTTP 422|Invalid run input)\b(?:[ \t]*\(([a-z_.]{1,64})\))?/,
+  );
+  if (!match) return 'Invalid run input';
+  const [, prefix, field] = match;
+  if (field) return runFields.has(field) ? `${prefix} (${field})` : prefix;
+  const reason = message.slice(match[0].length).match(/^:\s*(.+)$/)?.[1]?.trim().toLowerCase();
+  if (reason && SAFE_INPUT_REJECTION_REASONS.has(reason)) {
+    return `${prefix}: ${reason}`;
+  }
+  return prefix;
+}
+
+/**
+ * Project raw provider/runner errors to a closed, privacy-safe diagnostic string.
+ * Free-form text (paths, filenames, shell commands, arguments, tokens) must never
+ * reach user-visible technical details or copied failure summaries.
+ */
+function formatPublicFailureDetail(message: string): string {
+  const statusMatch = message.match(/\b(?:http\s*|status\s*[:=]?\s*)([45]\d\d)\b/i);
+  const low = message.toLowerCase();
+  const codes: string[] = [];
+  for (const code of PUBLIC_FAILURE_CODES) {
+    if (
+      new RegExp(`\\b${code}\\b`).test(low) &&
+      !codes.some((existing) => existing.includes(code))
+    ) {
+      codes.push(code);
+      if (codes.length >= 2) break;
+    }
+  }
+  if (statusMatch && codes.length > 0) {
+    return `HTTP ${statusMatch[1]} (${codes.join(', ')})`;
+  }
+  if (statusMatch) {
+    return `HTTP ${statusMatch[1]}`;
+  }
+  return codes.join(', ');
+}
+
+function failureKind(message: string, low: string, auth: boolean): TurnFailureKind {
+  if (/^(?:CueMesh HTTP 422|Invalid run input)\b/.test(message)) return 'input_rejected';
+  if (
+    low.includes('window_already_held') ||
+    low.includes('queue_unavailable') ||
+    low.includes('target_minimized') ||
+    low.includes('foreground_activation_refused') ||
+    low.includes('dcc-cua') ||
+    low.includes('dcc_cua') ||
+    low.includes('ui-control')
+  ) return 'dcc_cua';
+  if (
+    low.includes('needs_reconciliation') ||
+    low.includes('unconfirmed prompt outcome') ||
+    (low.includes('409') && low.includes('reconcile'))
+  ) return 'reconciliation';
+  if (low.includes('blocked_by_uncertain_predecessor')) return 'predecessor_blocked';
+  if (
+    low.includes('usage limit') ||
+    low.includes('rate_limit') ||
+    low.includes('rate limit') ||
+    low.includes('quota') ||
+    /\b(?:http\s*|status\s*[:=]?\s*)429\b/.test(low)
+  ) return 'rate_limit';
+  if (auth) return 'auth';
+  if (
+    low === 'model_rejected' ||
+    low.includes('model_not_found') ||
+    low.includes('not supported') ||
+    low.includes('did not start with the selected model') ||
+    low.includes('did not complete')
+  ) return 'model_rejected';
+  if (low.includes('timed out') || low.includes('timeout') || low.includes('no output for')) return 'timeout';
+  return 'generic';
+}
+
+/** Extract only a category and schema-approved details, even for earlier stored responses. */
+export function turnDiagnostic(raw: unknown) {
+  const message = typeof raw === 'string' ? raw.trim() : '';
+  const low = message.toLowerCase();
+  const auth = isAuthenticationFailure(low);
+  const kind = failureKind(message, low, auth);
+  const technicalDetail = auth ? '' : kind === 'input_rejected'
+    ? formatInputRejectedDetail(message) : formatPublicFailureDetail(message);
+  return { kind, technicalDetail };
+}
+
+/** Store only stable categories that can be classified again when a thread is restored.
+ * Timeout stages are resolved later from the original turn timestamps. */
+export function storedTurnFailure(raw: unknown, fallback: 'Failed' | 'Run status unavailable' = 'Failed'): string {
+  const message = typeof raw === 'string' ? raw : '';
+  const { kind, technicalDetail } = turnDiagnostic(message);
+  const cancelled = /\bcancell?ed\b/i.test(message) ? ' cancelled' : '';
+  if (technicalDetail && kind !== 'reconciliation' && turnDiagnostic(technicalDetail).kind === kind) {
+    return technicalDetail;
+  }
+  switch (kind) {
+    case 'input_rejected': return technicalDetail || 'Invalid run input';
+    case 'reconciliation': return 'needs_reconciliation' + cancelled;
+    case 'predecessor_blocked': return 'blocked_by_uncertain_predecessor';
+    case 'rate_limit': return 'rate_limit';
+    case 'auth': return 'auth_failed';
+    case 'model_rejected': return 'model_rejected';
+    case 'timeout': return 'timeout' + cancelled;
+    case 'dcc_cua': return 'dcc_cua';
+    case 'cancelled': return 'cancelled';
+    case 'generic': return technicalDetail || fallback;
+  }
+}

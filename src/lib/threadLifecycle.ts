@@ -5,12 +5,15 @@
  */
 
 import type { ChatTurn, WorkbenchThread } from '../types/workbench';
+import { turnDiagnostic, type TurnFailureKind } from './turnDiagnostic';
 import {
   classifyAcpTimeoutStage,
   DEFAULT_ACP_APPROVAL_WAIT_MS,
   DEFAULT_ACP_IDLE_TIMEOUT_MS,
   type AcpTimeoutStage,
 } from './acpTurnTiming';
+
+export { storedTurnFailure, type TurnFailureKind } from './turnDiagnostic';
 
 /** Retiring one lane must leave any other streaming turn active. */
 export function updateThreadTurns(thread: WorkbenchThread, turns: ChatTurn[]): WorkbenchThread {
@@ -80,24 +83,13 @@ export function isOrphanEmptySideThread(
   return Boolean(thread.rawTitleWasSessionId) || isRawSessionIdTitle(thread.title);
 }
 
-export type TurnFailureKind =
-  | 'input_rejected'
-  | 'reconciliation'
-  | 'cancelled'
-  | 'predecessor_blocked'
-  | 'rate_limit'
-  | 'auth'
-  | 'model_rejected'
-  | 'timeout'
-  | 'dcc_cua'
-  | 'generic';
-
 export interface ClassifiedTurnFailure {
   kind: TurnFailureKind;
   titleKey: string;
   defaultTitle: string;
   hintKey: string;
   defaultHint: string;
+  /** Historical field name. Only allowlisted diagnostics may reach the view. */
   rawDetail: string;
   canRetry: boolean;
   suggestFreshStart: boolean;
@@ -117,101 +109,13 @@ function classifyFailureStage(stageContext?: TimeoutStageContext): AcpTimeoutSta
   });
 }
 
-function isAuthenticationFailure(low: string): boolean {
-  return low.includes('unauthorized') ||
-    /\b(?:http\s*|status\s*[:=]?\s*)401\b/.test(low) ||
-    /\bsign[ -]in\b/.test(low) ||
-    low.includes('missing bearer') ||
-    low.includes('auth_failed') ||
-    /\b(?:failed to authenticate|authentication (?:failed|required))\b/.test(low) ||
-    /\b(?:oauth2? (?:session|token)|(?:access|refresh) token) (?:has )?expired\b/.test(low) ||
-    /\b(?:failed to refresh oauth2? (?:session|token)|oauth2? token refresh failed)\b/.test(low);
-}
-
-const PUBLIC_FAILURE_CODES = [
-  'invalid_request_error',
-  'model_not_found',
-  'rate_limit_exceeded',
-  'context_length_exceeded',
-  'insufficient_quota',
-  'server_error',
-  'overloaded_error',
-  'needs_reconciliation',
-  'blocked_by_uncertain_predecessor',
-  'window_already_held_on_connection',
-  'window_already_held',
-  'queue_unavailable',
-  'target_minimized',
-  'foreground_activation_refused',
-] as const;
-
-const SAFE_INPUT_REJECTION_REASONS = new Set([
-  'selected model not supported',
-  'selected model is not supported',
-  'model not supported',
-  'attachment upload timed out',
-  'invalid model',
-  'unsupported attachment',
-]);
-
-function formatInputRejectedDetail(message: string): string {
-  const match = message.match(
-    /^(CueMesh HTTP 422|Invalid run input)(?:\s*\(([a-zA-Z][a-zA-Z0-9_.-]{0,63})\))?(?::\s*(.+))?$/,
-  );
-  if (!match) return 'Invalid run input';
-  const [, prefix, field, rawReason] = match;
-  if (field) return `${prefix} (${field})`;
-  const reason = rawReason?.trim();
-  if (reason && SAFE_INPUT_REJECTION_REASONS.has(reason.toLowerCase())) {
-    return `${prefix}: ${reason}`;
-  }
-  return prefix;
-}
-
-/**
- * Project raw provider/runner errors to a closed, privacy-safe diagnostic string.
- * Free-form text (paths, filenames, shell commands, arguments, tokens) must never
- * reach user-visible technical details or copied failure summaries.
- */
-function formatPublicFailureDetail(message: string): string {
-  const statusMatch = message.match(/\b(?:http\s*|status\s*[:=]?\s*)([45]\d\d)\b/i);
-  const low = message.toLowerCase();
-  const codes: string[] = [];
-  for (const code of PUBLIC_FAILURE_CODES) {
-    if (
-      new RegExp(`\\b${code}\\b`).test(low) &&
-      !codes.some((existing) => existing.includes(code))
-    ) {
-      codes.push(code);
-      if (codes.length >= 2) break;
-    }
-  }
-  if (statusMatch && codes.length > 0) {
-    return `HTTP ${statusMatch[1]} (${codes.join(', ')})`;
-  }
-  if (statusMatch) {
-    return `HTTP ${statusMatch[1]}`;
-  }
-  return codes.join(', ');
-}
-
 export function classifyTurnFailure(
   rawError: string,
   stageContext?: TimeoutStageContext,
 ): ClassifiedTurnFailure {
-  const message = (rawError || '').trim();
-  const low = message.toLowerCase();
-  const auth = isAuthenticationFailure(low);
-  // Provider errors may include private diagnostics (paths, commands, arguments,
-  // tokens). Suppress them even when a higher-priority outcome determines the card.
-  const isInputRejected = /^(?:CueMesh HTTP 422|Invalid run input)\b/.test(message);
-  const detail = auth
-    ? ''
-    : isInputRejected
-      ? formatInputRejectedDetail(message)
-      : formatPublicFailureDetail(message);
+  const { kind, technicalDetail: detail } = turnDiagnostic(rawError);
 
-  if (isInputRejected) {
+  if (kind === 'input_rejected') {
     return {
       kind: 'input_rejected',
       titleKey: 'chat.failure.inputRejectedTitle',
@@ -224,15 +128,7 @@ export function classifyTurnFailure(
     };
   }
 
-  if (
-    low.includes('window_already_held') ||
-    low.includes('queue_unavailable') ||
-    low.includes('target_minimized') ||
-    low.includes('foreground_activation_refused') ||
-    low.includes('dcc-cua') ||
-    low.includes('dcc_cua') ||
-    low.includes('ui-control')
-  ) {
+  if (kind === 'dcc_cua') {
     return {
       kind: 'dcc_cua',
       titleKey: 'chat.failure.dccCuaTitle',
@@ -246,11 +142,7 @@ export function classifyTurnFailure(
     };
   }
 
-  if (
-    low.includes('needs_reconciliation') ||
-    low.includes('unconfirmed prompt outcome') ||
-    (low.includes('409') && low.includes('reconcile'))
-  ) {
+  if (kind === 'reconciliation') {
     const timeoutStage = classifyFailureStage(stageContext);
     if (timeoutStage === 'cancelled') {
       return {
@@ -294,7 +186,7 @@ export function classifyTurnFailure(
     };
   }
 
-  if (low.includes('blocked_by_uncertain_predecessor')) {
+  if (kind === 'predecessor_blocked') {
     return {
       kind: 'predecessor_blocked',
       titleKey: 'chat.failure.predecessorBlockedTitle',
@@ -307,13 +199,7 @@ export function classifyTurnFailure(
     };
   }
 
-  if (
-    low.includes('usage limit') ||
-    low.includes('rate_limit') ||
-    low.includes('rate limit') ||
-    low.includes('quota') ||
-    /\b(?:http\s*|status\s*[:=]?\s*)429\b/.test(low)
-  ) {
+  if (kind === 'rate_limit') {
     return {
       kind: 'rate_limit',
       titleKey: 'chat.failure.rateLimitTitle',
@@ -326,7 +212,7 @@ export function classifyTurnFailure(
     };
   }
 
-  if (auth) {
+  if (kind === 'auth') {
     return {
       kind: 'auth',
       titleKey: 'chat.failure.authTitle',
@@ -339,12 +225,7 @@ export function classifyTurnFailure(
     };
   }
 
-  if (
-    low.includes('model_not_found') ||
-    low.includes('not supported') ||
-    low.includes('did not start with the selected model') ||
-    low.includes('did not complete')
-  ) {
+  if (kind === 'model_rejected') {
     return {
       kind: 'model_rejected',
       titleKey: 'chat.failure.modelRejectedTitle',
@@ -357,7 +238,7 @@ export function classifyTurnFailure(
     };
   }
 
-  if (low.includes('timed out') || low.includes('timeout') || low.includes('no output for')) {
+  if (kind === 'timeout') {
     const timeoutStage = classifyFailureStage(stageContext);
     if (timeoutStage === 'cancelled') {
       return {

@@ -88,6 +88,28 @@ function prepareStore() {
 }
 
 describe('useWorkbenchStore ACP turn timing', () => {
+  it('projects a definitive rejection without retaining the provider payload or retrying', async () => {
+    prepareStore();
+    const error = 'unexpected status 400 invalid_request_error · synthetic.asset --private-input';
+    vi.spyOn(cuemeshClient, 'watchSessionRun').mockImplementation(async ({ onEvents }) => {
+      const time = new Date(failedAtMs).toISOString();
+      onEvents([
+        event(0, 'prompt.started', new Date(startedAtMs).toISOString()),
+        event(1, 'prompt.provider_failed', time, { error }),
+        event(2, 'prompt.failed', time, { error }),
+      ], 3);
+      return { id: 'run_timing_1', session_id: 'ses_timing_1', status: 'failed', error };
+    });
+    await useWorkbenchStore.getState().sendPrompt();
+    expect(classifyAsWorkbenchDoes()).toMatchObject({
+      kind: 'generic', rawDetail: 'HTTP 400 (invalid_request_error)',
+      canRetry: true, suggestFreshStart: true,
+    });
+    expect(JSON.stringify(useWorkbenchStore.getState().threads)).not.toMatch(/synthetic\.asset|private-input/);
+    expect(cuemeshClient.startSessionRun).toHaveBeenCalledOnce();
+    expect(cuemeshClient.watchSessionRun).toHaveBeenCalledOnce();
+  });
+
   it('keeps an expired sign-in distinct from an idle timeout and does not replay the admitted run', async () => {
     prepareStore();
     const error = 'Failed to authenticate: OAuth session expired and could not be refreshed';

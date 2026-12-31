@@ -183,7 +183,7 @@ export default function CueMeshBots({ connection, agents, instances, onRun }: {
           }}>查看最近运行</button>}
         </div>
         {activeSchedule?.config.enabled && <p>下次运行 {new Date(activeSchedule.next_run_at_unix * 1000).toLocaleString()}</p>}
-        {activeSchedule?.last_error && <p role="status" className="cm-error">{activeSchedule.last_error}</p>}
+        {activeSchedule?.last_error && <p role="status" className="cm-error">{errorMessage(activeSchedule.last_error)}</p>}
       </form>}
     </>}
   </section>;
