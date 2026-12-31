@@ -91,7 +91,7 @@ clippy target="x86_64-unknown-linux-gnu":
 test-rust target="x86_64-unknown-linux-gnu":
     just fetch-sidecars {{target}}
     just build-voice-bridge {{target}}
-    vx cargo test --manifest-path src-tauri/Cargo.toml --workspace
+    vx cargo test --manifest-path src-tauri/Cargo.toml --workspace -- --test-threads=1
 
 test target="x86_64-unknown-linux-gnu": check-versions test-frontend (test-rust target)
 
