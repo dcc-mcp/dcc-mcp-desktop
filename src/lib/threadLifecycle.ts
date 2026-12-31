@@ -225,6 +225,19 @@ export function classifyTurnFailure(
     };
   }
 
+  if (kind === 'dcc_target_changed') {
+    return {
+      kind,
+      titleKey: 'chat.failure.genericTitle',
+      defaultTitle: 'Turn could not be completed',
+      hintKey: 'chat.dccTargetUnavailable',
+      defaultHint: 'The DCC instance changed or could not be uniquely verified. Select the intended instance and send again.',
+      rawDetail: '',
+      canRetry: false,
+      suggestFreshStart: false,
+    };
+  }
+
   if (kind === 'policy_changed') {
     return {
       kind,

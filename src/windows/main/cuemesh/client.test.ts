@@ -243,6 +243,7 @@ describe('runtime readiness and actionable failures', () => {
     ['Codex app-server: authentication required', /登录/],
     ['Provider authentication failed · private-input', /登录/],
     ['Stale policy revision · private-input', /核对当前引擎和权限/],
+    ['The selected DCC process changed. Please choose it again.', /重新选择目标实例/],
     ['Provider rate limit exceeded · private-input', /请求受限/],
     ['model_not_found · private-input', /模型设置/],
     ['needs_reconciliation · private-input', /核对/],

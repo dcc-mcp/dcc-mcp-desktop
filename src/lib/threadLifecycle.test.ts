@@ -219,6 +219,17 @@ describe('threadLifecycle', () => {
     expect(classifyTurnFailure('needs_reconciliation ' + error).kind).toBe('reconciliation');
   });
 
+  it('requires a new target after the session loses its DCC process', () => {
+    const message = 'The selected DCC process changed. Please choose it again.';
+    const saved = storedTurnFailure(message);
+    expect(saved).toBe('dcc_target_changed');
+    expect(classifyTurnFailure(saved)).toMatchObject({
+      hintKey: 'chat.dccTargetUnavailable', defaultHint: en.chat.dccTargetUnavailable,
+      rawDetail: '', canRetry: false, suggestFreshStart: false,
+    });
+    expect(storedTurnFailure(message + ' private-input')).toBe('Failed');
+  });
+
   it('does not report a missing model when the provider only confirmed an incomplete turn', () => {
     const incomplete = storedTurnFailure('The selected model did not complete the turn');
     expect(classifyTurnFailure(incomplete)).toMatchObject({ kind: 'model_rejected', rawDetail: '' });

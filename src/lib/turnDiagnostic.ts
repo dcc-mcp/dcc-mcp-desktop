@@ -8,6 +8,7 @@ export type TurnFailureKind =
   | 'rate_limit'
   | 'auth'
   | 'policy_changed'
+  | 'dcc_target_changed'
   | 'model_rejected'
   | 'timeout'
   | 'dcc_cua'
@@ -94,6 +95,8 @@ function formatPublicFailureDetail(message: string): string {
 }
 
 function failureKind(message: string, low: string, auth: boolean): TurnFailureKind {
+  if (message === 'The selected DCC process changed. Please choose it again.' ||
+      message === 'dcc_target_changed') return 'dcc_target_changed';
   if (/^(?:CueMesh HTTP 422|Invalid run input)\b/.test(message)) return 'input_rejected';
   if (
     low.includes('window_already_held') ||
@@ -163,6 +166,7 @@ export function storedTurnFailure(raw: unknown, fallback: 'Failed' | 'Run status
     case 'rate_limit': return 'rate_limit';
     case 'auth': return 'auth_failed';
     case 'policy_changed': return 'policy_changed';
+    case 'dcc_target_changed': return 'dcc_target_changed';
     case 'model_rejected': return 'model_rejected';
     case 'timeout': return 'timeout' + cancelled;
     case 'dcc_cua': return 'dcc_cua';

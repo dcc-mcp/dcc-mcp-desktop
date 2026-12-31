@@ -121,6 +121,14 @@ describe('chat start layout', () => {
     expect(read()).toHaveLength(1);
   });
 
+  it('requires choosing the DCC again without offering a retry on a replacement process', () => {
+    update({ threads: [thread([{ ...turn('replaced'), errorText: 'dcc_target_changed' }])] });
+    mount();
+    const card = view.root.findByProps({ 'data-testid': 'failed-turn-recovery-card' });
+    expect(card.findAllByType('button')).toHaveLength(0);
+    expect(JSON.stringify(view.toJSON())).toContain('chat.dccTargetUnavailable');
+  });
+
   it('offers one manual recovery action after a policy change without showing private revisions', () => {
     const errorText = 'Session policy revision changed before dispatch (private-input)';
     update({ threads: [thread([{ ...turn('stale'), errorText }])] });
