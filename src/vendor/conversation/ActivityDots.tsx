@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react';
+export { AgentActivityDots as ActivityDots } from '@auroraview/agent-ui/streaming-cards';
 
 function subscribe(notify: () => void) {
   document.addEventListener('visibilitychange', notify);
@@ -12,11 +13,4 @@ const inactive = () => () => {};
 export function useVisibleActivity(active: boolean) {
   const shown = useSyncExternalStore(active && typeof document !== 'undefined' ? subscribe : inactive, visible, visible);
   return active && shown;
-}
-
-/** Decorative. The surrounding status or control owns the accessible text. */
-export function ActivityDots({ size = 'regular' }: { size?: 'compact' | 'regular' | 'typing' }) {
-  return <span className="dc-activity-dots" data-size={size} aria-hidden="true">
-    <span /><span /><span />
-  </span>;
 }

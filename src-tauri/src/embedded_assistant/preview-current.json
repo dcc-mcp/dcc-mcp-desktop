@@ -1,7 +1,7 @@
 {
   "assets": {
-    "assets/Markdown-C31wjzvw.js": "21f5eaf9726a7f78b8052433444e036cc761cf27a9b3f94526bc5b9a73193da8",
-    "assets/Preview-B6S2jzcK.js": "6094deb4afc0834747705c0d2ab3740f2b23f20a97b80de411a3255892f9cf72",
+    "assets/Markdown-p2hc470X.js": "df0cf932e12c58d940c573b525b3bee11a565c6afcbbdd5223bdefa9c33b0d03",
+    "assets/Preview-tZ7Vx5JH.js": "c05948f1628b7fbd8866ae1f4084ae4285863926520eb9977ee08fabd7225592",
     "assets/buddy-32-Bs4p3UCo.png": "337331192221c2d32d0bed4236416c8e07adbb60a406a1c692b918b320a9130c",
     "assets/buddy-dark-D3I30kGe.svg": "b888e63113f5928950c9af7fb9669f5f962e670695108262b9313ddcf85674ca",
     "assets/buddy-light-CvIplAsp.svg": "ca627f2aff4939f91c19f7a89bbfb2bc571f2ec1cc14fb3da8dec5d47344c87e",
@@ -33,7 +33,7 @@
     "assets/dcc-buddy-lockup-light-L4NDIs52.svg": "c7109a79396b1a8d65cab7b51c8e19ad40cca4fdc1624cbfb9aa9f5b91f64cd5",
     "assets/dcc-buddy-lockup-mono-BSaBMDry.svg": "4f21bc25e980e4e58958bd958550940657c3314dbd565a2d4ed277e2b09ea56b",
     "assets/dcc-buddy-tile-wSrnnVl5.svg": "7dd13da100c32657403ef24b5e838b0b7454885139d5dd3b477de99eb3780e65",
-    "assets/es-C0Hs7gn0.js": "c0303301f988ed602b8821649a3b5ca4124fbd54285581534c47f130fd7febaa",
+    "assets/es-Zvf52XMt.js": "2a4ea767446a20b897f1c6d98a934523c9085233a23af10079e987bb963f6923",
     "assets/executing-B1gPZZiG.webp": "a37b4cb0a710b1f0038e3887d8f0171ad53269fcc2e2153a9294294b2fea3806",
     "assets/executing-BHe60Joi.webp": "7c368b9fc5567ced9021129a51be0de8563b760f279d989606f4c6d683a51c66",
     "assets/executing-C-ZIrbpD.webp": "b6809d55a7a18e5a4ce608f238e6bea6b5e6571a89199863efef997e5adad211",
@@ -55,15 +55,15 @@
     "assets/fold-success-Cs_l24Be.webp": "2d94505a044cd9a7594d5dd29943d7fd0f54265c31395a59dc68ad52d35a9509",
     "assets/fold-thinking-CL7tIu15.webp": "ca239ca719ab0a9dbbc50b2b73f339b9116cb66228fd59ba3e1fba981419453c",
     "assets/fold-waiting-CbX7XqYT.webp": "9d58e4cff7b9bf88e311bed8bc4d922a38167139ec9b4294469ae9e01ae55e81",
-    "assets/host-CxpfDL0i.js": "6413e7dc6a3765627883ecae553fd1817f07ba158aa418117116187e2f8c0799",
+    "assets/host-Cid4VqCB.js": "d0a12cd2fd622f8f11bf03aa8dd59287f1fa1d159922346861b30962cb131c40",
     "assets/idle-BQvg3xU8.webp": "88203851d94cd1ecbb9a443522456462d4aac45b0eb8458c99539fe74e216e44",
     "assets/idle-BpsbBRf1.png": "96574f3544cac14fc174709e8f171e7ca17e94fea168e1d4fb33c3294ac30b38",
     "assets/idle-CARpfC_5.png": "0f9fe873be8b5f2ee042c07fc3dfcc44b3d276e02eb7010946714239801c499b",
     "assets/idle-DdKoWepR.webp": "59c1901c713873dec9c748b2bc5c2bbe307b0a5ceb983c68e82798f23f44d281",
     "assets/idle-DlnFhxiC.png": "3b1acc1c6ef6b1e5db9e690b5a1aee9dd610f80ab8cc2244419a16485496d060",
     "assets/idle-O18Zf6Xe.webp": "bbf9a267f823337615a94c5af9f3db0e88b15890baf9903a34f3b6080b8822aa",
-    "assets/index-BhWEs3hD.js": "9cd388234ae8a31605dd0dbe26368219ff606ffa658135f6aef007952f7fba4b",
-    "assets/index-gGKYGwwP.js": "905b91e8b732343de6ce2b6299369753d9909f81e2be4c92ddc6ec91b255c093",
+    "assets/index-BT8057nN.js": "c2715d18510180f12e617c48cfe4893347a7cba5be08764f41068fe22f5a2160",
+    "assets/index-CVXJFYdk.js": "59884ac6a3e094ec8ad095d89357c9cd52e1907913ef3a7e15e76c8f7b67019d",
     "assets/mcp-9a-pptLc.webp": "4d0645ce47cde339cdef9bd9103370c00fb3cdb5b265445a9b920eccd1d5074e",
     "assets/mcp-BvoRXf21.webp": "43e29e177bb99eaac44abd2750a0665ebbdfb68e3ca8db2a6dfe6c003d56dd7c",
     "assets/mcp-BvsdvoWp.png": "06a195956f49a6a31ade40e37fa95aeb17d6f322b8948a1db6c2e65c498a31b5",
@@ -82,7 +82,7 @@
     "assets/speaking-CHjftnT2.webp": "c6d4eed569dd435912ead517c95716a419216179ad83bf23d7f98728e7d12bf5",
     "assets/speaking-DeylXKoW.png": "f6529773841c07f17f084464f429bf5315146af9fd3438509fb26824602cf975",
     "assets/speaking-DkxJzwkd.png": "47d2169cbbcd505e07dc6e141eb824678c5a6374d81491da98dd4dba52f13db2",
-    "assets/style-BDIyXtPj.css": "7dc83f4cd22cdb009732cfeaef9d28a9880cf678c74bfdfd4bc3fc89561b682f",
+    "assets/style-D5gv7q7R.css": "bb3c026a43cd7544444bf9c3df092f6a4dfbef692a17e3e61a7bce99259005d9",
     "assets/success-BbGYzDNL.png": "7a04aa93b81ad2c983193ba283599c01175054163974db7c7c24586e3a2c891e",
     "assets/success-BnuINRtr.png": "feb53fbae0e4c0eb1f3e07bbb6faa971c9b807e0573ab0f5e226dc36a421c24f",
     "assets/success-DWSseS1O.webp": "2543e77563670cb00152bb3ddd888fea194ad881bc0394190b584e9f6c18e1e9",
@@ -104,10 +104,10 @@
     "assets/work-CM2-VZy7.svg": "8dd1a2e89b0e71d735dfe052418ea83ff046374d43a74f7288c15c63d49a2e43",
     "assets/work-CTz8puXu.svg": "a954e5249c48e909c7ae69581c1687d1858c4233234e701942202e80d335bd23",
     "assets/work-DsAvk6B8.svg": "4e0e61c5633fce8c67145832bf0d7d422ff6609542f6947a0c62562ff2544b24",
-    "host.js": "013912797b5a2fb500ae8df8ee78e78e46d9bafc90066b06aa3d67e5998309bf"
+    "host.js": "d5ae4a81339a56a858b0528a6598927e669b3ed7762933d270feea24a49c586c"
   },
-  "bytes": 19946745,
-  "css": "assets/style-BDIyXtPj.css",
+  "bytes": 19946680,
+  "css": "assets/style-D5gv7q7R.css",
   "entries": 112,
-  "sha256": "e1eec6ca034668ef2ba5489df5cacfd0ba7f174e4fc0c45a36f186d23280a713"
+  "sha256": "bd7bec9320ed1164e2fad55ec2593b46227bca3b04f32bd28c1f53ffe15b3d4d"
 }

@@ -1,5 +1,5 @@
 import {useEffect, useRef, useState} from 'react';
-import {createSmoothRevealState, stepSmoothReveal} from './streamReveal.js';
+import {createSmoothRevealState, stepSmoothReveal, type RevealPace} from './streamReveal.js';
 
 function isReducedMotionPreferred(): boolean {
   if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
@@ -12,8 +12,8 @@ function isNonAnimatedEnvironment(): boolean {
   return isReducedMotionPreferred();
 }
 
-/** Reveal appended text at ~25 commits/s; return the exact text outside streaming. */
-export function useSmoothStreamedText(text: string, streaming: boolean): string {
+/** Coalesce appended text and return the exact text outside streaming. */
+export function useSmoothStreamedText(text: string, streaming: boolean, pace?: RevealPace): string {
   const [revealedCount, setRevealedCount] = useState<number>(() => text.length);
   const stateRef = useRef(createSmoothRevealState(text.length));
   const emittedRef = useRef(text.length);
@@ -51,7 +51,7 @@ export function useSmoothStreamedText(text: string, streaming: boolean): string 
     const tick = (nowMs: number) => {
       frameRef.current = null;
       const latestText = targetTextRef.current;
-      const step = stepSmoothReveal(stateRef.current, nowMs, latestText, emittedRef.current);
+      const step = stepSmoothReveal(stateRef.current, nowMs, latestText, emittedRef.current, pace);
       if (step.emitCount !== null && step.emitCount !== emittedRef.current) {
         emittedRef.current = step.emitCount;
         setRevealedCount(step.emitCount);
@@ -62,7 +62,7 @@ export function useSmoothStreamedText(text: string, streaming: boolean): string 
     };
     if (frameRef.current === null) frameRef.current = window.requestAnimationFrame(tick);
     return undefined;
-  }, [text, streaming]);
+  }, [text, streaming, pace]);
 
   useEffect(() => () => {
     if (frameRef.current !== null) {

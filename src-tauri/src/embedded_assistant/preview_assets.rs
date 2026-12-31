@@ -27,6 +27,7 @@ const WORKSPACE: &str = include_str!("preview-workspace.json");
 const UNIFIED: &str = include_str!("preview-unified.json");
 const LINKED: &str = include_str!("preview-preferences.json");
 pub(super) const CURRENT: &str = include_str!("preview-current.json");
+const NPM_WORKSPACE: &str = include_str!("preview-0.1.14.json");
 const PREVIOUS_WORKSPACE: &str = include_str!("preview-0.1.13.json");
 const TRANSFERS: &str = include_str!("preview-0.1.11.json");
 const LINKS: &str = include_str!("preview-0.1.10.json");
@@ -34,8 +35,9 @@ const RECONNECT: &str = include_str!("preview-0.1.9.json");
 const WORKBENCH: &str = include_str!("preview-0.1.8.json");
 const FOCUS: &str = include_str!("preview-0.1.7.json");
 const PREVIOUS: &str = include_str!("preview-0.1.6.json");
-const RELEASE_PINS: [&str; 14] = [
+const RELEASE_PINS: [&str; 15] = [
     CURRENT,
+    NPM_WORKSPACE,
     PREVIOUS_WORKSPACE,
     TRANSFERS,
     LINKS,
@@ -62,7 +64,7 @@ pub(super) fn supports_links(sha256: &str) -> bool {
                 serde_json::from_str(include_str!("../../../docs/assistant-build-pin.json"))
                     .ok()?;
             let current: MotionPin = serde_json::from_str(CURRENT).ok()?;
-            (pin["version"] == "0.1.14" && pin["sha256"] == current.sha256)
+            (pin["version"] == "0.1.15" && pin["sha256"] == current.sha256)
                 .then_some(current.sha256)
         })
         .as_deref()

@@ -4,7 +4,7 @@
  * Separates visual reveal cadence from React commit frequency:
  * - Advances the virtual cursor smoothly each animation frame using a
  *   low-pass filtered velocity proportional to remaining backlog.
- * - Quantizes React state commits to `MIN_EMIT_INTERVAL_MS` (~25 commits/s)
+ * - Quantizes React state commits to `MIN_EMIT_INTERVAL_MS` (20 commits/s)
  *   so 120Hz displays do not re-render growing markdown trees every 8ms.
  * - Snaps cuts cleanly to word / grapheme boundaries so words, URLs, and
  *   combining characters never tear mid-frame.
@@ -16,9 +16,18 @@ export const DRAIN_WINDOW_SECONDS = 0.16;
 export const MAX_CHARS_PER_SECOND = 2000;
 export const VELOCITY_LERP = 0.15;
 export const MAX_FRAME_SECONDS = 0.05;
-export const MIN_EMIT_INTERVAL_MS = 40;
+export const MIN_EMIT_INTERVAL_MS = 50;
 export const STALE_FRAME_MS = 250;
 export const SMALL_DELTA_CHARS = 24;
+
+export interface RevealPace {
+  drainWindowSeconds: number;
+  maxCharsPerSecond: number;
+}
+const defaultPace: RevealPace = {
+  drainWindowSeconds: DRAIN_WINDOW_SECONDS,
+  maxCharsPerSecond: MAX_CHARS_PER_SECOND,
+};
 
 const SPACE_RE = /[ \t\n]/;
 const JOINS_PREVIOUS_RE = /^(?:\p{M}|\u200d|\ufe0f)/u;
@@ -40,7 +49,7 @@ export function createSmoothRevealState(shown = 0): SmoothRevealState {
     shown: Math.max(0, shown),
     velocity: 0,
     lastFrameAt: 0,
-    lastEmitAt: 0,
+    lastEmitAt: Number.NEGATIVE_INFINITY,
   };
 }
 
@@ -86,6 +95,7 @@ export function stepSmoothReveal(
   nowMs: number,
   text: string,
   emittedCount: number,
+  pace: RevealPace = defaultPace,
 ): SmoothRevealStep {
   const targetLength = text.length;
   const previousFrameAt = state.lastFrameAt;
@@ -101,6 +111,11 @@ export function stepSmoothReveal(
     if (caughtUp !== null) state.lastEmitAt = nowMs;
     return {emitCount: caughtUp, done: true};
   }
+  // A burst that was fully displayed still owns the current presentation slot.
+  // Queue later single-character arrivals for the next slot, including at time zero.
+  if (state.velocity === 0 && nowMs - state.lastEmitAt < MIN_EMIT_INTERVAL_MS) {
+    return {emitCount: null, done: false};
+  }
   if (rawDeltaMs > STALE_FRAME_MS || (backlog <= SMALL_DELTA_CHARS && state.velocity === 0)) {
     state.shown = targetLength;
     state.velocity = 0;
@@ -110,7 +125,7 @@ export function stepSmoothReveal(
   }
 
   const dt = previousFrameAt > 0 ? Math.min(Math.max(rawDeltaMs, 0) / 1000, MAX_FRAME_SECONDS) : 1 / 60;
-  const targetVelocity = Math.min(MAX_CHARS_PER_SECOND, backlog / DRAIN_WINDOW_SECONDS);
+  const targetVelocity = Math.min(pace.maxCharsPerSecond, backlog / pace.drainWindowSeconds);
   state.velocity += (targetVelocity - state.velocity) * VELOCITY_LERP;
   state.shown = Math.min(targetLength, state.shown + state.velocity * dt);
   if (targetLength - state.shown < 0.001) state.shown = targetLength;
@@ -119,7 +134,7 @@ export function stepSmoothReveal(
   const candidateCount = caughtUp ? targetLength
     : alignRevealBoundary(text, Math.floor(state.shown), targetLength, true);
   const shouldEmit = candidateCount > emittedCount &&
-    (caughtUp || state.lastEmitAt === 0 || nowMs - state.lastEmitAt >= MIN_EMIT_INTERVAL_MS);
+    (caughtUp || nowMs - state.lastEmitAt >= MIN_EMIT_INTERVAL_MS);
   if (caughtUp) {
     state.velocity = 0;
     state.lastFrameAt = 0;

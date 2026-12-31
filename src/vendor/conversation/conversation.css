@@ -113,7 +113,23 @@
 .dc-reply > .dc-copy { justify-self: start; margin-inline-start: -8px; }
 :is(.dc-copy,.dc-caption button,.dc-preview button):hover { background: var(--dc-inset); color: var(--dc-action); }
 :is(.dc-transcript,.cm-workbench) .av-run-status { display: flex; gap: 8px; align-items: center; font-size: 12px; color: var(--dc-muted); margin: 4px 0; }
-:is(.dc-transcript,.cm-workbench) .av-run-status > .dc-activity-dots { color: var(--dc-action); }
+:is(.dc-transcript,.cm-workbench) .av-run-status > .av-agent-dots { color: var(--dc-action); }
+.dc-document {
+  --av-border: var(--dcc-card-border);
+  --av-border-strong: var(--dcc-border-strong);
+  --av-card: var(--dcc-card);
+  --av-text: var(--dcc-text);
+  --av-text-muted: var(--dcc-muted);
+  --av-surface-subtle: var(--dcc-hover);
+  width: min(100%, 300px);
+  min-width: 0;
+  text-align: start;
+}
+.dc-document[data-readonly="true"] .av-artifact-left { cursor: default; }
+.dc-document .av-artifact-actions:empty { display: none; }
+.dc-document-excerpt { padding: 10px 12px 0; }
+.dc-document-excerpt > div { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.dc-document-excerpt > div:first-child { font-weight: 600; }
 @media (prefers-reduced-motion: no-preference) {
   .dc-thumb, .cm-workbench .av-agent-send { transition: background-color 100ms cubic-bezier(.23,1,.32,1); }
 }
