@@ -2,6 +2,57 @@
 
 All notable changes to `dcc-mcp-desktop` (**DCC Buddy**) are documented in this file.
 
+## [0.1.20](https://github.com/dcc-mcp/dcc-mcp-desktop/compare/v0.1.19...v0.1.20) (2026-12-31)
+
+
+### Features
+
+* expose a read-only agent check before session submission ([e187976](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/e1879761f2ae851a2f6f9502efb540d23c28d9f9))
+* expose scoped agent session operations and headless verification ([86400b5](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/86400b5c046cef8731d0fd1aa8886d585b04c7b9))
+* package the agent command and verify interruption-safe session tests ([cbc1880](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/cbc1880fc067fec6e15359980a378c0999f9cbe2))
+* switch models directly and show confirmed changes in the conversation ([6970d8a](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/6970d8a5ede5ef046e2944ba1f3b3ace6558e0fb))
+
+
+### Bug Fixes
+
+* accept matching Codex policy readback on a follow-up ([f8a0e9a](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/f8a0e9ae5e82317b35b7312b35a9346bfc36bffc))
+* add DCC Buddy workbench navigation target ([571addc](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/571addc66af7b3dd865cacdf2811e68d11270eb5))
+* add DCC Buddy workbench navigation target ([deab1d4](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/deab1d4cdb3baf00b6f1216aa24ae280f460f7e5))
+* address review findings on assistant switch and session model sync ([e0934aa](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/e0934aa4812a7e5503a12ef47b0eabea106d2e7e))
+* apply scoped workspace permissions to new local chats ([99970c6](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/99970c6c2c82fabd9dc6061e5bb0a6e6dca46d8d))
+* **approval:** consume command_execution identity and tighten unidentified card options ([facdbb2](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/facdbb26073ff8c1ce52e705ca455f57c45fcd41))
+* **approval:** correlate native command receipts and honor canonical continuous preference ([19a2804](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/19a28046d8fa42967c74ceabb88c7184a9d6789c))
+* **approval:** preserve receipt-correlated native command identity across UI cards ([a41ba0b](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/a41ba0bdabd234eb7f82f475726acdba4908f028))
+* authorize bound desktop assistant previews ([aa7decf](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/aa7decf35031a9a907dea195da46d8c5fbfa7804))
+* bind session approvals and speed up model switching ([a31b955](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/a31b9552b9a61e1b1147963820abd75cca73b2e7))
+* bind session approvals and speed up model switching ([e838f6b](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/e838f6bcc0b2958e66fab7491f3a7829a6666883))
+* describe typed DCC gateway calls ([7c6ecd3](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/7c6ecd3b85e0e2e2bf92064e65500b36211c7a26))
+* describe typed DCC gateway calls to embedded agents ([b56e5da](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/b56e5da063c8011b7617fad11e413aafa2f2a4a8))
+* exclude cancelled steps from sidebar error status ([c83c30d](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/c83c30dde486844d1204f6821be7ca5e32cf43a8))
+* guard staged choice handoff and approval cancellation ([42ea62f](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/42ea62fa4f8fe8996f7d9facde091b957209cf15))
+* guide retries after session permissions change ([a39ab15](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/a39ab15253a7297f00e1041d50917a96d4cad511))
+* ignore inert exiting controls in ui audit overlap checks ([#390](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/390)) ([2f4a723](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/2f4a7232a563eb4ceb29615f6c93cfa507982874))
+* keep passive Windows updates free of language prompts ([25bbde4](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/25bbde4349da9f8b14f7eda4aef470430b36bf0c))
+* keep preview identity helper private ([95235cc](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/95235ccdafb95d144b4e8383d4e56545c5926bff))
+* negotiate bounded execution for new local chats ([bfe6763](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/bfe6763ca09bb774fa31d37d2521e793fc326d72))
+* pin the verified CueMesh release in the desktop ([05e68a1](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/05e68a1dbf2e8fe31328d43017c7a7a9d0c119f2))
+* preserve draft ownership and reconcile pending session changes ([782266f](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/782266ff95d3f198a68398cf41936bd9e3146df7))
+* preserve unassigned drafts across agent switches and session creation ([64e5de7](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/64e5de718d0f9663f25ae6d3557030309c2cc596))
+* protect turn diagnostics across history and recovery ([852bdb9](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/852bdb9693ea13362a0f780690475ac3f661e99e))
+* reconcile concurrent session switch fixes with verified model selection ([67ae336](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/67ae336492f7d7b2866ed61cd6c6bfbb7062339f))
+* reconcile session receipts and preserve pending inputs ([e1c369c](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/e1c369c0ff41c26e9fc008635e0e32ca6f57e323))
+* recover release publication after failed checks ([#403](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/403)) ([a45ce1e](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/a45ce1efdbc8dea22e65cbfe41ad0ec895ef5c7e))
+* redact raw provider diagnostics in failure details ([6713e90](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/6713e903b647805adc8c610da65ec269015cc319))
+* require target selection when a DCC process changes ([b2080bf](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/b2080bf6fd65b00362df09013d0fea18ce3daa89))
+* restore model and effort choices when switching assistants ([e6b42ef](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/e6b42efc6062f3a302291d4485afc10d9df00621))
+* restore per-session model choices when switching assistants ([68e7621](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/68e7621c3b6264fb7191ef3c0341373a37546a50))
+* retain and announce confirmed model changes across late run receipts ([913f6de](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/913f6de12b98baf6c81f7427f9db39f8713acf09))
+* route embedded interruption reviews to the verified local desktop ([3545f0a](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/3545f0a0943ca00e35622814bf624f46cbe93eb3))
+* synchronize session model changes and call permission readback ([106bdb2](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/106bdb29651ff1caa2c5d55596d639767f4f7cc0))
+* use verified CueMesh recovery and diagnostics ([8dab5d3](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/8dab5d33e03f3fbf2e52394273c1f42e1b79b846))
+* validate typed DCC gateway calls against described schema ([f7a40dc](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/f7a40dc80cd9a8ff1d26087394ce1c80a7ed6db4))
+* verify frontend startup and service readiness after upgrades ([6b72ecb](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/6b72ecb5d79905b36b6735eb2310a3edc5093075))
+
 ## [0.1.19](https://github.com/dcc-mcp/dcc-mcp-desktop/compare/v0.1.18...v0.1.19) (2026-12-30)
 
 
