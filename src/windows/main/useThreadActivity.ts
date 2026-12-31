@@ -30,23 +30,33 @@ export async function readRecentActivity(
   const trace = new SessionActivity(sessionId);
   let after = Math.max(-1, cursor - 4 * eventPageLimit);
   let consecutiveReplays = 0;
+  let lastPageFull = false;
   for (let page = 0; page < 4 && !signal.aborted && after < cursor; page++) {
     const raw = await cuemeshClient.getSessionEvents(sessionId, after, signal);
     const result = readEventPage(after, raw, sessionId, consecutiveReplays);
     if (signal.aborted) break;
     if (result.replay) {
       consecutiveReplays += 1;
+      lastPageFull = false;
       after = result.next_after;
       continue;
     }
     consecutiveReplays = 0;
-    if (!result.events.length) break;
+    if (!result.events.length) {
+      lastPageFull = false;
+      break;
+    }
+    lastPageFull = raw.events.length >= eventPageLimit;
     trace.append(result.events.filter(event => event.seq <= cursor), id => runs.has(id));
     after = result.next_after;
-    if (raw.events.length < eventPageLimit) break;
+    if (!lastPageFull) break;
   }
-  if (consecutiveReplays > 0 && !signal.aborted) {
-    throw new Error('Activity history replay did not drain');
+  if (!signal.aborted && (consecutiveReplays > 0 || (lastPageFull && after < cursor))) {
+    throw new Error(
+      consecutiveReplays > 0
+        ? 'Activity history replay did not drain'
+        : 'Activity history did not reach cursor',
+    );
   }
   return trace;
 }

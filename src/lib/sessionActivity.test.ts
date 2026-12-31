@@ -127,6 +127,19 @@ describe('activity history ownership and display', () => {
     await expect(readRecentActivity('s', 700, new Set(['r']), new AbortController().signal))
       .rejects.toThrow('replay did not drain');
     expect(get).toHaveBeenCalledTimes(4);
+
+    // One replay followed by three full advancing pages stops at 572 (< 700)
+    // with consecutiveReplays reset to 0; must reject rather than silently drop tail events.
+    get.mockReset()
+      .mockResolvedValueOnce(replayPage)
+      .mockImplementation(async (_, after) => ({
+        events: Array.from({ length: 128 }, (__, i) => event(after + 1 + i, 'prompt.tool.completed',
+          { tool_id: 'j' + (after + i), tool_name: 'read' })),
+        next_after: after + 128,
+      }));
+    await expect(readRecentActivity('s', 700, new Set(['r']), new AbortController().signal))
+      .rejects.toThrow('did not reach cursor');
+    expect(get).toHaveBeenCalledTimes(4);
   });
 
   it('keeps only recognized command tokens', () => {
