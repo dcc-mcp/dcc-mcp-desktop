@@ -413,7 +413,7 @@ export function ComposerModelPicker({ engine, agentId, agentName, selected, live
     </header>
     <div className="dcc-picker-body">
       <div role="tablist" aria-orientation="vertical" aria-label={t('runtimePicker.engines')}
-        className="dcc-runtime-list dcc-scroll-thin"
+        className="dcc-runtime-list dcc-scroll-none"
         onKeyDown={event => arrowNavigation(event, '[role="tab"]', true)}>
         {tabs.map(item => (
           <button key={item.id} id={id + item.id} role="tab" type="button" aria-label={item.label}

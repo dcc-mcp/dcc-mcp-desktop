@@ -219,6 +219,124 @@ describe('conversation action boundary', () => {
       vi.restoreAllMocks();
     }
   });
+
+  it('retries unavailable activity history synchronously and waits until ready', async () => {
+    const initial = store.getState();
+    const saved = cuemeshClient.getBaseUrl();
+    const origin = 'http://127.0.0.1:18789';
+    const root = createRoot(document.body.appendChild(document.createElement('div')));
+    let resolveRetry!: (value: {
+      events: Array<{ seq: number; session_id: string; event_type: string; data: Record<string, unknown> }>;
+      next_after: number;
+      has_more: boolean;
+    }) => void;
+    const retriedEvents = new Promise<{
+      events: Array<{ seq: number; session_id: string; event_type: string; data: Record<string, unknown> }>;
+      next_after: number;
+      has_more: boolean;
+    }>(resolve => { resolveRetry = resolve; });
+
+    try {
+      localStorage.clear();
+      localStorage.setItem('cuemesh_base_url', origin);
+      cuemeshClient.setEndpoint(origin, '', origin);
+      const rev = cuemeshClient.getConnectionRevision();
+      const eventsSpy = vi.spyOn(cuemeshClient, 'getSessionEvents')
+        .mockRejectedValueOnce(new Error('temporary offline'))
+        .mockReturnValueOnce(retriedEvents as never);
+      const acctSpy = vi.spyOn(cuemeshClient, 'getDisplayAccountScope')
+        .mockResolvedValue({ account: 'acct-1', revision: rev });
+      const metaSpy = vi.spyOn(cuemeshClient, 'getSessionMeta')
+        .mockResolvedValue({ id, agent_id: agentId, status: 'open', archived: false } as never);
+      const policySpy = vi.spyOn(cuemeshClient, 'getSessionPolicy')
+        .mockRejectedValue(new SessionPolicyError('legacy'));
+
+      store.setState({
+        cuemeshOnline: true, bootstrapPhase: 'ready', railView: 'home', activeThreadId: id,
+        activeAgentId: agentId, leadAgentId: agentId, liveRosterRevision: rev,
+        reasoningDisplayMode: 'expanded', reasoningDisplayModeExplicit: true,
+        threads: [{
+          id, agentId, cuemeshSessionId: id, title: '', updatedAt: '', eventCursor: 3, running: false,
+          turns: [{
+            id: 'turn-retry', runId: 'run-retry', agentId, userText: 'Run', timestamp: '',
+            streaming: false, thoughtText: '', thoughtDurationSec: '', steps: [], replyMarkdown: 'Recovered answer',
+            skillChips: [], fileRefs: [], dccRefs: [], imageRefs: [], steeredNotes: [],
+          }],
+        }],
+      });
+
+      flushSync(() => root.render(<CenterChatPane mobile />));
+      await vi.waitFor(() => {
+        expect(document.querySelector('[data-activity-history]')?.getAttribute('data-activity-history')).toBe('unavailable');
+      });
+
+      const writePromise = conversationAction({
+        seq: 2, id: 'action-retry', agentId, sessionId: id, runId: 'call', targetClientId: clientId,
+        createdAt: new Date().toISOString(), action: 'set_conversation_display',
+        params: { display: 'steps_only', expected_display: 'expanded' },
+      }, clientId, () => true);
+
+      // Flush microtasks so settleHistory calls retryActivityHistory() and switches state to pending.
+      await vi.waitFor(() => {
+        expect(eventsSpy).toHaveBeenCalledTimes(2);
+        expect(document.querySelector('[data-activity-history]')?.getAttribute('data-activity-history')).toBe('pending');
+      });
+
+      let settled = false;
+      void writePromise.then(() => { settled = true; });
+      await Promise.resolve();
+      expect(settled).toBe(false);
+
+      resolveRetry({
+        events: [
+          {
+            seq: 1,
+            session_id: id,
+            event_type: 'prompt.tool.started',
+            data: { run_id: 'run-retry', attempt: 1, tool_id: 'c1', kind: 'commandExecution', title: 'git status' },
+          },
+          {
+            seq: 2,
+            session_id: id,
+            event_type: 'prompt.tool.completed',
+            data: {
+              run_id: 'run-retry', attempt: 1, tool_id: 'c1',
+              command_receipt: {
+                schema: 'cuemesh.command_receipt.v1', state: 'exited', attempt: 1,
+                command_id: 'c1', run_id: 'run-retry', exit_code: 1, elapsed_ms: 50, output_summary: 'Failed',
+              },
+            },
+          },
+          {
+            seq: 3,
+            session_id: id,
+            event_type: 'prompt.failed',
+            data: { run_id: 'run-retry', attempt: 1 },
+          },
+        ],
+        next_after: 3,
+        has_more: false,
+      });
+
+      const res = await writePromise;
+      expect(res.ok).toBe(true);
+      expect(res.result?.display).toBe('steps_only');
+      expect((res.result?.render as { state?: string } | undefined)?.state).toBe('applied');
+      expect(document.querySelector('[data-activity-history]')?.getAttribute('data-activity-history')).toBe('ready');
+      expect(store.getState().threads[0].turns[0].errorText).toBe('Run failed');
+
+      eventsSpy.mockRestore();
+      acctSpy.mockRestore();
+      metaSpy.mockRestore();
+      policySpy.mockRestore();
+    } finally {
+      root.unmount();
+      localStorage.clear();
+      cuemeshClient.setEndpoint(saved, '', saved);
+      store.setState(initial, true);
+      vi.restoreAllMocks();
+    }
+  });
 });
 
 // The opt-in gate refuses to report success without the host's own receipts.

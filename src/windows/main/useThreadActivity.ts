@@ -76,7 +76,10 @@ export function useThreadActivity(
   const failed = !!owner && history?.owner === owner && !history.trace;
   useEffect(() => {
     if (!failed) return;
-    const retry = () => setRetryNonce(count => count + 1);
+    const retry = () => {
+      setHistory(previous => previous?.trace ? previous : undefined);
+      setRetryNonce(count => count + 1);
+    };
     activityRetryListeners.add(retry);
     return () => { activityRetryListeners.delete(retry); };
   }, [failed]);
