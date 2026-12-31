@@ -296,6 +296,9 @@ export interface CueMeshRunRecord {
   agent_id?: string | null;
   output?: string | null;
   error?: string | null;
+  created_at?: string | null;
+  updated_at?: string | null;
+  completed_at?: string | null;
   options?: {
     model?: string | null;
     effort?: string | null;

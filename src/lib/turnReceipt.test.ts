@@ -1,5 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
-import { acceptedAgentRequest, requestDetails } from './turnReceipt';
+import type { ChatTurn } from '../types/workbench';
+import {
+  acceptedAgentRequest,
+  applyRunReceiptsToTurns,
+  parseTerminalTimestampMs,
+  requestDetails,
+} from './turnReceipt';
 
 const turn = { id: 'm', agentId: 'lead', runId: 'run_a', streaming: false, modelUsed: 'model', effortUsed: 'high' };
 const accepted = { seq: 1, event_type: 'prompt.options.accepted',
@@ -38,5 +44,120 @@ describe('Agent request receipts', () => {
       return { events: [accepted], next_after: 1 };
     });
     await expect(requestDetails(source, turn, 's')).rejects.toThrow('connection changed');
+  });
+});
+
+function chatTurn(overrides: Partial<ChatTurn>): ChatTurn {
+  return {
+    id: 'msg-1',
+    agentId: 'lead',
+    userText: 'same prompt',
+    fileRefs: [],
+    imageRefs: [],
+    dccRefs: [],
+    skillChips: [],
+    thoughtText: '',
+    thoughtDurationSec: '0.0',
+    steps: [],
+    steeredNotes: [],
+    replyMarkdown: '',
+    streaming: false,
+    timestamp: '12:00',
+    ...overrides,
+  };
+}
+
+describe('Historical run receipt reconciliation', () => {
+  it('attaches redacted failure only to failed run A when run B shares identical prompt text', () => {
+    const failedAt = '2026-12-31T03:00:00.000Z';
+    const turnA = chatTurn({ id: 'u-a', runId: 'run-a', userText: 'Inspect scene', replyMarkdown: 'Partial output...' });
+    const turnB = chatTurn({ id: 'u-b', runId: 'run-b', userText: 'Inspect scene', replyMarkdown: 'Done!' });
+
+    const reconciled = applyRunReceiptsToTurns(
+      [turnA, turnB],
+      [
+        {
+          id: 'run-a',
+          session_id: 'ses-1',
+          status: 'failed',
+          error: 'HTTP 429 rate_limit_exceeded Bearer secret-token C:\\Users\\alice\\scene.mb',
+          completed_at: failedAt,
+        },
+        {
+          id: 'run-b',
+          session_id: 'ses-1',
+          status: 'completed',
+          completed_at: '2026-12-31T03:01:00.000Z',
+        },
+      ],
+      'ses-1',
+    );
+
+    expect(reconciled[0]).toMatchObject({
+      runId: 'run-a',
+      replyMarkdown: 'Partial output...',
+      errorText: 'HTTP 429 (rate_limit_exceeded)',
+      failedAtMs: Date.parse(failedAt),
+      interrupted: false,
+    });
+    expect(reconciled[0].errorText).not.toContain('secret-token');
+    expect(reconciled[0].errorText).not.toContain('alice');
+    expect(reconciled[1]).toMatchObject({
+      runId: 'run-b',
+      replyMarkdown: 'Done!',
+    });
+    expect(reconciled[1].errorText).toBeUndefined();
+    expect(reconciled[1].failedAtMs).toBeUndefined();
+  });
+
+  it('never borrows errors across sessions or missing receipts and ignores non-terminal runs', () => {
+    const turns = [
+      chatTurn({ id: 'u-missing', runId: 'run-missing', replyMarkdown: 'Partial' }),
+      chatTurn({ id: 'u-active', runId: 'run-running', replyMarkdown: 'Working' }),
+      chatTurn({ id: 'u-other', runId: 'run-a', replyMarkdown: 'Other session turn' }),
+    ];
+    const result = applyRunReceiptsToTurns(
+      turns,
+      [
+        { id: 'run-a', session_id: 'ses-other', status: 'failed', error: 'HTTP 500 server_error', completed_at: '2026-12-31T03:00:00Z' },
+        { id: 'run-running', session_id: 'ses-1', status: 'running', error: 'transient warning' },
+      ],
+      'ses-1',
+    );
+    expect(result).toBe(turns);
+    expect(result.every((item) => item.errorText === undefined && item.failedAtMs === undefined)).toBe(true);
+  });
+
+  it('leaves failedAtMs undefined when terminal timestamp is absent or invalid (never uses wall clock)', () => {
+    expect(parseTerminalTimestampMs(undefined)).toBeUndefined();
+    expect(parseTerminalTimestampMs('')).toBeUndefined();
+    expect(parseTerminalTimestampMs('not-a-date')).toBeUndefined();
+    expect(parseTerminalTimestampMs(0)).toBeUndefined();
+
+    const turnA = chatTurn({ id: 'u-a', runId: 'run-a', replyMarkdown: 'Partial' });
+    const [reconciled] = applyRunReceiptsToTurns(
+      [turnA],
+      [{ id: 'run-a', session_id: 'ses-1', status: 'failed', error: 'timeout', completed_at: null }],
+      'ses-1',
+    );
+    expect(reconciled.errorText).toBe('timeout');
+    expect(reconciled.failedAtMs).toBeUndefined();
+  });
+
+  it('marks cancelled runs as interrupted and clears stale cached errors for completed runs', () => {
+    const cancelledAt = '2026-12-31T03:02:00.000Z';
+    const [cancelled, completed] = applyRunReceiptsToTurns(
+      [
+        chatTurn({ id: 'u-cancel', runId: 'run-cancel', errorText: 'stale' }),
+        chatTurn({ id: 'u-done', runId: 'run-done', errorText: 'stale', failedAtMs: 1234 }),
+      ],
+      [
+        { id: 'run-cancel', session_id: 'ses-1', status: 'cancelled', completed_at: cancelledAt },
+        { id: 'run-done', session_id: 'ses-1', status: 'completed', completed_at: '2026-12-31T03:03:00Z' },
+      ],
+      'ses-1',
+    );
+    expect(cancelled).toMatchObject({ interrupted: true, errorText: undefined, failedAtMs: Date.parse(cancelledAt) });
+    expect(completed).toMatchObject({ errorText: undefined, failedAtMs: undefined });
   });
 });
