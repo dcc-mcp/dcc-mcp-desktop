@@ -20,6 +20,7 @@ import {
   resolveUniqueApprovalOption,
   summarizeScenarioReport,
   unwrapSurfaceActionReceipt,
+  verifySelectedSessionInSidebar,
   verifyStableSessionHistory,
 } from '../scripts/tests/desktop-e2e-scenarios.mjs';
 import {
@@ -990,4 +991,191 @@ test('classifySidebarSessionLookupFailure categorizes drawer, filter, group, and
     assert.equal(out.summary.includes('secret.ma'), false);
     assert.deepEqual(JSON.parse(out.summary).category, expectedCategory);
   }
+
+  const postSelect = classifySidebarSessionLookupFailure({
+    ...base,
+    viewportWidth: 960,
+    activeThreadMatchesTarget: true,
+    navStacked: true,
+    navExpanded: false,
+    drawerInert: true,
+    drawerAriaHidden: 'true',
+    targetCandidateCount: 1,
+    targetVisibleCount: 0,
+    targetHiddenCount: 1,
+    targetActiveCount: 0,
+  });
+  const parsedPostSelect = JSON.parse(postSelect.summary);
+  assert.equal(postSelect.category, 'drawer_not_interactive');
+  assert.equal(parsedPostSelect.viewportWidth, 960);
+  assert.equal(parsedPostSelect.activeThreadMatchesTarget, true);
+  assert.equal(parsedPostSelect.navStacked, true);
+  assert.equal(parsedPostSelect.drawerInert, true);
+  assert.equal(parsedPostSelect.targetActiveCount, 0);
+});
+
+test('verifySelectedSessionInSidebar reopens collapsed drawer after selection without relaxing identity checks', async () => {
+  const baseState = {
+    viewportWidth: 1080,
+    activeThreadMatchesTarget: true,
+    navPresent: true,
+    navExpanded: true,
+    navStacked: false,
+    drawerMounted: true,
+    drawerInert: false,
+    drawerAriaHidden: 'false',
+    drawerVisible: true,
+    drawerInteractive: true,
+    museHistorySectionPresent: true,
+    museHistoryRowCount: 1,
+    studioThreadRowCount: 0,
+    projectGroupCount: 0,
+    collapsedProjectGroupCount: 0,
+    searchQueryActive: false,
+    targetCandidateCount: 1,
+    targetVisibleCount: 1,
+    targetHiddenCount: 0,
+    targetActiveCount: 1,
+  };
+
+  // Wide viewport: drawer stays interactive, no reopen needed.
+  let wideReopens = 0;
+  const wideResult = await verifySelectedSessionInSidebar({
+    sessionId: 'sess-wide',
+    evalJs: async () => baseState,
+    reopenDrawer: async () => {
+      wideReopens += 1;
+      return { opened: true, opener: 'chat-rail-toggle' };
+    },
+    waitUntilFn: async () => true,
+  });
+  assert.deepEqual(wideResult, { reopened: false, opener: null });
+  assert.equal(wideReopens, 0);
+
+  // Narrow viewport: auto-collapsed drawer is reopened once after activeThreadId matches.
+  let narrowReopens = 0;
+  const narrowResult = await verifySelectedSessionInSidebar({
+    sessionId: 'sess-narrow',
+    evalJs: async () => ({
+      ...baseState,
+      viewportWidth: 960,
+      navStacked: true,
+      navExpanded: false,
+      drawerInert: true,
+      drawerAriaHidden: 'true',
+      drawerInteractive: false,
+      targetVisibleCount: 0,
+      targetActiveCount: 0,
+    }),
+    reopenDrawer: async () => {
+      narrowReopens += 1;
+      return { opened: true, opener: 'chat-rail-toggle' };
+    },
+    waitUntilFn: async () => true,
+  });
+  assert.deepEqual(narrowResult, { reopened: true, opener: 'chat-rail-toggle' });
+  assert.equal(narrowReopens, 1);
+
+  // Race: drawer closes after initial check; row wait fails once, reopens once, then passes.
+  let raceStateReads = 0;
+  let raceRowWaits = 0;
+  let raceReopens = 0;
+  const raceResult = await verifySelectedSessionInSidebar({
+    sessionId: 'sess-race',
+    evalJs: async () => {
+      raceStateReads += 1;
+      if (raceStateReads === 1) return { ...baseState, viewportWidth: 1079, navStacked: true };
+      return {
+        ...baseState,
+        viewportWidth: 1079,
+        navStacked: true,
+        navExpanded: false,
+        drawerMounted: false,
+        drawerVisible: false,
+        drawerInteractive: false,
+        targetCandidateCount: 0,
+        targetVisibleCount: 0,
+        targetActiveCount: 0,
+      };
+    },
+    reopenDrawer: async () => {
+      raceReopens += 1;
+      return { opened: true, opener: 'layout-more' };
+    },
+    waitUntilFn: async (_eval, _expr, _ms, label) => {
+      if (label.includes('activeThreadId')) return true;
+      raceRowWaits += 1;
+      if (raceRowWaits === 1) throw new Error('Timed out waiting for active row');
+      return true;
+    },
+  });
+  assert.deepEqual(raceResult, { reopened: true, opener: 'layout-more' });
+  assert.equal(raceReopens, 1);
+  assert.equal(raceRowWaits, 2);
+
+  // Wrong activeThreadId fails closed without attempting to reopen the drawer.
+  let wrongReopens = 0;
+  await assert.rejects(
+    () =>
+      verifySelectedSessionInSidebar({
+        sessionId: 'sess-expected',
+        initialOpener: 'chat-rail-toggle',
+        evalJs: async () => ({
+          ...baseState,
+          viewportWidth: 640,
+          activeThreadMatchesTarget: false,
+          navStacked: true,
+          navExpanded: false,
+          drawerInteractive: false,
+          targetActiveCount: 0,
+        }),
+        reopenDrawer: async () => {
+          wrongReopens += 1;
+          return { opened: true, opener: 'chat-rail-toggle' };
+        },
+        waitUntilFn: async (_eval, _expr, _ms, label) => {
+          if (label.includes('activeThreadId')) throw new Error('Timed out waiting for activeThreadId');
+          return true;
+        },
+      }),
+    (err) => {
+      assert.match(err.message, /Timed out waiting for activeThreadId/);
+      assert.match(err.message, /"viewportWidth":640/);
+      assert.match(err.message, /"activeThreadMatchesTarget":false/);
+      return true;
+    },
+  );
+  assert.equal(wrongReopens, 0);
+
+  // Ambiguous visible rows still fail closed with post-selection diagnostics and no reopen loop.
+  let dupReopens = 0;
+  await assert.rejects(
+    () =>
+      verifySelectedSessionInSidebar({
+        sessionId: 'sess-dup',
+        evalJs: async () => ({
+          ...baseState,
+          viewportWidth: 1080,
+          targetCandidateCount: 2,
+          targetVisibleCount: 2,
+          targetActiveCount: 1,
+        }),
+        reopenDrawer: async () => {
+          dupReopens += 1;
+          return { opened: true, opener: 'chat-rail-toggle' };
+        },
+        waitUntilFn: async (_eval, _expr, _ms, label) => {
+          if (label.includes('activeThreadId')) return true;
+          throw new Error('Timed out waiting for unique active row');
+        },
+      }),
+    (err) => {
+      assert.match(err.message, /\[ambiguous_visible_rows\]/);
+      assert.match(err.message, /"viewportWidth":1080/);
+      assert.match(err.message, /"activeThreadMatchesTarget":true/);
+      assert.match(err.message, /"targetVisibleCount":2/);
+      return true;
+    },
+  );
+  assert.equal(dupReopens, 0);
 });

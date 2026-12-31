@@ -453,6 +453,10 @@ export function classifySidebarSessionLookupFailure(diag = {}) {
   const targetCandidateCount = Number.isFinite(diag.targetCandidateCount) ? diag.targetCandidateCount : 0;
   const targetVisibleCount = Number.isFinite(diag.targetVisibleCount) ? diag.targetVisibleCount : 0;
   const targetHiddenCount = Number.isFinite(diag.targetHiddenCount) ? diag.targetHiddenCount : 0;
+  const targetActiveCount = Number.isFinite(diag.targetActiveCount) ? diag.targetActiveCount : 0;
+  const viewportWidth = Number.isFinite(diag.viewportWidth) ? diag.viewportWidth : null;
+  const activeThreadMatchesTarget =
+    typeof diag.activeThreadMatchesTarget === 'boolean' ? diag.activeThreadMatchesTarget : null;
 
   let category = 'row_missing_with_populated_list';
   if (navPresent && !drawerMounted) {
@@ -481,6 +485,8 @@ export function classifySidebarSessionLookupFailure(diag = {}) {
   const sanitized = {
     category,
     openerAttempted,
+    viewportWidth,
+    activeThreadMatchesTarget,
     navPresent,
     navExpanded,
     navStacked,
@@ -497,6 +503,7 @@ export function classifySidebarSessionLookupFailure(diag = {}) {
     targetCandidateCount,
     targetVisibleCount,
     targetHiddenCount,
+    targetActiveCount,
   };
   return {
     category,
@@ -537,18 +544,35 @@ function buildSidebarDrawerStateExpr(sessionId) {
     const projectSections = groupContainer.querySelectorAll('section[aria-label]');
     const collapsedProjectGroupCount = groupContainer.querySelectorAll('button[aria-expanded="false"]').length;
     const searchQueryActive = Boolean(document.querySelector('[data-testid="sidebar-chat-query"]'));
-    const museTargets = [...document.querySelectorAll(\`button[data-testid="muse-history-thread"][data-session-id="\${escaped}"]\`)];
-    const studioTargets = [...document.querySelectorAll(\`[data-testid="thread-row-\${escaped}"] > button\`)];
+    const isActiveRow = (el, kind) => {
+      if (el.getAttribute('aria-current') === 'page') return true;
+      const row = kind === 'thread-row'
+        ? el.closest('[data-testid^="thread-row-"]')
+        : el.closest('[data-active]');
+      return row?.getAttribute('data-active') === 'true';
+    };
+    const museTargets = [...document.querySelectorAll(\`button[data-testid="muse-history-thread"][data-session-id="\${escaped}"]\`)].map((el) => [el, 'muse-history-thread']);
+    const studioTargets = [...document.querySelectorAll(\`[data-testid="thread-row-\${escaped}"] > button\`)].map((el) => [el, 'thread-row']);
     const seen = new Set();
     let targetCandidateCount = 0;
     let targetVisibleCount = 0;
-    for (const el of [...museTargets, ...studioTargets]) {
+    let targetActiveCount = 0;
+    for (const [el, kind] of [...museTargets, ...studioTargets]) {
       if (!el || seen.has(el)) continue;
       seen.add(el);
       targetCandidateCount += 1;
-      if (isVisible(el)) targetVisibleCount += 1;
+      if (isVisible(el)) {
+        targetVisibleCount += 1;
+        if (isActiveRow(el, kind)) targetActiveCount += 1;
+      }
     }
+    const viewportWidth = Number.isFinite(window.innerWidth) ? window.innerWidth : null;
+    const activeThreadMatchesTarget = Boolean(
+      window.__DCC_CONTRACT__?.snapshot?.()?.activeThreadId === sid,
+    );
     return {
+      viewportWidth,
+      activeThreadMatchesTarget,
       navPresent: Boolean(nav && nav.isConnected),
       navExpanded,
       navStacked: Boolean(nav && nav.hasAttribute('data-stacked')),
@@ -566,6 +590,7 @@ function buildSidebarDrawerStateExpr(sessionId) {
       targetCandidateCount,
       targetVisibleCount,
       targetHiddenCount: Math.max(0, targetCandidateCount - targetVisibleCount),
+      targetActiveCount,
     };
   })()`;
 }
@@ -697,6 +722,88 @@ async function ensureHistoryDrawerOpen(evalJs, sessionId) {
   return { opened: true, opener: openerKind };
 }
 
+export async function verifySelectedSessionInSidebar({
+  evalJs,
+  sessionId,
+  reopenDrawer = ensureHistoryDrawerOpen,
+  waitUntilFn = waitUntil,
+  candidatesExpr = buildSidebarSessionCandidatesExpr(sessionId),
+  stateExpr = buildSidebarDrawerStateExpr(sessionId),
+  initialOpener = null,
+  timeoutMs = 8000,
+}) {
+  const formatFailure = async (err, openerAttempted) => {
+    const diag = await evalJs(stateExpr).catch(() => ({}));
+    const classified = classifySidebarSessionLookupFailure({
+      ...diag,
+      openerAttempted: openerAttempted ?? initialOpener,
+    });
+    return new Error(
+      `${err instanceof Error ? err.message : String(err)} [${classified.category}] ${classified.summary}`,
+    );
+  };
+
+  try {
+    await waitUntilFn(
+      evalJs,
+      `window.__DCC_CONTRACT__?.snapshot?.()?.activeThreadId === ${JSON.stringify(sessionId)}`,
+      timeoutMs,
+      `isolated session ${sessionId} selected as activeThreadId`,
+    );
+  } catch (err) {
+    throw await formatFailure(err, initialOpener);
+  }
+
+  let reopened = false;
+  let reopenOpener = null;
+  const isDrawerClosed = (state) =>
+    Boolean(state?.navPresent && (state.navExpanded === false || state.drawerInteractive !== true));
+  const activeRowExpr = `(() => {
+      if (window.__DCC_CONTRACT__?.snapshot?.()?.activeThreadId !== ${JSON.stringify(sessionId)}) return false;
+      const rows = ${candidatesExpr}.filter((r) => r.visible);
+      return rows.length === 1 && rows[0].active === true;
+    })()`;
+
+  const postClickState = await evalJs(stateExpr).catch(() => null);
+  if (isDrawerClosed(postClickState)) {
+    const reopenResult = await reopenDrawer(evalJs, sessionId);
+    reopened = true;
+    reopenOpener = reopenResult?.opener ?? null;
+  }
+
+  try {
+    await waitUntilFn(
+      evalJs,
+      activeRowExpr,
+      timeoutMs,
+      `isolated session ${sessionId} selected and marked active in sidebar`,
+    );
+  } catch (err) {
+    if (!reopened) {
+      const retryState = await evalJs(stateExpr).catch(() => null);
+      if (isDrawerClosed(retryState)) {
+        const reopenResult = await reopenDrawer(evalJs, sessionId);
+        reopened = true;
+        reopenOpener = reopenResult?.opener ?? null;
+        try {
+          await waitUntilFn(
+            evalJs,
+            activeRowExpr,
+            timeoutMs,
+            `isolated session ${sessionId} selected and marked active in sidebar`,
+          );
+          return { reopened, opener: reopenOpener };
+        } catch (retryErr) {
+          throw await formatFailure(retryErr, reopenOpener);
+        }
+      }
+    }
+    throw await formatFailure(err, reopenOpener ?? initialOpener);
+  }
+
+  return { reopened, opener: reopenOpener };
+}
+
 async function focusIsolatedSessionInWindow(evalJs, sessionId, sessionTitle) {
   const candidatesExpr = buildSidebarSessionCandidatesExpr(sessionId);
   const alreadyFocused = await evalJs(`(() => {
@@ -758,16 +865,13 @@ async function focusIsolatedSessionInWindow(evalJs, sessionId, sessionTitle) {
     clicked,
     `Isolated ACP session "${sessionTitle}" (${sessionId}) must be selectable in the real desktop window`,
   );
-  await waitUntil(
+  await verifySelectedSessionInSidebar({
     evalJs,
-    `(() => {
-      if (window.__DCC_CONTRACT__?.snapshot?.()?.activeThreadId !== ${JSON.stringify(sessionId)}) return false;
-      const rows = ${candidatesExpr}.filter((r) => r.visible);
-      return rows.length === 1 && rows[0].active === true;
-    })()`,
-    8000,
-    `isolated session ${sessionId} selected and marked active in sidebar`,
-  );
+    sessionId,
+    candidatesExpr,
+    initialOpener: drawerResult?.opener ?? null,
+    timeoutMs: 8000,
+  });
 }
 
 export function classifyScenarioOutcome(detail) {
