@@ -1,11 +1,11 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { LayersIcon } from '@auroraview/icons/ui';
+import { ChatGlyph } from '../../components/ui/choiceIcons';
 import {
   Bot,
   Command,
   Inbox,
   Kanban,
-  Layers,
-  MessageSquare,
   Search,
   Server,
   Users,
@@ -383,7 +383,7 @@ export function CueMeshKitWorkbench({ gatewayExtension }: CueShellProps) {
               [
                 ['agent-team', 'Agent Team (多智能体团队)', Users],
                 ['personal-agent', 'Personal Agent (全天候个人助理)', Bot],
-                ['chatbot', 'Chatbot (轻量多会话对话)', MessageSquare],
+                ['chatbot', 'Chatbot (轻量多会话对话)', ChatGlyph],
               ] as Array<[CueProductArchetype, string, typeof Users]>
             ).map(([key, label, Icon]) => (
               <button
@@ -424,7 +424,7 @@ export function CueMeshKitWorkbench({ gatewayExtension }: CueShellProps) {
                     : 'text-[#71717a] hover:text-[#d4d4d8]'
                 }`}
               >
-                <Layers size={10} />
+                <LayersIcon decorative size={10} />
                 <span>{label}</span>
               </button>
             ))}

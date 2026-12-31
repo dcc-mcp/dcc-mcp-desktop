@@ -49,6 +49,7 @@ describe('DCC catalog icons', () => {
     ['@dcc-target:ue5', 'Unreal Engine', '/dcc-logos/unreal.svg'],
     ['LOCAL-NUKEX_03', 'Foundry Nuke', '/dcc-logos/nuke.png'],
     ['ZBrush_CUA-01', 'Maxon ZBrush', '/dcc-logos/zbrush.jpg'],
+    ['local-substance3d_designer-01', 'Substance 3D Designer', '/dcc-logos/substance-designer.svg'],
   ])('resolves %s to its catalog name and a decorative bundled asset', (integrationId, label, src) => {
     const markup = icon({ kind: 'dcc', integrationId, size: 24 });
     expect(markup).toContain('title="' + label + '"');
@@ -88,5 +89,11 @@ describe('DCC catalog icons', () => {
     expect(markup).toContain('width="24"');
     expect(markup).not.toContain('<img');
     expect(markup).not.toContain('src=');
+  });
+
+  it('does not treat inherited names as a local logo', () => {
+    const markup = icon({ kind: 'dcc', integrationId: 'constructor' });
+    expect(markup).not.toContain('<img');
+    expect(markup).toContain('lucide-box');
   });
 });

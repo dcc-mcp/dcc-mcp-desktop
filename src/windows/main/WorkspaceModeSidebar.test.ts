@@ -551,7 +551,9 @@ describe('Muse personal navigation', () => {
     const logo = parent.findByType(DccBrandLogo);
     expect(logo.props.size).toBe(16);
     expect(logo.props.className).toContain('shrink-0');
-    expect(logo.findByType('img').props.className).toContain('object-contain');
+    const mark = logo.findByType('img');
+    expect(mark.props.style.objectFit).toBe('contain');
+    expect(mark.props.src).toBe('/dcc-logos/blender.svg');
     expect(parent.findAllByType('span').some(node => node.props.className?.includes('flex-1 truncate'))).toBe(true);
     expect(group('blender')).toHaveLength(2);
     expect(group('zbrush')).toHaveLength(3);

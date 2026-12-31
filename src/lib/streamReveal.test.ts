@@ -6,7 +6,7 @@ import {
   createSmoothRevealState,
   planThrottledCommit,
   stepSmoothReveal,
-} from './streamReveal';
+} from '../vendor/conversation/streamReveal';
 
 describe('streamReveal', () => {
   it('flushes small steady deltas immediately without waiting for extra frames', () => {

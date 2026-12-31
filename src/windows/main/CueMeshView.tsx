@@ -1,7 +1,10 @@
 import { invoke } from '@tauri-apps/api/core';
 import { emitTo, listen } from '@tauri-apps/api/event';
 import { MessageNotSentError } from '@assistant-ui/react';
-import { Blocks, Bot, ChevronDown, Circle, ListChecks, PanelRight, Settings2, UsersRound, Waypoints } from 'lucide-react';
+import { AgentWorkspace } from '@auroraview/agent-ui';
+import { PlanStepsIcon } from '@auroraview/icons/ui';
+import { Blocks, Bot, ChevronDown, Circle, Settings2, UsersRound, Waypoints } from 'lucide-react';
+import { DockRightIcon } from '@auroraview/icons/ui/dock-right';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import CueMeshReports from './cuemesh/Reports';
 import { approvalKey, confirmApprovalReceipt, pendingDecision } from '../../lib/approvalDecision';
@@ -2716,12 +2719,27 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
     </p>}
   </section>;
 
+  // Promote the existing StudioPanel without replacing its session or native child.
+  const dccPreviewOpen = tab === 'chat' && inspector && supportsDcc && !subagentRailOpen;
+  const livePreview = {
+    surfaceId: 'dcc-preview',
+    sessionId,
+    scopeKey: JSON.stringify([scopeKey, agentId, instanceId]),
+    enabled: dccPreviewOpen && Boolean(connection) && !error && !runApproval,
+    labels: {
+      launch: '放大预览', pin: '固定布局', unpin: '取消固定',
+      dockLeft: '对话靠左', dockRight: '对话靠右', split: '等宽分栏',
+      focus: '突出预览', restoreChat: '恢复对话布局', more: '更多操作',
+    },
+  };
+
   return <AgentWorkspace className="cm-workbench" preset="desktop" layoutKey="dcc-mcp-desktop.cuemesh.v4"
     layout={{ historyPercent: 17, previewPercent: 18 }}
     labels={{ history: 'Agent', conversation: '对话', preview: 'DCC 预览' }}
     resizeLabels={{ history: '调整会话侧栏宽度', preview: '调整预览宽度' }}
-    selectedPanel={panel} onPanelChange={setPanel}
-    previewVisible={tab === 'chat' && (subagentRailOpen || (inspector && supportsDcc))}
+    selectedPanel={tab === 'chat' && (runApproval || error) ? 'conversation' : panel} onPanelChange={setPanel}
+    previewVisible={dccPreviewOpen || (tab === 'chat' && subagentRailOpen)}
+    livePreview={livePreview}
     history={<WorkspaceSidebar agents={agents} runtimes={runtimes} mainAgentId={mainAgent?.id}
       workbuddyLocalAgentIds={workbuddyLocalAgentIds}
       agentId={tab === 'settings' && (settingsSection === 'agents' || settingsSection === 'extensions') ? configurationAgent?.id ?? '' : agentId}
@@ -2758,7 +2776,7 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
         </button>
         <button type="button" aria-label="汇报" title="汇报" onClick={() => navigate('reports')}
           aria-current={tab === 'reports' ? 'page' : undefined} disabled={!connection}>
-          <ListChecks size={16} aria-hidden /><span className="cm-action-label">汇报</span>
+          <PlanStepsIcon decorative size={16} /><span className="cm-action-label">汇报</span>
         </button>
         <button type="button" aria-label="设置" title="设置" onClick={() => connection ? openSettings('agents') : openInstanceSettings()}
           aria-current={tab === 'settings' && settingsSection !== 'extensions' ? 'page' : undefined}>
@@ -2820,7 +2838,7 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
             setPanel(inspector ? 'conversation' : 'preview');
             setInspector(!inspector);
           }}>
-            <PanelRight size={17} />
+            <DockRightIcon decorative size={17} />
           </button>}
           {tab !== 'chat' && <button type="button" className="cm-icon" onClick={() => navigate('chat')}>返回对话</button>}
         </div>
@@ -3126,5 +3144,3 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
     </section>
   </AgentWorkspace>;
 }
-import { AgentWorkspace } from '@auroraview/agent-ui';
-import '@auroraview/agent-ui/styles.css';

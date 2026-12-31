@@ -1,3 +1,4 @@
+import { AgentSwitch } from '@auroraview/agent-ui/ui-primitives';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -344,26 +345,8 @@ export function EcosystemVersionsCard() {
           </div>
         </div>
 
-        <button
-          type="button"
-          role="switch"
-          aria-label={t('desktopUpdate.componentCheck.auto')}
-          aria-checked={policy.auto_upgrade_enabled}
-          onClick={() => void handleToggleGlobalAuto(!policy.auto_upgrade_enabled)}
-          className={`relative inline-flex h-[24px] w-[44px] shrink-0 cursor-pointer items-center rounded-full border transition-colors ${
-            policy.auto_upgrade_enabled
-              ? 'border-[color-mix(in_srgb,var(--dcc-connected)_50%,transparent)] bg-[color-mix(in_srgb,var(--dcc-connected)_25%,transparent)]'
-              : 'border-[var(--dcc-card-border)] bg-[var(--dcc-card)]'
-          }`}
-        >
-          <span
-            className={`inline-block h-[18px] w-[18px] transform rounded-full transition-transform ${
-              policy.auto_upgrade_enabled
-                ? 'translate-x-[21px] bg-[var(--dcc-connected)]'
-                : 'translate-x-[3px] bg-[var(--dcc-muted)]'
-            }`}
-          />
-        </button>
+        <AgentSwitch size="sm" ariaLabel={t('desktopUpdate.componentCheck.auto')}
+          checked={policy.auto_upgrade_enabled} onChange={next => void handleToggleGlobalAuto(next)} />
       </div>
 
       {/* 3-Tier Hot-Update Strategy Strip */}

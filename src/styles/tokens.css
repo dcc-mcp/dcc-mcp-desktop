@@ -1,4 +1,6 @@
 @import '@auroraview/agent-ui/styles.css';
+@import '@auroraview/agent-ui/composer-status-tray.css';
+@import '@auroraview/agent-ui/composer-slash.css';
 @import './dock.css';
 @import '../vendor/conversation/activity-dots.css';
 @import '../vendor/conversation/typography.css';
@@ -75,6 +77,7 @@ html.dcc-theme-switching *::after {
   --av-agent-focus-border: var(--dcc-link);
   --av-agent-font-mono: var(--dcc-font-mono);
   --dcc-danger: var(--dcc-failed);
+  --av-agent-ring-track: var(--dcc-divider);
   --av-agent-card-bg: var(--dcc-card);
   --av-agent-composer-bg: var(--dcc-card);
   --av-agent-user-bg: var(--dcc-elevated);
@@ -83,6 +86,11 @@ html.dcc-theme-switching *::after {
   --av-agent-border-strong: var(--dcc-border-strong, var(--dcc-divider));
   --av-agent-text: var(--dcc-text);
   --av-agent-muted: var(--dcc-muted);
+  --av-agent-secondary: var(--dcc-secondary);
+  --av-agent-divider: var(--dcc-divider);
+  --av-agent-connected: var(--dcc-connected);
+  --av-agent-popover: var(--dcc-popover);
+  --av-agent-shadow-pop: var(--dcc-shadow-pop);
   --av-agent-subtle: var(--dcc-muted);
   --av-agent-accent: var(--dcc-text);
   --av-agent-accent-text: var(--dcc-canvas);

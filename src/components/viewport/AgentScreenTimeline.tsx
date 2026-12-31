@@ -1,7 +1,7 @@
 import type { FormEvent, PointerEvent } from 'react';
 import { useRef } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Radio } from 'lucide-react';
+import { LiveStreamIcon } from '@auroraview/icons/ui/live-stream';
 import type { ScreenReplayEntry } from '@dcc-mcp/agent-screen/types';
 
 export interface AgentScreenTimelineProps {
@@ -99,7 +99,7 @@ export function AgentScreenTimeline({
             onClick={onJumpToLive}
             className="inline-flex h-6 shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-[color-mix(in_srgb,var(--dcc-connected)_50%,transparent)] bg-[color-mix(in_srgb,var(--dcc-connected)_12%,transparent)] px-2 text-[10px] font-medium text-[var(--dcc-connected)] hover:bg-[color-mix(in_srgb,var(--dcc-connected)_20%,transparent)]"
           >
-            <Radio size={11} aria-hidden className="shrink-0" />
+            <LiveStreamIcon decorative size={11} className="shrink-0" />
             {t('displayMonitor.jumpToLive', { defaultValue: 'LIVE' })}
           </button>
         )}

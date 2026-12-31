@@ -1,10 +1,6 @@
 import { Bot, Box } from 'lucide-react';
 import { agentBrandMark } from './agentBrandMarks';
-import {
-  DCC_ECOSYSTEM_CATALOG,
-  DCC_OFFICIAL_LOGO_MAP,
-  normalizeDccKey,
-} from './DccBrandLogo';
+import { DccBrandLogo } from './DccBrandLogo';
 
 type IntegrationKind = 'agent' | 'dcc';
 
@@ -21,8 +17,7 @@ function normalizeIntegrationId(integrationId: string) {
     .toLowerCase()
     .replace(/^local-/, '')
     .replace(/[_\s]+/g, '-')
-    .replace(/-\d+$/, '')
-    .replace(/-01$/, '');
+    .replace(/-\d+$/, '');
 }
 
 export default function IntegrationIcon({
@@ -31,10 +26,8 @@ export default function IntegrationIcon({
   size = 32,
   muted = false,
 }: IntegrationIconProps) {
-  const normalizedId = normalizeIntegrationId(integrationId);
-
   if (kind === 'agent') {
-    const mark = agentBrandMark(normalizedId);
+    const mark = agentBrandMark(normalizeIntegrationId(integrationId));
     const AgentGlyph = mark?.Icon;
 
     return (
@@ -54,33 +47,11 @@ export default function IntegrationIcon({
     );
   }
 
-  const dccKey = normalizeDccKey(normalizedId);
-  const official = DCC_OFFICIAL_LOGO_MAP[dccKey];
-  const catalog = DCC_ECOSYSTEM_CATALOG.find((item) => item.id === dccKey);
-  const label = catalog?.name ?? integrationId;
-
+  // Preserve gateway underscores (e.g. substance3d_designer) until catalog lookup.
   return (
-    <span
-      className={`inline-flex shrink-0 items-center justify-center overflow-hidden rounded-[7px] ${muted ? 'opacity-45 grayscale' : ''}`}
-      style={{ width: size, height: size }}
-      title={label}
-      role="img"
-      aria-label={`${label} icon`}
-    >
-      {official ? (
-        <img
-          src={official.src}
-          alt=""
-          width={size}
-          height={size}
-          loading="eager"
-          decoding="async"
-          draggable={false}
-          className="h-full w-full object-contain p-1"
-        />
-      ) : (
-        <Box size={Math.max(14, size - 8)} aria-hidden="true" className="text-[var(--dcc-secondary)]" />
-      )}
-    </span>
+    <DccBrandLogo dccApp={integrationId.trim().replace(/^local-/i, '')}
+      size={size} className={muted ? 'opacity-45 grayscale' : ''}
+      fallbackLabel={integrationId} iconLabel={name => name + ' icon'}
+      fallbackIcon={<Box size={Math.max(14, size - 8)} aria-hidden="true" className="text-[var(--dcc-secondary)]" />} />
   );
 }

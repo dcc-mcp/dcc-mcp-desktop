@@ -1,6 +1,8 @@
 import { BUDDY_NAME } from '../../lib/buddyIdentity';
 import { useEffect, useRef, useState } from 'react';
-import { Bold, Eye, FileText, Italic, List, ListOrdered, Pencil, Save } from 'lucide-react';
+import { DocumentIcon, SaveIcon } from '@auroraview/icons/ui';
+import { DocumentGlyph } from '../ui/choiceIcons';
+import { Bold, Eye, Italic, List, ListOrdered, Pencil } from 'lucide-react';
 import { cuemeshClient } from '../../api/cuemeshClient';
 import { resolvePreviewableMediaUrl, RichMarkdown } from '../RichMarkdown';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
@@ -131,7 +133,7 @@ export function RightMarkdownEditorSurface({ tab }: { tab: RightTab }) {
     <div className="flex min-h-0 flex-1 flex-col bg-[var(--dcc-canvas)]">
       <div className="flex min-h-[42px] shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1.5 border-b border-[var(--dcc-divider)] bg-[var(--dcc-pane)] px-3 py-1.5 text-[12px] select-none">
         <div className="flex min-w-0 items-center gap-1.5">
-          <FileText size={13.5} className="shrink-0 text-[var(--dcc-secondary)]" />
+          <DocumentIcon decorative size={13.5} className="shrink-0 text-[var(--dcc-secondary)]" />
           <span className="max-w-[140px] truncate font-semibold text-[var(--dcc-text)]">
             {tab.title}
           </span>
@@ -196,7 +198,7 @@ export function RightMarkdownEditorSurface({ tab }: { tab: RightTab }) {
             {(
               [
                 { id: 'edit' as const, label: '编辑', icon: Pencil },
-                { id: 'split' as const, label: '对照', icon: FileText },
+                { id: 'split' as const, label: '对照', icon: DocumentGlyph },
                 { id: 'preview' as const, label: '阅读', icon: Eye },
               ] as const
             ).map((m) => {
@@ -228,7 +230,7 @@ export function RightMarkdownEditorSurface({ tab }: { tab: RightTab }) {
                 : 'border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] text-[var(--dcc-muted)]'
             }`}
           >
-            <Save size={12} />
+            <SaveIcon decorative size={12} />
             <span>{saving ? '保存中…' : '保存'}</span>
           </button>
         </div>

@@ -1,5 +1,6 @@
 import { memo, Suspense, useEffect, useId, useMemo, useRef, useState, type ComponentType, type ReactNode } from 'react';
-import { ChevronDown, FileDiff, Images, SquareTerminal, Wrench } from 'lucide-react';
+import { ChevronDown, Images, SquareTerminal, Wrench } from 'lucide-react';
+import { DiffCodeIcon } from '@auroraview/icons/ui/diff-code';
 import { Gallery, ReplyPictures } from './Gallery.js';
 import { publishedPictures, type Picture, type PublishedImage } from './images.js';
 import type { PublicDetail, TranscriptBlock } from './transcript-types.js';
@@ -81,10 +82,11 @@ function RecordRow({detail, showDetails, renderDiff}: {
   const id = useId();
   if (detail.kind === 'summary') return showDetails ? <p className="dc-record-note">{detail.text}</p> : null;
   if (showDetails && detail.kind === 'diff' && renderDiff) return renderDiff(detail);
-  const Icon = detail.kind === 'tool' ? Wrench : detail.kind === 'command' ? SquareTerminal : FileDiff;
+  const icon = detail.kind === 'tool' ? <Wrench size={16} aria-hidden />
+    : detail.kind === 'command' ? <SquareTerminal size={16} aria-hidden /> : <DiffCodeIcon size={16} decorative />;
   const name = detail.kind === 'command' ? detail.command : detail.kind === 'tool' ? detail.name : detail.path;
   const summary = labels[detail.kind][detail.status];
-  const row = <><Icon size={16} aria-hidden /><span>{summary}{showDetails && ' · ' + name}</span></>;
+  const row = <>{icon}<span>{summary}{showDetails && ' · ' + name}</span></>;
   return <article className="dc-execution" data-kind={detail.kind} data-status={detail.status}>
     {showDetails ? <>
       <button type="button" className="dc-record" aria-expanded={open} aria-controls={open ? id : undefined}

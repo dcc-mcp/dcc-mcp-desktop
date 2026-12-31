@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Check, Copy, Maximize2, RotateCcw, X } from 'lucide-react';
+import { Check, Copy, RotateCcw, X } from 'lucide-react';
+import { SnapshotCameraIcon } from '@auroraview/icons/ui/snapshot-camera';
 import {
   clientPointToImageNormalized,
   computeRenderedImageRect,
@@ -194,7 +195,7 @@ export function ViewportSnipOverlay({
             onClick={() => void commitCrop(true)}
             className="inline-flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[6px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 text-[10.5px] text-[var(--dcc-text)] hover:bg-[var(--dcc-active)]"
           >
-            <Maximize2 size={10.5} />
+            <SnapshotCameraIcon decorative size={10.5} />
             <span>截全图发对话</span>
           </button>
           <button

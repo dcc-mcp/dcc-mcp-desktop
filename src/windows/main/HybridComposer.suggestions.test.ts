@@ -53,6 +53,32 @@ afterEach(() => {
 });
 
 describe('inline composer suggestions', () => {
+  it('uses the SDK slash palette and lets the IME finish before choosing a local command', () => {
+    typeDraft('/st');
+    const row = () => view.root.findByProps({ 'data-slash-id': 'status' });
+    expect(view.root.findByProps({ 'data-slot': 'slash-palette' }).props.role).toBe('listbox');
+    expect(row().props['aria-selected']).toBe(true);
+    press('ArrowDown');
+    expect(row().props['aria-selected']).toBe(false);
+    act(() => row().props.onMouseEnter());
+    expect(row().props['aria-selected']).toBe(true);
+    press('Enter', { keyCode: 229 });
+    expect(editor().value).toBe('/st');
+    expect(view.root.findAllByProps({ 'data-slot': 'composer-status-tray' })).toHaveLength(0);
+    expect(press('Tab').preventDefault).toHaveBeenCalledOnce();
+    expect(editor().value).toBe('');
+    expect(view.root.findByProps({ 'data-slot': 'composer-status-tray' })).toBeTruthy();
+  });
+
+  it('still offers host-specific DCC setup entries and dismisses them locally', () => {
+    typeDraft('/setup-maya');
+    expect(menu()).toHaveLength(1);
+    expect(view.root.findAllByProps({ 'data-slot': 'slash-palette' })).toHaveLength(0);
+    press('Escape');
+    expect(menu()).toHaveLength(0);
+    expect(editor().value).toBe('/setup-maya');
+  });
+
   it('dismisses only the menu, then reopens it after another edit', () => {
     expect(menu()).toHaveLength(1);
     const revision = useWorkbenchStore.getState().composerRevision;

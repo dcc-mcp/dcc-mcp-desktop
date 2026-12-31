@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ArrowDown, ArrowUp, Pin, RotateCcw } from 'lucide-react';
+import { PinGlyph } from '../../components/ui/choiceIcons';
+import { ArrowDown, ArrowUp, RotateCcw } from 'lucide-react';
 import { useOverlayOcclusion } from '../../lib/useOverlayOcclusion';
 import {
   changeHomeItem, resetHomePreferences, saveHomePreferences, useHomePreferences, type HomeGroup,
@@ -30,7 +31,7 @@ function HomeListSettings({ group }: { group: HomeGroup }) {
           </label>
           {(['pin', 'earlier', 'later'] as const).map(action => {
             if (action === 'pin' && group !== 'gallery') return null;
-            const Icon = action === 'pin' ? Pin : action === 'earlier' ? ArrowUp : ArrowDown;
+            const Icon = action === 'pin' ? PinGlyph : action === 'earlier' ? ArrowUp : ArrowDown;
             const label = t('chatLayout.' + action, { name });
             const disabled = index === (action === 'later' ? list.order.length - 1 : 0);
             return <button key={action} type="button" data-move={action} data-item={id}

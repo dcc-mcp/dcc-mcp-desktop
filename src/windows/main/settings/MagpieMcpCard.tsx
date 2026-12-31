@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Check, Copy, Layers, Link2, RefreshCw } from 'lucide-react';
+import { LayersIcon } from '@auroraview/icons/ui';
+import { Check, Copy, Link2, RefreshCw } from 'lucide-react';
 import { extractCloudRelayNodePrefix, resolveCueMeshOrigin } from '../../../platform/platformAdapter';
 
 // This card describes the configured CueMesh endpoint, never a login link.
@@ -70,7 +71,7 @@ function ArtifactSettings({
   return (
     <section className="min-w-0 space-y-3 rounded-2xl border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] p-4 text-sm leading-relaxed text-[var(--dcc-text)]">
       <h2 className="flex items-center gap-2 text-base font-semibold">
-        <Layers size={16} aria-hidden="true" className="shrink-0" />
+        <LayersIcon decorative size={16} className="shrink-0" />
         {t('cueMeshArtifacts.title')}
       </h2>
       <p className="text-[var(--dcc-secondary)]">{t('cueMeshArtifacts.description')}</p>

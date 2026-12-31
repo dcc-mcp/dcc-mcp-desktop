@@ -25,6 +25,7 @@ for (const entry of await readdir(resolve(root, 'src/conversation'), { withFileT
 files.set('LICENSE', resolve(root, 'LICENSE'));
 for (const name of [
   'Reply.tsx', 'Gallery.tsx', 'conversation.css', 'Persona.tsx', 'persona-motion.ts', 'persona.css',
+  'DocumentPreviewCard.tsx', 'sourceBadge.ts',
   'ActivityDots.tsx', 'activity-dots.css', 'useActivityClock.ts', 'HostTheme.ts', 'host.css',
 ]) {
   if (!files.has(name)) throw new Error('Incomplete source: ' + name);

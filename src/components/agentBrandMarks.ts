@@ -19,7 +19,7 @@ import OpenCode from '@lobehub/icons/es/OpenCode';
 import Pi from '@lobehub/icons/es/Pi';
 import Qwen from '@lobehub/icons/es/Qwen';
 import WorkBuddy from '@lobehub/icons/es/WorkBuddy';
-import { installToolId } from '../lib/agentInstallViewModel';
+import { installToolId, toolAliases } from '../lib/agentInstallViewModel';
 
 type Mark = { label: string; Icon: ComponentType<{ size?: number }> };
 
@@ -57,10 +57,19 @@ const marks = new Map<string, Mark>([
   ['npm', { label: 'npm', Icon: packageMark('npm') }],
 ]);
 
+const visualAliases = new Map([
+  ['nodejs', 'node'], ['node.js', 'node'], ['grok', 'grok-bot'], ['deepseek', 'dsh'],
+]);
+
+/** Export the same display marks for offline clients, without any install or dispatch data. */
+export function agentBrandCatalog() {
+  const aliases = [...toolAliases, ...visualAliases];
+  return Array.from(marks, ([id, mark]) => ({
+    id, ...mark, aliases: aliases.filter(([, key]) => key === id).map(([alias]) => alias),
+  }));
+}
+
 export function agentBrandMark(raw: string) {
   const id = installToolId(raw);
-  if (id === 'nodejs' || id === 'node.js') return marks.get('node');
-  if (id === 'grok') return marks.get('grok-bot');
-  if (id === 'deepseek') return marks.get('dsh');
-  return marks.get(id);
+  return marks.get(visualAliases.get(id) ?? id);
 }

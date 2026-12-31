@@ -2,11 +2,11 @@ import { useMountedLesson } from '../../lib/useFirstUseLessons';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { useTranslation } from 'react-i18next';
+import { DownloadsIcon } from '@auroraview/icons/ui';
 import {
   ArrowLeft,
   ArrowRight,
   Check,
-  Download,
   ExternalLink,
   FolderOpen,
   Globe,
@@ -682,7 +682,7 @@ export function StandardBrowserSurface({
             {downloadingNow ? (
               <Loader2 size={13} className="animate-spin text-[var(--dcc-running)]" />
             ) : (
-              <Download size={13} />
+              <DownloadsIcon decorative size={13} />
             )}
             {recentDownloads.length > 0 && !downloadingNow && (
               <span

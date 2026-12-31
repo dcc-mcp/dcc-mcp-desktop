@@ -36,7 +36,7 @@ async function bundleTsxModule(entryRel) {
             if (
               args.kind === 'entry-point' ||
               path.isAbsolute(args.path) ||
-              args.path.startsWith('@auroraview/agent-ui')
+              args.path.startsWith('@auroraview/')
             ) {
               return null;
             }

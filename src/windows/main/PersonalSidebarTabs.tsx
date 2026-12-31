@@ -2,7 +2,8 @@ import {
   Component, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore,
   type ReactNode,
 } from 'react';
-import { Activity, ChevronDown, ChevronRight, ClipboardCheck, Settings2, Undo2 } from 'lucide-react';
+import { ApprovalCheckGlyph } from '../../components/ui/choiceIcons';
+import { Activity, ChevronDown, ChevronRight, Settings2, Undo2 } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 import { manage_sidebar, sidebarPanel, type ManageSidebarParams } from '../../api/manageSidebar';
 import { activeProject, sidebarRows } from '../../lib/personalSidebar/activity';
@@ -82,7 +83,7 @@ function Tabs({ snapshot, ...navigation }: Navigation & { snapshot: SidebarSnaps
         className="dcc-scroll-thin max-h-48 min-w-0 overflow-x-hidden overflow-y-auto">
         {effective.map((tab, index) => {
           const { title, view } = tab.manifest;
-          const Icon = view === 'review' ? ClipboardCheck : Activity;
+          const Icon = view === 'review' ? ApprovalCheckGlyph : Activity;
           const open = tab === active;
           const unread = registrations.find(item => item.id === tab.id)?.unread ?? 0;
           return (

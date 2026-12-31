@@ -11,18 +11,21 @@ import OpenAI from '@lobehub/icons/es/OpenAI';
 import Qwen from '@lobehub/icons/es/Qwen';
 import Zhipu from '@lobehub/icons/es/Zhipu';
 
-export type ModelBrandKind =
-  | 'openai'
-  | 'anthropic'
-  | 'google'
-  | 'xai'
-  | 'deepseek'
-  | 'qwen'
-  | 'hunyuan'
-  | 'zhipu'
-  | 'minimax'
-  | 'kimi'
-  | 'generic';
+/** Canonical provider marks, also consumed by the offline asset export. */
+export const modelBrandMarks = {
+  openai: { label: 'OpenAI', Icon: OpenAI },
+  anthropic: { label: 'Claude', Icon: Claude.Color },
+  google: { label: 'Gemini', Icon: Gemini.Color },
+  xai: { label: 'Grok', Icon: Grok },
+  deepseek: { label: 'DeepSeek', Icon: DeepSeek.Color },
+  qwen: { label: 'Qwen', Icon: Qwen.Color },
+  hunyuan: { label: 'Hunyuan', Icon: Hunyuan.Color },
+  zhipu: { label: 'Zhipu', Icon: Zhipu.Color },
+  minimax: { label: 'MiniMax', Icon: Minimax.Color },
+  kimi: { label: 'Kimi', Icon: Kimi.Color },
+} as const;
+
+export type ModelBrandKind = keyof typeof modelBrandMarks | 'generic';
 
 export function resolveModelBrand(modelIdOrBackend?: string | null): ModelBrandKind {
   const s = (modelIdOrBackend || '').toLowerCase();
@@ -98,72 +101,11 @@ export const ModelProviderLogo = memo(function ModelProviderLogo({
   const brand = resolveModelBrand(modelId);
   const wrapClass = `inline-flex shrink-0 items-center justify-center leading-none ${className}`;
 
-  switch (brand) {
-    case 'openai':
-      return (
-        <span className={wrapClass} aria-hidden="true">
-          <OpenAI size={size} />
-        </span>
-      );
-    case 'anthropic':
-      return (
-        <span className={wrapClass} aria-hidden="true">
-          <Claude.Color size={size} />
-        </span>
-      );
-    case 'google':
-      return (
-        <span className={wrapClass} aria-hidden="true">
-          <Gemini.Color size={size} />
-        </span>
-      );
-    case 'xai':
-      return (
-        <span className={wrapClass} aria-hidden="true">
-          <Grok size={size} />
-        </span>
-      );
-    case 'deepseek':
-      return (
-        <span className={wrapClass} aria-hidden="true">
-          <DeepSeek.Color size={size} />
-        </span>
-      );
-    case 'qwen':
-      return (
-        <span className={wrapClass} aria-hidden="true">
-          <Qwen.Color size={size} />
-        </span>
-      );
-    case 'hunyuan':
-      return (
-        <span className={wrapClass} aria-hidden="true">
-          <Hunyuan.Color size={size} />
-        </span>
-      );
-    case 'zhipu':
-      return (
-        <span className={wrapClass} aria-hidden="true">
-          <Zhipu.Color size={size} />
-        </span>
-      );
-    case 'minimax':
-      return (
-        <span className={wrapClass} aria-hidden="true">
-          <Minimax.Color size={size} />
-        </span>
-      );
-    case 'kimi':
-      return (
-        <span className={wrapClass} aria-hidden="true">
-          <Kimi.Color size={size} />
-        </span>
-      );
-    default:
-      return (
-        <span className={`${wrapClass} text-[var(--dcc-muted)]`} aria-hidden="true">
-          <Sparkles size={Math.max(11, size - 1)} />
-        </span>
-      );
+  if (brand === 'generic') {
+    return <span className={`${wrapClass} text-[var(--dcc-muted)]`} aria-hidden="true">
+      <Sparkles size={Math.max(11, size - 1)} />
+    </span>;
   }
+  const { Icon } = modelBrandMarks[brand];
+  return <span className={wrapClass} aria-hidden="true"><Icon size={size} /></span>;
 });

@@ -51,7 +51,7 @@ async function loadTsModule(entryPoint) {
             };
           });
           builder.onResolve({ filter: /^[^./]/ }, (args) => {
-            if (args.kind === 'entry-point' || path.isAbsolute(args.path) || args.path.startsWith('@auroraview/agent-ui')) {
+            if (args.kind === 'entry-point' || path.isAbsolute(args.path) || args.path.startsWith('@auroraview/')) {
               return null;
             }
             return {

@@ -7,12 +7,13 @@
  */
 
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject, type SyntheticEvent } from 'react';
-import { AlertCircle, Copy, ExternalLink, RotateCw, ZoomIn, ZoomOut } from 'lucide-react';
+import { ZoomInIcon, ZoomOutIcon } from '@auroraview/icons/ui';
+import { AlertCircle, Copy, ExternalLink, RotateCw } from 'lucide-react';
 import { openExternalUrl, openPathInOs } from '../../api/workbenchCommands';
 import { classifyVideoMediaError, type ClassifiedMediaError } from '../../lib/mediaPreview';
 import { detectPlatformCapabilities, isLoopbackHostname } from '../../platform/platformAdapter';
 import { VideoPreview } from './VideoPreview';
-import { mediaFrameAt, type VideoFrameReport } from './videoFrame';
+import { mediaFrameAt, type MediaFrameReport } from '@auroraview/agent-ui/media-preview';
 
 function externalMediaTarget(url: string | undefined, path: string | undefined, desktop: boolean) {
   if (!url) return desktop && path ? { target: path, local: true } : null;
@@ -45,7 +46,7 @@ export interface MediaPreviewStageProps {
   initialError?: boolean;
   /** HTTP status code from workspace file pre-read failure (e.g. 403/404). */
   initialErrorStatus?: number;
-  onVideoFrameChange?: (report: VideoFrameReport) => void;
+  onVideoFrameChange?: (report: MediaFrameReport) => void;
   /** Return true when the host handled the reload; otherwise remount the exact source. */
   onReload?: (url: string) => boolean | void;
   onZoomLightbox?: (url: string) => void;
@@ -170,7 +171,7 @@ export const MediaPreviewStage = memo(function MediaPreviewStage({
             aria-label="缩小"
             className="grid h-6 w-6 place-items-center rounded text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
           >
-            <ZoomOut size={12} />
+            <ZoomOutIcon decorative size={12} />
           </button>
           <button
             type="button"
@@ -187,7 +188,7 @@ export const MediaPreviewStage = memo(function MediaPreviewStage({
             aria-label="放大"
             className="grid h-6 w-6 place-items-center rounded text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
           >
-            <ZoomIn size={12} />
+            <ZoomInIcon decorative size={12} />
           </button>
         </div>
       )}

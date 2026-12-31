@@ -20,14 +20,12 @@ import {
   QUICK_PANEL_SNAPSHOT_VERSION,
   type QuickPanelSnapshotV1,
 } from '../tray/quickPanelContract';
+import { DockLeftIcon, SnapshotCameraIcon } from '@auroraview/icons/ui';
+import { ChatGlyph, LayersGlyph } from '../../components/ui/choiceIcons';
 import {
   BookOpen,
   CalendarClock,
-  Camera,
   FolderKanban,
-  Layers,
-  MessageSquare,
-  PanelLeft,
   PanelRightOpen,
   Smartphone,
   X,
@@ -1538,9 +1536,9 @@ export default function MainWorkbench() {
           <nav className="flex shrink-0 items-center gap-1" aria-label="DCC Buddy">
             {(
               [
-                { id: 'home' as const, label: t('dock.chat'), icon: MessageSquare },
+                { id: 'home' as const, label: t('dock.chat'), icon: ChatGlyph },
                 { id: 'work' as const, label: '任务', icon: FolderKanban },
-                { id: 'files' as const, label: '产物', icon: Layers },
+                { id: 'files' as const, label: '产物', icon: LayersGlyph },
                 { id: 'automations' as const, label: t('dock.schedule'), icon: CalendarClock },
                 { id: 'memory' as const, label: t('dock.memory'), icon: BookOpen },
               ] as const
@@ -1639,7 +1637,7 @@ export default function MainWorkbench() {
                 aria-label="展开侧边栏"
                 className="mx-1.5 mt-3 inline-flex h-8 shrink-0 items-center gap-1.5 self-start whitespace-nowrap rounded-[9px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 text-[12px] text-[var(--dcc-secondary)] hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]"
               >
-                <PanelLeft size={13.5} />
+                <DockLeftIcon decorative size={13.5} />
                 <span className="hidden md:inline">导航</span>
               </button>
             )}
@@ -1820,7 +1818,7 @@ export default function MainWorkbench() {
                   }}
                   className="inline-flex items-center gap-1 rounded-lg bg-[var(--dcc-ink-btn)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--dcc-ink-btn-fg)] hover:opacity-90"
                 >
-                  <Camera size={12.5} />
+                  <SnapshotCameraIcon decorative size={12.5} />
                   <span>引用到对话微调</span>
                 </button>
                 <button

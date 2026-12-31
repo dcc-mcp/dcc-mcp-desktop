@@ -6,6 +6,7 @@ import {
   AgentFeedViewCache,
   AgentProgressiveFeed,
 } from '@auroraview/agent-ui/feed';
+import { ChatIcon, MoreIcon } from '@auroraview/icons/ui';
 import {
   BarChart2,
   Bell,
@@ -16,8 +17,6 @@ import {
   Heart,
   LayoutGrid,
   List,
-  MessageCircle,
-  MoreHorizontal,
   Package,
   Pencil,
   Plus,
@@ -256,7 +255,7 @@ const XTimelinePost = memo(function XTimelinePost({
             title="更多操作（在右侧容器打开 / 外部浏览器打开 / 复制链接）"
             className="grid h-7 w-7 shrink-0 place-items-center rounded-full text-[var(--dcc-muted)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-feed-accent)]"
           >
-            <MoreHorizontal size={15.5} />
+            <MoreIcon decorative size={15.5} />
           </button>
         </div>
 
@@ -393,7 +392,7 @@ const XTimelinePost = memo(function XTimelinePost({
             title="作为引用卡片填入主对话框（可补充编辑后发送）"
             className="group/btn inline-flex items-center gap-1 rounded-full px-2 py-1 transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-feed-accent)]"
           >
-            <MessageCircle size={15.5} strokeWidth={1.75} />
+            <ChatIcon decorative size={15.5} strokeWidth={1.75} />
             <span className="font-mono-tabular text-[12px]">{commentCount}</span>
             <span className="hidden text-[11.5px] sm:inline">聊聊</span>
           </button>
@@ -568,7 +567,7 @@ const RedNoteGridCard = memo(function RedNoteGridCard({
               onClick={() => onDiscuss(item)}
               className="inline-flex items-center gap-1 rounded-full border border-[var(--dcc-border-strong)] bg-[var(--dcc-canvas)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--dcc-text)] hover:bg-[var(--dcc-active)]"
             >
-              <MessageCircle size={11.5} />
+              <ChatIcon decorative size={11.5} />
               <span>{item.actionKind === 'do_it' ? '帮我落地' : '去聊聊'}</span>
             </button>
           </div>

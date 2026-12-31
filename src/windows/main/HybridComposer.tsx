@@ -8,6 +8,8 @@ import { attachmentCaption, attachmentName } from '../../lib/chatAttachments';
 import { CompositionBoundary } from '@auroraview/agent-ui';
 import { referenceImageDelivery } from './cuemesh/chatRequests';
 import type { AgentRuntime } from './cuemesh/client';
+import { AgentSlashCommandPalette, type AgentMatchedSlashCommand } from '@auroraview/agent-ui/composer-slash';
+import { ChatIcon, MoreIcon, PlayStreamIcon, QuotaRingIcon, SpotlightTourIcon } from '@auroraview/icons/ui';
 import { AgentVoiceModalityPill } from '@auroraview/agent-ui/composer-controls';
 import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -24,18 +26,14 @@ import {
   Cpu,
   FileCode2,
   FolderOpen,
-  Gauge,
   HardDrive,
   ImagePlus,
   Infinity as InfinityIcon,
   ListPlus,
   LoaderCircle,
-  MessageSquare,
   Mic,
   Minimize2,
-  MoreHorizontal,
   Pencil,
-  Play,
   Plus,
   RotateCcw,
   Search,
@@ -86,16 +84,16 @@ import {
 } from '../../stores/useExternalSessionsStore';
 import type { PendingExternalSessionRef } from '../../types/externalSessions';
 import { resolveProjectContextBarMode } from '../../lib/workbenchNavigation';
-import { ContextBudgetPopover } from '../../components/ContextBudgetPopover';
+import { ComposerContextGauge } from '../../components/ComposerContextGauge';
+import { useComposerBudget } from '../../hooks/useComposerBudget';
 import { AnchoredPopover } from '../../components/ui/AnchoredPopover';
 import { ComposerStatusTray } from '../../components/ComposerStatusTray';
-import { compactSessionNow, formatCompactTokens } from '../../api/contextBudgetClient';
+import { formatCompactTokens } from '../../api/contextBudgetClient';
 import {
   filterSlashCommands,
   matchExactSlashCommand,
   type ComposerSlashCommandDef,
   type ComposerSlashCommandId,
-  type HighlightSegment,
 } from '../../lib/slashCommands';
 import { executeGuidanceAction } from '../../lib/guidanceActions';
 import { useGuidanceStore } from '../../stores/useGuidanceStore';
@@ -516,6 +514,16 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
     );
   }, [persistentMode, workbench.runCapabilities?.persistent, setPersistentMode, showToast, t]);
 
+  const onCompacted = useCallback((saved: number) => {
+    showToast(t('contextBudget.compactedToast', { saved: formatCompactTokens(saved) }));
+  }, [showToast, t]);
+  const budget = useComposerBudget({
+    sessionId: activeThread?.isDraft ? null : activeThread?.cuemeshSessionId,
+    enabled: effectiveLayout.showComposerContextGauge || composerStatusOpen,
+    isRunning, onCompacted, onError: showToast,
+  });
+  const compact = budget.compact;
+
   const executeSlashCommand = useCallback(
     (cmdId: ComposerSlashCommandId) => {
       switch (cmdId) {
@@ -528,26 +536,10 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
         case 'persistent':
           togglePersistentMode();
           return;
-        case 'compact': {
-          const sid = activeThread?.cuemeshSessionId;
-          if (!sid || isDraftThreadId(sid)) {
-            showToast(t('guidance.slash.compactDraftNotice'));
-            return;
-          }
-          void compactSessionNow(sid, { mode: 'managed' })
-            .then((res) => {
-              showToast(
-                t('contextBudget.compactedToast', {
-                  saved: formatCompactTokens(res.compaction.savedTokens),
-                  defaultValue: `Compacted · saved ${formatCompactTokens(res.compaction.savedTokens)} tokens`,
-                }),
-              );
-            })
-            .catch((err) => {
-              showToast(err instanceof Error ? err.message : String(err));
-            });
+        case 'compact':
+          if (compact) void compact();
+          else showToast(t('guidance.slash.compactDraftNotice'));
           return;
-        }
         case 'new':
           void createNewThread(activeAgentId || leadAgentId);
           return;
@@ -561,7 +553,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
     },
     [
       activeAgentId,
-      activeThread?.cuemeshSessionId,
+      compact,
       composerStatusOpen,
       createNewThread,
       leadAgentId,
@@ -578,6 +570,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
       {
         id: 'status',
         command: 'status',
+        icon: <QuotaRingIcon size={15} decorative />,
         title: t('guidance.slash.statusTitle'),
         description: t('guidance.slash.statusDesc'),
         aliases: ['st', 'stat', 'usage', 'quota', 'limit', 'context', 'id', '状态', '用量', '限额'],
@@ -586,6 +579,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
       {
         id: 'fast',
         command: 'fast',
+        icon: <Zap size={15} />,
         title: t('guidance.slash.fastTitle'),
         description: fastMode
           ? t('guidance.slash.fastDescDisable')
@@ -596,6 +590,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
       {
         id: 'persistent',
         command: 'persistent',
+        icon: <InfinityIcon size={15} />,
         title: t('guidance.slash.persistentTitle'),
         description: persistentMode
           ? t('guidance.slash.persistentDescDisable')
@@ -606,6 +601,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
       {
         id: 'compact',
         command: 'compact',
+        icon: <Minimize2 size={15} />,
         title: t('guidance.slash.compactTitle'),
         description: t('guidance.slash.compactDesc'),
         aliases: ['compress', 'summarize', 'clear', '压缩', '上下文'],
@@ -613,6 +609,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
       {
         id: 'new',
         command: 'new',
+        icon: <SquarePen size={15} />,
         title: t('guidance.slash.newTitle'),
         description: t('guidance.slash.newDesc'),
         aliases: ['chat', 'thread', 'fresh', '新对话', '新建'],
@@ -620,6 +617,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
       {
         id: 'tour',
         command: 'tour',
+        icon: <SpotlightTourIcon size={15} decorative />,
         title: t('guidance.slash.tourTitle'),
         description: t('guidance.slash.tourDesc'),
         aliases: ['guide', 'help', 'onboarding', '导览', '引导'],
@@ -627,6 +625,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
       {
         id: 'whats-new',
         command: 'whats-new',
+        icon: <Sparkles size={15} />,
         title: t('guidance.slash.whatsNewTitle'),
         description: t('guidance.slash.whatsNewDesc'),
         aliases: ['changelog', 'release', 'features', '新功能', '更新'],
@@ -640,9 +639,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
     group: string;
     label: string;
     sub: string;
-    slashId?: ComposerSlashCommandId;
-    titleSegments?: HighlightSegment[];
-    active?: boolean;
+    slash?: AgentMatchedSlashCommand<ComposerSlashCommandDef>;
     iconSource?: string;
     isExtRoot?: boolean;
     onSelect: () => void;
@@ -661,18 +658,14 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
     const q = match[2].toLowerCase();
 
     if (trigger === '/') {
-      const slashItems: InlineMenuItem[] = filterSlashCommands(q, slashCommandDefs).map(
-        ({ item, titleSegments }) => ({
-          key: `slash:${item.id}`,
-          group: '',
-          label: item.title,
-          sub: item.description,
-          slashId: item.id,
-          titleSegments,
-          active: item.active,
-          onSelect: () => executeSlashCommand(item.id),
-        }),
-      );
+      const slashItems: InlineMenuItem[] = filterSlashCommands(q, slashCommandDefs).map(slash => ({
+        key: 'slash:' + slash.item.id,
+        group: '',
+        label: slash.item.title,
+        sub: slash.item.description,
+        slash,
+        onSelect: () => executeSlashCommand(slash.item.id),
+      }));
 
       // Include DCC `/setup <dcc>` when user types `setup` or directly queries a DCC name
       const wantsSetup = q.startsWith('setup') || (q.length >= 2 && slashItems.length === 0);
@@ -872,6 +865,9 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
     openDccSetupDrawer,
     attachWorkspaceFile,
   ]);
+
+  const slashRows = inlineMenu?.flatMap(entry => entry.slash ? [entry.slash] : []) ?? [];
+  const showSlashPalette = slashRows.length > 0 && slashRows.length === inlineMenu?.length;
 
   const hasAtMentionDraft = /(?:^|\s)@[^\s]*$/.test(composerText);
   useEffect(() => {
@@ -1540,7 +1536,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
                 title="立即推进该目标"
                 className="grid h-6 w-6 place-items-center rounded-md hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
               >
-                <Play size={11.5} />
+                <PlayStreamIcon decorative size={11.5} />
               </button>
               <button
                 type="button"
@@ -1659,23 +1655,14 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
         {/* Docked Inline Status Card (`/status` or Context Ring) */}
         <ComposerStatusTray
           open={composerStatusOpen}
-          sessionId={activeThread?.cuemeshSessionId ?? null}
+          budget={budget}
           memoryLines={personalMemoryGauge?.lines ?? 0}
-          isRunning={isRunning}
           fastMode={fastMode}
           persistentMode={persistentMode}
           onClose={() => setComposerStatusOpen(false)}
           onToggleFast={toggleFastMode}
           onTogglePersistent={togglePersistentMode}
           persistentAvailable={!!workbench.runCapabilities?.persistent}
-          onCompacted={(saved) =>
-            showToast(
-              t('contextBudget.compactedToast', {
-                saved: formatCompactTokens(saved),
-                defaultValue: `Compacted · saved ${formatCompactTokens(saved)} tokens`,
-              }),
-            )
-          }
         />
 
         {/* Unified Single-Surface Composer Box + Tightly Anchored Slash / Mention Palette */}
@@ -1803,7 +1790,18 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
             </div>
           )}
 
-          {!extMentionOpen && inlineMenu && inlineMenu.length > 0 && (
+          {!extMentionOpen && showSlashPalette && (
+            <AgentSlashCommandPalette
+              open
+              items={slashRows}
+              className="dcc-scroll-thin"
+              ariaLabel={t('guidance.slash.menuLabel')}
+              selectedIndex={acIndex}
+              onSelectedIndexChange={setAcIndex}
+              onSelect={item => applyInlineItem(slashRows.findIndex(row => row.item.id === item.id))}
+            />
+          )}
+          {!extMentionOpen && !showSlashPalette && inlineMenu && inlineMenu.length > 0 && (
             <div
               data-testid="composer-inline-menu"
               className="dcc-scroll-thin absolute bottom-full left-0 right-0 z-40 mb-2 max-h-[264px] overflow-y-auto rounded-[13px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-1.5"
@@ -1811,74 +1809,6 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
             >
               {inlineMenu.map((item, idx) => {
                 const active = idx === acIndex % inlineMenu.length;
-                if (item.slashId) {
-                  const SlashIcon =
-                    item.slashId === 'status'
-                      ? Gauge
-                      : item.slashId === 'fast'
-                        ? Zap
-                        : item.slashId === 'persistent'
-                          ? InfinityIcon
-                          : item.slashId === 'compact'
-                            ? Minimize2
-                            : item.slashId === 'new'
-                              ? SquarePen
-                              : item.slashId === 'tour'
-                                ? Compass
-                                : Sparkles;
-                  return (
-                    <button
-                      key={item.key}
-                      type="button"
-                      data-testid={`slash-cmd-${item.slashId}`}
-                      onMouseEnter={() => setAcIndex(idx)}
-                      onClick={() => applyInlineItem(idx)}
-                      className={`flex w-full items-center justify-between gap-3 rounded-[9px] px-3 py-2 text-left transition-colors ${
-                        active ? 'bg-[var(--dcc-active)]' : 'hover:bg-[var(--dcc-hover)]'
-                      }`}
-                    >
-                      <div className="flex min-w-0 flex-1 items-center gap-2.5">
-                        <SlashIcon
-                          size={14.5}
-                          strokeWidth={1.75}
-                          className={`shrink-0 ${
-                            active || item.active
-                              ? 'text-[var(--dcc-text)]'
-                              : 'text-[var(--dcc-muted)]'
-                          }`}
-                        />
-                        <span className="shrink-0 whitespace-nowrap text-[13px] font-medium text-[var(--dcc-secondary)]">
-                          {item.titleSegments ? (
-                            item.titleSegments.map((seg, sIdx) => (
-                              <span
-                                key={sIdx}
-                                className={
-                                  seg.matched
-                                    ? 'font-semibold text-[var(--dcc-text)]'
-                                    : active
-                                      ? 'text-[var(--dcc-text)]'
-                                      : ''
-                                }
-                              >
-                                {seg.text}
-                              </span>
-                            ))
-                          ) : (
-                            <span className={active ? 'text-[var(--dcc-text)]' : ''}>
-                              {item.label}
-                            </span>
-                          )}
-                        </span>
-                        <span className="min-w-0 truncate text-[12.5px] text-[var(--dcc-muted)]">
-                          {item.sub}
-                        </span>
-                      </div>
-                      {item.active && (
-                        <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--dcc-connected)]" />
-                      )}
-                    </button>
-                  );
-                }
                 return (
                   <button
                     key={item.key}
@@ -2543,7 +2473,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
                                     className="flex w-full items-center justify-between gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
                                   >
                                     <span className="flex min-w-0 items-center gap-2">
-                                      <MessageSquare size={13} className="shrink-0 text-[var(--dcc-muted)]" />
+                                      <ChatIcon decorative size={13} className="shrink-0 text-[var(--dcc-muted)]" />
                                       <span className="truncate">
                                         {th.title || t('composer.untitledThread', 'Untitled thread')}
                                       </span>
@@ -2907,26 +2837,16 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
                   setModelPopoverOpen(false);
                   setMoreOpen((open) => !open);
                 }}>
-                <MoreHorizontal size={16} />
+                <MoreIcon decorative size={16} />
               </button>
               <div ref={overflow.extra} className="dcc-composer-extra flex items-center gap-1" data-open={moreOpen || undefined}>
                 {effectiveLayout.showComposerContextGauge && (
-                  <ContextBudgetPopover
-                    sessionId={activeThread?.cuemeshSessionId ?? null}
-                    memoryLines={personalMemoryGauge?.lines ?? 0}
-                    memoryPct={personalMemoryGauge?.pct ?? 8}
-                    isRunning={isRunning}
-                    statusTrayOpen={composerStatusOpen}
-                    onToggleStatusTray={() => setComposerStatusOpen(!composerStatusOpen)}
-                    onOpenMemory={() => setRailView('memory')}
-                    onCompacted={(saved) =>
-                      showToast(
-                        t('contextBudget.compactedToast', {
-                          saved: formatCompactTokens(saved),
-                          defaultValue: `Compacted · saved ${formatCompactTokens(saved)} tokens`,
-                        }),
-                      )
-                    }
+                  <ComposerContextGauge
+                    usage={budget.snapshot?.usage}
+                    memoryLines={personalMemoryGauge?.lines}
+                    memoryPct={personalMemoryGauge?.pct}
+                    open={composerStatusOpen}
+                    onToggle={() => setComposerStatusOpen(!composerStatusOpen)}
                   />
                 )}
 

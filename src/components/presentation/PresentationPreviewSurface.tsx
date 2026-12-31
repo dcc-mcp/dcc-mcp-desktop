@@ -1,5 +1,6 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
-import { Edit3, Maximize, MoveHorizontal, Play, Save, X } from 'lucide-react';
+import { PlayStreamIcon, SaveIcon } from '@auroraview/icons/ui';
+import { Edit3, Maximize, MoveHorizontal, X } from 'lucide-react';
 import { useResourceLabels } from '../resources/resourceLabels';
 import type { LoadedWorkspaceFile } from '../../types/workbench';
 import {
@@ -277,11 +278,11 @@ function PresentationPlayer({ url, file, title, initialDraft, onDraftChange }: P
           <Edit3 size={15} /><span className="[@container(max-width:520px)]:hidden [@media(pointer:coarse)]:hidden">{editLabel}</span>
         </button>
         <button type="button" className={tool} aria-label={labels.export} title={labels.export} onClick={save}>
-          <Save size={15} /><span className="[@container(max-width:520px)]:hidden [@media(pointer:coarse)]:hidden">{labels.export}</span>
+          <SaveIcon decorative size={15} /><span className="[@container(max-width:520px)]:hidden [@media(pointer:coarse)]:hidden">{labels.export}</span>
         </button>
         <button type="button" className={tool + ' bg-[var(--dcc-ink-btn)] text-[var(--dcc-ink-btn-fg)] hover:!bg-[var(--dcc-ink-btn)] hover:opacity-90'}
           aria-label={labels.present} title={labels.present} onClick={() => setPresenting(true)}>
-          <Play size={15} /><span className="[@container(max-width:520px)]:hidden [@media(pointer:coarse)]:hidden">{labels.present}</span>
+          <PlayStreamIcon decorative size={15} /><span className="[@container(max-width:520px)]:hidden [@media(pointer:coarse)]:hidden">{labels.present}</span>
         </button>
       </header>
       {exportFailed && <p role="alert" className="p-2 text-xs text-[var(--dcc-failed)]">{labels.exportFailed}</p>}

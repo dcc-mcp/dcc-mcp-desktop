@@ -5,11 +5,11 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { DownloadsIcon } from '@auroraview/icons/ui';
 import {
   AlertCircle,
   BookOpen,
   CheckCircle2,
-  Download,
   Loader2,
   Plus,
   Power,
@@ -240,7 +240,7 @@ export function LocalVoiceSetupCard() {
                 {phase !== 'idle' ? (
                   <Loader2 size={13} className="animate-spin" />
                 ) : (
-                  <Download size={13} />
+                  <DownloadsIcon decorative size={13} />
                 )}
                 <span>
                   {phase === 'downloading'

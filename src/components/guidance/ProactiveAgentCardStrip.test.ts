@@ -6,9 +6,11 @@ import { I18nextProvider } from 'react-i18next';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import en from '../../locales/en-US.json';
 import { DEFAULT_PROACTIVE_PREFERENCES } from '../../lib/proactiveNudges';
+import { ProactiveAgentSettingsCard } from './ProactiveAgentSettingsCard';
 import { ProactiveAgentCardStrip } from './ProactiveAgentCardStrip';
 
 const reminders = {
+  updatePreferences: vi.fn(),
   preferences: DEFAULT_PROACTIVE_PREFERENCES,
   detectedDccs: [] as { id: string; app_name: string; installed: boolean }[],
   agentPushedDcc: { dccId: 'maya', displayName: 'Maya', version: 'Maya2026', source: 'agent_push' },
@@ -78,6 +80,22 @@ afterEach(() => {
   expect(fetch).not.toHaveBeenCalled();
   vi.resetAllMocks();
   vi.unstubAllGlobals();
+});
+
+it('routes each named settings switch to exactly one reminder preference', () => {
+  act(() => { view = create(h(I18nextProvider, { i18n: language }, h(ProactiveAgentSettingsCard))); });
+  for (const [id, key] of [
+    ['new-dcc', 'enableNewDccPrompt'],
+    ['ecosystem-updates', 'enableEcosystemUpdatePrompt'],
+    ['daily-reflection', 'enableDailyReflectionPrompt'],
+  ] as const) {
+    const field = find('proactive-pref-' + id).findByProps({ role: 'switch' });
+    expect(field.props['aria-label']).toBeTruthy();
+    expect(field.props['aria-checked']).toBe(reminders.preferences[key]);
+    act(() => field.props.onClick());
+    expect(reminders.updatePreferences).toHaveBeenLastCalledWith({ [key]: !reminders.preferences[key] });
+  }
+  expect(reminders.updatePreferences).toHaveBeenCalledTimes(3);
 });
 
 describe('DCC setup invitation', () => {

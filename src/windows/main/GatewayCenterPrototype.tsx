@@ -1,6 +1,10 @@
+import { AgentSwitch } from '@auroraview/agent-ui/ui-primitives';
+import { AgentStatusDot } from '@auroraview/agent-ui/collapsible';
+import { DccBuddyAppIcon } from '@auroraview/icons/brand/dcc-buddy-app-icon';
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
+import { LayersGlyph } from '../../components/ui/choiceIcons';
 import {
   Activity,
   AlertCircle,
@@ -15,19 +19,14 @@ import {
   Code2,
   Copy,
   Cpu,
-  Download,
   ExternalLink,
   FileCode2,
   FolderOpen,
-  GitBranch,
-  Layers,
   Layout,
   Minus,
-  Monitor,
   Network,
   Package,
   PanelBottom,
-  Play,
   Plus,
   Puzzle,
   RefreshCw,
@@ -242,63 +241,13 @@ const INITIAL_AGENTS = [
 ];
 
 // ============================================================================
-// 2. Minimal atomic UI primitives (native toggle switch / badges / viewport wireframe)
+// 2. Gateway status and routing
 // ============================================================================
 
-function MagpieToggle({ checked, onChange, disabled = false, size = 'md' }) {
-  const dims = size === 'sm' ? 'h-[18px] w-[32px]' : 'h-[20px] w-[36px]';
-  const thumbDims = size === 'sm' ? 'h-[12px] w-[12px]' : 'h-[14px] w-[14px]';
-  const translateOn = size === 'sm' ? 'translate-x-[15px]' : 'translate-x-[17px]';
-
-  return (
-    <button
-      type="button"
-      disabled={disabled}
-      onClick={(e) => {
-        e.stopPropagation();
-        if (!disabled && onChange) onChange();
-      }}
-      className={`relative inline-flex ${dims} shrink-0 items-center rounded-full border transition-colors duration-150 ${
-        disabled
-          ? 'opacity-40 cursor-not-allowed bg-[#1c1c1f] border-[#2a2a2f]'
-          : checked
-          ? 'cursor-pointer bg-[#f4f4f5] border-[#f4f4f5]'
-          : 'cursor-pointer bg-[#27272a] border-[#36363c] hover:border-[#4b4b53]'
-      }`}
-    >
-      <span
-        className={`inline-block ${thumbDims} transform rounded-full transition-transform duration-150 ${
-          checked ? `${translateOn} bg-[#141416]` : 'translate-x-[2px] bg-[#a1a1aa]'
-        }`}
-      />
-    </button>
-  );
-}
-
-// Minimalist node/hub geometric emblem representing the dcc-mcp gateway
-function DccMcpGlyph({ size = 16 }) {
-  return (
-    <img
-      src="/branding/dcc-mcp-desktop-mark.svg"
-      alt=""
-      aria-hidden="true"
-      width={size}
-      height={size}
-      className="shrink-0 object-contain"
-    />
-  );
-}
-
 function StatusDot({ state = 'connected' }) {
-  const cls =
-    state === 'running'
-      ? 'bg-[#3b82f6]'
-      : state === 'failed'
-      ? 'bg-[#ef4444]'
-      : state === 'completed' || state === 'connected'
-      ? 'bg-[#22c55e]'
-      : 'bg-[#71717a]';
-  return <span className={`inline-block w-[7px] h-[7px] rounded-full shrink-0 ${cls}`} />;
+  const tone = state === 'running' ? 'info' : state === 'failed' ? 'danger'
+    : state === 'completed' || state === 'connected' ? 'success' : 'neutral';
+  return <AgentStatusDot tone={tone} size="sm" />;
 }
 
 // Center hub Bezier routing topology (shared by tray popover and main window routing view)
@@ -384,7 +333,7 @@ function CircularHubRoutingGraph({ lifecycleState, gatewayPort, compact = false,
             onClick={() => onSelectNode && onSelectNode('dcc-agent-sdk')}
             className="self-end px-2.5 h-[28px] rounded-[8px] bg-[#242429] border border-[#303036] text-[12px] text-[#e4e4e7] flex items-center gap-1.5 cursor-pointer"
           >
-            <DccMcpGlyph size={16} />
+            <DccBuddyAppIcon decorative size={16} />
             <span className="truncate max-w-[92px]">dcc-agent-sdk</span>
           </button>
 
@@ -407,7 +356,7 @@ function CircularHubRoutingGraph({ lifecycleState, gatewayPort, compact = false,
           onClick={() => onSelectNode && onSelectNode('server')}
           className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-[42px] h-[42px] rounded-full bg-[#232329] border border-[#34343d] hover:border-[#52525e] flex items-center justify-center transition-colors cursor-pointer"
         >
-          <DccMcpGlyph size={17} />
+          <DccBuddyAppIcon decorative size={17} />
         </button>
 
         {/* Right column: native non-MCP DCC instance pills */}
@@ -539,7 +488,7 @@ function CircularHubRoutingGraph({ lifecycleState, gatewayPort, compact = false,
           onClick={() => onSelectNode && onSelectNode('server')}
           className="w-[66px] h-[66px] rounded-full bg-[#202026] border border-[#383842] hover:border-[#525260] flex flex-col items-center justify-center gap-0.5 cursor-pointer transition-colors"
         >
-          <DccMcpGlyph size={20} />
+          <DccBuddyAppIcon decorative size={20} />
           <span className="text-[9.5px] font-mono text-[#a1a1aa]">:{gatewayPort || '未配置'}</span>
         </button>
         <span className="mt-1.5 text-[11px] font-mono text-[#71717a]">DCCMCP Server</span>
@@ -795,7 +744,7 @@ function TrayMiniWindow({
                   </div>
                   <div className="text-[11px] text-[#71717a] truncate mt-0.5">{ag.configPath}</div>
                 </div>
-                <MagpieToggle size="sm" checked={ag.connected} onChange={() => onToggleAgent(ag.id)} />
+                <AgentSwitch size="sm" ariaLabel={ag.name} checked={ag.connected} onChange={() => onToggleAgent(ag.id)} />
               </div>
             ))}
           </div>
@@ -1289,7 +1238,7 @@ export default function App() {
                       {[
                         { id: 'agents', label: 'Agent 接入', icon: Cpu },
                         { id: 'teams', label: '多智能体套件', icon: Waypoints },
-                        { id: 'dcc', label: '软件与实例', icon: Layers },
+                        { id: 'dcc', label: '软件与实例', icon: LayersGlyph },
                         { id: 'plugins', label: '插件与市场', icon: Puzzle },
                         { id: 'artifacts', label: '产物', icon: Box },
                       ].map((item) => {
@@ -1474,7 +1423,7 @@ export default function App() {
                               <ChevronDown className="w-3 h-3 text-[#71717a] absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none" />
                             </div>
 
-                            <MagpieToggle checked={ag.connected} onChange={() => toggleAgent(ag.id)} />
+                            <AgentSwitch ariaLabel={ag.name} checked={ag.connected} onChange={() => toggleAgent(ag.id)} />
                           </div>
                         </div>
                       ))}
@@ -1518,7 +1467,7 @@ export default function App() {
                                 <span className="px-2.5 py-1 rounded-[6px] bg-[#1c1c20] border border-[#292930] text-[11.5px] text-[#8b8b93]">
                                   {ag.ingressMode}
                                 </span>
-                                <MagpieToggle checked={ag.connected} onChange={() => toggleAgent(ag.id)} />
+                                <AgentSwitch ariaLabel={ag.name} checked={ag.connected} onChange={() => toggleAgent(ag.id)} />
                               </div>
                             </div>
                           ))}
@@ -1948,7 +1897,7 @@ export default function App() {
                           <div className="text-[#f4f4f5] font-medium">CLI 父进程自动识别 (Parent-PID Sniffing)</div>
                           <div className="text-[12px] text-[#8b8b93]">即使未注入环境变量，也能识别调用源属于 Codex、Claude 还是手动终端</div>
                         </div>
-                        <MagpieToggle checked onChange={() => {}} />
+                        <AgentSwitch ariaLabel="CLI 父进程自动识别" checked disabled onChange={() => {}} />
                       </div>
                     </div>
                   </div>
@@ -2055,7 +2004,8 @@ description: Control Blender, Maya, UE5 & CUA windows
 
             <div className="pt-4 border-t border-[#25252b] flex items-center justify-between">
               <span className="text-[12px] text-[#8b8b93]">关闭开关将无损回滚原配置</span>
-              <MagpieToggle
+              <AgentSwitch
+                ariaLabel={inspectedAgent.name}
                 checked={inspectedAgent.connected}
                 onChange={() => toggleAgent(inspectedAgent.id)}
               />

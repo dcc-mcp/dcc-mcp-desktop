@@ -1,6 +1,7 @@
 import { BUDDY_NAME } from '../../lib/buddyIdentity';
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { ChatIcon, DockRightIcon, LayersIcon, ThemeMoonIcon, ThemeSunIcon } from '@auroraview/icons/ui';
 import {
   CalendarCheck2,
   ChevronLeft,
@@ -10,20 +11,15 @@ import {
   Users,
   GitPullRequest,
   GraduationCap,
-  Layers,
   LayoutGrid,
-  MessageCircle,
   Minus,
   MonitorPlay,
-  Moon,
   PanelLeftClose,
   PanelLeftOpen,
-  PanelRight,
   Power,
   Search,
   Settings,
   Square,
-  Sun,
   X,
 } from 'lucide-react';
 import {
@@ -187,7 +183,7 @@ export function CustomTitlebar({ showUpdates = false, chat }: { showUpdates?: bo
             }`}
             title={t('chat.toggleRightPaneTitle')}
           >
-            <PanelRight size={12.5} />
+            <DockRightIcon decorative size={12.5} />
           </button>
         )}
         </div>}
@@ -287,7 +283,7 @@ export function ActivityRail({ showUpdates = false, collapsed, onToggle }: {
           aria-label="对话"
           className={navBtnClass(railView === 'home')}
         >
-          <MessageCircle size={16} strokeWidth={1.65} />
+          <ChatIcon decorative size={16} strokeWidth={1.65} />
         </button>
 
         {/* #1b WorkTrackers & Needs You Inbox */}
@@ -366,7 +362,7 @@ export function ActivityRail({ showUpdates = false, collapsed, onToggle }: {
           aria-label={nav.files}
           className={navBtnClass(railView === 'files')}
         >
-          <Layers size={16} strokeWidth={1.65} />
+          <LayersIcon decorative size={16} strokeWidth={1.65} />
           {instances.length > 0 && railView !== 'files' && (
             <span className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-[var(--dcc-connected)]" />
           )}
@@ -410,9 +406,9 @@ export function ActivityRail({ showUpdates = false, collapsed, onToggle }: {
           className={navBtnClass(false)}
         >
           {theme === 'dark' ? (
-            <Sun size={16} strokeWidth={1.65} />
+            <ThemeSunIcon decorative size={16} strokeWidth={1.65} />
           ) : (
-            <Moon size={16} strokeWidth={1.65} />
+            <ThemeMoonIcon decorative size={16} strokeWidth={1.65} />
           )}
         </button>
 

@@ -1,12 +1,10 @@
 import React, { useMemo, useState } from 'react';
+import { DockLeftIcon, DocumentIcon, FitViewIcon } from '@auroraview/icons/ui';
 import {
   Archive,
   AtSign,
-  FileText,
   ImagePlus,
-  Maximize2,
   Minimize2,
-  PanelLeft,
   Plus,
   Search,
   Send,
@@ -201,7 +199,7 @@ export function CueChatbotShell() {
                   className="rounded p-1 text-[#8e8e93] hover:bg-[#1e1e23] hover:text-white"
                   title="展开/收起会话栏"
                 >
-                  <PanelLeft size={15} />
+                  <DockLeftIcon decorative size={15} />
                 </button>
               )}
               <select
@@ -271,7 +269,7 @@ export function CueChatbotShell() {
                 onClick={() => setTranscriptModalOpen(true)}
                 className="inline-flex items-center gap-1 rounded-[6px] border border-[#2b2b32] bg-[#18181c] px-2 py-1 text-[11px] text-[#b4b4bc] hover:text-white"
               >
-                <FileText size={12} /> 导记录
+                <DocumentIcon decorative size={12} /> 导记录
               </button>
 
               <button
@@ -280,7 +278,7 @@ export function CueChatbotShell() {
                 className="inline-flex items-center gap-1 rounded-[6px] border border-[#2b2b32] bg-[#18181c] px-2 py-1 text-[11px] text-[#b4b4bc] hover:text-white"
                 title="切换全屏对话 / 嵌入式悬浮挂件尺寸"
               >
-                {isWidget ? <Maximize2 size={12} /> : <Minimize2 size={12} />}
+                {isWidget ? <FitViewIcon decorative size={12} /> : <Minimize2 size={12} />}
                 <span>{isWidget ? '展开全宽' : '挂件尺寸'}</span>
               </button>
             </div>

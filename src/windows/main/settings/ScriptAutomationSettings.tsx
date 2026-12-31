@@ -1,3 +1,5 @@
+import { PauseStreamIcon, PlayStreamIcon } from '@auroraview/icons/ui';
+import { AgentSwitch } from '@auroraview/agent-ui/ui-primitives';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
@@ -5,8 +7,6 @@ import {
   Bell,
   ChevronDown,
   LoaderCircle,
-  Pause,
-  Play,
   Plus,
   RefreshCw,
   ScrollText,
@@ -47,35 +47,6 @@ const INPUT =
 
 function errorText(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause);
-}
-
-function Switch({
-  checked,
-  onChange,
-  label,
-}: {
-  checked: boolean;
-  onChange: (next: boolean) => void;
-  label: string;
-}) {
-  return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={checked}
-      aria-label={label}
-      onClick={() => onChange(!checked)}
-      className={`relative h-[20px] w-[34px] shrink-0 rounded-full transition-colors ${
-        checked ? 'bg-[var(--dcc-text)]' : 'bg-[var(--dcc-border-strong)]'
-      }`}
-    >
-      <span
-        className={`absolute top-[2px] h-[16px] w-[16px] rounded-full bg-[var(--dcc-canvas)] transition-all ${
-          checked ? 'left-[16px]' : 'left-[2px]'
-        }`}
-      />
-    </button>
-  );
 }
 
 function StateBadge({ state }: { state: StoredTask['runtime']['state'] }) {
@@ -512,22 +483,10 @@ export function ScriptAutomationSettings() {
             </label>
           </div>
           <div className="mt-3 flex items-center gap-4">
-            <label className="flex items-center gap-2 text-[11px]">
-              <Switch
-                checked={draft.singleFlight}
-                onChange={(v) => setDraft({ ...draft, singleFlight: v })}
-                label="Single flight"
-              />
-              Single flight (no overlap)
-            </label>
-            <label className="flex items-center gap-2 text-[11px]">
-              <Switch
-                checked={draft.enabled}
-                onChange={(v) => setDraft({ ...draft, enabled: v })}
-                label="Enabled"
-              />
-              Enabled
-            </label>
+            <AgentSwitch size="sm" label="Single flight (no overlap)" checked={draft.singleFlight}
+              onChange={singleFlight => setDraft({ ...draft, singleFlight })} />
+            <AgentSwitch size="sm" label="Enabled" checked={draft.enabled}
+              onChange={enabled => setDraft({ ...draft, enabled })} />
             <div className="ml-auto flex gap-2">
               <button className={BTN} onClick={() => setShowForm(false)}>
                 Cancel
@@ -577,10 +536,10 @@ export function ScriptAutomationSettings() {
                 )}
               </div>
               <div className="flex shrink-0 items-center gap-2">
-                <Switch
+                <AgentSwitch size="sm"
                   checked={task.enabled}
                   onChange={() => void toggleEnabled(task)}
-                  label={`Enable ${task.name}`}
+                  ariaLabel={`Enable ${task.name}`}
                 />
                 <button
                   className={BTN}
@@ -588,7 +547,7 @@ export function ScriptAutomationSettings() {
                   onClick={() => void runNow(task)}
                   title="Run now"
                 >
-                  {busy === task.id ? <LoaderCircle size={13} className="animate-spin" /> : <Play size={13} />}
+                  {busy === task.id ? <LoaderCircle size={13} className="animate-spin" /> : <PlayStreamIcon decorative size={13} />}
                   Run
                 </button>
                 <button className={BTN} onClick={() => void loadLogs(task.id)} title="Logs">
@@ -629,7 +588,7 @@ export function ScriptAutomationSettings() {
                     <div key={`${log.startedAt}-${idx}`} className="text-[11px]">
                       <div className="flex items-center gap-2">
                         <span className={log.status === 'ok' ? 'text-[var(--dcc-text)]' : 'text-[var(--dcc-failed)]'}>
-                          {log.status === 'ok' ? <Play size={11} /> : <Pause size={11} />}
+                          {log.status === 'ok' ? <PlayStreamIcon decorative size={11} /> : <PauseStreamIcon decorative size={11} />}
                         </span>
                         <span>{formatTime(log.startedAt)}</span>
                         <span className={MUTED}>{durationLabel(log.durationMs)}</span>

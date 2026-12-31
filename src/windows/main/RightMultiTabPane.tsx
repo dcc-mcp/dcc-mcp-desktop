@@ -1,18 +1,14 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { DocumentIcon, DownloadsIcon, FitViewIcon, SnapshotCameraIcon, TimelineBranchIcon } from '@auroraview/icons/ui';
 import {
-  Camera,
   Check,
   ChevronLeft,
   ChevronRight,
   Copy,
-  Download,
   FileCode2,
-  FileText,
   Film,
   FolderOpen,
-  GitBranch,
-  Maximize2,
   Minimize2,
   MonitorPlay,
   PanelRightClose,
@@ -28,7 +24,7 @@ import {
   X,
 } from 'lucide-react';
 import { LIVE_BRIDGE_HTTP } from '../../api/workbenchCommands';
-import { mediaFrameAt, resolveDeclaredFps, type VideoFrameReport } from '../../components/ui/videoFrame';
+import { mediaFrameAt, resolveSourceFrameRate, type MediaFrameReport } from '@auroraview/agent-ui/media-preview';
 import { cuemeshClient } from '../../api/cuemeshClient';
 import { DccBrandLogo } from '../../components/DccBrandLogo';
 import {
@@ -158,11 +154,11 @@ export function RightMultiTabPane({
   const [csvRawMode, setCsvRawMode] = useState(false);
   const [videoLoop, setVideoLoop] = useState(true);
   const [videoSpeed, setVideoSpeed] = useState<number>(1);
-  const [videoFrameReport, setVideoFrameReport] = useState<VideoFrameReport>({ time: 0 });
+  const [videoFrameReport, setVideoFrameReport] = useState<MediaFrameReport>({ time: 0 });
   const mediaVideoRef = useRef<HTMLVideoElement | null>(null);
 
   const activeTab = rightTabs.find((tab) => tab.id === activeRightTabId) ?? rightTabs[0];
-  const videoSourceFps = resolveDeclaredFps(activeTab?.sourceFps);
+  const videoSourceFps = resolveSourceFrameRate(activeTab?.sourceFps);
   const videoTabIdentity = activeTab?.mediaKind === 'video' ? activeTab.id : undefined;
   const videoTabUrl = activeTab?.mediaKind === 'video' ? activeTab.url : undefined;
   useEffect(() => {
@@ -433,7 +429,7 @@ export function RightMultiTabPane({
             className={onMobileClose ? 'hidden' : 'grid h-[26px] w-[26px] place-items-center rounded-md hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'}
             title={expandedWide ? '恢复标准宽度并展开侧边栏' : '宽幅预览（收起侧边栏并放大预览面）'}
           >
-            {expandedWide ? <Minimize2 size={12.5} /> : <Maximize2 size={12.5} />}
+            {expandedWide ? <Minimize2 size={12.5} /> : <FitViewIcon decorative size={12.5} />}
           </button>
           <button
             type="button"
@@ -525,7 +521,7 @@ export function RightMultiTabPane({
               {activeTab.mediaKind === 'video' ? (
                 <Film size={13.5} className="shrink-0 text-[var(--dcc-link)]" />
               ) : (
-                <Camera size={13.5} className="shrink-0 text-[var(--dcc-link)]" />
+                <SnapshotCameraIcon decorative size={13.5} className="shrink-0 text-[var(--dcc-link)]" />
               )}
               <span className="truncate font-mono-tabular font-semibold text-[var(--dcc-text)]">
                 {activeTab.title}
@@ -609,7 +605,7 @@ export function RightMultiTabPane({
                     title="截取当前画面帧附加到对话框"
                     className="inline-flex h-[26px] items-center gap-1 rounded-[7px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 text-[11px] font-medium text-[var(--dcc-text)] hover:border-[var(--dcc-border-strong)]"
                   >
-                    <Camera size={11.5} />
+                    <SnapshotCameraIcon decorative size={11.5} />
                     <span>截帧微调</span>
                   </button>
                 </>
@@ -621,7 +617,7 @@ export function RightMultiTabPane({
                       onClick={() => void captureBrowserImageToChat(activeTab.url!, activeTab.title)}
                       className="inline-flex h-[26px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[7px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 text-[11px] font-medium text-[var(--dcc-text)] hover:border-[var(--dcc-border-strong)]"
                     >
-                      <Camera size={11.5} className="shrink-0" />
+                      <SnapshotCameraIcon decorative size={11.5} className="shrink-0" />
                       <span>引用到对话</span>
                     </button>
                     <button
@@ -629,7 +625,7 @@ export function RightMultiTabPane({
                       onClick={() => setLightboxImageUrl(activeTab.url!)}
                       className="inline-flex h-[26px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[7px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 text-[11px] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]"
                     >
-                      <Maximize2 size={11.5} className="shrink-0" />
+                      <FitViewIcon decorative size={11.5} className="shrink-0" />
                       <span>放大</span>
                     </button>
                   </>
@@ -643,7 +639,7 @@ export function RightMultiTabPane({
                   rel="noreferrer"
                   className="inline-flex h-[26px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[7px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 text-[11px] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]"
                 >
-                  <Download size={11.5} className="shrink-0" />
+                  <DownloadsIcon decorative size={11.5} className="shrink-0" />
                   <span>下载</span>
                 </a>
               )}
@@ -792,7 +788,7 @@ export function RightMultiTabPane({
                   onClick={() => openBrowserTab('http://127.0.0.1:9765/instances', 'DCC-MCP 网关')}
                   className="flex h-[74px] flex-col justify-between rounded-[12px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] p-3 text-left transition-colors hover:border-[var(--dcc-border-strong)] hover:bg-[var(--dcc-hover)]"
                 >
-                  <FileText size={15} className="text-[var(--dcc-secondary)]" />
+                  <DocumentIcon decorative size={15} className="text-[var(--dcc-secondary)]" />
                   <span className="text-[12px] font-medium text-[var(--dcc-text)]">网关状态</span>
                 </button>
 
@@ -916,7 +912,7 @@ export function RightMultiTabPane({
                         onClick={() => void captureBrowserImageToChat(current.url, current.name)}
                         className="inline-flex items-center gap-1.5 rounded-[8px] bg-[var(--dcc-ink-btn)] px-3 py-1 text-[11.5px] font-medium text-[var(--dcc-ink-btn-fg)] hover:opacity-90"
                       >
-                        <Camera size={12.5} />
+                        <SnapshotCameraIcon decorative size={12.5} />
                         <span>引用微调</span>
                       </button>
                     </div>
@@ -933,7 +929,7 @@ export function RightMultiTabPane({
         <div className="flex-1 space-y-4 overflow-y-auto bg-[var(--dcc-canvas)] p-4">
           <div className="flex items-center justify-between rounded-[12px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-3.5 py-2.5">
             <div className="flex min-w-0 items-center gap-2 text-[12px]">
-              <GitBranch size={14} className="shrink-0 text-[var(--dcc-secondary)]" />
+              <TimelineBranchIcon decorative size={14} className="shrink-0 text-[var(--dcc-secondary)]" />
               <span className="text-[var(--dcc-muted)]">{t('rightPane.branchLabel')}:</span>
               <code className="truncate font-mono-tabular font-medium text-[var(--dcc-text)]">
                 {gitDiff.branch}

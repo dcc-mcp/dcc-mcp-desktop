@@ -7,7 +7,8 @@
  */
 
 import { useMemo, useState } from 'react';
-import { Crosshair, FileCode2, Layers } from 'lucide-react';
+import { LayersIcon } from '@auroraview/icons/ui';
+import { Crosshair, FileCode2 } from 'lucide-react';
 import {
   AgentDeliverableLibrary,
   type AgentDeliverableFacet,
@@ -94,7 +95,7 @@ export function LibraryView() {
       <section className="space-y-3 rounded-[15px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 text-[13px] font-semibold text-[var(--dcc-text)]">
-            <Layers size={15} className="text-[var(--dcc-secondary)]" />
+            <LayersIcon decorative size={15} className="text-[var(--dcc-secondary)]" />
             <span>DCC 场景大纲</span>
           </div>
           <div className="flex flex-wrap items-center gap-1.5">

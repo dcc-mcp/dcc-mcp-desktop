@@ -4,6 +4,7 @@ import './conversationHistory.css';
 import './workspaceSidebar.css';
 import { isDeciding } from '../../lib/approvalDecision';
 import { useVirtualWindow } from '../../hooks/useVirtualWindow';
+import { ChatIcon, DiffCodeIcon, DownloadsIcon, LayersIcon, MoreIcon, PinIcon, QuestionSparkIcon, ThemeMoonIcon, ThemeSunIcon, TimelineBranchIcon } from '@auroraview/icons/ui';
 import {
   AlertCircle,
   AudioLines,
@@ -15,27 +16,18 @@ import {
   CircleDot,
   Clock3,
   Compass,
-  Download,
   ExternalLink,
   Eye,
   EyeOff,
-  FileDiff,
   FolderPlus,
-  GitBranch,
   GitPullRequest,
-  HelpCircle,
   History,
-  Layers,
   LayoutGrid,
   Link2,
   Loader2,
-  MessageCircle,
   MonitorPlay,
-  Moon,
-  MoreHorizontal,
   PanelLeftClose,
   PanelLeftOpen,
-  Pin,
   PinOff,
   Plus,
   Search,
@@ -44,7 +36,6 @@ import {
   SlidersHorizontal,
   Sparkles,
   SquarePen,
-  Sun,
   Trash2,
   X,
 } from 'lucide-react';
@@ -332,7 +323,7 @@ function SidebarNavigation({ editor, studio = false, expand, children }: {
         }
       }}
       className={compact ? railBtn(highlighted) : museRow(highlighted)}>
-      <MoreHorizontal size={16} className="shrink-0" />
+      <MoreIcon decorative size={16} className="shrink-0" />
       {!compact && <>
         <span className="min-w-0 flex-1 truncate">{nav.more}</span>
         <ChevronRight size={13} className="shrink-0 text-[var(--dcc-muted)]" />
@@ -353,7 +344,7 @@ function SidebarNavigation({ editor, studio = false, expand, children }: {
         {studio && (
           <button type="button" role="menuitem" tabIndex={-1} data-testid="sidebar-code-review-btn"
             onClick={() => { finish(); openCodeReviewDiffTab(); }} className={museRow()}>
-            <FileDiff size={15} className="shrink-0" />
+            <DiffCodeIcon decorative size={15} className="shrink-0" />
             <span className="min-w-0 flex-1 truncate">{nav.changes}</span>
             {!!gitDiff?.files?.length && <MuseCount>+${gitDiff.totalAdded} −${gitDiff.totalRemoved}</MuseCount>}
           </button>
@@ -410,7 +401,7 @@ function SidebarGuidanceHelpButton() {
             : 'text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
         }`}
       >
-        <HelpCircle size={13.5} />
+        <QuestionSparkIcon decorative size={13.5} />
         {hasUnreadWhatsNew && (
           <span
             aria-hidden="true"
@@ -639,7 +630,7 @@ function UnifiedExternalTimeline({
                   : 'text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
               }`}
             >
-              <Layers size={12.5} />
+              <LayersIcon decorative size={12.5} />
             </button>
 
             {activeProviderIds.map((pid) => {
@@ -1027,7 +1018,7 @@ function MuseSpaces() {
             aria-label={nav.artifacts}
             className={museIconButton}
           >
-            <Layers size={14} />
+            <LayersIcon decorative size={14} />
           </button>
         )}
       </div>
@@ -1184,8 +1175,8 @@ function museThreadStatus(thread: WorkbenchThread, busy: boolean, live: boolean,
       />
     );
   }
-  if (thread.worktreePath || thread.forkedFrom) return <GitBranch role="img" aria-label={nav.branch} size={13} />;
-  if (thread.pinned) return <Pin role="img" aria-label={nav.pinned} size={13} />;
+  if (thread.worktreePath || thread.forkedFrom) return <TimelineBranchIcon title={nav.branch} size={13} />;
+  if (thread.pinned) return <PinIcon title={nav.pinned} size={13} />;
   return null;
 }
 
@@ -1265,7 +1256,7 @@ const MuseHistoryRow = memo(function MuseHistoryRow({
         className={`dcc-history-pin grid w-[28px] shrink-0 place-items-center rounded-lg text-[var(--dcc-muted)] hover:text-[var(--dcc-text)] [@media(pointer:coarse)]:w-[44px] ${museFocus}`}
         onClick={() => useWorkbenchStore.getState().togglePinThread(thread.id)}
       >
-        {thread.pinned ? <PinOff size={13} /> : <Pin size={13} />}
+        {thread.pinned ? <PinOff size={13} /> : <PinIcon decorative size={13} />}
       </button>
     </div>
   );
@@ -1478,7 +1469,7 @@ function MuseSidebar({ widthStyle, sidebar, onCollapse, editor }: {
           aria-current={isPersonalSelected ? 'page' : undefined}
           className={`relative ${museIconButton} ${isPersonalSelected ? 'bg-[var(--dcc-active)]' : ''}`}
         >
-          <MessageCircle size={15} />
+          <ChatIcon decorative size={15} />
           {personalBusy && <span role="img" aria-label={i18n.t('sidebar.running')} className="absolute right-1 top-1 size-1.5 rounded-full bg-[var(--dcc-running)]" />}
         </button>
         {showSideChats && (
@@ -1605,7 +1596,7 @@ function MuseSidebar({ widthStyle, sidebar, onCollapse, editor }: {
           aria-label={theme === 'dark' ? nav.light : nav.dark}
           className={museIconButton}
         >
-          {theme === 'dark' ? <Sun size={15} /> : <Moon size={15} />}
+          {theme === 'dark' ? <ThemeSunIcon decorative size={15} /> : <ThemeMoonIcon decorative size={15} />}
         </button>
         <SidebarGuidanceHelpButton />
         </>}
@@ -1686,7 +1677,7 @@ function MuseCompactRail({ onExpand, sidebar, editor }: {
         <button type="button" data-testid="compact-rail-main-chat" title={nav.mainChat}
           aria-label={nav.mainChat} className={railBtn(railView === 'home' && activeThreadId === personalSessionId)}
           onClick={() => openMuseThread(personalSessionId)}>
-          <MessageCircle size={16} />
+          <ChatIcon decorative size={16} />
         </button>
 
         <button
@@ -1736,7 +1727,7 @@ function MuseCompactRail({ onExpand, sidebar, editor }: {
           aria-label={theme === 'dark' ? nav.light : nav.dark}
           className={railBtn(false)}
         >
-          {theme === 'dark' ? <Sun size={14.5} /> : <Moon size={14.5} />}
+          {theme === 'dark' ? <ThemeSunIcon decorative size={14.5} /> : <ThemeMoonIcon decorative size={14.5} />}
         </button>
         <QuietUpdateCorner />
         <button
@@ -1976,7 +1967,7 @@ function GrokBotsSidebar({
                 menuOpen ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
               }`}
             >
-              <MoreHorizontal size={13.5} />
+              <MoreIcon decorative size={13.5} />
             </button>
           </div>
         </div>
@@ -1999,7 +1990,7 @@ function GrokBotsSidebar({
               }}
               className="flex w-full items-center gap-2 rounded-[7px] px-2.5 py-1.5 text-left text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
             >
-              {isPinned ? <PinOff size={12.5} /> : <Pin size={12.5} />}
+              {isPinned ? <PinOff size={12.5} /> : <PinIcon decorative size={12.5} />}
               <span>{isPinned ? '取消置顶' : '置顶到顶部'}</span>
             </button>
 
@@ -2179,7 +2170,7 @@ function GrokBotsSidebar({
         {pinnedBots.length > 0 && (
           <section className="space-y-0.5">
             <div className="flex items-center gap-1 px-2 pb-0.5 text-[10.5px] font-medium text-[var(--dcc-muted)]">
-              <Pin size={10} />
+              <PinIcon decorative size={10} />
               <span>已置顶</span>
             </div>
             {pinnedBots.map((bot, idx) => renderBotRow(bot, idx))}
@@ -2447,7 +2438,7 @@ function GrokBotsSidebar({
           title={theme === 'dark' ? '浅色主题' : '深色主题'}
           className="grid h-7 w-7 shrink-0 place-items-center rounded-[8px] text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
         >
-          {theme === 'dark' ? <Sun size={13.5} /> : <Moon size={13.5} />}
+          {theme === 'dark' ? <ThemeSunIcon decorative size={13.5} /> : <ThemeMoonIcon decorative size={13.5} />}
         </button>
 
         <button
@@ -2912,7 +2903,7 @@ function EngineeringSidebar({
             />
           ) : null}
           <span className="min-w-0 flex-1 truncate" dir="auto">{title}</span>
-          {isProjectGroup && th.pinned && <Pin size={12} aria-label={nav.pinned} className="shrink-0" />}
+          {isProjectGroup && th.pinned && <PinIcon size={12} title={nav.pinned} className="shrink-0" />}
         </button>
 
         <div className="dcc-sidebar-thread-actions flex shrink-0 items-center gap-1">
@@ -2925,7 +2916,7 @@ function EngineeringSidebar({
               }
               className="inline-flex shrink-0 items-center text-[var(--dcc-link)] group-hover:hidden group-focus-within:hidden [@media(pointer:coarse)]:hidden"
             >
-              <GitBranch size={11.5} />
+              <TimelineBranchIcon decorative size={11.5} />
             </span>
           )}
           {statusGlyph === 'error' && (
@@ -2940,7 +2931,7 @@ function EngineeringSidebar({
               aria-label="分支线程失败"
               className="inline-flex shrink-0 items-center text-[var(--dcc-failed)]"
             >
-              <GitBranch size={12} />
+              <TimelineBranchIcon decorative size={12} />
             </span>
           )}
           {statusGlyph === 'branch-done' && (
@@ -2989,7 +2980,7 @@ function EngineeringSidebar({
             title={th.pinned ? nav.unpin : nav.pin}
             className="hidden h-5 w-5 place-items-center rounded text-[var(--dcc-muted)] hover:bg-[var(--dcc-card)] hover:text-[var(--dcc-text)] group-hover:grid group-focus-within:grid [@media(pointer:coarse)]:grid"
           >
-            {th.pinned ? <PinOff size={11} /> : <Pin size={11} />}
+            {th.pinned ? <PinOff size={11} /> : <PinIcon decorative size={11} />}
           </button>
           <button
             type="button"
@@ -3004,7 +2995,7 @@ function EngineeringSidebar({
             aria-haspopup="menu"
             className="hidden h-5 w-5 place-items-center rounded text-[var(--dcc-muted)] hover:bg-[var(--dcc-card)] hover:text-[var(--dcc-text)] group-hover:grid group-focus-within:grid [@media(pointer:coarse)]:grid"
           >
-            <MoreHorizontal size={11.5} />
+            <MoreIcon decorative size={11.5} />
           </button>
         </div>
       </div>
@@ -3374,7 +3365,7 @@ function EngineeringSidebar({
             title="从本地外部工具手动导入历史"
             className="dcc-sidebar-square grid size-[30px] shrink-0 place-items-center rounded-[9px] text-[var(--dcc-muted)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)] active:scale-[0.95]"
           >
-            <Download size={15} strokeWidth={1.65} />
+            <DownloadsIcon decorative size={15} strokeWidth={1.65} />
           </button>
         </div>
 
@@ -3553,7 +3544,7 @@ function EngineeringSidebar({
                       </button>
                       {selected && (
                         <div className="ml-6 flex items-center gap-1.5 rounded-[7px] bg-[var(--dcc-card)]/70 px-2 py-1 text-[11.5px] text-[var(--dcc-secondary)]">
-                          <MessageCircle size={11.5} className="shrink-0 text-[var(--dcc-muted)]" />
+                          <ChatIcon decorative size={11.5} className="shrink-0 text-[var(--dcc-muted)]" />
                           <span className="truncate">主聊天</span>
                         </div>
                       )}
@@ -3657,7 +3648,7 @@ function EngineeringSidebar({
               aria-label="切换明暗主题"
               className={museIconButton}
             >
-              {theme === 'dark' ? <Sun size={13} /> : <Moon size={13} />}
+              {theme === 'dark' ? <ThemeSunIcon decorative size={13} /> : <ThemeMoonIcon decorative size={13} />}
             </button>
             <button
               type="button"

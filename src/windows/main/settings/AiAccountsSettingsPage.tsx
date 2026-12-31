@@ -1,3 +1,4 @@
+import { AgentSwitch } from '@auroraview/agent-ui/ui-primitives';
 import { useAssistantReadiness } from '../../../lib/useAssistantReadiness';
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -166,25 +167,8 @@ export function AiAccountsSettingsPage() {
               {t('guidance.accounts.autoSwitchDesc')}
             </p>
           </div>
-          <button
-            type="button"
-            role="switch"
-            aria-checked={prefs.autoSwitchOnQuotaLimit}
-            onClick={() => updatePrefs({ autoSwitchOnQuotaLimit: !prefs.autoSwitchOnQuotaLimit })}
-            className={`relative mt-0.5 inline-flex h-[20px] w-[36px] shrink-0 items-center rounded-full border transition-colors ${
-              prefs.autoSwitchOnQuotaLimit
-                ? 'border-[var(--dcc-text)] bg-[var(--dcc-ink-btn)]'
-                : 'border-[var(--dcc-border-strong)] bg-[var(--dcc-canvas)]'
-            }`}
-          >
-            <span
-              className={`inline-block h-[14px] w-[14px] rounded-full transition-transform ${
-                prefs.autoSwitchOnQuotaLimit
-                  ? 'translate-x-[18px] bg-[var(--dcc-ink-btn-fg)]'
-                  : 'translate-x-[2px] bg-[var(--dcc-muted)]'
-              }`}
-            />
-          </button>
+          <AgentSwitch size="sm" ariaLabel={t('guidance.accounts.autoSwitchTitle')}
+            checked={prefs.autoSwitchOnQuotaLimit} onChange={autoSwitchOnQuotaLimit => updatePrefs({ autoSwitchOnQuotaLimit })} />
         </div>
 
         {/* Privacy note aligned with ADR 0006/0008 */}

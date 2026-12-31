@@ -1,13 +1,13 @@
+import { AgentSwitch } from '@auroraview/agent-ui/ui-primitives';
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { DownloadsIcon } from '@auroraview/icons/ui';
+import { LayersGlyph, TimelineBranchGlyph } from '../../../components/ui/choiceIcons';
 import {
   ArrowRightLeft,
   Check,
   Copy,
-  Download,
   ExternalLink,
-  GitBranch,
-  Layers,
   RefreshCw,
   Split,
   Workflow,
@@ -99,14 +99,14 @@ export function OrchestrationSettingsPage() {
       },
       {
         id: 'worktree',
-        icon: GitBranch,
+        icon: TimelineBranchGlyph,
         title: t('guidance.orchestration.patternWorktreeTitle'),
         desc: t('guidance.orchestration.patternWorktreeDesc'),
         prompt: `Hand off this branch implementation to an agent running in a separate git worktree via cuemesh tasks create (${policyDirective}).`,
       },
       {
         id: 'staged',
-        icon: Layers,
+        icon: LayersGlyph,
         title: t('guidance.orchestration.patternStagedTitle'),
         desc: t('guidance.orchestration.patternStagedDesc'),
         prompt: `Run a staged CueMesh workflow (${policyDirective}): stage 1 audit scene topology, stage 2 fix normals, stage 3 verify render.`,
@@ -170,7 +170,7 @@ export function OrchestrationSettingsPage() {
             onClick={() => void handleInstallStub()}
             className="inline-flex h-[32px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[8px] bg-[var(--dcc-ink-btn)] px-3.5 text-[12px] font-semibold text-[var(--dcc-ink-btn-fg)] transition-opacity hover:opacity-90"
           >
-            {installed ? <Check size={13} /> : <Download size={13} />}
+            {installed ? <Check size={13} /> : <DownloadsIcon decorative size={13} />}
             <span>
               {installed
                 ? t('guidance.orchestration.reinstallBtn')
@@ -378,25 +378,7 @@ function PolicyToggleRow({
         <div className="text-[12.5px] font-medium text-[var(--dcc-text)]">{title}</div>
         <p className="mt-0.5 text-[11.5px] leading-[1.5] text-[var(--dcc-muted)]">{desc}</p>
       </div>
-      <button
-        type="button"
-        role="switch"
-        aria-checked={checked}
-        onClick={() => onChange(!checked)}
-        className={`relative mt-0.5 inline-flex h-[20px] w-[36px] shrink-0 items-center rounded-full border transition-colors ${
-          checked
-            ? 'border-[var(--dcc-text)] bg-[var(--dcc-ink-btn)]'
-            : 'border-[var(--dcc-border-strong)] bg-[var(--dcc-canvas)]'
-        }`}
-      >
-        <span
-          className={`inline-block h-[14px] w-[14px] rounded-full transition-transform ${
-            checked
-              ? 'translate-x-[18px] bg-[var(--dcc-ink-btn-fg)]'
-              : 'translate-x-[2px] bg-[var(--dcc-muted)]'
-          }`}
-        />
-      </button>
+      <AgentSwitch size="sm" ariaLabel={title} checked={checked} onChange={onChange} />
     </div>
   );
 }

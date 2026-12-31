@@ -1,4 +1,4 @@
-import { Monitor, Radio } from 'lucide-react';
+import { LiveStreamIcon, RemoteDisplayIcon } from '@auroraview/icons/ui';
 import { useTranslation } from 'react-i18next';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
 import type { RightTab } from '../../types/workbench';
@@ -31,7 +31,7 @@ export function ScreenWorkspace({ tab }: { tab: RightTab }) {
   return (
     <section className="flex min-h-0 min-w-0 flex-1 flex-col bg-[var(--dcc-canvas)] text-[var(--dcc-text)]" data-testid="screen-workspace">
       <header className="flex min-w-0 shrink-0 items-center gap-2 border-b border-[var(--dcc-divider)] bg-[var(--dcc-pane)] px-3 py-2">
-        <Monitor size={15} aria-hidden className="shrink-0 text-[var(--dcc-secondary)]" />
+        <RemoteDisplayIcon decorative size={15} className="shrink-0 text-[var(--dcc-secondary)]" />
         <strong className="shrink-0 text-[12px]">{t('screen.tabTitle', { defaultValue: 'Screen' })}</strong>
         <span className="shrink-0 rounded-md border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 py-1 text-[10px] text-[var(--dcc-secondary)]">
           {t('screen.sourceLabel', { source: virtual ? virtualLabel : hostLabel, defaultValue: `Source · ${virtual ? virtualLabel : hostLabel}` })}
@@ -43,7 +43,7 @@ export function ScreenWorkspace({ tab }: { tab: RightTab }) {
             onClick={openPrivateDisplayTab}
             className={`inline-flex h-8 shrink-0 items-center gap-1 rounded-md border px-2 text-[11px] whitespace-nowrap ${virtual ? 'border-[var(--dcc-connected)] bg-[color-mix(in_srgb,var(--dcc-connected)_12%,transparent)] text-[var(--dcc-text)]' : 'border-[var(--dcc-card-border)] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]'}`}
           >
-            <Radio size={12} aria-hidden />{virtualLabel}
+            <LiveStreamIcon decorative size={12} />{virtualLabel}
           </button>
           <button
             type="button"
@@ -52,7 +52,7 @@ export function ScreenWorkspace({ tab }: { tab: RightTab }) {
             onClick={switchLocal}
             className={`inline-flex h-8 shrink-0 items-center gap-1 rounded-md border px-2 text-[11px] whitespace-nowrap disabled:opacity-50 ${!virtual ? 'border-[var(--dcc-connected)] bg-[color-mix(in_srgb,var(--dcc-connected)_12%,transparent)] text-[var(--dcc-text)]' : 'border-[var(--dcc-card-border)] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]'}`}
           >
-            <Monitor size={12} aria-hidden />{hostLabel}
+            <RemoteDisplayIcon decorative size={12} />{hostLabel}
           </button>
         </div>
       </header>

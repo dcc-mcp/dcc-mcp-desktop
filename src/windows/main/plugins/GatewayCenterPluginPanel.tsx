@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { LayersIcon, PlayStreamIcon } from '@auroraview/icons/ui';
 import {
   Activity,
   Check,
@@ -6,8 +7,6 @@ import {
   ChevronUp,
   Cpu,
   ExternalLink,
-  Layers,
-  Play,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -252,7 +251,7 @@ export function GatewayCenterPluginPanel({ compact = false }: { compact?: boolea
                     onClick={() => void handleLifecycle('start')}
                     className="inline-flex h-[30px] items-center gap-1.5 rounded-full bg-[var(--dcc-ink-btn)] px-3.5 text-[12px] font-medium text-[var(--dcc-ink-btn-fg)] hover:opacity-90 disabled:opacity-45"
                   >
-                    <Play size={12} />
+                    <PlayStreamIcon decorative size={12} />
                     <span>启动网关</span>
                   </button>
                 ) : (
@@ -427,7 +426,7 @@ export function GatewayCenterPluginPanel({ compact = false }: { compact?: boolea
       <section className="space-y-3.5 rounded-[15px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] p-4 sm:p-5">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
-            <Layers size={15} className="text-[var(--dcc-secondary)]" />
+            <LayersIcon decorative size={15} className="text-[var(--dcc-secondary)]" />
             <h3 className="text-[14px] font-semibold text-[var(--dcc-text)]">
               创作软件实例与 DCC 桥接状态
             </h3>

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { ChatIcon } from '@auroraview/icons/ui';
 import {
   Activity,
   Check,
@@ -6,7 +7,6 @@ import {
   FileCode2,
   FolderLock,
   Link2,
-  MessageSquare,
   Plus,
   RefreshCw,
   ShieldCheck,
@@ -714,7 +714,7 @@ export function CustomRuntimesPanel({ compact = false }: { compact?: boolean }) 
                           }}
                           className="inline-flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[6px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] px-2 text-[10.5px] font-medium text-[var(--dcc-text)] hover:bg-[var(--dcc-hover)]"
                         >
-                          <MessageSquare size={10.5} />
+                          <ChatIcon decorative size={10.5} />
                           <span>直聊</span>
                         </button>
                       )}

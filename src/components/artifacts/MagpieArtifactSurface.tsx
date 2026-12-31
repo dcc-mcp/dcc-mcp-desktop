@@ -1,11 +1,11 @@
 import { useMountedLesson } from '../../lib/useFirstUseLessons';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { LayersIcon } from '@auroraview/icons/ui';
 import {
   CheckCircle2,
   Database,
   ExternalLink,
-  Layers,
   MessageSquarePlus,
   Plus,
   RefreshCw,
@@ -442,7 +442,7 @@ export function MagpieArtifactSurface({
           </div>
         ) : (
           <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
-            <Layers size={26} className="text-[var(--dcc-muted)]" />
+            <LayersIcon decorative size={26} className="text-[var(--dcc-muted)]" />
             <div className="space-y-1">
               <div className="text-[13px] font-medium text-[var(--dcc-text)]">
                 暂无交互式 Artifact 微应用

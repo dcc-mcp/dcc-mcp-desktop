@@ -1,6 +1,7 @@
 import { memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { AgentAttachmentCard } from '@auroraview/agent-ui';
-import { Archive, Box, Download, Expand, FileAudio, FileVideo, RotateCcw, X } from 'lucide-react';
+import { DownloadsIcon, FitViewIcon } from '@auroraview/icons/ui';
+import { Archive, Box, FileAudio, FileVideo, RotateCcw, X } from 'lucide-react';
 import type { VideoReviewDialog } from './VideoReviewDialog';
 import { VideoPreview } from '../ui/VideoPreview';
 import { detectPlatformCapabilities } from '../../platform/platformAdapter';
@@ -35,7 +36,7 @@ export function ImageDownload({ src, name }: { src: string; name: string }) {
   const matches = ext === 'jpeg' ? /\.jpe?g$/i.test(basename) : basename.toLowerCase().endsWith('.' + ext);
   const safeName = matches ? basename : basename + '.' + ext;
   return <a className={action} href={src} download={safeName} aria-label={t('chat.attachments.download', { name: safeName })}>
-    <Download size={15} />
+    <DownloadsIcon decorative size={15} />
   </a>;
 }
 
@@ -118,7 +119,7 @@ export const FileAttachment = memo(function FileAttachment({ file, onRemove, onR
           openLabel={t(open ? 'chat.attachments.close' : 'chat.attachments.open')} onOpen={openFile} />
       </div>
       {url && <a className={action} href={url} download={card.name}
-        aria-label={t('chat.attachments.download', { name: card.name })}><Download size={15} /></a>}
+        aria-label={t('chat.attachments.download', { name: card.name })}><DownloadsIcon decorative size={15} /></a>}
       <FileActions id={card.id} name={card.name} onRemove={onRemove} onRetry={failed && !oversized ? onRetry : undefined} />
     </div>
     <div role={failed ? 'alert' : file.readState ? 'status' : undefined}
@@ -135,7 +136,7 @@ export const FileAttachment = memo(function FileAttachment({ file, onRemove, onR
       </div>
       {Review && <button type="button" className="inline-flex min-h-8 items-center gap-1 whitespace-nowrap text-xs text-[var(--dcc-link)] hover:underline [@media(pointer:coarse)]:min-h-11"
         aria-haspopup="dialog" onClick={() => setReview(url)}>
-        <Expand size={13} aria-hidden />{t('chat.attachments.expandVideo')}
+        <FitViewIcon decorative size={13} />{t('chat.attachments.expandVideo')}
       </button>}
       {review === url && Review && <Review key={url} url={url} title={card.name} inline={inlineVideo}
         onClose={() => setReview(undefined)} />}

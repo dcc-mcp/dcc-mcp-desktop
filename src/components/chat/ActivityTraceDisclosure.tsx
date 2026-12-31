@@ -2,7 +2,8 @@ import { memo, useMemo, useState, type ComponentProps } from 'react';
 import { useTranslation } from 'react-i18next';
 import { AgentCommandCard, AgentToolCard, formatElapsedDuration, useActivityClock } from '@auroraview/agent-ui';
 import { AgentActivityDots, AgentSourcesCard, AgentStreamingCard } from '@auroraview/agent-ui/streaming-cards';
-import { AlertCircle, BookOpen, Pause, ShieldQuestion, TerminalSquare, Users, Wrench } from 'lucide-react';
+import { AlertCircle, BookOpen, ShieldQuestion, TerminalSquare, Users, Wrench } from 'lucide-react';
+import { PauseStreamGlyph } from '../ui/choiceIcons';
 import { activityStatus, latestProgressSummary, publicActivityText, visibleActivitySteps } from '../../lib/chatActivity';
 import { groupStatus, traceGroups, type TraceKind } from './activityTrace';
 import type { PersonaState } from '../../vendor/conversation/Persona';
@@ -115,7 +116,7 @@ function TurnActivity({
   const outcomeNeeded = (status === 'error' || status === 'paused') && !groups.some(group =>
     groupStatus(group.items) === status && (status !== 'paused' || (!interrupted && activity !== 'waiting') ||
       group.items.some(item => item.status === 'pending')));
-  const Outcome = status === 'error' ? AlertCircle : activity === 'waiting' ? ShieldQuestion : Pause;
+  const Outcome = status === 'error' ? AlertCircle : activity === 'waiting' ? ShieldQuestion : PauseStreamGlyph;
   const publicSummary = displayMode !== 'steps_only' && (compactSummary || (streaming && lastProgressSummary))
     ? publicActivityText(compactSummary || lastProgressSummary || '')
     : '';

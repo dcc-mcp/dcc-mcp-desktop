@@ -1,7 +1,8 @@
 import { useId, useLayoutEffect, useRef, useState } from 'react';
+import { LayersGlyph } from '../../components/ui/choiceIcons';
 import {
   BookOpen, CalendarClock, Check, CircleDot, Compass, GitPullRequest, GripVertical,
-  Layers, LayoutGrid, Settings, Users, type LucideIcon,
+  LayoutGrid, Settings, Users, type LucideIcon,
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -13,7 +14,7 @@ import { useNavigationLabels } from './navigationLabels';
 import { useSidebarReorder } from './useSidebarReorder';
 
 export const shortcutIcons: Record<SidebarDestination, LucideIcon> = {
-  work: Users, feed: Compass, plugins: LayoutGrid, files: Layers, goals: CircleDot,
+  work: Users, feed: Compass, plugins: LayoutGrid, files: LayersGlyph, goals: CircleDot,
   memory: BookOpen, automations: CalendarClock, assay: GitPullRequest,
 };
 

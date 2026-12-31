@@ -1,8 +1,8 @@
 import { lazy, Suspense, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { DockRightIcon, MoreIcon } from '@auroraview/icons/ui';
 import {
-  ArrowLeft, Check, ChevronRight, FileSearch, History, Inbox, LayoutPanelLeft, MoreHorizontal,
-  PanelRight, PanelTop, Plus, RotateCcw, Settings, SlidersHorizontal,
+  ArrowLeft, Check, ChevronRight, FileSearch, History, Inbox, LayoutPanelLeft, PanelTop, Plus, RotateCcw, Settings, SlidersHorizontal,
 } from 'lucide-react';
 import { AnchoredPopover } from '../../components/ui/AnchoredPopover';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
@@ -66,7 +66,7 @@ export function LayoutMore({ chat }: { chat: ChatLayout }) {
         }
       }}
       onClick={() => open ? close() : setPage('more')}>
-      <MoreHorizontal aria-hidden size={16} />
+      <MoreIcon decorative size={16} />
       <span className="hidden sm:inline">{nav.more}</span>
       {needsYou + pending > 0 && <span className="size-1.5 shrink-0 rounded-full bg-[var(--dcc-warning)]" />}
     </button>
@@ -120,7 +120,7 @@ export function LayoutMore({ chat }: { chat: ChatLayout }) {
           <PanelTop size={15} />{t(chat.headerOpen ? 'chatLayout.hideHeader' : 'chatLayout.showHeader')}
         </button>
         <button type="button" role="menuitem" onClick={action(chat.toggleRightPane)} aria-keyshortcuts={'Control+\\'}>
-          <PanelRight size={15} />{t(chat.rightOpen ? 'chatLayout.hideRight' : 'chatLayout.showRight')}
+          <DockRightIcon decorative size={15} />{t(chat.rightOpen ? 'chatLayout.hideRight' : 'chatLayout.showRight')}
         </button>
         <button type="button" role="menuitem" aria-controls={id} data-layout-customize onClick={() => setPage('layout')}>
           <LayoutPanelLeft size={15} /><span>{t('chatLayout.customize')}</span><ChevronRight size={14} />

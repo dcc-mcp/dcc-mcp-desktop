@@ -28,9 +28,7 @@ vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (_key: string, fallback?: string) => fallback ?? _key }),
 }));
 
-vi.mock('../../vendor/agent-install-panel/agent-install-panel.css', () => ({}));
-
-vi.mock('../../vendor/agent-install-panel/agent-install-panel', () => ({
+vi.mock('@auroraview/agent-ui/agent-install-panel', () => ({
   AgentInstallPanel: ({ tools, onAction, testId }: {
     tools: Array<{ id: string; displayName: string }>;
     onAction: (action: { type: 'install'; toolId: string }) => void;

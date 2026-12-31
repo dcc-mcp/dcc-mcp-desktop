@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { FolderOpen, GitBranch, Pencil, Sparkles, X } from 'lucide-react';
+import { TimelineBranchIcon } from '@auroraview/icons/ui';
+import { FolderOpen, Pencil, Sparkles, X } from 'lucide-react';
 import { resolveWorkspaceContextApi } from '../../api/externalSessionsClient';
 import { pickProjectFolderNative } from '../../api/workbenchCommands';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
@@ -147,7 +148,7 @@ export function AutoSpaceContextPill({
             </span>
             {effectiveBranch && (
               <span className="inline-flex shrink-0 items-center gap-0.5 font-mono-tabular text-[10px] text-[var(--dcc-muted)]">
-                <GitBranch size={9.5} />
+                <TimelineBranchIcon decorative size={9.5} />
                 {effectiveBranch}
               </span>
             )}

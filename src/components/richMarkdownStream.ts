@@ -1,8 +1,9 @@
 import { splitMarkdownBlocks } from '@auroraview/agent-ui/performance';
 import { useEffect, useState } from 'react';
-import { useSmoothStreamedText } from '../hooks/useSmoothStreamedText';
+import { useSmoothStreamedText } from '../vendor/conversation/useSmoothStreamedText';
 
 const CHUNK_SIZE = 2048;
+const desktopPace = { drainWindowSeconds: 0.08, maxCharsPerSecond: 8000 };
 
 // Only seal runs of unindented prose, ATX headings and pipe-led table lines.
 // An ambiguous line ends the fast path: the rest stays ONE Markdown document.
@@ -367,7 +368,7 @@ export function useMarkdownSnapshot(input: string, streaming: boolean): string {
   const active = streaming && typeof window !== 'undefined';
   const short = input.length < CHUNK_SIZE;
   // Don't drive the reveal animation and the expensive parser on separate clocks.
-  const smooth = useSmoothStreamedText(short ? input : '', active && short);
+  const smooth = useSmoothStreamedText(short ? input : '', active && short, desktopPace);
   const [frame, setFrame] = useState<Snapshot>(() => ({ input, visible: input, active }));
 
   // Compare against the *received* text, not only the last published prefix.

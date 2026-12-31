@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Monitor } from 'lucide-react';
+import { RemoteDisplayIcon } from '@auroraview/icons/ui/remote-display';
 import { cuemeshClient } from '../../api/cuemeshClient';
 import { privateDisplay, type DisplayScope } from '../../api/privateDisplay';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
@@ -94,7 +94,7 @@ export default function VirtualWorkspace({ showLocalSwitch = true }: { showLocal
             }}
             title={t(local ? 'displayMonitor.local' : 'displayMonitor.noLocal')}
           >
-            <Monitor size={13} aria-hidden />
+            <RemoteDisplayIcon decorative size={13} />
             {t('displayMonitor.local')}
           </button>
         ) : undefined

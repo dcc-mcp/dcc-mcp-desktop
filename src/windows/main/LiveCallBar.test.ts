@@ -137,6 +137,7 @@ describe('Live Call task control', () => {
     'renders the named control and linked live feedback in %s', async (locale, catalog) => {
       await i18n.changeLanguage(locale);
       const html = render(h(LiveCallBarFixture));
+      expect(html).toContain('00:42');
       const button = stopButton(html);
       expect(button).toContain('type="button"');
       expect(button).toContain(`aria-label="${catalog.liveCall.stopTask}"`);
@@ -380,11 +381,13 @@ describe('mounted call controls', () => {
     useLiveCallStore.setState({
       phase: 'idle',
       lastHangupSummary: {
-        id: 'summary', callId: 'call', sessionId: 'one', elapsedSec: 12, userTurns: 1, assistantTurns: 1,
+        id: 'summary', callId: 'call', sessionId: 'one', elapsedSec: 3672, userTurns: 1, assistantTurns: 1,
         outcome: 'completed', lastUserText: 'question', lastAssistantText: 'reply', createdAt: 0,
       },
     });
-    expect(render(h(GlobalLiveCallHost))).toContain('global-live-call-summary');
+    const summary = render(h(GlobalLiveCallHost));
+    expect(summary).toContain('global-live-call-summary');
+    expect(summary).toContain('1:01:12');
     expect(render(h(GlobalLiveCallHost, { embedded: true }))).toBe('');
   });
 });

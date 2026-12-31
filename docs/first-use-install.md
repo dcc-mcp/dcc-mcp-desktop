@@ -4,11 +4,10 @@ This document defines the installation boundary used by the first-use flow.
 The desktop owns discovery, allowlisted execution, and state mapping. The
 shared Agent UI owns the installation panel and user-facing layout.
 
-The panel is vendored from `try-auroraview/auroraview-agent-ui` commit
-`43e74e510c6f7eaf77f2a8dea11d6fadc086d6c9`. The exact source files, MIT
-license, and digests are stored in `src/vendor/agent-install-panel/SOURCE`.
-Run `vx node scripts/vendor-agent-install-panel.mjs <checkout> --check` to
-detect source drift before updating the pinned files.
+Desktop imports `@auroraview/agent-ui/agent-install-panel` from npm. The
+shared `@auroraview/agent-ui/styles.css` entry includes the panel stylesheet.
+The npm lockfile pins the version and integrity. The bundled MIT notice is
+in `public/agent-component-notices.txt`.
 
 ## Product behavior
 

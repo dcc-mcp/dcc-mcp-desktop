@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { SnapshotCameraIcon } from '@auroraview/icons/ui';
 import {
-  Camera,
   Check,
   ChevronDown,
   ChevronRight,
@@ -613,7 +613,7 @@ export function ViewportCompareStage({ target }: { target?: CueTargetEntity }) {
     <div className="space-y-2 rounded-[8px] border border-[#242429] bg-[#141416] p-2.5">
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-1.5 text-[11px] font-medium text-[#d4d4d8]">
-          <Camera size={12} className="text-[#8e8e93]" />
+          <SnapshotCameraIcon decorative size={12} className="text-[#8e8e93]" />
           <span>实时视口抓帧 (640×360)</span>
         </div>
         <button

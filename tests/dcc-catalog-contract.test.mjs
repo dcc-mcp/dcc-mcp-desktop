@@ -1,14 +1,12 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { createRequire } from 'node:module';
 import path from 'node:path';
 import test from 'node:test';
-import { pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
 import React from 'react';
+import { AGENT_DCC_CATALOG, exactDccKey, normalizeDccKey } from '@auroraview/agent-ui/icons-catalog';
+import { DCC_ICON_CATALOG } from '@auroraview/icons/catalog';
 import { renderToStaticMarkup } from 'react-dom/server';
-
-const require = createRequire(import.meta.url);
 
 async function loadModule(entryPoint) {
   const result = await build({
@@ -25,7 +23,7 @@ async function loadModule(entryPoint) {
           builder.onResolve({ filter: /^[^./]/ }, (args) => {
             if (args.kind === 'entry-point' || path.isAbsolute(args.path)) return null;
             return {
-              path: pathToFileURL(require.resolve(args.path)).href,
+              path: import.meta.resolve(args.path),
               external: true,
             };
           });
@@ -58,6 +56,13 @@ test('config/dcc-catalog.json satisfies dcc-mcp.catalog/v1 contract and uniquene
 
 test('src/config/dccCatalog.ts normalizes aliases, legacy versioned IDs, and derives binding/origin lists', async () => {
   const mod = await loadModule('src/config/dccCatalog.ts');
+  assert.deepEqual(AGENT_DCC_CATALOG, DCC_ICON_CATALOG, 'Both release packages must expose the same catalog');
+  assert.equal(mod.exactDccKey, exactDccKey);
+  assert.equal(mod.normalizeDccKey, normalizeDccKey);
+  for (const product of mod.DCC_CATALOG.products) {
+    const names = [product.id, product.name, product.shortName, product.adapter, product.bridgeSkill, ...product.aliases ?? []];
+    for (const name of names.filter(Boolean)) assert.equal(exactDccKey(name), product.id, name);
+  }
   assert.equal(mod.normalizeDccKey('cinema4d'), 'c4d');
   assert.equal(mod.normalizeDccKey('Cinema 4D 2025'), 'c4d');
   assert.equal(mod.normalizeDccKey('UE5'), 'unreal');

@@ -1,3 +1,4 @@
+import { DccBuddyAppIcon } from '@auroraview/icons/brand/dcc-buddy-app-icon';
 import { memo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { AgentActivityDots } from '@auroraview/agent-ui/streaming-cards';
@@ -16,7 +17,7 @@ export const AppLifecycleOverlay = memo(function AppLifecycleOverlay() {
   if (phase === 'starting') {
     return (
       <div role="status" aria-atomic="true" className="dcc-startup fixed inset-0 z-[60] select-none">
-        <img src="/branding/dcc-mcp-desktop-mark.svg" width={48} height={48} alt="" />
+        <DccBuddyAppIcon decorative size={48} />
         DCC Buddy
         <div className="dcc-startup-detail">
           <span>{t('lifecycle.restoringWorkspace')}</span>

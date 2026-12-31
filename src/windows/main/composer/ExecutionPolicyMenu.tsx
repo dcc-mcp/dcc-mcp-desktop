@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Check, FolderPen, ListChecks, LockKeyhole, RotateCw, Settings2, ShieldAlert } from 'lucide-react';
+import { PlanStepsGlyph, ProfileLockGlyph } from '../../../components/ui/choiceIcons';
+import { Check, FolderPen, RotateCw, Settings2, ShieldAlert } from 'lucide-react';
 import { canInheritEnginePermissions, draftPermissionChoice, useWorkbenchStore } from '../../../stores/useWorkbenchStore';
 import {
   sameSessionPolicyScope, sessionPolicyScope, useSessionPolicyStore,
@@ -25,8 +26,8 @@ interface Props {
 
 const localChoices: readonly SessionPolicyChoice[] = ['inherit', 'approval', 'workspace-write'];
 
-const icons = { inherit: Settings2, plan: LockKeyhole, approval: ListChecks, 'workspace-write': FolderPen,
-  scoped: FolderPen, 'scoped-read': LockKeyhole, 'native-auto': Settings2, preapproved: ListChecks };
+const icons = { inherit: Settings2, plan: ProfileLockGlyph, approval: PlanStepsGlyph, 'workspace-write': FolderPen,
+  scoped: FolderPen, 'scoped-read': ProfileLockGlyph, 'native-auto': Settings2, preapproved: PlanStepsGlyph };
 
 export function ExecutionPolicyMenu({ sessionId, agentId, busy, live, liveMode, onClose }: Props) {
   const { t } = useTranslation();

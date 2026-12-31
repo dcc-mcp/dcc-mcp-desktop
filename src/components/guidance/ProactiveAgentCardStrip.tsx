@@ -1,10 +1,10 @@
 import { useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { MoreIcon } from '@auroraview/icons/ui';
 import {
   CalendarClock,
   ChevronLeft,
   ChevronRight,
   Loader2,
-  MoreHorizontal,
   Sparkles,
   X,
 } from 'lucide-react';
@@ -151,7 +151,7 @@ function ConnectionInvitation({ app, extra, pager }: {
                   setMenuFocus(event.key === 'ArrowUp' ? 'last' : 'first');
                 }}
               >
-                <MoreHorizontal size={18} aria-hidden="true" />
+                <MoreIcon decorative size={18} />
               </button>
               <AnchoredPopover
                 id={menuId}

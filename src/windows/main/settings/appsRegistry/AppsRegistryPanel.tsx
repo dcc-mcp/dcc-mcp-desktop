@@ -6,12 +6,16 @@
  * Do not populate it with process guesses, legacy discovery, paths or secrets.
  */
 import { useLayoutEffect, useRef, useState, type MouseEvent } from 'react';
+import { ProfileLockIcon } from '@auroraview/icons/ui';
+import { BrushGlyph, QuestionSparkGlyph } from '../../../../components/ui/choiceIcons';
 import {
-  AppWindow, Box, Check, ChevronRight, CircleAlert, CircleHelp, Clapperboard,
-  FolderOpen, LockKeyhole, Minus, Monitor, Paintbrush, Plus, RefreshCw, Search,
+  AppWindow, Box, Check, ChevronRight, CircleAlert, Clapperboard,
+  FolderOpen, Minus, Plus, RefreshCw, Search,
   ShieldX, Terminal, Workflow, X,
 } from 'lucide-react';
-import { DCC_OFFICIAL_LOGO_MAP } from '../../../../config/dccCatalog';
+import { AgentHostIcon, AgentIconProvider } from '@auroraview/agent-ui/icons';
+import { RemoteDisplayIcon } from '@auroraview/icons/ui/remote-display';
+import { resolveDesktopIcon } from '../../../../components/DccBrandLogo';
 import './AppsRegistryPanel.css';
 
 type EvidenceDomain = 'discovery' | 'installation' | 'authorization' | 'connection' | 'capability';
@@ -50,7 +54,7 @@ const evidenceLabels: Readonly<Record<EvidenceDomain, string>> = {
 };
 const evidenceAppearance = {
   confirmed: { icon: Check, label: 'Confirmed' },
-  unconfirmed: { icon: CircleHelp, label: 'Not confirmed' },
+  unconfirmed: { icon: QuestionSparkGlyph, label: 'Not confirmed' },
   denied: { icon: ShieldX, label: 'Denied' },
   unavailable: { icon: CircleAlert, label: 'Unavailable' },
   'not-required': { icon: Minus, label: 'Not required' },
@@ -62,7 +66,7 @@ const notices = {
   error: 'The registry could not be checked. Refresh status before taking action.',
 };
 const glyphs = {
-  editor: Paintbrush, scene: Box, media: Clapperboard,
+  editor: BrushGlyph, scene: Box, media: Clapperboard,
   job: Terminal, service: Workflow, assets: FolderOpen,
 };
 const kindLabels = { interactive: 'Interactive', job: 'Job', service: 'Service' };
@@ -86,20 +90,14 @@ function AppMark({ app }: { app: AppsRegistryRow }) {
   const Glyph = app.glyph ? glyphs[app.glyph]
     : app.kind === 'job' ? Terminal
       : app.kind === 'service' ? Workflow : AppWindow;
-  const logo = app.brandCatalogId && Object.hasOwn(DCC_OFFICIAL_LOGO_MAP, app.brandCatalogId)
-    ? DCC_OFFICIAL_LOGO_MAP[app.brandCatalogId] : undefined;
+  // The registry only accepts an explicit canonical ID, never a display-name guess.
+  const id = app.brandCatalogId;
+  const fallback = <Glyph size={21} strokeWidth={1.75} />;
   return (
-    <span className="apps-registry-mark" aria-hidden="true" style={logo?.tileBg ? { background: logo.tileBg } : undefined}>
-      {logo ? (
-        <img
-          src={logo.src}
-          alt=""
-          className={logo.pad ? 'apps-registry-brand-logo apps-registry-brand-logo-padded' : 'apps-registry-brand-logo'}
-          draggable={false}
-        />
-      ) : (
-        <Glyph size={21} strokeWidth={1.75} />
-      )}
+    <span className="apps-registry-mark" aria-hidden="true">
+      {id ? <AgentIconProvider resolve={resolveDesktopIcon}>
+        <AgentHostIcon kind="dcc" name={id} size={30} decorative fallback={fallback} />
+      </AgentIconProvider> : fallback}
     </span>
   );
 }
@@ -161,7 +159,7 @@ function AppInspector({ app, onClose }: {
         </div>
       )}
       <p className="apps-registry-inspector-note">
-        <LockKeyhole aria-hidden="true" size={14} strokeWidth={1.8} />
+        <ProfileLockIcon decorative size={14} strokeWidth={1.8} />
         <span>Declarations alone do not authorize or verify an action.</span>
       </p>
     </section>
@@ -311,7 +309,7 @@ export function AppsRegistryPanel({
           <h2>Apps</h2>
           {state.kind === 'ready' ? (
             <span className="apps-registry-context" title={state.nodeLabel}>
-              <Monitor size={14} strokeWidth={1.8} aria-hidden="true" />
+              <RemoteDisplayIcon decorative size={14} strokeWidth={1.8} />
               <span>{state.nodeLabel}</span>
             </span>
           ) : (
@@ -339,7 +337,7 @@ export function AppsRegistryPanel({
         </button>
       </header>
       <p className="apps-registry-readonly">
-        <LockKeyhole aria-hidden="true" size={14} strokeWidth={1.8} />
+        <ProfileLockIcon decorative size={14} strokeWidth={1.8} />
         <span><strong>Read-only.</strong> Registration and execution are unavailable until the scoped registry contract is connected.</span>
       </p>
       {state.kind !== 'ready' ? (

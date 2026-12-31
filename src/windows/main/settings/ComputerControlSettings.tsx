@@ -1,4 +1,4 @@
-import { SettingsSwitch } from '../../../components/settings/SettingsSwitch';
+import { AgentSwitch } from '@auroraview/agent-ui/ui-primitives';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { AppWindow, Globe, Compass, MonitorCog, RefreshCw, Trash2 } from 'lucide-react';
 import {
@@ -140,8 +140,8 @@ export function ComputerControlPage() {
               允许 Agent 查看并操作已授权的桌面应用。默认关闭,首次操作未授权应用时会先询问。
             </p>
           </div>
-          <SettingsSwitch
-            label="通用电脑操控"
+          <AgentSwitch size="sm"
+            ariaLabel="通用电脑操控"
             checked={settings.general_enabled}
             onChange={(next) => void persist({ ...settings, general_enabled: next })}
           />
@@ -215,8 +215,8 @@ export function ComputerControlPage() {
                     </button>
                   </>
                 )}
-                <SettingsSwitch
-                  label={`${label} 控制`}
+                <AgentSwitch size="sm"
+                  ariaLabel={`${label} 控制`}
                   checked={settings[id].enabled}
                   disabled={!registered}
                   onChange={(next) => void persist({ ...settings, [id]: { enabled: next } })}

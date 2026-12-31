@@ -1,7 +1,8 @@
 // Controlled presentation extracted from the Desktop personal assistant.
 // Copyright (c) 2026 Long Hao, MIT. No runtime, host globals or credentials.
 import { forwardRef, type ComponentPropsWithoutRef, type ReactNode, type Ref } from 'react';
-import { Box, ChevronDown, ClipboardCheck, Lightbulb, ListChecks, ScanSearch } from 'lucide-react';
+import { Box, ChevronDown, Lightbulb, ScanSearch } from 'lucide-react';
+import { ApprovalCheckIcon, PlanStepsIcon } from '@auroraview/icons/ui';
 
 export interface FocusChatProps {
   children: ReactNode;
@@ -38,7 +39,12 @@ export const FocusIdentity = forwardRef<HTMLButtonElement, IdentityProps>(functi
   </button>;
 });
 
-const icons = {reference: Box, inspect: ScanSearch, plan: ListChecks, review: ClipboardCheck};
+const icons = {
+  reference: <Box size={16} aria-hidden />,
+  inspect: <ScanSearch size={16} aria-hidden />,
+  plan: <PlanStepsIcon size={16} decorative />,
+  review: <ApprovalCheckIcon size={16} decorative />,
+};
 export type FocusShortcut = keyof typeof icons;
 export interface FocusAction {
   id: FocusShortcut;
@@ -62,10 +68,9 @@ export function FocusShortcuts({label, actions, inspiration}: {
   if (!actions.length && !inspiration) return null;
   return <section aria-label={label} className="dcc-home-shortcuts">
     {actions.map(action => {
-      const Icon = icons[action.id];
       return <button key={action.id} type="button" data-home-shortcut={action.id}
         onClick={action.onChoose} disabled={action.disabled} title={action.label} aria-label={action.label}>
-        <Icon aria-hidden size={16} />
+        {icons[action.id]}
         <span className="min-w-0 truncate">{action.label}</span>
       </button>;
     })}

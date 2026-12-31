@@ -1,4 +1,5 @@
-import { Compass, Layers, MessageSquare, Server, Settings } from 'lucide-react';
+import { ChatGlyph, LayersGlyph } from '../ui/choiceIcons';
+import { Compass, Server, Settings } from 'lucide-react';
 import type { RailViewId } from '../../types/workbench';
 
 export type MobilePrimaryTab = 'chat' | 'feed' | 'artifacts' | 'workstation' | 'settings';
@@ -19,16 +20,16 @@ export function MobileBottomNav({
   const items: Array<{
     id: MobilePrimaryTab;
     label: string;
-    icon: typeof MessageSquare;
+    icon: typeof ChatGlyph;
     railView?: RailViewId;
     badge?: number;
   }> = [
-    { id: 'chat', label: '对话', icon: MessageSquare, railView: 'home' },
+    { id: 'chat', label: '对话', icon: ChatGlyph, railView: 'home' },
     { id: 'feed', label: '时刻', icon: Compass, railView: 'feed' },
     {
       id: 'artifacts',
       label: '产物·视口',
-      icon: Layers,
+      icon: LayersGlyph,
       badge: artifactBadgeCount,
     },
     {

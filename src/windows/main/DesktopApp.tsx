@@ -1,7 +1,8 @@
 import { lazy, StrictMode, Suspense, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { ConfigProvider } from '@lobehub/ui';
-import { Copy, MessageCircle, Minus, Square, X } from 'lucide-react';
+import { ChatIcon } from '@auroraview/icons/ui';
+import { Copy, Minus, Square, X } from 'lucide-react';
 import * as motion from 'motion/react-m';
 import '@lobehub/ui/global.css';
 import '@lobehub/ui/theme.css';
@@ -59,7 +60,7 @@ function DesktopApp() {
               className="mr-1 flex h-[22px] items-center gap-1 rounded border border-[#2d2d34] bg-[#1b1b1f] px-2 text-[11px] text-[#b4b4bc] hover:bg-[#26262c] hover:text-[#f0f0f2]"
               title="返回 DCC Buddy 主工作台"
             >
-              <MessageCircle size={11.5} />
+              <ChatIcon decorative size={11.5} />
               <span>返回 DCC Buddy 工作台</span>
             </button>
             <button

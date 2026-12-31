@@ -1,4 +1,5 @@
-import { Box, Expand, ExternalLink, Image as ImageIcon } from 'lucide-react';
+import { FitViewIcon } from '@auroraview/icons/ui';
+import { Box, ExternalLink, Image as ImageIcon } from 'lucide-react';
 import { AgentStreamingCard } from '@auroraview/agent-ui/streaming-cards';
 import { useTranslation } from 'react-i18next';
 import { publishedRaster } from '../../lib/chatAttachments';
@@ -94,7 +95,7 @@ export function GeneratedImageCard({
         <ImagePreviewGroup source="generated" pictures={[{ src: image, alt: prompt || 'Generated image' }]} />
         {onZoom && <button type="button" onClick={() => onZoom(image)}
           className="mb-2 inline-flex items-center gap-1 text-xs text-[var(--dcc-link)] hover:underline">
-          <Expand size={12} />{t('chat.openImage')}
+          <FitViewIcon decorative size={12} />{t('chat.openImage')}
         </button>}
       </div>
 

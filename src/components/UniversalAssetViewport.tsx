@@ -1,23 +1,18 @@
 import { useEffect, useRef, useState } from 'react';
+import { DocumentIcon, DownloadsIcon, PauseStreamIcon, PlayStreamIcon, SnapshotCameraIcon, ThemeSunIcon } from '@auroraview/icons/ui';
 import {
   Box,
-  Camera,
   Code2,
-  Download,
   Eye,
   FileCode2,
-  FileText,
   Film,
   FolderOpen,
   Grid3x3,
   Image as ImageIcon,
-  Pause,
-  Play,
   RefreshCw,
   RotateCcw,
   ShieldCheck,
   Sparkles,
-  Sun,
   Volume2,
   Zap,
 } from 'lucide-react';
@@ -622,7 +617,7 @@ export function ThreeDModelSurface({
               onClick={handleCaptureFrame}
               className="inline-flex h-[26px] items-center gap-1 rounded-[7px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] px-2.5 text-[11px] font-medium text-[var(--dcc-text)] hover:bg-[var(--dcc-active)]"
             >
-              <Camera size={11.5} />
+              <SnapshotCameraIcon decorative size={11.5} />
               <span>截帧微调</span>
             </button>
           )}
@@ -633,7 +628,7 @@ export function ThreeDModelSurface({
               className="grid h-[26px] w-[26px] place-items-center rounded-[7px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]"
               title="下载原始模型资产"
             >
-              <Download size={12} />
+              <DownloadsIcon decorative size={12} />
             </a>
           )}
         </div>
@@ -684,7 +679,7 @@ export function ThreeDModelSurface({
             onClick={() => setAnimPlaying((p) => !p)}
             className="grid h-7 w-7 shrink-0 place-items-center rounded-full border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] text-[var(--dcc-text)]"
           >
-            {animPlaying ? <Pause size={12} /> : <Play size={12} />}
+            {animPlaying ? <PauseStreamIcon decorative size={12} /> : <PlayStreamIcon decorative size={12} />}
           </button>
 
           {stats.clips.length > 1 && (
@@ -878,7 +873,7 @@ function HdrExrPreviewSurface({
     <div className="flex min-h-0 flex-1 flex-col bg-[var(--dcc-viewport-bg)]">
       <div className="flex h-[42px] shrink-0 items-center justify-between gap-2 border-b border-[var(--dcc-divider)] bg-[var(--dcc-pane)] px-3.5 text-[11.5px]">
         <div className="flex min-w-0 items-center gap-2">
-          <Sun size={14} className="shrink-0 text-[#f59e0b]" />
+          <ThemeSunIcon decorative size={14} className="shrink-0 text-[#f59e0b]" />
           <span className="truncate font-mono-tabular font-semibold text-[var(--dcc-text)]">
             {file.name}
           </span>
@@ -913,7 +908,7 @@ function HdrExrPreviewSurface({
               }}
               className="inline-flex h-[26px] items-center gap-1 rounded-[7px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] px-2.5 text-[11px] font-medium text-[var(--dcc-text)]"
             >
-              <Camera size={11.5} />
+              <SnapshotCameraIcon decorative size={11.5} />
               <span>引用到对话</span>
             </button>
           )}
@@ -1026,7 +1021,7 @@ export function UniversalAssetViewport({
                       ) : rel.mediaKind === 'image' || rel.mediaKind === 'hdr_image' ? (
                         <ImageIcon size={14} className="shrink-0 text-[#22c55e]" />
                       ) : (
-                        <FileText size={14} className="shrink-0 text-[var(--dcc-secondary)]" />
+                        <DocumentIcon decorative size={14} className="shrink-0 text-[var(--dcc-secondary)]" />
                       )}
                       <div className="min-w-0">
                         <div className="truncate font-mono-tabular text-[12px] font-medium text-[var(--dcc-text)]">
@@ -1103,7 +1098,7 @@ export function UniversalAssetViewport({
                     ) : entry.mediaKind === 'video' ? (
                       <Film size={14} className="shrink-0 text-[#a78bfa]" />
                     ) : entry.mediaKind === 'hdr_image' ? (
-                      <Sun size={14} className="shrink-0 text-[#f59e0b]" />
+                      <ThemeSunIcon decorative size={14} className="shrink-0 text-[#f59e0b]" />
                     ) : (
                       <FileCode2 size={14} className="shrink-0 text-[var(--dcc-secondary)]" />
                     )}
@@ -1189,7 +1184,7 @@ export function UniversalAssetViewport({
             download={file.name}
             className="inline-flex items-center gap-1 rounded-[7px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 py-1 text-[11px] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]"
           >
-            <Download size={11.5} />
+            <DownloadsIcon decorative size={11.5} />
             <span>下载 PDF</span>
           </a>
         </div>

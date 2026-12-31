@@ -1,7 +1,8 @@
 import { Fragment, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { ChevronDown, ChevronRight, Folder, FolderOpen, MessageCircle, Pencil, Pin, SquarePen } from 'lucide-react';
+import { ChatGlyph, PinGlyph } from '../../../components/ui/choiceIcons';
+import { ChevronDown, ChevronRight, Folder, FolderOpen, Pencil, SquarePen } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { SurfaceIconButton } from '../../../components/ui/WorkspacePrimitives';
+import { AgentIconButton } from '@auroraview/agent-ui/surface-controls';
 import { isRawSessionIdTitle } from '../../../lib/threadLifecycle';
 import type { WorkbenchThread } from '../../../types/workbench';
 import type { ProjectGroup } from './projectGroups';
@@ -132,9 +133,9 @@ export function ProjectRow({
           </button>
         )}
         {alias === null && disclosure && project && (
-          <SurfaceIconButton title={chatLabel} disabled={!canStart} onClick={start} className={projectIconClass}>
+          <AgentIconButton label={chatLabel} disabled={!canStart} onClick={start} className={projectIconClass}>
             <SquarePen aria-hidden size={14} />
-          </SurfaceIconButton>
+          </AgentIconButton>
         )}
       </div>
       {disclosure && (
@@ -142,7 +143,7 @@ export function ProjectRow({
           {!collapsed && threads.map(thread => {
             if (renderThread) return <Fragment key={thread.id}>{renderThread(thread)}</Fragment>;
             const title = isRawSessionIdTitle(thread.title) ? t('sidebar.newConversation') : thread.title;
-            const Icon = thread.pinned ? Pin : MessageCircle;
+            const Icon = thread.pinned ? PinGlyph : ChatGlyph;
             return (
               <button
                 type="button"

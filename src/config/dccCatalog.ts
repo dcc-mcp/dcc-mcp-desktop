@@ -1,3 +1,5 @@
+// Share the exact module already loaded by AgentDccIcon and the workspace.
+import { exactDccKey, normalizeDccKey } from '@auroraview/agent-ui/icons-catalog';
 import rawCatalog from '../../config/dcc-catalog.json';
 
 export type DccCategory = '3d' | 'fx' | 'engine' | 'comp' | 'pipeline';
@@ -67,93 +69,8 @@ export const DCC_ECOSYSTEM_CATALOG: DccCatalogProduct[] = DCC_CATALOG.products
     ...(entry.logo ? { logoSrc: entry.logo.src } : {}),
   }));
 
-interface MatchRule {
-  id: string;
-  exactTokens: Set<string>;
-  substringTokens: string[];
-}
-
-const MATCH_RULES: MatchRule[] = DCC_CATALOG.products.map((entry) => {
-  const exact = new Set<string>([entry.id.toLowerCase()]);
-  const substrings: string[] = [];
-
-  const register = (rawToken: string | undefined) => {
-    const token = (rawToken ?? '').trim().toLowerCase();
-    if (!token) return;
-    exact.add(token);
-    if (token.length >= 3) {
-      substrings.push(token);
-    }
-  };
-
-  register(entry.id);
-  register(entry.adapter);
-  register(entry.bridgeSkill);
-  register(entry.name);
-  register(entry.shortName);
-  for (const alias of entry.aliases ?? []) {
-    register(alias);
-  }
-
-  // Sort longest substring first so e.g. "substance 3d designer" matches before "substance".
-  substrings.sort((a, b) => b.length - a.length);
-  return { id: entry.id, exactTokens: exact, substringTokens: substrings };
-});
-
-// Pre-sort rules by longest substring token so more specific products (e.g. substance-designer)
-// are evaluated ahead of broader aliases (e.g. substance-painter's "substance").
-const SUBSTRING_SEARCH_PAIRS: Array<{ id: string; token: string }> = MATCH_RULES.flatMap((rule) =>
-  rule.substringTokens.map((token) => ({ id: rule.id, token })),
-).sort((a, b) => b.token.length - a.token.length);
-
-function cleanDccKey(raw: string | null | undefined): string {
-  return String(raw || '')
-    .toLowerCase()
-    .trim()
-    .replace(/^@+/, '')
-    .replace(/^dcc-target:/, '')
-    .trim();
-}
-
-// Use exact product names for activity already bound to a host. Fuzzy matching
-// is useful for a search box but can put a cue on the wrong viewport.
-export function exactDccKey(raw: string | null | undefined): string | undefined {
-  const s = cleanDccKey(raw);
-  if (!s) return undefined;
-  // 1. Exact ID / alias / adapter match
-  for (const rule of MATCH_RULES) {
-    if (rule.exactTokens.has(s)) {
-      return rule.id;
-    }
-  }
-
-  // 2. Legacy version-suffixed IDs like "maya-2025", "blender-4.2", "unreal-5.4"
-  const versionStripped = s.replace(/[-_\s]+\d+(?:\.\d+)*$/, '');
-  if (versionStripped !== s) {
-    for (const rule of MATCH_RULES) {
-      if (rule.exactTokens.has(versionStripped)) {
-        return rule.id;
-      }
-    }
-  }
-
-  return undefined;
-}
-
-export function normalizeDccKey(raw: string | null | undefined): string {
-  const s = cleanDccKey(raw);
-  if (!s) return 'dcc';
-  const exact = exactDccKey(s);
-  if (exact) return exact;
-  // 3. Longest-token substring match (e.g. "Autodesk 3ds Max 2024", "SideFX Houdini 21.0", "Substance 3D Designer")
-  for (const { id, token } of SUBSTRING_SEARCH_PAIRS) {
-    if (s.includes(token)) {
-      return id;
-    }
-  }
-
-  return s;
-}
+// Detection, protocol and local asset policy stay here. Both clients share the same ID and alias resolver.
+export { exactDccKey, normalizeDccKey };
 
 export function resolveDccCatalogEntry(raw: string | null | undefined): DccCatalogEntry | undefined {
   const key = normalizeDccKey(raw);

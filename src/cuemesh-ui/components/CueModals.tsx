@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
-import { Copy, Download, Plus, Upload, X } from 'lucide-react';
+import { DownloadsIcon } from '@auroraview/icons/ui';
+import { Copy, Plus, Upload, X } from 'lucide-react';
 import type { CueAgent, CueAgentTemplate, CueTargetEntity } from '../sdk/types';
 
 const AVATAR_PRESETS = [
@@ -267,7 +268,7 @@ export function SessionTranscriptModal({
                 onClick={handleDownload}
                 className="inline-flex items-center gap-1 rounded-[6px] bg-[#ececef] px-3 py-1.5 text-[11px] font-semibold text-[#111112] hover:bg-white"
               >
-                <Download size={12} /> 下载 .txt
+                <DownloadsIcon decorative size={12} /> 下载 .txt
               </button>
             </div>
           </div>

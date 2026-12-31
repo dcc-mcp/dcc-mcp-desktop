@@ -24,6 +24,8 @@ import { attachmentLimit, attachmentName, canOpenChatPathExternally, canPreviewC
 import { publicReceiptText } from './chat/activityTrace';
 import { MathExpression, markOpenBlocks, safeWidget } from './chat/TranscriptBlocks';
 import { FoldedOutput, longOutput } from './chat/FoldedOutput';
+import { FitViewIcon } from '@auroraview/icons/ui';
+import { ChatGlyph, LayersGlyph } from './ui/choiceIcons';
 import {
   AlertTriangle,
   CalendarCheck2,
@@ -36,10 +38,7 @@ import {
   GitPullRequest,
   ImagePlus,
   Info,
-  Layers,
   Lightbulb,
-  Maximize2,
-  MessageSquare,
   PanelRightOpen,
   Plug,
   Scan,
@@ -67,13 +66,14 @@ import {
   type ParsedAgentActionLink,
 } from '@auroraview/agent-ui/link-protocol';
 import { AgentDiagramBlock } from '@auroraview/agent-ui/diagrams';
+import { AGENT_A2UI_PROTOCOL, normalizeAgentA2UISurface } from '@auroraview/agent-ui/a2ui-model';
+import { A2UISurface } from './a2ui/A2UISurface';
 import {
   classifyMermaidSource,
   verifyRenderedMermaidBlock,
   type MermaidRenderStatus,
   type MermaidSurface,
 } from '../lib/mermaidVerification';
-import { AgentFileArtifactCard } from '@auroraview/agent-ui/message-rich';
 import { parseRichRefUri } from '../lib/richRefs';
 import { parseFileReference, safeMarkdownUrlTransform } from '../lib/fileUri';
 import {
@@ -90,9 +90,9 @@ import {
 import { useWorkbenchStore } from '../stores/useWorkbenchStore';
 import {
   AgUiInteractiveCard,
-  DocumentPreviewCard,
   type AgUiBlockPayload,
 } from './AgUiWidgets';
+import { DocumentPreviewCard } from '../vendor/conversation/DocumentPreviewCard';
 import { ConversationGallery, ImagePreviewGroup } from './ConversationGallery';
 import type { Picture } from '../vendor/conversation/images';
 import { useTranslation } from 'react-i18next';
@@ -477,7 +477,7 @@ function RenderGallery({ pictures, onZoomImage, onPinImageToBrowser, onQuoteImag
   return <ConversationGallery pictures={pictures} actions={({ src, alt }) => <>
     <ImageDownload src={src} name={alt} />
     {onZoomImage && !src.startsWith('data:') && <button type="button" onClick={() => onZoomImage(src)}>
-      <Maximize2 size={12} />全屏
+      <FitViewIcon decorative size={12} />全屏
     </button>}
     {onPinImageToBrowser && <button type="button" onClick={() => onPinImageToBrowser(src, alt)}>
       <PanelRightOpen size={12} />右侧对比
@@ -524,6 +524,22 @@ function remarkSceneLinks({ pending, embedded, reply }: { pending: boolean; embe
 
 type SceneActions = Pick<RichMarkdownProps, 'onDccDeepLink' | 'onOpenFile'>;
 const SceneActionContext = createContext<SceneActions>({});
+
+function MarkdownDocumentCard({ label, path, onMenu }: {
+  label: string;
+  path: string;
+  onMenu?: (event: React.MouseEvent, path: string, name: string) => void;
+}) {
+  const { onOpenFile } = useContext(SceneActionContext);
+  const name = !label || label === path || parseFileReference(label)?.isAbsolute
+    ? attachmentName(path) : label;
+  const card = <DocumentPreviewCard name={name} path={path}
+    onOpen={onOpenFile ? () => onOpenFile(path) : undefined} />;
+  if (!onMenu) return card;
+  return <div className="contents" onContextMenu={onOpenFile ? event => onMenu(event, path, name) : undefined}>
+    {card}
+  </div>;
+}
 
 function ChatFileCard({ path, name, sizeBytes }: { path: string; name?: string; sizeBytes?: number }) {
   const { t } = useTranslation();
@@ -707,6 +723,17 @@ function CodeBlockCard({
         preview?: string;
         sizeBytes?: number;
       };
+      // A complete, explicitly marked document can draft a response. It cannot execute a prompt or load a URL.
+      if (lowLang === 'a2ui') {
+        const document = normalizeAgentA2UISurface(parsed);
+        if (document) return <A2UISurface surface={document} disabled={!onSelectAgUiChoice}
+          onAction={onSelectAgUiChoice && (({ surfaceId, action, revision, componentId }) => {
+            onSelectAgUiChoice(JSON.stringify({
+              type: 'a2ui.action', protocol: AGENT_A2UI_PROTOCOL, surface_id: surfaceId,
+              component_id: componentId, revision, action,
+            }), 'draft');
+          })} />;
+      }
       const cleanType = (parsed.type || '').replace(/^(?:a2ui|ag-ui|agui)[.:/_-]/i, '');
       if (cleanType === 'file-card' && typeof parsed.path === 'string') {
         return <ChatFileCard path={parsed.path} name={parsed.name} sizeBytes={parsed.sizeBytes} />;
@@ -910,6 +937,7 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
   const reply = embedded && variant === 'assistant' && !streaming && props.surface !== 'report'
     ? props.linkedReply : undefined;
   const canOpenImage = Boolean(onZoomImage || onPinImageToBrowser);
+  const canDraftAction = variant === 'assistant' && props.surface !== 'report' && Boolean(props.onSelectAgUiChoice);
   const previewLinks = !embedded && variant === 'assistant' && Boolean(onZoomImage);
   const viewed = pictures?.filter(picture => picture.viewed);
   const outputs = pictures?.filter(picture => !picture.viewed);
@@ -1162,7 +1190,7 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
               incomplete={incomplete}
               foldCode={variant === 'assistant' && props.surface !== 'report'}
               surface={props.surface ?? 'chat'}
-              onSelectAgUiChoice={(v, m) => cbRef.current.onSelectAgUiChoice?.(v, m)}
+              onSelectAgUiChoice={canDraftAction ? (v, m) => cbRef.current.onSelectAgUiChoice?.(v, m) : undefined}
               onOpenFile={(fp) => cbRef.current.onOpenFile?.(fp)}
               onOpenWebLink={(u, l) => cbRef.current.onOpenWebLink?.(u, l)}
             />
@@ -1284,9 +1312,9 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
                 : richRef.kind === 'skill'
                   ? Sparkles
                   : richRef.kind === 'mcp-app'
-                    ? Layers
+                    ? LayersGlyph
                     : richRef.kind === 'thread'
-                      ? MessageSquare
+                      ? ChatGlyph
                       : Plug;
           const badgePrefix =
             richRef.kind === 'skill'
@@ -1399,29 +1427,9 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
           }
 
           if (parsedLinkFile.mediaKind === 'document' && !parsedLinkFile.line) {
-            const isSpreadsheetOrOffice = /\.(?:xlsx?|csv|tsv|pdf|docx?|pptx?)$/i.test(
-              parsedLinkFile.ext,
-            );
-            if (isSpreadsheetOrOffice) {
-              return (
-                <AgentFileArtifactCard
-                  name={textLabel || parsedLinkFile.basename}
-                  path={parsedLinkFile.path}
-                  openLabel="打开"
-                  onOpen={(fp) => cbRef.current.onOpenFile?.(fp)}
-                  onOpenMenu={(e, fp) =>
-                    openFileActionMenu(e, fp, textLabel || parsedLinkFile.basename)
-                  }
-                />
-              );
-            }
-            return (
-              <DocumentPreviewCard
-                name={textLabel || parsedLinkFile.basename}
-                path={parsedLinkFile.path}
-                onOpen={(fp) => cbRef.current.onOpenFile?.(fp)}
-              />
-            );
+            const hasMenu = /\.(?:xlsx?|csv|tsv|pdf|docx?|pptx?)$/i.test(parsedLinkFile.ext);
+            return <MarkdownDocumentCard label={textLabel} path={parsedLinkFile.path}
+              onMenu={hasMenu ? openFileActionMenu : undefined} />;
           }
 
           return (
@@ -1454,15 +1462,7 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
           const cleanPath = cleanHref
             .split(/[?#]/)[0]
             .replace(/^https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?\/artifacts\//i, 'P:/tmp/dcc_buddy_e2e/');
-          const isCompactSheet = /\.(csv|tsv)$/i.test(cleanPath);
-          return (
-            <DocumentPreviewCard
-              name={textLabel || cleanPath.split(/[/\\]/).pop() || cleanPath}
-              path={cleanPath}
-              compact={isCompactSheet}
-              onOpen={(fp) => cbRef.current.onOpenFile?.(fp)}
-            />
-          );
+          return <MarkdownDocumentCard label={textLabel === cleanHref ? '' : textLabel} path={cleanPath} />;
         }
 
         // Fallback relative links not matched by known extensions
@@ -1612,7 +1612,7 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
             if (cbRef.current.onZoomImage) cbRef.current.onZoomImage(media.url);
             else cbRef.current.onPinImageToBrowser?.(media.url, label);
           }}>
-          <Maximize2 className="shrink-0" size={13} /><span className="truncate">{label}</span>
+          <FitViewIcon decorative className="shrink-0" size={13} /><span className="truncate">{label}</span>
         </button>;
       },
 
@@ -1708,7 +1708,7 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
         return <del className="text-[var(--dcc-muted)] line-through">{children}</del>;
       },
     }),
-    [openImageLabel, canOpenImage, previewLinks, linkHost, openFileActionMenu, variant, props.surface, embedded, reply],
+    [openImageLabel, canOpenImage, canDraftAction, previewLinks, linkHost, openFileActionMenu, variant, props.surface, embedded, reply],
   );
 
   if (!content && !pictures?.length) return null;

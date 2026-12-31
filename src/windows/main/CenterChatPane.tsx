@@ -1,3 +1,4 @@
+import { DiffCodeIcon, DockLeftIcon, DockRightIcon, LayersIcon, MoreIcon, PinIcon } from '@auroraview/icons/ui';
 import { cuemeshClient } from '../../api/cuemeshClient';
 import { approvalKey, isDeciding } from '../../lib/approvalDecision';
 import { requestDetails } from '../../lib/turnReceipt';
@@ -33,17 +34,11 @@ import {
   CornerUpLeft,
   Eye,
   FileCode2,
-  FileDiff,
   GitFork,
-  Layers,
   Link2,
-  MoreHorizontal,
-  PanelLeft,
-  PanelRight,
   PanelRightOpen,
   Phone,
   PhoneOff,
-  Pin,
   PinOff,
   Plus,
   RotateCcw,
@@ -69,8 +64,6 @@ import { resolveAssistantTurnPresentation } from '../../lib/assistantTurnPresent
 import { GeneratedImageCard } from '../../components/chat/GeneratedImageCard';
 import { InlineApprovalCard } from '../../components/chat/InlineApprovalCard';
 import {
-  DCC_ECOSYSTEM_CATALOG,
-  DCC_OFFICIAL_LOGO_MAP,
   DccBrandLogo,
   normalizeDccKey,
   resolveDccReferenceMeta,
@@ -82,11 +75,8 @@ import {
 import { AgentPresenceStatus } from '@auroraview/agent-ui';
 import { resolveMuseMicroStatus } from '../../components/VoxyMascot';
 import { AssistantAvatar } from '../../components/AssistantAvatar';
-import {
-  FloatingAgentPill,
-  SurfaceActionPill,
-  SurfaceIconButton,
-} from '../../components/ui/WorkspacePrimitives';
+import { FloatingAgentPill } from '../../components/ui/WorkspacePrimitives';
+import { AgentSurfaceActionPill, AgentIconButton } from '@auroraview/agent-ui/surface-controls';
 import { AnchoredPopover } from '../../components/ui/AnchoredPopover';
 import { selectTurnAppearance, useWorkbenchAppearance } from '../../components/WorkbenchAvatar';
 import { useShallow } from 'zustand/react/shallow';
@@ -113,6 +103,7 @@ import { observeChatSize } from './chatScale';
 import { HomeActions } from './HomeActions';
 import { ComposerSnow } from './ComposerSnow';
 import type { ChatLayout } from './useChatLayout';
+import { formatSourceBadge } from '../../vendor/conversation/sourceBadge';
 import { HybridComposer } from './HybridComposer';
 import { ProactiveAgentCardStrip } from '../../components/guidance/ProactiveAgentCardStrip';
 import { DurableHandoffList } from '../../components/handoffs/DurableHandoffList';
@@ -127,37 +118,6 @@ import { modelChangesByTurn } from '../../stores/modelChanges';
 import { ModelChangeAnnouncer, ModelChangeDivider } from '../../components/chat/ModelChangeDivider';
 import { classifyTurnFailure } from '../../lib/threadLifecycle';
 import { panelSendFailure } from '../../stores/panelSendFailure';
-
-function formatSourceBadge(
-  source?: string,
-  currentSurface = 'desktop',
-): { label: string; dccApp?: string } | null {
-  if (!source) return null;
-  const low = source.trim().toLowerCase();
-  if (!low) return null;
-  if (low === 'desktop') {
-    return currentSurface !== 'desktop' ? { label: '桌面主控台同步' } : null;
-  }
-  if (low === 'feishu') return { label: '飞书同步' };
-  if (low === 'dingtalk') return { label: '钉钉同步' };
-  if (low === 'wecom') return { label: '企微同步' };
-  if (low === 'schedule') return { label: '定时触发' };
-  if (low === 'proactive') return { label: '主动巡检' };
-  if (low === 'autonomy') return { label: '自主推进' };
-
-  const dccKey = normalizeDccKey(low);
-  const catalog = DCC_ECOSYSTEM_CATALOG.find((p) => p.id === dccKey);
-  if (catalog || DCC_OFFICIAL_LOGO_MAP[dccKey]) {
-    const shortName = catalog
-      ? catalog.name.replace(/^(?:Autodesk|Adobe|SideFX|Foundry|Maxon)\s+/i, '')
-      : dccKey.toUpperCase();
-    return {
-      label: dccKey === currentSurface ? `${shortName} 当前面板` : `${shortName} 面板同步`,
-      dccApp: dccKey,
-    };
-  }
-  return { label: source };
-}
 
 /**
  * Resolve a generated-image URL into the attachment shape consumed by `sendPrompt`.
@@ -984,7 +944,7 @@ const TurnItem = memo(function TurnItem({
                 onClick={() => openCodeReviewDiffTab()}
                 className="inline-flex h-[26px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[7px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 text-[11px] font-medium text-[var(--dcc-secondary)] transition-all hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)] active:scale-[0.97]"
               >
-                <FileDiff size={12} strokeWidth={1.65} className="shrink-0" />
+                <DiffCodeIcon decorative size={12} strokeWidth={1.65} className="shrink-0" />
                 <span>查看变更</span>
               </button>
             </div>
@@ -1124,7 +1084,7 @@ const TurnItem = memo(function TurnItem({
                     : 'hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
                 }`}
               >
-                <MoreHorizontal size={16} />
+                <MoreIcon decorative size={16} />
               </button>
 
               <AnchoredPopover
@@ -1575,7 +1535,7 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
                 aria-label={t('conversationNav.open')}
                 className="grid h-[28px] w-[28px] shrink-0 place-items-center rounded-[7px] text-[var(--dcc-muted)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
               >
-                <PanelLeft size={14.5} />
+                <DockLeftIcon decorative size={14.5} />
               </button>
             )}
             {isSideChat && !landing && (
@@ -1648,7 +1608,7 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
                   : 'text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
               }`}
             >
-              <PanelRight size={14} />
+              <DockRightIcon decorative size={14} />
             </button>
           </div>
         </header>
@@ -1663,7 +1623,7 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
                 title="展开 Bots 名册侧栏 (Ctrl+B)"
                 className="grid h-[30px] w-[30px] shrink-0 place-items-center rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]"
               >
-                <PanelLeft size={14} />
+                <DockLeftIcon decorative size={14} />
               </button>
             )}
 
@@ -1708,25 +1668,25 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5">
-            <SurfaceActionPill
+            <AgentSurfaceActionPill
               onClick={() => setBotDrawerAgentId(activeAgentObj?.id || leadAgentId)}
               title="绑定飞书 / 钉钉 / 企微频道"
               icon={<Link2 size={12} />}
               label="频道"
               className="hidden md:inline-flex"
             />
-            <SurfaceActionPill
+            <AgentSurfaceActionPill
               active={agentProfileOpen}
               onClick={() => setAgentProfileOpen(!agentProfileOpen)}
               title="Bot 详情抽屉 (Ctrl+Shift+I)"
               icon={<SlidersHorizontal size={12} />}
               label={<span className="hidden sm:inline">详情</span>}
             />
-            <SurfaceActionPill
+            <AgentSurfaceActionPill
               active={!rightPaneCollapsed}
               onClick={toggleRightPane}
               title={rightPaneCollapsed ? '展开右侧内置容器 (Ctrl+\\)' : '收起右侧内置容器 (Ctrl+\\)'}
-              icon={<PanelRight size={12.5} />}
+              icon={<DockRightIcon decorative size={12.5} />}
               label={<span className="hidden sm:inline">容器</span>}
             />
           </div>
@@ -1735,31 +1695,31 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
         <header className="relative flex h-[50px] shrink-0 items-center justify-between gap-2 border-b border-[var(--dcc-divider)] px-3 select-none sm:px-4">
           <div className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden">
             {showSidebarOpener && (
-              <SurfaceIconButton
+              <AgentIconButton
                 onClick={toggleSidebar}
-                ariaLabel="展开会话侧栏"
+                label="展开会话侧栏"
                 title="展开会话侧栏 (Ctrl+B)"
               >
-                <PanelLeft size={14.5} />
-              </SurfaceIconButton>
+                <DockLeftIcon decorative size={14.5} />
+              </AgentIconButton>
             )}
 
-            <SurfaceIconButton
+            <AgentIconButton
               onClick={() => void navigateBack()}
               disabled={!canGoBack}
-              ariaLabel="返回上一视图"
+              label="返回上一视图"
               title="返回上一视图 (Alt+←)"
             >
               <ChevronLeft size={14.5} />
-            </SurfaceIconButton>
-            <SurfaceIconButton
+            </AgentIconButton>
+            <AgentIconButton
               onClick={() => void navigateForward()}
               disabled={!canGoForward}
-              ariaLabel="前进下一视图"
+              label="前进下一视图"
               title="前进下一视图 (Alt+→)"
             >
               <ChevronRight size={14.5} />
-            </SurfaceIconButton>
+            </AgentIconButton>
 
             <button
               type="button"
@@ -1803,14 +1763,14 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
             )}
 
             {isSideChat && activeThread && (
-              <SurfaceIconButton
+              <AgentIconButton
                 onClick={() => togglePinThread(activeThread.id)}
-                ariaLabel={activeThread.pinned ? '移出优先事项' : '置顶为优先事项'}
+                label={activeThread.pinned ? '移出优先事项' : '置顶为优先事项'}
                 title={activeThread.pinned ? '移出优先事项' : '置顶为优先事项'}
-                active={Boolean(activeThread.pinned)}
+                active={Boolean(activeThread.pinned)} aria-pressed={Boolean(activeThread.pinned)}
               >
-                {activeThread.pinned ? <PinOff size={12.5} /> : <Pin size={12.5} />}
-              </SurfaceIconButton>
+                {activeThread.pinned ? <PinOff size={12.5} /> : <PinIcon decorative size={12.5} />}
+              </AgentIconButton>
             )}
           </div>
 
@@ -1826,43 +1786,43 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
               onJumpToTurn={handleJumpToTurn}
             />
             <SubagentsHeaderControl parentSessionId={activeThread?.cuemeshSessionId} />
-            <SurfaceIconButton
-              active={callActive}
-              badgeDot={callActive ? 'connected' : null}
+            <AgentIconButton
+              active={callActive} aria-pressed={callActive}
+              dotTone={callActive ? 'success' : undefined}
               disabled={livePhase === 'connecting' || (voiceListening && !callActive)}
               onClick={() => void handleHeaderToggleLiveCall()}
-              ariaLabel={callActive ? '结束实时语音通话' : '开启实时语音通话'}
+              label={callActive ? '结束实时语音通话' : '开启实时语音通话'}
               title={livePhase === 'connecting' ? '实时语音通话连接中…' : callActive ? '实时语音通话中 · 点击挂断' : liveCallUnavailableMessage() || t('liveCall.startHint')}
               className={callActive ? '!text-[var(--dcc-connected)]' : ''}
             >
               {callActive ? <PhoneOff size={13.5} /> : <Phone size={13.5} />}
-            </SurfaceIconButton>
+            </AgentIconButton>
             {activeThread && !activeThread.isDraft && turns.length > 0 && !activeThread.running && (
-              <SurfaceIconButton
+              <AgentIconButton
                 onClick={() => void startFreshSession(activeThread.id)}
-                ariaLabel={t('chat.startFreshBtn', 'Start Fresh')}
+                label={t('chat.startFreshBtn', 'Start Fresh')}
                 title={t('chat.startFreshTooltip', 'Start Fresh — reset engine context while keeping history (Ctrl+Shift+K)')}
               >
                 <RotateCcw size={13.5} />
-              </SurfaceIconButton>
+              </AgentIconButton>
             )}
-            <SurfaceIconButton
+            <AgentIconButton
               onClick={() => setGoalsPanelOpen(true)}
-              ariaLabel="目标"
+              label="目标"
               title="查看进行中的目标与自主推进任务"
-              badgeDot={activeGoalsCount > 0 ? 'running' : null}
+              dotTone={activeGoalsCount > 0 ? 'info' : undefined}
             >
               <CircleDot size={14} />
-            </SurfaceIconButton>
+            </AgentIconButton>
             <div ref={headerMoreAnchorRef} className="inline-flex">
-              <SurfaceIconButton
-                active={headerMoreOpen}
+              <AgentIconButton
+                active={headerMoreOpen} aria-pressed={headerMoreOpen}
                 onClick={() => setHeaderMoreOpen((v) => !v)}
-                ariaLabel="更多线程操作"
+                label="更多线程操作"
                 title="更多线程操作"
               >
-                <MoreHorizontal size={14.5} />
-              </SurfaceIconButton>
+                <MoreIcon decorative size={14.5} />
+              </AgentIconButton>
             </div>
             <AnchoredPopover
               open={headerMoreOpen}
@@ -1953,18 +1913,18 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
                   }}
                   className="flex w-full items-center gap-2 rounded-[7px] px-2.5 py-1.5 text-left hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
                 >
-                  <Layers size={12.5} className="shrink-0" />
+                  <LayersIcon decorative size={12.5} className="shrink-0" />
                   <span className="truncate">打开 DCC 实时场景与文件</span>
                 </button>
             </AnchoredPopover>
-            <SurfaceIconButton
-              active={!rightPaneCollapsed}
+            <AgentIconButton
+              active={!rightPaneCollapsed} aria-pressed={!rightPaneCollapsed}
               onClick={toggleRightPane}
-              ariaLabel={rightPaneCollapsed ? '展开右侧容器' : '收起右侧容器'}
+              label={rightPaneCollapsed ? '展开右侧容器' : '收起右侧容器'}
               title={rightPaneCollapsed ? '展开右侧 Diff/预览容器 (Ctrl+\\)' : '收起右侧容器 (Ctrl+\\)'}
             >
-              <PanelRight size={14.5} />
-            </SurfaceIconButton>
+              <DockRightIcon decorative size={14.5} />
+            </AgentIconButton>
           </div>
         </header>
       ) : (
@@ -1981,7 +1941,7 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
                   : 'border-[var(--dcc-card-border)] bg-[var(--dcc-card)] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]'
               }`}
             >
-              <PanelLeft size={13.5} />
+              <DockLeftIcon decorative size={13.5} />
               <span>对话</span>
               {instances.length > 0 && (
                 <span className="ml-0.5 inline-flex items-center gap-1 border-l border-[var(--dcc-divider)] pl-1.5 font-mono-tabular text-[10.5px] text-[var(--dcc-muted)]">
@@ -2072,7 +2032,7 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
                   : 'border-[var(--dcc-card-border)] bg-[var(--dcc-card)] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]'
               }`}
             >
-              <PanelRight size={13} />
+              <DockRightIcon decorative size={13} />
               <span className="hidden sm:inline">容器</span>
             </button>
           </div>

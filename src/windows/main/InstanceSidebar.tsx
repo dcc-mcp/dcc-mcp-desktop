@@ -2,13 +2,13 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { sceneHosts, sceneReadback } from '../../lib/sceneOutliner';
 import { useVirtualWindow } from '../../hooks/useVirtualWindow';
+import { DownloadsIcon } from '@auroraview/icons/ui';
 import {
   ArrowLeft,
   Check,
   ChevronDown,
   ChevronRight,
   Crosshair,
-  Download,
   ExternalLink,
   FolderCog,
   LayoutGrid,
@@ -541,7 +541,7 @@ export function InstanceSidebar({
                             {dccSetupInstalling ? (
                               <RefreshCw size={11} className="animate-spin" />
                             ) : (
-                              <Download size={11} />
+                              <DownloadsIcon decorative size={11} />
                             )}
                             <span>安装适配器</span>
                           </button>

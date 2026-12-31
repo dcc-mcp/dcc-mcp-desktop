@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Check, Copy, Cpu, FileCode2, Layers, Play, Radio, RefreshCw } from 'lucide-react';
+import { LiveStreamIcon, PlayStreamIcon } from '@auroraview/icons/ui';
+import { LayersGlyph, LiveStreamGlyph } from '../../../components/ui/choiceIcons';
+import { Check, Copy, Cpu, FileCode2, RefreshCw } from 'lucide-react';
 import { cuemeshClient } from '../../../api/cuemeshClient';
 import { useWorkbenchStore } from '../../../stores/useWorkbenchStore';
 import type { HeadlessExternalCallRecord, HeadlessServiceStatus } from '../../../types/workbench';
@@ -124,7 +126,7 @@ export function HeadlessServiceHubCard() {
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0">
           <div className="flex items-center gap-2 text-[13px] font-semibold text-[var(--dcc-text)]">
-            <Radio size={14} className="shrink-0 text-[var(--dcc-connected)]" />
+            <LiveStreamIcon decorative size={14} className="shrink-0 text-[var(--dcc-connected)]" />
             <span>三层开放架构 · Headless Creative Personal Agent 服务</span>
           </div>
           <p className="mt-0.5 text-[11.5px] leading-relaxed text-[var(--dcc-muted)]">
@@ -144,7 +146,7 @@ export function HeadlessServiceHubCard() {
             tier: 'L1 · 独立产品',
             title: 'DCC Buddy Desktop',
             desc: '桌面端 / 实时伴随视口 / Maya Dock / 桌宠 / Mobile',
-            icon: Layers,
+            icon: LayersGlyph,
           },
           {
             tier: 'L2 · 定制开发',
@@ -156,7 +158,7 @@ export function HeadlessServiceHubCard() {
             tier: 'L3 · 插件与无头调用',
             title: 'MCP + Skill Service',
             desc: '供 WorkBuddy / Claude / Codex 调用创意大脑与长期记忆',
-            icon: Radio,
+            icon: LiveStreamGlyph,
           },
         ].map((item) => {
           const Icon = item.icon;
@@ -207,7 +209,7 @@ export function HeadlessServiceHubCard() {
             onClick={() => void runLiveWorkBuddyProbe()}
             className="inline-flex h-[26px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[7px] bg-[var(--dcc-send-bg)] px-2.5 text-[11px] font-medium text-[var(--dcc-send-fg)] hover:opacity-90 disabled:opacity-60"
           >
-            <Play size={10.5} />
+            <PlayStreamIcon decorative size={10.5} />
             <span>{probing ? '调用中…' : '实机模拟 WorkBuddy 调用'}</span>
           </button>
         </div>

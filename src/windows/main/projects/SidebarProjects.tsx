@@ -6,7 +6,7 @@ import {
   ProjectRegistryError, subscribeProjectRegistry, validProjectName,
   type ProjectReceipt, type ProjectRegistry, type ProjectScope,
 } from '../../../api/projectRegistry';
-import { SurfaceIconButton } from '../../../components/ui/WorkspacePrimitives';
+import { AgentIconButton } from '@auroraview/agent-ui/surface-controls';
 import { resolvePersonalSessionId, type WorkspaceModeId } from '../../../config/workspaceModes';
 import type { ProjectAliasMap } from '../../../lib/projectAliases';
 import { useExternalSessionsStore } from '../../../stores/useExternalSessionsStore';
@@ -174,10 +174,10 @@ function ScopedProjects({
           <span className="dcc-project-count shrink-0 font-mono-tabular">{groups.length}</span>
         </button>
         <span data-project-add className="shrink-0">
-          <SurfaceIconButton
-            title={t('sidebarProjects.add')}
+          <AgentIconButton
+            label={t('sidebarProjects.add')}
             disabled={blocked}
-            active={name !== null}
+            active={name !== null} aria-pressed={name !== null}
             className={projectIconClass}
             onClick={() => {
               setCollapsed(false);
@@ -187,7 +187,7 @@ function ScopedProjects({
             }}
           >
             <Plus aria-hidden size={16} />
-          </SurfaceIconButton>
+          </AgentIconButton>
         </span>
       </div>
       <div hidden={collapsed} id={listId} className="min-w-0">
@@ -222,17 +222,17 @@ function ScopedProjects({
                 }
               }}
             />
-            <SurfaceIconButton
-              title={t('sidebarProjects.confirm')} className={projectIconClass} disabled={blocked || !valid}
+            <AgentIconButton
+              label={t('sidebarProjects.confirm')} className={projectIconClass} disabled={blocked || !valid}
               onClick={() => void submit()}
             >
               <Check aria-hidden size={15} />
-            </SurfaceIconButton>
-            <SurfaceIconButton
-              title={t('sidebarProjects.cancel')} className={projectIconClass} disabled={creating} onClick={cancel}
+            </AgentIconButton>
+            <AgentIconButton
+              label={t('sidebarProjects.cancel')} className={projectIconClass} disabled={creating} onClick={cancel}
             >
               <X aria-hidden size={15} />
-            </SurfaceIconButton>
+            </AgentIconButton>
             {error && (
               <div role="alert" id={listId + '-error'} className="dcc-project-note dcc-sidebar-caption">
                 {t('sidebarProjects.' + error)}
@@ -247,9 +247,9 @@ function ScopedProjects({
           >
             <span className="min-w-0 flex-1">{t('sidebarProjects.' + notice)}</span>
             {failure && (
-              <SurfaceIconButton title={t('sidebarProjects.retry')} onClick={() => void directory.refresh()} className={projectIconClass}>
+              <AgentIconButton label={t('sidebarProjects.retry')} onClick={() => void directory.refresh()} className={projectIconClass}>
                 <RotateCw aria-hidden size={14} />
-              </SurfaceIconButton>
+              </AgentIconButton>
             )}
           </div>
         )}

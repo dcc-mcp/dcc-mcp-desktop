@@ -7,6 +7,13 @@ import {
 } from './uiAuditRuntime';
 
 describe('uiAuditRuntime color & contrast math', () => {
+  it('shares the SDK color model and applies translucent foregrounds only once', () => {
+    const white = parseCssColor('#fff')!;
+    const translucent = parseCssColor('rgba(0, 0, 0, 0.5)')!;
+    expect(computeContrastRatio(translucent, white)).toBeCloseTo(3.98, 2);
+    expect(computeContrastRatio(parseCssColor('transparent')!, white)).toBe(1);
+  });
+
   it('parses rgb and rgba strings accurately', () => {
     expect(parseCssColor('rgb(236, 236, 239)')).toEqual({ r: 236, g: 236, b: 239, a: 1 });
     expect(parseCssColor('rgba(255, 255, 255, 0.5)')).toEqual({

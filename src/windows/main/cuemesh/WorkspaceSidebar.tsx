@@ -1,4 +1,5 @@
-import { MessageSquare, Pin, Plus, Search, Send } from 'lucide-react';
+import { Plus, Search, Send } from 'lucide-react';
+import { ChatIcon, PinIcon } from '@auroraview/icons/ui';
 import { useRef, useState, type ReactNode } from 'react';
 import { useVirtualWindow } from '../../../hooks/useVirtualWindow';
 import { pinMainAgentFirst } from './agentOrdering';
@@ -106,7 +107,7 @@ export default function WorkspaceSidebar({ agents, runtimes, mainAgentId, agentI
           </span>
           <span className="cm-main-agent-copy">
             <strong title={mainAgent.name || mainAgent.id}>{mainAgent.name || mainAgent.id}</strong>
-            <small className="cm-main-agent-label"><Pin size={10} aria-hidden />主 Agent</small>
+            <small className="cm-main-agent-label"><PinIcon decorative size={10} />主 Agent</small>
           </span>
         </button>
         <div className="cm-main-agent-actions" aria-label="主 Agent 管理">
@@ -192,7 +193,7 @@ export default function WorkspaceSidebar({ agents, runtimes, mainAgentId, agentI
         {visibleSessions.slice(sessionWindow.startIndex, sessionWindow.endIndex).map((item) => <button type="button" key={item.id} disabled={navigationLocked}
           title="仅排除后端已确认的子会话；后端未提供该会话的独立父子字段"
           aria-current={sessionId === item.id ? 'page' : undefined} onClick={() => onSession(item.id)}>
-          <MessageSquare size={14} aria-hidden />
+          <ChatIcon decorative size={14} />
           <span><strong title={item.title || item.id}>{item.title || '会话 ' + item.id.slice(-8)}</strong>
             <small>{[agents.find(({ id }) => id === item.agent_id)?.name || item.agent_id, timestamp.format(new Date(item.updated_at))].join(' · ')}</small></span>
         </button>)}

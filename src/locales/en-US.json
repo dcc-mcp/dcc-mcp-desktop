@@ -1594,14 +1594,7 @@
   "contextBudget": {
     "title": "Context Window",
     "memoryFallback": "Shared Memory",
-    "cacheHit": "Cache Hit",
-    "sessionTotal": "Session Total",
-    "compactedCount": "Compacted {{count}}×",
-    "compactNow": "Compact Context",
-    "memoryBtn": "Memory",
-    "autoCompact": "Auto-compact at {{pct}}%",
-    "compactedToast": "Compacted · saved {{saved}} tokens",
-    "rateLimits": "Quota"
+    "compactedToast": "Compacted · saved {{saved}} tokens"
   },
   "threadMenu": {
     "rename": "Rename thread",
@@ -2109,6 +2102,7 @@
       "quickShowcaseDesc": "Revisit this release's visual showcase, replay the first-run wizard, or open the official download page."
     },
     "slash": {
+      "menuLabel": "Slash commands",
       "statusCardTitle": "Status",
       "sessionLabel": "Session / Chat:",
       "draftSession": "Draft thread (ID assigned on first message)",

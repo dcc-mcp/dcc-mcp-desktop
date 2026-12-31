@@ -1,4 +1,5 @@
 import { createElement as h } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ScreenChannelInfo, ScreenFrame, ScreenScope, ScreenTransport } from '@dcc-mcp/agent-screen/types';
@@ -8,6 +9,19 @@ vi.mock('react-i18next', () => ({
 }));
 
 import { AgentScreenCard } from './AgentScreenCard';
+import { ScreenCommandIcon } from './ScreenCommandIcon';
+
+it('uses one decorative glyph per command at both screen control sizes', () => {
+  for (const size of [11, 13]) {
+    for (const action of ['take', 'pause', 'resume', 'front', 'side', 'perspective'] as const) {
+      const html = renderToStaticMarkup(h(ScreenCommandIcon, { action, size }));
+      expect(html.match(/<svg\b/g)).toHaveLength(1);
+      expect(html).toContain('aria-hidden="true"');
+      expect(html).toContain(`width="${size}"`);
+      expect(html).not.toContain('<title>');
+    }
+  }
+});
 
 const SCOPE: ScreenScope = { account: 'local', workspace: '/ws/demo', session: 's-1' };
 const INSTANCE = '0123456789abcdef0123456789abcdef';

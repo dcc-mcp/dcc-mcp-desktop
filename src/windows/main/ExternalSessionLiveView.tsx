@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { listen } from '@tauri-apps/api/event';
+import { DockRightIcon, FitViewIcon, TimelineBranchIcon } from '@auroraview/icons/ui';
 import {
   AlertCircle,
   ArrowLeft,
@@ -9,12 +10,9 @@ import {
   Copy,
   CornerDownLeft,
   FolderOpen,
-  GitBranch,
   GitFork,
   Image as ImageIcon,
   Loader2,
-  Maximize2,
-  PanelRight,
   Pencil,
   RefreshCw,
   Repeat2,
@@ -1902,7 +1900,7 @@ export function ExternalSessionLiveView({
                 : 'border-[var(--dcc-divider)] bg-[var(--dcc-card)] text-[var(--dcc-secondary)] hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]'
             }`}
           >
-            <PanelRight size={12.5} />
+            <DockRightIcon decorative size={12.5} />
             {inspectorData.relatedSubagents.length > 0 && (
               <span className="font-mono-tabular text-[10px]">
                 {inspectorData.relatedSubagents.length}
@@ -2344,7 +2342,7 @@ export function ExternalSessionLiveView({
                     onClick={openSpaceEditor}
                     className="inline-flex items-center gap-1 font-mono-tabular text-[10.5px] text-[var(--dcc-muted)] hover:text-[var(--dcc-text)]"
                   >
-                    <GitBranch size={10.5} />
+                    <TimelineBranchIcon decorative size={10.5} />
                     <span>{effectiveSpace.spaceName}</span>
                     {effectiveSpace.gitBranch && <span>({effectiveSpace.gitBranch})</span>}
                   </button>
@@ -2573,7 +2571,7 @@ export function ExternalSessionLiveView({
                 }}
                 className="grid h-6 w-6 shrink-0 place-items-center rounded-[6px] text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
               >
-                <Maximize2 size={12} />
+                <FitViewIcon decorative size={12} />
               </button>
             </div>
 

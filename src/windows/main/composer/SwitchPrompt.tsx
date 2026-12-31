@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import { ArrowRight, Check, MessageSquare, SquarePen } from 'lucide-react';
+import { ArrowRight, Check, SquarePen } from 'lucide-react';
+import { ChatIcon } from '@auroraview/icons/ui/chat';
 import { useTranslation } from 'react-i18next';
 import type { WorkbenchThread } from '../../../types/workbench';
 
@@ -49,7 +50,7 @@ export function SwitchPrompt({
         return <button type="button" key={row.id} aria-pressed={selected === row.id}
           aria-label={t('runtimePicker.resume', { name }) + (stamp ? ' · ' + stamp : '')} title={name}
           disabled={switching} onClick={() => choose(row)}>
-          <MessageSquare size={14} aria-hidden />
+          <ChatIcon decorative size={14} />
           <span className="min-w-0 flex-1 truncate">{name}</span>
           {stamp && <time className="shrink-0 tabular-nums">{stamp}</time>}
           {selected === row.id && <Check size={14} aria-hidden />}

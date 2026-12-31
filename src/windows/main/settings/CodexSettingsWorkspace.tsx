@@ -3,6 +3,7 @@ import { VOXY_SKINS } from '../../../types/workbench';
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { cuaNavigation, CuaContentReady } from './cuaNavigation';
 import { useTranslation } from 'react-i18next';
+import { DownloadsGlyph } from '../../../components/ui/choiceIcons';
 import {
   Activity,
   AppWindow,
@@ -10,7 +11,6 @@ import {
   BookOpen,
   Bug,
   Copy,
-  Download,
   ExternalLink,
   FolderOpen,
   Globe,
@@ -277,7 +277,7 @@ const SETTINGS_NAV_GROUPS: SettingsNavGroup[] = [
         label: '版本与更新',
         desc: '桌面客户端签名更新、本版新功能亮点与官网下载入口',
         keywords: 'update version upgrade stable nightly sidecar ecosystem whats new changelog download',
-        icon: Download,
+        icon: DownloadsGlyph,
       },
       {
         id: 'window',
