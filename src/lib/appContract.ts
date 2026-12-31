@@ -11,6 +11,7 @@ import type { DccTelemetryGlobal } from './telemetryLogger';
 import { readClientHealth } from './clientHealth';
 
 export interface AppContractStateInput {
+  conversation?: ReturnType<typeof import('../windows/main/assistant/conversationActions').conversationSnapshot>;
   workspaceMode: string;
   railView: string;
   theme: string;
@@ -106,6 +107,13 @@ export function evaluateContractInvariants(snapshot: AppContractSnapshot): AppIn
       id: 'workbench_root_alive',
       ok: snapshot.workbenchRootAlive,
       detail: `workbenchRootAlive=${snapshot.workbenchRootAlive}`,
+    },
+    {
+      id: 'conversation_display_matches_preference',
+      ok: snapshot.conversation?.render.state !== 'mismatch',
+      detail: snapshot.conversation
+        ? `display=${snapshot.conversation.display}, render=${snapshot.conversation.render.state}`
+        : 'no_conversation',
     },
     {
       id: 'ui_audit_zero_errors',

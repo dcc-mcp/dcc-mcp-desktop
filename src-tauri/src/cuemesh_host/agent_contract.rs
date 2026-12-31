@@ -251,10 +251,13 @@ async fn live_session_contract() {
     .with_artifact_directory(home.join("artifacts"))
     .with_accounts_directory(home.join("accounts"))
     .with_backup_directory(home.join("backups"));
-    #[cfg(windows)]
-    super::workbuddy_command::prepare();
     // This test is started as a single, dedicated process with one selected test.
     let path = env::var_os("DCC_BUDDY_CONTRACT_PATH").unwrap();
+    // Resolve the same program as the real service before restricting the
+    // provider PATH. The launcher must not guess a different npm entry.
+    #[cfg(windows)]
+    let fallback = cuemesh_server::desktop_codebuddy_launcher();
+    #[cfg(not(windows))]
     let fallback = env::var_os("DCC_BUDDY_CONTRACT_FALLBACK").map(PathBuf::from);
     // SAFETY: this single-test worker has not started any provider processes.
     unsafe {

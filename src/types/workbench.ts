@@ -398,7 +398,9 @@ export interface ExecutionStep {
   /** Canonical MCP/runtime tool identifier when emitted by CueMesh events. */
   toolName?: string;
   toolKind?: 'mcp' | 'cua' | 'image_gen' | 'native';
-  command?: { exitCode?: number; output?: string };
+  command?: { exitCode?: number; output?: string; elapsedMs?: number };
+  /** A turn can finish before the tool result reaches this history slice. */
+  resultUnknown?: boolean;
   cancelled?: boolean;
   dccApp?: string;
   durationMs?: string;

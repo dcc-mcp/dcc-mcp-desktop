@@ -43,10 +43,6 @@ pub(super) fn configure(state: AppState, workspace: PathBuf, primary_loopback: b
     let configured = Arc::clone(&state.directory);
     let base = configured.set();
     let include_workbuddy = primary_loopback && bundled_workbuddy(base);
-    #[cfg(windows)]
-    if include_workbuddy {
-        super::workbuddy_command::prepare();
-    }
     let mut state = state.with_local_runtime_defaults(workspace);
     if base.files.is_empty() {
         return state;

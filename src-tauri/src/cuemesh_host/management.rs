@@ -273,8 +273,16 @@ pub(super) fn foreground_caller(
     webview: &tauri::Webview,
     origin: &str,
 ) -> Result<(usize, String, impl Fn() -> bool + Send + Sync + 'static), &'static str> {
-    let bridge = current(host, webview, &host.snapshot())?;
+    if !window::production() {
+        return Err("policy_host_profile");
+    }
+    let bridge = registered(host, webview, &host.snapshot()).map_err(|reason| match reason {
+        UNAVAILABLE => "policy_unmanaged",
+        STALE => "policy_stale",
+        _ => DENIED,
+    })?;
     bridge.check(origin, bridge.main)?;
+    window::require_focus(webview, bridge.main).map_err(|_| "policy_focus_required")?;
     let main = bridge.main;
     let instance = bridge.instance.clone();
     Ok((main, instance, move || {

@@ -89,14 +89,23 @@ function TurnActivity({
     progress: t('chat.activity.progress', 'Progress'),
   }), [t]);
   const hidden = displayMode === 'hidden';
-  const groups = useMemo(() => hidden ? [] : traceGroups(visible, active, labels), [hidden, visible, active, labels]);
+  const inline = displayMode === 'expanded';
+  const groups = useMemo(() => hidden ? [] : traceGroups(visible, active, labels, inline), [hidden, visible, active, labels, inline]);
   if (hidden || (!streaming && !groups.length && !compactSummary)) return null;
 
   const phaseLabel = pendingLabel && activity === 'thinking'
     ? t('chat.activity.awaitingReply', 'Waiting for a reply')
     : t(`personaStatus.${activity}`);
-  const liveGroup = active && groups.length && groupStatus(groups[groups.length - 1].items) === 'running'
-    ? groups.length - 1 : -1;
+  let lastGroup = -1;
+  let lastNote = -1;
+  let liveGroup = -1;
+  groups.forEach((group, index) => {
+    if (group.kind === 'summary') lastNote = index;
+    else {
+      lastGroup = index;
+      if (active && groupStatus(group.items) === 'running') liveGroup = index;
+    }
+  });
 
   const duration = Number(thoughtDurationSec);
   const expand = t('chat.activity.expand');
@@ -114,7 +123,7 @@ function TurnActivity({
     showDetails: expand, hideDetails: collapse,
   };
   const outcomeNeeded = (status === 'error' || status === 'paused') && !groups.some(group =>
-    groupStatus(group.items) === status && (status !== 'paused' || (!interrupted && activity !== 'waiting') ||
+    group.kind !== 'summary' && groupStatus(group.items) === status && (status !== 'paused' || (!interrupted && activity !== 'waiting') ||
       group.items.some(item => item.status === 'pending')));
   const Outcome = status === 'error' ? AlertCircle : activity === 'waiting' ? ShieldQuestion : PauseStreamGlyph;
   const publicSummary = displayMode !== 'steps_only' && (compactSummary || (streaming && lastProgressSummary))
@@ -128,8 +137,13 @@ function TurnActivity({
   }
 
   return (
-    <div data-testid="activity-trace-disclosure" data-streaming={active} data-status={status} className="dcc-activity-trace">
+    <div data-testid="activity-trace-disclosure" data-display-mode={displayMode}
+      data-streaming={active} data-status={status} className="dcc-activity-trace">
       {groups.map((group, index) => {
+        if (group.kind === 'summary') {
+          return <p key={group.key} className="dcc-trace-progress text-[12px] leading-relaxed text-[var(--dcc-secondary)]"
+            data-testid={index === lastNote ? 'last-progress-summary' : undefined}>{group.text}</p>;
+        }
         const { key, kind, items, sources } = group;
         const state = groupStatus(items);
         const Icon = icons[kind];
@@ -139,21 +153,28 @@ function TurnActivity({
           ? [...items].reverse().find(item => item.kind === 'tool')?.name
           : undefined;
         const title = latestProgress || summary(kind, items.length);
-        const waiting = items.some(item => item.status === 'pending');
-        const stopped = waiting ? paused : cancelled;
+        const waiting = items.some(item => item.status === 'pending' && !item.resultUnknown);
+        const recorded = items.some(item => item.resultUnknown);
+        const unknown = t('chat.activity.unconfirmed');
+        const stopped = waiting ? paused : recorded ? unknown : cancelled;
         return (
           <div key={key} data-activity-kind={kind}>
             <TraceCard choices={choices} groupKey={key}
               title={name ? `${title} · ${name}` : title}
               icon={<Icon size={16} />} status={state} variant="borderless"
               headerActions={liveGroup === index ? <LiveActivity origin={origin} /> : undefined}
-              elapsedMs={!streaming && index === groups.length - 1 && duration > 0 ? duration * 1000 : undefined}
+              elapsedMs={!streaming && index === lastGroup && duration > 0 ? duration * 1000 : undefined}
               defaultOpen={displayMode === 'expanded'} waiting={waiting && requiresApproval}
               labels={{ running: liveGroup === index ? phaseLabel : running, paused: stopped,
                 done: completed, error: failed, expand, collapse }}
             >
               {items.map((item, position) => {
                 const id = JSON.stringify([item.id, position]);
+                if (item.resultUnknown) {
+                  return <div key={id} className="dcc-trace-entry" data-status="recorded">
+                    <span>{item.kind === 'command' ? item.command : item.name}</span><span>{unknown}</span>
+                  </div>;
+                }
                 if (item.kind === 'command' && item.output) {
                   const lines = item.output.split('\n').length;
                   return (
@@ -196,7 +217,7 @@ function TurnActivity({
         <Outcome size={16} aria-hidden="true" />
         {status === 'error' ? failed : paused}
       </div>}
-      {publicSummary && (
+      {publicSummary && lastNote < 0 && (
         <p
           data-testid="last-progress-summary"
           className="mt-1 px-1 text-[12px] leading-relaxed text-[var(--dcc-secondary)] line-clamp-2"

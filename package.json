@@ -19,8 +19,8 @@
     "i18n:check": "node scripts/check-locales.mjs",
     "check:hooks": "node scripts/check-hooks.mjs",
     "audit:ui": "node scripts/ai-ui-audit.mjs",
-    "test:chaos": "node scripts/bombadil-chaos-verify.mjs --serve-dist --steps 45 --resize",
-    "test:chaos:deep": "node scripts/bombadil-chaos-verify.mjs --serve-dist --steps 120 --resize --fault-rate 0.08"
+    "test:chaos": "node scripts/bombadil-chaos-verify.mjs --serve-dist --steps 45 --resize --coverage-guided",
+    "test:chaos:deep": "node scripts/bombadil-chaos-verify.mjs --serve-dist --steps 120 --resize --coverage-guided --fault-rate 0.08"
   },
   "dependencies": {
     "@assistant-ui/react": "0.15.38",
@@ -63,6 +63,7 @@
     "@vitest/coverage-v8": "^3.2.7",
     "autoprefixer": "^10.4.20",
     "fast-check": "^4.9.0",
+    "jsdom": "29.1.1",
     "postcss": "^8.4.49",
     "react-test-renderer": "19.3.1",
     "tailwindcss": "^3.4.17",

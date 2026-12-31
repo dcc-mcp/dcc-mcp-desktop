@@ -39,7 +39,24 @@
     "draft": "Start a local conversation first.",
     "continuous": "Turn off continuous execution before confirming full access.",
     "inCall": "Full access requires local confirmation and cannot be granted during a call.",
-    "noBridge": "Local verification is unavailable on this connection.",
+    "checking": "Checking local access…",
+    "busy": "Wait for active tasks and approvals to finish.",
+    "readFailed": "Could not read permissions. Check the connection and refresh.",
+    "readOnly": "This account cannot change permissions for this chat.",
+    "revoked": "Access to this chat was revoked.",
+    "provider": "This engine does not expose verifiable full access.",
+    "hostRequired": "Open this chat in the Windows desktop app.",
+    "localConnection": "Use the built-in local connection. Remote and token connections cannot grant full access.",
+    "localOwner": "Only the local owner can confirm full access.",
+    "localChat": "Start a regular local chat. This type of session cannot grant full access.",
+    "registration": "The local launcher could not be verified. Check its installation and version, then restart.",
+    "background": "Return to the DCC Buddy main window to recheck automatically.",
+    "hostProfile": "Use the release app with its default profile. Isolated, debug and custom environments cannot grant access.",
+    "stale": "The session or connection changed. Refresh permissions.",
+    "unverified": "Local confirmation could not be verified. Refresh permissions.",
+    "runtime": "Local runtime unverified. Check the engine connection.",
+    "pending": "Permissions or model settings are syncing. Refresh shortly.",
+    "engineOverride": "Switch back to the original engine for this chat.",
     "manual": "Only for actions you confirm locally.",
     "reconfirm": "Confirmation required",
     "unavailable": "Full access can’t be verified for this chat. Choose a limited mode."
@@ -792,10 +809,34 @@
     "previewFile": "Preview {{name}}"
   },
   "chat": {
+    "display": {
+      "title": "Execution details",
+      "preview": "Preview",
+      "typing": "Typing",
+      "example": "Check the project status, then run the tests.",
+      "scope": "Only public updates and recorded actions are available. Older messages without activity show their original text.",
+      "hidden": {
+        "name": "Hide activity",
+        "hint": "Show replies and typing indicators. Keep approvals and errors visible."
+      },
+      "minimal": {
+        "name": "Summary",
+        "hint": "Show the latest update. Expand a summary to see the actions."
+      },
+      "steps_only": {
+        "name": "Steps only",
+        "hint": "Show tools, commands and sources without progress notes."
+      },
+      "expanded": {
+        "name": "Expanded",
+        "hint": "Open public updates, tool calls and command results in order."
+      }
+    },
     "compareImage": "Compare",
     "loadingImages": "Loading reference images…",
     "retryImages": "Retry reference images",
     "activity": {
+      "unconfirmed": "Result unconfirmed",
       "title": "Activity",
       "preview": "Preview",
       "tool": "Tool",

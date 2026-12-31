@@ -8,11 +8,20 @@ import { isPublicProgressStep, publicProgressLabel } from './publicProgress';
 
 import type { ReasoningDisplayMode } from '../types/ecosystem';
 
+/** A provider can put the shell line in tool_name. Prefer its typed native kind. */
+export function eventToolName(event: Pick<CueMeshPromptEvent, 'data'>) {
+  const { tool_name: name, kind, tool_transport: transport } = event.data;
+  if (transport !== 'mcp' && (kind === 'fileChange' || kind === 'webSearch' || kind === 'commandExecution')) {
+    return kind;
+  }
+  return typeof name === 'string' ? name.trim() || undefined : undefined;
+}
+
 export function visibleActivitySteps(steps: readonly ExecutionStep[], displayMode?: ReasoningDisplayMode) {
   return steps.filter(step => {
     if (step.id.startsWith('step_cuemesh_') || step.id === 'step_mem_layers' ||
         /^(?:5-Layer Personal Context|CueMesh Run)/i.test(step.text)) return false;
-    if (displayMode === 'steps_only' && step.kind === 'summary') return false;
+    if (displayMode === 'steps_only' && (step.kind === 'summary' || isPublicProgressStep(step))) return false;
     return true;
   });
 }
@@ -56,12 +65,13 @@ export function commandSummary(event: CueMeshPromptEvent): ExecutionStep['comman
   const receipt = parseCommandReceipt(event.data.command_receipt);
   if (!receipt || receipt.run_id !== event.data.run_id ||
       (event.data.attempt != null && receipt.attempt !== event.data.attempt)) return;
-  return { exitCode: receipt.exit_code, output: receipt.output_summary && publicActivityText(receipt.output_summary) };
+  return { exitCode: receipt.exit_code, output: receipt.output_summary && publicActivityText(receipt.output_summary),
+    ...(Number.isFinite(receipt.elapsed_ms) ? { elapsedMs: receipt.elapsed_ms } : {}) };
 }
 
 export function publicActivities(steps: readonly ExecutionStep[], active: boolean): AgentActivity[] {
   return steps.filter(step => step.kind !== 'summary').map(step => {
-    const status = step.cancelled ? 'cancelled' : step.status === 'done' ? 'completed'
+    const status = step.resultUnknown ? 'pending' : step.cancelled ? 'cancelled' : step.status === 'done' ? 'completed'
       : step.status === 'failed' ? 'failed' : active ? 'running' : 'pending';
     const title = publicActivityText(step.text) || '…';
     const progressTitle = publicProgressLabel(step);

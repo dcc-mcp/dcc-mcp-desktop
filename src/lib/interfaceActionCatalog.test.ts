@@ -46,10 +46,16 @@ describe('interfaceActionCatalog', () => {
 
   it('advertises scoped fields exactly and never exposes a local approval over the bridge', () => {
     const context = { cuemeshOnline: true, isMobile: false, supportsRightPane: true };
-    const ready = { ...context, scopedSession: true, sidebarAvailable: true };
+    const ready = { ...context, scopedSession: true, conversationSession: true, sidebarAvailable: true };
     const available = resolveInterfaceActionCatalog(ready);
     const targeted = resolveInterfaceActionCatalog({ ...ready, targetedDispatch: true });
-    expect(targeted.filter(item => item.currentlyAvailable).length).toBeLessThanOrEqual(24);
+    expect(targeted.filter(item => item.currentlyAvailable).length).toBeLessThanOrEqual(64);
+    for (const id of ['inspect_conversation', 'set_conversation_display']) {
+      expect(targeted.find(item => item.id === id)?.currentlyAvailable).toBe(true);
+      expect(available.find(item => item.id === id)?.unavailableReason).toBe('targeted_dispatch_unavailable');
+      expect(resolveInterfaceActionCatalog({ ...ready, conversationSession: false, targetedDispatch: true })
+        .find(item => item.id === id)?.currentlyAvailable).toBe(false);
+    }
     for (const id of [...ASSISTANT_ACTIONS, 'manage_sidebar', 'compose_home_art', 'inspect_diagram']) {
       expect(targeted.find(item => item.id === id)?.currentlyAvailable).toBe(true);
     }
@@ -181,6 +187,7 @@ describe('interfaceActionCatalog', () => {
       isMobile: false,
       supportsRightPane: true,
       scopedSession: true,
+      conversationSession: true,
       sidebarAvailable: true,
       targetedDispatch: true,
     });

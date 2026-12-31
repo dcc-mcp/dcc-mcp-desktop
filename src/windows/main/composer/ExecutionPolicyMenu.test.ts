@@ -161,14 +161,55 @@ it('only maps equivalent approval levels to visible choices', () => {
   expect(policySelection({ ...base, provider: 'model-api' })).toBeNull();
 });
 
-it('keeps full access in the permission picker but never writes it from an unsupported host', async () => {
+it.each([
+  ['hostRequired', base],
+  ['readOnly', { ...base, can_write: false }],
+  ['provider', { ...base, provider: 'model-api' as const }],
+] as const)('explains why full access is unavailable (%s) without offering a grant', async (reason, policy) => {
+  vi.mocked(cuemeshClient.getSessionPolicy).mockResolvedValueOnce(policy);
   await mount();
   const row = choice('full');
-  expect(row.props['data-unavailable-access']).toBe('noBridge');
+  expect(row.props['data-unavailable-access']).toBe(reason);
   expect(row.props.role).toBe('radio');
   expect(row.props.disabled).toBe(true);
   act(() => row.props.onClick());
   expect(view.root.findAllByType('dialog')).toHaveLength(0);
+  expect(cuemeshClient.updateSessionPolicy).not.toHaveBeenCalled();
+});
+
+it('presents a retryable policy read separately from an unsupported engine', async () => {
+  vi.mocked(cuemeshClient.getSessionPolicy).mockRejectedValueOnce(new SessionPolicyError('unavailable'));
+  await mount();
+  expect(choice('full').props['data-unavailable-access']).toBe('readFailed');
+  await act(async () => view.root.findByProps({ className: 'dcc-policy-reload' }).props.onClick());
+  expect(choice('full').props['data-unavailable-access']).toBe('hostRequired');
+  expect(cuemeshClient.updateSessionPolicy).not.toHaveBeenCalled();
+});
+
+it('allows refresh after a native busy review block when the conversation is idle', async () => {
+  const { rememberReviewBlock } = await import('../../../api/accessReview');
+  const row = { ...base };
+  rememberReviewBlock(row, 'busy');
+  vi.mocked(cuemeshClient.getSessionPolicy).mockResolvedValueOnce(row);
+  await mount();
+  expect(choice('full').props['data-unavailable-access']).toBe('busy');
+  await act(async () => view.root.findByProps({ className: 'dcc-policy-reload' }).props.onClick());
+  expect(cuemeshClient.getSessionPolicy).toHaveBeenCalledTimes(2);
+  expect(choice('full').props['data-unavailable-access']).toBe('hostRequired');
+});
+
+it('rechecks once when the operator returns after a background inspection', async () => {
+  const { rememberReviewBlock } = await import('../../../api/accessReview');
+  const row = { ...base };
+  rememberReviewBlock(row, 'background');
+  vi.mocked(cuemeshClient.getSessionPolicy).mockResolvedValueOnce(row);
+  vi.stubGlobal('window', new EventTarget());
+  await mount();
+  expect(choice('full').props['data-unavailable-access']).toBe('background');
+  await act(async () => { window.dispatchEvent(new Event('focus')); });
+  expect(choice('full').props['data-unavailable-access']).toBe('hostRequired');
+  await act(async () => { window.dispatchEvent(new Event('focus')); });
+  expect(cuemeshClient.getSessionPolicy).toHaveBeenCalledTimes(2);
   expect(cuemeshClient.updateSessionPolicy).not.toHaveBeenCalled();
 });
 
@@ -199,13 +240,16 @@ describe('usePermissionStatus', () => {
 
   it('maps local, locked, revoked, full-access, and provider policy modes', () => {
     const mountProbe = (session: string | null, locked = false) => {
-      act(() => { view = create(createElement(Probe, { session, agent: 'lead', locked })); });
+      act(() => {
+        view?.unmount();
+        view = create(createElement(Probe, { session, agent: 'lead', locked }));
+      });
       return view.root.findByType('span').props;
     };
 
-    useWorkbenchStore.setState({ permissionMode: 'approval' });
+    act(() => { useWorkbenchStore.setState({ permissionMode: 'approval' }); });
     expect(mountProbe(null)['data-label']).toBeTruthy();
-    useWorkbenchStore.setState({ permissionMode: 'auto' });
+    act(() => { useWorkbenchStore.setState({ permissionMode: 'auto' }); });
     expect(mountProbe(null)['data-label']).toBeTruthy();
     expect(mountProbe('shot', true)['data-label']).toBe('');
 

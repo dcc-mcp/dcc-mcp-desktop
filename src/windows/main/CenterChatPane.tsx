@@ -59,6 +59,7 @@ import { playUiSound } from '../../lib/uiSounds';
 import { AttachedFileCardList } from '../../components/AgUiWidgets';
 import { BotGeometricAvatar } from '../../components/BotGeometricAvatar';
 import { ActivityTraceDisclosure } from '../../components/chat/ActivityTraceDisclosure';
+import { useThreadActivity } from './useThreadActivity';
 import { TurnOutputAction, TurnOutputScope } from '../../components/chat/TurnOutputScope';
 import { resolveAssistantTurnPresentation } from '../../lib/assistantTurnPresentation';
 import { GeneratedImageCard } from '../../components/chat/GeneratedImageCard';
@@ -175,6 +176,11 @@ function resolveUserBubbleClass(chatSkin: ChatSkinId): string {
       return 'border border-[var(--dcc-card-border)] bg-[var(--dcc-user)] px-4 py-2.5';
   }
 }
+
+// Tracks the single turn that currently owns browser speechSynthesis so a
+// superseded turn unmounting before its async cancellation callback cannot
+// stop the replacement turn's read-aloud.
+let activeReadAloud: { utterance: SpeechSynthesisUtterance; release: () => void } | null = null;
 
 const TurnItem = memo(function TurnItem({
   turn,
@@ -326,6 +332,17 @@ const TurnItem = memo(function TurnItem({
   // Identity of the currently active utterance. Superseded/cancelled utterances
   // must not flip `speakingReply` after a replacement has started speaking.
   const activeUtteranceRef = useRef<SpeechSynthesisUtterance | null>(null);
+  useEffect(() => () => {
+    const utter = activeUtteranceRef.current;
+    if (!utter) return;
+    activeUtteranceRef.current = null;
+    if (activeReadAloud?.utterance === utter) {
+      activeReadAloud = null;
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+      }
+    }
+  }, []);
   const [speechRate, setSpeechRate] = useState<number>(() => {
     try {
       const saved = Number(window.localStorage.getItem('dcc.tts.rate'));
@@ -358,18 +375,26 @@ const TurnItem = memo(function TurnItem({
       .replace(/\s+/g, ' ')
       .trim();
     if (!clean) return;
-    // Cancel any in-flight utterance first; its late onend/onerror callbacks
-    // will be ignored once `activeUtteranceRef` points at the replacement.
+    // Release any superseded turn's ownership synchronously before cancelling,
+    // so its unmount cleanup cannot cancel this replacement utterance.
+    const previous = activeReadAloud;
+    activeReadAloud = null;
+    previous?.release();
     window.speechSynthesis.cancel();
     const utter = new SpeechSynthesisUtterance(clean.slice(0, 2400));
     utter.lang = /[\u4e00-\u9fff]/.test(clean) ? 'zh-CN' : 'en-US';
     utter.rate = rate;
-    activeUtteranceRef.current = utter;
-    const clearIfCurrent = () => {
+    const release = () => {
       if (activeUtteranceRef.current === utter) {
         activeUtteranceRef.current = null;
         setSpeakingReply(false);
       }
+    };
+    activeUtteranceRef.current = utter;
+    activeReadAloud = { utterance: utter, release };
+    const clearIfCurrent = () => {
+      if (activeReadAloud?.utterance === utter) activeReadAloud = null;
+      release();
     };
     utter.onend = clearIfCurrent;
     utter.onerror = clearIfCurrent;
@@ -383,8 +408,12 @@ const TurnItem = memo(function TurnItem({
       return;
     }
     if (speakingReply) {
-      window.speechSynthesis.cancel();
+      const utter = activeUtteranceRef.current;
       activeUtteranceRef.current = null;
+      if (utter && activeReadAloud?.utterance === utter) {
+        activeReadAloud = null;
+        window.speechSynthesis.cancel();
+      }
       setSpeakingReply(false);
       playUiSound('speaker-off');
       return;
@@ -1298,10 +1327,12 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
   );
   const isSpecialistActive = Boolean(activeAgentObj && activeAgentObj.id !== leadAgentId);
   const chatAgentId = activeAgentObj?.id || activeThread?.agentId || leadAgentId;
-  const turns = useMemo(
+  const visibleTurns = useMemo(
     () => (activeThread?.turns ?? []).filter((turn) => !isProactiveTurn(turn)),
     [activeThread?.turns],
   );
+  const { turns, status: activityHistory } = useThreadActivity(activeThread, visibleTurns, workbench.liveRosterRevision,
+    workbench.cuemeshOnline && reasoningDisplayMode !== 'hidden');
   const activeSessionId = activeThread?.cuemeshSessionId ?? '';
   const connection = cuemeshClient.getConnectionRevision();
   const lastChange = workbench.modelChanges?.at(-1);
@@ -1517,6 +1548,8 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
     <main ref={paneRef} data-conversation-start={showWelcome && !embedded && !bottomDock ? true : undefined}
       data-creative-home={landing || undefined}
       data-session-id={activeSessionId || undefined}
+      data-conversation-display={reasoningDisplayMode}
+      data-activity-history={activityHistory}
       data-session-draft={activeThread?.isDraft ? 'true' : 'false'}
       className="dcc-chat-pane relative flex min-w-0 flex-1 flex-col overflow-hidden bg-[var(--dcc-canvas)]">
       <AttachmentDropHint active={dropActive} />
@@ -2165,7 +2198,7 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
                     : 'transition-all'
                 }
               >
-                <TurnOutputScope key={JSON.stringify([activeSessionId, turn.runId || turn.id])}>
+                <TurnOutputScope key={JSON.stringify([activeSessionId, turn.runId || turn.id, reasoningDisplayMode])}>
                   <TurnItem turn={turn} sessionId={activeSessionId}
                     portrait={(mobile || embedded) && turn === latestTurn && turn.agentId === leadAgentId}
                     outcome={turn === latestTurn && turn.runId && lastResult?.runId === turn.runId &&

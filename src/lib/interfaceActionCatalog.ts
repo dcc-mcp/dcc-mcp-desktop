@@ -14,8 +14,10 @@ import { actionFields, ASSISTANT_ACTIONS, isAssistantAction, libraryKinds, type 
 import { MANAGE_SIDEBAR_INPUT_SCHEMA, SIDEBAR_OPERATIONS } from './personalSidebar/contract';
 
 import { HOME_ART_SCHEMA, layouts, palettes, scenes } from './homeArt';
+import { conversationDisplayModes } from '../types/ecosystem';
+import { isConversationAction } from './conversationDisplay';
 
-export const INTERFACE_ACTION_CATALOG_VERSION = '1.2.0';
+export const INTERFACE_ACTION_CATALOG_VERSION = '1.3.0';
 
 const views = [
   'home', 'work', 'feed', 'memory', 'agents', 'files', 'automations', 'assay', 'plugins', 'settings',
@@ -82,6 +84,7 @@ export interface InterfaceActionRuntimeContext {
   supportsRightPane: boolean;
   activeCall?: boolean;
   scopedSession?: boolean;
+  conversationSession?: boolean;
   sidebarAvailable?: boolean;
   targetedDispatch?: boolean;
 }
@@ -150,6 +153,23 @@ export const INTERFACE_ACTION_CATALOG: readonly InterfaceActionDefinition[] = [
     inputSchema: MANAGE_SIDEBAR_INPUT_SCHEMA,
     returns: 'Effective sidebar or a review request. A proposal does not authorize a change.',
     summary: 'Inspect personal tabs and propose scoped changes for local approval.',
+  },
+  {
+    id: 'inspect_conversation', surface: 'chat', kind: 'read', callable: true,
+    availability: 'desktop_only', permission: 'surface_bridge', inputs: [],
+    returns: 'Display, persistence, mounted activity counts and the local full access status. No transcript.',
+    summary: 'Inspect execution activity and permission blockers in the active conversation.',
+  },
+  {
+    id: 'set_conversation_display', surface: 'chat', kind: 'write', callable: true,
+    availability: 'desktop_only', permission: 'surface_bridge',
+    inputs: [
+      { name: 'display', type: 'enum', required: true, enumValues: conversationDisplayModes, description: 'Public execution activity.' },
+      { name: 'expected_display', type: 'enum', required: true, enumValues: conversationDisplayModes,
+        description: 'The display returned by inspect_conversation.' },
+    ],
+    returns: 'Saved display, mounted activity counts and permission status, or an explicit failure.',
+    summary: 'Change how execution activity is shown. Does not change permissions.',
   },
   {
     id: 'inspect_diagram', surface: 'workspace', kind: 'read', callable: true,
@@ -526,8 +546,9 @@ export function resolveInterfaceActionCatalog(
         unavailableReason: 'mobile_layout',
       };
     }
-    const scoped = isAssistantAction(entry.id) || entry.id === 'manage_sidebar' || entry.id === 'compose_home_art';
-    if (scoped && !context.scopedSession) {
+    const conversation = isConversationAction(entry.id);
+    const scoped = conversation || isAssistantAction(entry.id) || entry.id === 'manage_sidebar' || entry.id === 'compose_home_art';
+    if (scoped && !(conversation ? context.conversationSession : context.scopedSession)) {
       return { ...entry, currentlyAvailable: false, unavailableReason: 'no_active_session' };
     }
     if (entry.id === 'manage_sidebar' && !context.sidebarAvailable) {

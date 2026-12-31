@@ -3,7 +3,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CueMeshClient } from '../api/cuemeshClient';
-import { agentSkin, buddyName, buddyWindowTitle } from '../lib/buddyIdentity';
+import { agentSkin, buddyName, buddyWindowTitle, profileSkin } from '../lib/buddyIdentity';
 import { assistantPictures, sessionImageIds, sessionPictures } from '../lib/conversationMedia';
 import { parsePersistedMessagesToTurns, useWorkbenchStore } from '../stores/useWorkbenchStore';
 import { galleryColumns, imageShape, publishedPictures } from '../vendor/conversation/images';
@@ -49,13 +49,20 @@ describe('chat attachments and identity', () => {
   });
 
   it('normalizes stock labels without changing custom names or agent IDs', () => {
-    for (const label of ['DCC Body', 'DCC-MCP Desktop', 'DCC Assistant', 'Agent Buddy', 'Voxy', '光仔', '']) {
+    for (const label of ['DCC Body', 'DCC-MCP Desktop', 'DCC Assistant', 'Agent Buddy', 'Voxy', '光仔', '', null, undefined]) {
       expect(buddyName(label)).toBe('DCC Buddy');
       expect(buddyWindowTitle(label)).toBe('DCC Buddy');
     }
     expect(buddyWindowTitle('Voxy Art Team')).toBe('Voxy Art Team · DCC Buddy');
     expect(buddyName('voxy-lead')).toBe('voxy-lead');
+    expect(profileSkin(null)).toBeUndefined();
+    expect(profileSkin('voxy.l')).toBe('classic');
+    expect(profileSkin('voxy.x')).toBe('fold');
+    expect(profileSkin('voxy.c')).toBe('chick');
+    expect(agentSkin(undefined, 'classic')).toBe('classic');
+    expect(agentSkin({ avatar: '方糖' }, 'fold')).toBe('classic');
     expect(agentSkin({ id: 'voxy.x' }, 'classic')).toBe('fold');
+    expect(agentSkin({ name: '团团' }, 'classic')).toBe('fold');
     expect(agentSkin({ name: '小C' }, 'classic')).toBe('chick');
     expect(agentSkin({ name: '小X', profile: 'rig' }, 'classic')).toBe('rig');
     expect(agentSkin({ name: '小X 的项目' }, 'classic')).toBe('classic');

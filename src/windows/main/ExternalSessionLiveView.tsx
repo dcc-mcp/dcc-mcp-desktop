@@ -23,16 +23,15 @@ import {
 import {
   AgentSessionInspectorPanel,
   AgentTurnScrubberRail,
-  AgentTurnTraceBar,
   type AgentInspectorChange,
   type AgentInspectorPr,
   type AgentInspectorSource,
   type AgentInspectorSubagent,
   type AgentTurnScrubberItem,
-  type AgentTurnTraceStep,
 } from '@auroraview/agent-ui/message-rich';
 import { AgentWorkerEmblem } from '@auroraview/agent-ui/session-tree';
 import { formatRelativeIso } from '../../api/assayClient';
+import { ExternalActivityTrace } from './ExternalActivityTrace';
 import { cuemeshClient } from '../../api/cuemeshClient';
 import { linkedDcc } from '../../platform/linkedDcc';
 import {
@@ -562,15 +561,6 @@ export function buildExternalSessionInspectorData(params: {
 
   const prs = extractGithubPrLinks(activeMessages);
   return { parentSession, relatedSubagents, changes, prs };
-}
-
-function buildTraceSteps(tools?: readonly string[] | null): AgentTurnTraceStep[] {
-  if (!tools?.length) return [];
-  return tools.map((tool, idx) => ({
-    id: `tool-${idx}-${tool}`,
-    label: tool,
-    status: 'done',
-  }));
 }
 
 const TARGET_ENGINES: Array<{ id: string; label: string }> = [
@@ -2020,8 +2010,6 @@ export function ExternalSessionLiveView({
                         msg.role === 'assistant'
                           ? formatExternalTurnDuration(prevUser?.timestamp, msg.timestamp)
                           : undefined;
-                      const traceSteps =
-                        msg.role === 'assistant' ? buildTraceSteps(msg.tools) : [];
                       const pictures = normalizeExternalImagePictures(msg.images);
                       const clock = formatClockHhMm(msg.timestamp);
 
@@ -2066,18 +2054,8 @@ export function ExternalSessionLiveView({
                             </>
                           ) : (
                             <div className="space-y-2">
-                              {/* Subtle Turn Duration & Tool Step Disclosure */}
-                              {(durationLabel || traceSteps.length > 0) && (
-                                <AgentTurnTraceBar
-                                  durationLabel={durationLabel ? `用时 ${durationLabel}` : undefined}
-                                  steps={traceSteps}
-                                  summaryLabel={
-                                    !durationLabel && traceSteps.length > 0
-                                      ? `执行了 ${traceSteps.length} 项工具调用`
-                                      : undefined
-                                  }
-                                />
-                              )}
+                              <ExternalActivityTrace sessionId={sessionKey} messageId={msg.id}
+                                tools={msg.tools} duration={durationLabel} />
 
                               {/* Rich Markdown: Mermaid Studio Flowcharts, Embedded Images, File Artifact Cards, Action Links */}
                               <RichMarkdown
@@ -2599,8 +2577,6 @@ export function ExternalSessionLiveView({
                       msg.role === 'assistant'
                         ? formatExternalTurnDuration(prevUser?.timestamp, msg.timestamp)
                         : undefined;
-                    const traceSteps =
-                      msg.role === 'assistant' ? buildTraceSteps(msg.tools) : [];
                     const pictures = normalizeExternalImagePictures(msg.images);
 
                     return (
@@ -2614,17 +2590,8 @@ export function ExternalSessionLiveView({
                           </div>
                         ) : (
                           <div className="space-y-1.5">
-                            {(durationLabel || traceSteps.length > 0) && (
-                              <AgentTurnTraceBar
-                                durationLabel={durationLabel ? `用时 ${durationLabel}` : undefined}
-                                steps={traceSteps}
-                                summaryLabel={
-                                  !durationLabel && traceSteps.length > 0
-                                    ? `执行了 ${traceSteps.length} 项工具调用`
-                                    : undefined
-                                }
-                              />
-                            )}
+                            <ExternalActivityTrace sessionId={activeSplitTab.session.id} messageId={msg.id}
+                              tools={msg.tools} duration={durationLabel} />
                             <RichMarkdown
                               content={msg.text}
                               pictures={pictures}

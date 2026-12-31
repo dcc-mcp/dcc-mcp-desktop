@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { foregroundPolicyClient } from './foregroundPolicyClient';
+import { foregroundPolicyClient, hasPrivateRegistration, nativePolicyClient } from './foregroundPolicyClient';
 import {
-  fullAccessTransition, nativePolicyIssue, policyChoices, prepareSessionFullAccess,
+  fullAccessTransition, nativePolicyIssue, policyChoices, prepareSessionFullAccess, reviewPrerequisite,
   readPolicyProof, readSessionPolicy, resolveBoundSessionPolicy, writeSessionPolicy,
   type SessionPolicy, type SessionPolicyChoice,
 } from './sessionPolicy';
@@ -63,6 +63,55 @@ afterEach(() => {
 });
 
 describe('DCC Buddy protection-only host', () => {
+  it.each([
+    ['policy_focus_required', 'background'], ['policy_host_profile', 'hostProfile'],
+    ['policy_no_launcher', 'registration'], ['policy_unmanaged', 'localConnection'],
+    ['policy_busy', 'busy'], ['policy_stale', 'stale'], ['policy_conflict', 'stale'],
+    ['sensitive arbitrary diagnostic', 'unverified'],
+  ])('projects only a closed readiness code from %s', async (failure, reason) => {
+    vi.stubGlobal('window', { __TAURI_INTERNALS__: {}, location: { search: '' }, localStorage: { getItem: () => null } });
+    const service = 'http://127.0.0.1:7474';
+    publicRoutes(snapshot());
+    const record = await readSessionPolicy(client, scope);
+    const call = vi.fn().mockRejectedValue(failure);
+    const native = nativePolicyClient(call);
+    const operator = { origin: service, current: () => true, read: vi.fn() };
+    expect(await native.inspect(scope, record, operator)).toBe(reason);
+    expect(await native.prepare(scope, record, operator)).toBeNull();
+    expect(reviewPrerequisite(record)).toBe(reason);
+    expect(hasPrivateRegistration(record)).toBe(false);
+    expect(operator.read).not.toHaveBeenCalled();
+    expect(call.mock.calls.map(([args]) => args.action)).toEqual([{ kind: 'inspect' }, { kind: 'inspect' }]);
+    expect(JSON.stringify(record)).not.toContain(failure);
+    expect(reviewPrerequisite(structuredClone(record))).toBe('hostRequired');
+  });
+
+  it('can inspect a valid native response without creating a selection or activating a grant', async () => {
+    vi.stubGlobal('window', { __TAURI_INTERNALS__: {}, location: { search: '' }, localStorage: { getItem: () => null } });
+    publicRoutes(snapshot());
+    const record = await readSessionPolicy(client, scope);
+    const call = vi.fn(async ({ scope: native }) => ({ scope: native, verified: true, revision: record.revision }));
+    const native = nativePolicyClient(call);
+    const operator = { origin: 'http://127.0.0.1:7474', current: () => true };
+    expect(await native.inspect(scope, record, operator)).toBeNull();
+    expect(record.capabilities.full_access_per_run).toBeUndefined();
+    expect(hasPrivateRegistration(record)).toBe(false);
+    expect(call).toHaveBeenCalledOnce();
+    expect(call.mock.calls[0][0].action).toEqual({ kind: 'inspect' });
+    expect(await native.inspect(scope, record, { ...operator, current: () => false })).toBe('stale');
+    expect(call).toHaveBeenCalledOnce();
+  });
+
+  it('does not treat bearer authentication as the local owner connection', async () => {
+    publicRoutes(snapshot());
+    const tokenClient = { ...client, getAuthHeaders: () => ({ Authorization: 'Bearer placeholder' }) };
+    const record = await readSessionPolicy(tokenClient, scope);
+    expect(record.can_write).toBe(true);
+    expect(reviewPrerequisite(record)).toBe('localConnection');
+    expect(await prepareSessionFullAccess(tokenClient, scope, record)).toBeNull();
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
   it.each(['new', 'saved', 'native readback'] as const)(
     'keeps the store disabled for a %s full-access hint with no private bridge', async source => {
       const row = snapshot();

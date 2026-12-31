@@ -18,8 +18,6 @@ mod local_runtimes;
 pub(crate) mod management;
 mod ownership;
 mod web_assets;
-#[cfg(windows)]
-mod workbuddy_command;
 
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};

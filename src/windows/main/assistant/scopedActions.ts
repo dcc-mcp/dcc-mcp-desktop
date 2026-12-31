@@ -5,6 +5,8 @@ import { useWorkbenchStore, type WorkbenchState } from '../../../stores/useWorkb
 import { materialThreads } from '../materialSearch';
 import { setWorkbenchPanels } from '../workbenchPanels';
 import { bindDesktopRead } from './scope';
+import { isConversationAction } from '../../../lib/conversationDisplay';
+import { conversationAction } from './conversationActions';
 
 export function scopedSession(state: WorkbenchState) {
   const active = state.threads.find(thread => thread.id === state.activeThreadId);
@@ -29,6 +31,7 @@ export async function dispatchScopedAction(
   clientId: string,
   current: () => boolean,
 ): Promise<ScopedResult> {
+  if (isConversationAction(event.action)) return conversationAction(event, clientId, current);
   const state = useWorkbenchStore.getState();
   const session = scopedSession(state);
   if (!session || event.targetClientId !== clientId || event.sessionId !== session ||

@@ -144,8 +144,12 @@ async function preflight(side: Selected) {
     check(snapshot.policy.state === 'unsupported' && !snapshot.policy.canRestrict &&
       snapshot.nativeMode && ['plan', 'read-only'].includes(snapshot.nativeMode.current), 'mode-not-restored');
   }
+  const access = snapshot.policy.fullAccess;
+  const reason = snapshot.policy.state === 'unsupported' ? 'provider' : 'localConnection';
+  check(access.agentCanGrant === false && access.state === 'unavailable' && access.reason === reason,
+    'unexpected-review-authority');
   report({ stage, permission: snapshot.policy.state, nativeMode: snapshot.nativeMode?.current ?? null,
-    modelConfirmed: true });
+    fullAccess: access.reason, agentCanGrant: access.agentCanGrant, modelConfirmed: true });
   return { revision: snapshot.policy.revision, expectedMode: snapshot.nativeMode?.current };
 }
 
@@ -235,6 +239,8 @@ function inspectFromAgent(input: { origin: string; instance: string; token: stri
     : saved?.provider === 'generic-acp' && saved.state === 'unsupported' &&
       ['plan', 'read-only'].includes(result.result.nativeMode?.current);
   check(result.result.activity === 'idle' && bounded, 'permission-mismatch');
+  check(saved.fullAccess?.agentCanGrant === false && saved.fullAccess?.state === 'unavailable' &&
+    saved.fullAccess.reason === (saved.state === 'unsupported' ? 'provider' : 'localConnection'), 'agent-review-mismatch');
   check(!conflict.ok && conflict.code === 'selection_changed', 'preflight-accepted-stale-model');
   check(checked.ok && checked.result.submitted === false && checked.result.model === side.model &&
     checked.result.effort === expected.expectedEffort && checked.result.policy.revision === proof.revision &&

@@ -2,6 +2,8 @@ import { isLiveCallActive } from '@dcc-mcp/live-call/types';
 import { cuemeshClient, type CueMeshRunRecord } from '../api/cuemeshClient';
 import { foregroundPolicyClient, hasPrivateRegistration } from '../api/foregroundPolicyClient';
 import type { CueMeshRunCapabilities } from '../api/runAdmission';
+import { describeReview, type AccessReviewBlock, type AccessReviewStatus } from '../api/accessReview';
+import { reviewPrerequisite } from '../api/sessionPolicy';
 import { fullAccessTransition, policyRequiresElevation, SessionPolicyError, type SessionPolicy, type SessionPolicyScope } from '../api/sessionPolicy';
 import i18n from '../i18n';
 import { isDraftThreadId } from '../lib/threadLifecycle';
@@ -13,7 +15,8 @@ import { resolveRuntimeProvider } from '../windows/main/cuemesh/runtimeContract'
 import { selectedEngine } from './engineTurn';
 import { submitDirectText } from './directText';
 import {
-  fullAccessConfirmed, resolveSessionPolicyForDispatch, useSessionPolicyStore, verifyFullAccessForDispatch,
+  fullAccessConfirmed, resolveSessionPolicyForDispatch, sameSessionPolicyScope, supportsFullAccess,
+  useSessionPolicyStore, verifyFullAccessForDispatch,
 } from './sessionPolicy';
 import { useLiveCallStore } from './useLiveCallStore';
 import { resolveCurrentSurfaceSource, useWorkbenchStore, type WorkbenchState } from './useWorkbenchStore';
@@ -101,23 +104,60 @@ function busy(state: WorkbenchState, thread: WorkbenchThread, admittingTurn?: st
       (memory.sensor_state?.pending_autonomy_tasks ?? 0) > 0));
 }
 
-function eligible(scope: SessionPolicyScope | null, policy: SessionPolicy | null | undefined, admittingTurn?: string) {
-  if (!scope || !policy || policy.session_id !== scope.sessionId || policy.revoked || policy.can_write !== true ||
-      !fullAccessTransition(policy) || typeof confirmedTransport() !== 'function' || isDraftThreadId(scope.sessionId) ||
-      scope.sessionId.startsWith('personal_') || scope.connectionRevision !== cuemeshClient.getConnectionRevision() ||
-      !isTauriShell() || !usesManagedCueMeshOrigin(cuemeshClient.getBaseUrl()) || resolveCurrentSurfaceSource() !== 'desktop') return false;
+/** Shared workbench-state blocker checks, independent of private consent or policy selection. */
+export function workbenchAccessBlock(scope: SessionPolicyScope, admittingTurn?: string): AccessReviewBlock | null {
   const state = useWorkbenchStore.getState();
   if (state.railView !== 'home' || !state.cuemeshOnline || state.bootstrapPhase !== 'ready' ||
-      state.liveRosterRevision !== scope.connectionRevision || state.activeAgentId !== scope.agentId ||
-      state.persistentMode || state.pendingModelWrite || state.runtimeChangePending || state.voiceListening ||
-      state.composerVoiceMeta || isLiveCallActive(useLiveCallStore.getState().phase) ||
-      selectedEngine(state, scope.connectionRevision)) return false;
+      state.liveRosterRevision !== scope.connectionRevision || state.activeAgentId !== scope.agentId) return 'stale';
+  if (state.persistentMode) return 'continuous';
+  if (state.pendingModelWrite || state.runtimeChangePending) return 'pending';
+  if (state.voiceListening || state.composerVoiceMeta || isLiveCallActive(useLiveCallStore.getState().phase)) return 'inCall';
+  if (selectedEngine(state, scope.connectionRevision)) return 'engineOverride';
   const matches = state.threads.filter(t => t.cuemeshSessionId === scope.sessionId);
   const thread = matches[0];
-  return matches.length === 1 && thread.id === state.activeThreadId && thread.agentId === scope.agentId &&
-    !thread.isDraft && !isDraftThreadId(thread.id) && !thread.scheduledJobId && !thread.createdByPersonal &&
-    !thread.dispatchedFromThreadId && !thread.sourceChannel && thread.threadKind !== 'voice' &&
-    !busy(state, thread, admittingTurn) && nativeRuntime(state, scope, policy);
+  if (matches.length !== 1 || thread.id !== state.activeThreadId || thread.agentId !== scope.agentId) return 'stale';
+  if (thread.isDraft || isDraftThreadId(thread.id) || thread.scheduledJobId || thread.createdByPersonal ||
+      thread.dispatchedFromThreadId || thread.sourceChannel || thread.threadKind === 'voice') return 'localChat';
+  if (busy(state, thread, admittingTurn)) return 'busy';
+  return null;
+}
+
+function foregroundBlock(scope: SessionPolicyScope | null, policy: SessionPolicy | null | undefined,
+  admittingTurn?: string): AccessReviewBlock | null {
+  if (!scope || !policy || policy.session_id !== scope.sessionId ||
+      scope.connectionRevision !== cuemeshClient.getConnectionRevision()) return 'stale';
+  if (isDraftThreadId(scope.sessionId)) return 'draft';
+  if (scope.sessionId.startsWith('personal_')) return 'localChat';
+  if (policy.revoked || policy.can_write !== true || !fullAccessTransition(policy)) return 'unverified';
+  if (typeof confirmedTransport() !== 'function' || !isTauriShell() ||
+      resolveCurrentSurfaceSource() !== 'desktop') return 'hostRequired';
+  if (!usesManagedCueMeshOrigin(cuemeshClient.getBaseUrl())) return 'localConnection';
+  const block = workbenchAccessBlock(scope, admittingTurn);
+  if (block) return block;
+  return nativeRuntime(useWorkbenchStore.getState(), scope, policy) ? null : 'runtime';
+}
+
+function eligible(scope: SessionPolicyScope | null, policy: SessionPolicy | null | undefined, admittingTurn?: string) {
+  return foregroundBlock(scope, policy, admittingTurn) === null;
+}
+
+/** Read-only projection for the permission picker, automation and diagnostics. */
+export function accessReviewStatus(scope: SessionPolicyScope | null, busy = false, live = false): AccessReviewStatus {
+  if (live) return describeReview('inCall');
+  if (busy) return describeReview('busy');
+  if (!scope) return describeReview('draft');
+  const { state } = useSessionPolicyStore.getState();
+  if (!sameSessionPolicyScope(scope, state.scope) ||
+      state.status === 'idle' || state.status === 'loading' || state.status === 'saving') return describeReview('checking');
+  if (state.status === 'revoked') return describeReview('revoked');
+  if (state.status === 'stale' || state.status === 'conflict') return describeReview('stale');
+  if (state.status === 'unsupported') return describeReview('provider');
+  if (state.error === 'forbidden') return describeReview('readOnly');
+  if (!state.policy || state.status !== 'ready') return describeReview('readFailed');
+  const reason = reviewPrerequisite(state.policy);
+  if (reason) return describeReview(reason);
+  if (!supportsFullAccess(state.policy)) return describeReview('unverified');
+  return describeReview(foregroundBlock(scope, state.policy), fullAccessConfirmed(scope, state.policy));
 }
 
 /** Eligibility is independent of the policy store's ready/saving transition. */
