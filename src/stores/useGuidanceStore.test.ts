@@ -184,3 +184,51 @@ describe('enterSpace guards', () => {
     expect(useGuidanceStore.getState().visitedSpaceIds).toEqual([]);
   });
 });
+
+describe('skipped onboarding', () => {
+  const initial = useGuidanceStore.getState();
+
+  beforeEach(() => {
+    vi.stubGlobal('window', {
+      localStorage: { getItem: () => null, setItem: vi.fn() },
+    });
+    useGuidanceStore.setState({
+      ...initial,
+      onboardingStatus: 'skipped',
+      checklistHiddenInSidebar: false,
+      checklistPinnedInSidebar: false,
+    });
+  });
+
+  afterEach(() => {
+    useGuidanceStore.setState(initial, true);
+    vi.unstubAllGlobals();
+  });
+
+  it('keeps launch quiet after a skip while allowing Settings to reopen it', () => {
+    expect(resolveLaunchGuidance({
+      persisted: baseState({ onboardingStatus: 'skipped', lastLaunchedVersion: null }),
+      currentVersion: '0.1.20', isEmbeddedDcc: false, isMobileWeb: false, isTauriDesktop: true,
+    })).toEqual({ action: 'none' });
+  });
+
+  it('pins and unpins the sidebar checklist when toggling visibility', () => {
+    const setItem = window.localStorage.setItem as ReturnType<typeof vi.fn>;
+    useGuidanceStore.getState().setChecklistHiddenInSidebar(false);
+    expect(useGuidanceStore.getState().checklistHiddenInSidebar).toBe(false);
+    expect(useGuidanceStore.getState().checklistPinnedInSidebar).toBe(true);
+    expect(setItem).toHaveBeenCalled();
+
+    const savedShow = JSON.parse(String(setItem.mock.calls.at(-1)?.[1])) as PersistedGuidanceState;
+    expect(savedShow.checklistHiddenInSidebar).toBe(false);
+    expect(savedShow.checklistPinnedInSidebar).toBe(true);
+
+    useGuidanceStore.getState().setChecklistHiddenInSidebar(true);
+    expect(useGuidanceStore.getState().checklistHiddenInSidebar).toBe(true);
+    expect(useGuidanceStore.getState().checklistPinnedInSidebar).toBe(false);
+
+    const savedHide = JSON.parse(String(setItem.mock.calls.at(-1)?.[1])) as PersistedGuidanceState;
+    expect(savedHide.checklistHiddenInSidebar).toBe(true);
+    expect(savedHide.checklistPinnedInSidebar).toBe(false);
+  });
+});

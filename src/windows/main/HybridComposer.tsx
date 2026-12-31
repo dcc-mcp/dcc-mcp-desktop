@@ -2887,7 +2887,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
                   className="overflow-hidden rounded-[10px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)]">
                   <Suspense fallback={<p className="p-3 text-xs">{t('executionPolicy.status.loading')}</p>}>
                     <ExecutionPolicyMenu
-                      key={activeThreadId || activeAgentId}
+                      key={`${policySession ?? 'draft'}:${activeThread?.agentId || activeAgentId || leadAgentId}:${workbench.liveRosterRevision}`}
                       sessionId={policySession}
                       agentId={activeThread?.agentId || activeAgentId || leadAgentId}
                       busy={isRunning || workbench.runtimeChangePending || !!workbench.pendingModelWrite || !!selectedPlan}

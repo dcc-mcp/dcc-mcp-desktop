@@ -30,11 +30,12 @@ describe('desktop update disclosure', () => {
   it.each([
     ['DCC_BUDDY_CUA_BUSY', 'desktopUpdate.cuaBusy'],
     ['DCC_BUDDY_CUA_ACCESS', 'desktopUpdate.cuaAccess'],
+    ['DCC_BUDDY_CUA_STALE', 'desktopUpdate.cuaStale'],
   ])('offers a fresh check after %s without replaying the install', (errorMessage, key) => {
     updater.setState({ phase: 'error', updateModalOpen: true, availableVersion: '2.0.0', errorMessage });
     const output = render(createElement(UpdateReleaseModal));
     expect(output).toContain(i18n.t(key));
-    expect(output).toContain('dcc-cua.exe');
+    expect(output).toContain('DCC-CUA');
     expect(output).toContain('desktop-update-recheck');
     expect(output).not.toContain('install-update');
     expect(output).not.toContain(errorMessage);

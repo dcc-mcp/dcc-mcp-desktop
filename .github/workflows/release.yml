@@ -246,14 +246,16 @@ jobs:
           fi
           if [[ "$RUNNER_OS" == "Windows" ]]; then
             vx just desktop-smoke ${{ matrix.platform }}
-            vx node node_modules/@tauri-apps/cli/tauri.js bundle --target ${{ matrix.platform }} \
+              vx node scripts/ci/node-env.mjs node node_modules/@tauri-apps/cli/tauri.js bundle --target ${{ matrix.platform }} \
               --bundles ${{ matrix.bundles }} --config src-tauri/tauri.windows-release.conf.json
           else
             vx just desktop-bundle ${{ matrix.platform }} ${{ matrix.bundles }}
           fi
       - name: Start all pinned sidecars on the target OS
         if: matrix.platform != 'x86_64-apple-darwin'
-        run: vx node scripts/ci/smoke-sidecars.mjs ${{ matrix.platform }}
+        run: |
+          vx just verify-static-sidecars ${{ matrix.platform }}
+          vx node scripts/ci/smoke-sidecars.mjs ${{ matrix.platform }}
       - name: Verify bundle outputs & updater signatures
         run: vx just verify-bundle ${{ matrix.validation }} ${{ matrix.platform }}
       - name: Verify the embedded Assistant ZIP in NSIS and MSI

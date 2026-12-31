@@ -30,6 +30,11 @@ export function sameSessionPolicyScope(a: SessionPolicyScope | null, b: SessionP
   return !!a && !!b && a.connectionRevision === b.connectionRevision && a.agentId === b.agentId && a.sessionId === b.sessionId;
 }
 
+/** Stable DOM and component identity for a permission card bound to one session. */
+export function sessionPolicyBindingKey(scope: SessionPolicyScope | null): string {
+  return scope ? `${scope.connectionRevision}:${scope.agentId}:${scope.sessionId}` : 'draft';
+}
+
 function empty(scope: SessionPolicyScope | null, status: SessionPolicyState['status'], error: SessionPolicyErrorCode | null = null): SessionPolicyState {
   return { scope, status, policy: null, choices: [], canSave: false, error };
 }

@@ -2,6 +2,7 @@
   "binaries": [
     {
       "name": "dcc-mcp-server",
+      "format": "static-executable",
       "repository": "dcc-mcp/dcc-mcp-core",
       "releaseTag": "v0.22.6",
       "targets": {
@@ -25,6 +26,7 @@
     },
     {
       "name": "dccmcp",
+      "format": "static-executable",
       "repository": "dcc-mcp/dcc-mcp-cli",
       "releaseTag": "v0.23.4",
       "targets": {
@@ -48,6 +50,7 @@
     },
     {
       "name": "agent-buddy-daemon",
+      "format": "static-executable",
       "repository": "dcc-mcp/agent-buddy",
       "releaseTag": "v0.3.7",
       "targets": {
@@ -71,6 +74,7 @@
     },
     {
       "name": "dcc-cua",
+      "format": "static-executable",
       "repository": "dcc-mcp/dcc-cua",
       "releaseTag": "v1.36.1",
       "targets": {
@@ -102,6 +106,7 @@
     },
     {
       "name": "magpie-cli",
+      "format": "static-executable",
       "repository": "yetone/magpie-releases",
       "releaseTag": "v0.1.6829",
       "targets": {

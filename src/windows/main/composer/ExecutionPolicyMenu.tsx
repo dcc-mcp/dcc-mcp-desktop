@@ -4,6 +4,7 @@ import { Check, FolderPen, ListChecks, LockKeyhole, RotateCw, Settings2, ShieldA
 import { canInheritEnginePermissions, draftPermissionChoice, useWorkbenchStore } from '../../../stores/useWorkbenchStore';
 import {
   sameSessionPolicyScope, sessionPolicyScope, useSessionPolicyStore,
+  sessionPolicyBindingKey,
   type SessionPolicyChoice,
 } from '../../../stores/sessionPolicy';
 import type { SessionPolicyErrorCode } from '../../../api/sessionPolicy';
@@ -93,7 +94,9 @@ export function ExecutionPolicyMenu({ sessionId, agentId, busy, live, liveMode, 
     setFailure(saved.error);
   }
 
-  return <div className="dcc-policy-sheet dcc-scroll-thin" data-testid="execution-policy-panel">
+  return <div className="dcc-policy-sheet dcc-scroll-thin" data-testid="execution-policy-panel"
+    data-policy-binding={sessionPolicyBindingKey(scope)} data-policy-session-id={scope?.sessionId ?? undefined}
+    data-policy-agent-id={scope?.agentId ?? undefined}>
     <header>
       <h3>{t('executionPolicy.title')}</h3>
       <span>{live && liveMode ? t(liveMode === 'read-only' ? 'executionPolicy.callRead' : 'executionPolicy.callWorkspace')

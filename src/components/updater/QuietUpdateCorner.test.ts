@@ -86,7 +86,7 @@ describe('QuietUpdateCorner structured diagnostics', () => {
     const trigger = view!.root.findByProps({ 'data-testid': 'quiet-update-corner-action' });
     expect(trigger.props.title).toBe(i18n.t('desktopUpdate.cuaBusy'));
     act(() => { trigger.props.onClick(); });
-    expect(JSON.stringify(view!.toJSON())).toContain('dcc-cua.exe');
+    expect(JSON.stringify(view!.toJSON())).toContain('DCC-CUA');
     act(() => { useDesktopUpdaterStore.setState({ errorMessage: 'private-path' }); });
     expect(trigger.props.title).toBe(i18n.t('desktopUpdate.status.error'));
     expect(JSON.stringify(view!.toJSON())).not.toContain('private-path');

@@ -139,6 +139,7 @@ export interface PersistedGuidanceState {
   preferredDccStack: string[];
   microTourCompleted: boolean;
   checklistHiddenInSidebar: boolean;
+  checklistPinnedInSidebar?: boolean;
   checklistFlags: ChecklistFlags;
   botPromoDismissed: boolean;
   lastSeenShowcaseVersion: string | null;

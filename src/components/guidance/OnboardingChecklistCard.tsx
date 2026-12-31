@@ -167,13 +167,23 @@ export function SidebarOnboardingChecklistCard() {
   const { t } = useTranslation();
   const {
     checklistHiddenInSidebar,
+    checklistPinnedInSidebar,
     checklistExpandedInSidebar,
     setChecklistHiddenInSidebar,
     setChecklistExpandedInSidebar,
+    onboardingStatus,
   } = useGuidanceStore();
   const { items, completedCount, totalCount } = useDerivedChecklistMilestones();
 
-  if (checklistHiddenInSidebar || completedCount >= totalCount) return null;
+  // Skipping the first-run wizard suppresses automatic sidebar re-entry, but
+  // an explicit "Show in Sidebar" restore still overrides that suppression.
+  if (
+    checklistHiddenInSidebar ||
+    (onboardingStatus === 'skipped' && !checklistPinnedInSidebar) ||
+    completedCount >= totalCount
+  ) {
+    return null;
+  }
 
   return (
     <section
