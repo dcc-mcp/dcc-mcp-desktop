@@ -16,6 +16,7 @@ import {
   isLiveConnectionCurrent,
   interruptCueMeshLiveSession,
   postCueMeshLiveUtterance,
+  prepareCueMeshLiveOrigin,
   startCueMeshLiveSession,
   subscribeCueMeshLiveEvents,
   updateCueMeshLiveSession,
@@ -74,6 +75,7 @@ import { logTelemetry } from '../lib/telemetryLogger';
  */
 export interface LiveCallTransportHooks {
   voiceDeps?: VoiceDeps;
+  prepareLiveOrigin?: typeof prepareCueMeshLiveOrigin;
   getLiveConfig?: () => Promise<Awaited<ReturnType<typeof getCueMeshLiveConfig>> | null>;
   getLiveSession?: typeof getCueMeshLiveSession;
   startLiveSession?: typeof startCueMeshLiveSession;
@@ -97,6 +99,8 @@ export function liveCallUnavailableMessage(): string | null {
 
 function resolveLiveClient() {
   return {
+    prepareOrigin: transportHooks?.prepareLiveOrigin ??
+      (transportHooks?.getLiveConfig ? undefined : prepareCueMeshLiveOrigin),
     getConfig: transportHooks?.getLiveConfig ?? getCueMeshLiveConfig,
     getSession: transportHooks?.getLiveSession ?? getCueMeshLiveSession,
     startSession: transportHooks?.startLiveSession ?? startCueMeshLiveSession,
@@ -1185,7 +1189,14 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
       dialed.setMuted(get().muted);
       set({ audioStream: dialed.stream as unknown as MediaStream });
 
-      const liveCfg = await withLiveDeadline(resolveLiveClient().getConfig(), 3000, signal).catch(cause => {
+      const client = resolveLiveClient();
+      if (client.prepareOrigin) {
+        // Prepare the managed listener outside the 3000 ms config deadline so
+        // fresh dials without a server session start an offline listener first.
+        await withLiveDeadline(client.prepareOrigin(!!previous), 30_000, signal);
+        if (cancelled()) return;
+      }
+      const liveCfg = await withLiveDeadline(client.getConfig(), 3000, signal).catch(cause => {
         // Older servers may lack /api/v1/live/config. Never swallow transient or
         // auth failures and silently dial with substituted models or voice.
         if (cause instanceof CueMeshLiveError && [404, 405, 501].includes(cause.status)) return null;
@@ -1312,10 +1323,13 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
       const resolvedModel = started.model === undefined ? effectiveModel : started.model;
       const resolvedLabel = resolvedModel === effectiveModel ? requestedLabel : resolvedModel;
       const modelMismatch = effectiveModel != null && started.model !== undefined && started.model !== effectiveModel;
-      const startReceiptStatus = started.lastModelReceipt?.status;
+      const startReceipt = started.lastModelReceipt;
+      const startReceiptStatus = startReceipt?.status;
       const startModelFeedback = startReceiptStatus === 'rejected'
         ? 'rejected'
-        : modelMismatch || (startReceiptStatus !== undefined && startReceiptStatus !== 'verified')
+        : modelMismatch ||
+          (startReceiptStatus !== undefined &&
+            (startReceiptStatus !== 'verified' || startReceipt?.reportedModel !== started.model))
           ? 'unconfirmed'
           : null;
       installOptionSync(owner, started.callId, started.sessionId, started);

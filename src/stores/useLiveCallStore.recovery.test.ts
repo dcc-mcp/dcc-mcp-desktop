@@ -223,6 +223,36 @@ describe('models used for a new voice connection', () => {
     }
   });
 
+  it('prepares an offline managed listener outside the config deadline before reading live config', async () => {
+    const f = fixture();
+    let online = false;
+    const events: string[] = [];
+    const prepareLiveOrigin = vi.fn(async (pinListener = false) => {
+      expect(pinListener).toBe(false);
+      events.push('prepare:start');
+      await new Promise(resolve => setTimeout(resolve, 4000));
+      online = true;
+      events.push('prepare:done');
+      return 'http://127.0.0.1:7474';
+    });
+    configureLiveCallTransportForTest({
+      ...f.hooks,
+      prepareLiveOrigin,
+      getLiveConfig: async () => {
+        events.push(`config:${online ? 'online' : 'offline'}`);
+        if (!online) throw new Error('offline');
+        return config;
+      },
+    });
+    const dialing = state().toggleCall(options);
+    await vi.advanceTimersByTimeAsync(4000);
+    await dialing;
+    expect(prepareLiveOrigin).toHaveBeenCalledOnce();
+    expect(events).toEqual(['prepare:start', 'prepare:done', 'config:online']);
+    expect(state().phase).toBe('live');
+    expect(f.start).toHaveBeenCalledOnce();
+  });
+
   it.each([
     ['model_mismatch', { ...receipt('call_m', 'substituted-model'), modelRevision: 0 }, 'unconfirmed'],
     ['receipt_mismatch', {
@@ -231,6 +261,14 @@ describe('models used for a new voice connection', () => {
       lastModelReceipt: {
         callId: 'call_r', sourceCallId: 'call_r', sessionId, runId: 'run_1',
         model: 'speech-brain', modelRevision: 0, reportedModel: 'other', status: 'mismatch' as const,
+      },
+    }, 'unconfirmed'],
+    ['verified_reported_model_mismatch', {
+      ...receipt('call_v', 'speech-brain'),
+      modelRevision: 0,
+      lastModelReceipt: {
+        callId: 'call_v', sourceCallId: 'call_v', sessionId, runId: 'run_3',
+        model: 'speech-brain', modelRevision: 0, reportedModel: 'other', status: 'verified' as const,
       },
     }, 'unconfirmed'],
     ['receipt_rejected', {

@@ -306,6 +306,11 @@ async function liveStartOrigin(pinListener: boolean): Promise<string> {
   return actual;
 }
 
+/** Ensure the managed local voice listener is online before reading config or dialing. */
+export async function prepareCueMeshLiveOrigin(pinListener = false): Promise<string> {
+  return liveStartOrigin(pinListener);
+}
+
 interface PendingStart {
   connection: LiveCallConnection;
   sessionId: string;
