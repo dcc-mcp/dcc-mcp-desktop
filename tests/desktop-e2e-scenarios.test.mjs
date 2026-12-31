@@ -7,6 +7,7 @@ import {
   assertRunAdmissionResponse,
   classifyScenarioOutcome,
   classifySidebarSessionLookupFailure,
+  evaluateScenarioStreamingEvidence,
   executeScenario,
   extractDispatchedActionId,
   filterSessionRunIds,
@@ -504,13 +505,37 @@ test('buildRealWindowSummary refuses false pass when required scenarios are skip
     assert.equal(parent.scenariosSummary.streamingEvidenceValid, false, `Case ${label} must mark streaming invalid`);
   }
 
-  // Standalone non-window summarizeScenarioReport keeps independent semantics when detail is omitted.
+  // Standalone non-window summarizeScenarioReport keeps independent semantics when detail and mode are omitted.
   const nonWindowScenarios = allSixScenarios.map((entry, index) =>
     index === 0 ? { ...entry, detail: undefined } : entry,
   );
   const nonWindowSummary = summarizeScenarioReport(nonWindowScenarios, { requireExecuted: true });
   assert.equal(nonWindowSummary.releaseQualified, true);
   assert.equal(nonWindowSummary.qualificationStatus, 'qualified');
+
+  // Headless fixture mode must never claim installed release qualification even when all 6 pass.
+  const fixtureSummary = summarizeScenarioReport(nonWindowScenarios, {
+    requireExecuted: true,
+    requireRealWindowTransport: false,
+    mode: 'headless-fixture',
+  });
+  assert.equal(fixtureSummary.releaseQualified, false);
+  assert.equal(fixtureSummary.qualificationStatus, 'incomplete');
+  assert.equal(fixtureSummary.executedPassed, true);
+  assert.equal(fixtureSummary.failed, 0);
+  assert.equal(fixtureSummary.requiredSkipped, 0);
+
+  const fixtureFailedSummary = summarizeScenarioReport(
+    nonWindowScenarios.map((entry, index) => (index === 0 ? { ...entry, status: 'fail' } : entry)),
+    {
+      requireExecuted: true,
+      requireRealWindowTransport: false,
+      mode: 'headless-fixture',
+    },
+  );
+  assert.equal(fixtureFailedSummary.releaseQualified, false);
+  assert.equal(fixtureFailedSummary.qualificationStatus, 'fail');
+  assert.equal(fixtureFailedSummary.executedPassed, false);
 });
 
 test('createAcpFixtureHandler covers streaming, continuation, cancel, and allow/deny permissions', () => {
@@ -1808,6 +1833,64 @@ test('observeTurnStartAndRun rejects unbound streaming evidence from wrong run, 
     assert.equal(result.domTypingObserved, false, `Case ${tc.name} must not record domTypingObserved`);
     assert.equal(result.domRunningObserved, false, `Case ${tc.name} must not record domRunningObserved`);
   }
+});
+
+test('observeTurnStartAndRun does not treat optimistic same-thread DOM running/typing without stream events as streaming', async () => {
+  const result = await observeTurnStartAndRun({
+    origin: 'http://127.0.0.1:12345',
+    sessionId: 'ses-1',
+    knownRunIds: new Set(['run-0']),
+    eventCursorAfter: 4,
+    label: 'optimistic-dom-only',
+    timeoutMs: 100,
+    pollIntervalMs: 5,
+    evalJs: async () => ({
+      typing: true,
+      running: true,
+      activeThreadId: 'ses-1',
+      queuedPromptsCount: 0,
+      composerValueLength: 0,
+      alertText: null,
+    }),
+    requestFn: async (_origin, route) => {
+      if (route === '/api/v1/runs') {
+        return {
+          ok: true,
+          body: {
+            runs: [
+              { id: 'run-0', session_id: 'ses-1' },
+              { id: 'run-1', session_id: 'ses-1' },
+            ],
+          },
+        };
+      }
+      if (route === '/api/v1/runs/run-1') {
+        return { ok: true, body: { id: 'run-1', status: 'completed' } };
+      }
+      return { ok: true, body: { next_after: 4, events: [] } };
+    },
+  });
+  assert.equal(result.runStatus, 'completed');
+  assert.equal(result.domRunningObserved, true);
+  assert.equal(result.domTypingObserved, true);
+  assert.equal(result.firstStreamEvent, null);
+  assert.equal(result.streamingObserved, false);
+
+  const check = evaluateScenarioStreamingEvidence(
+    [
+      {
+        name: REQUIRED_E2E_SCENARIO_NAMES[0],
+        required: true,
+        status: 'pass',
+        detail: {
+          transport: 'isolated-local-acp-real-window',
+          streamingObserved: [result.streamingObserved, true],
+        },
+      },
+    ],
+    { requireRealWindowTransport: true },
+  );
+  assert.equal(check.ok, false);
 });
 
 test('observeTurnStartAndRun performs one catch-up event read when run completes before first event poll', async () => {

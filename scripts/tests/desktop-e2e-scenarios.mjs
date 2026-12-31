@@ -1268,7 +1268,7 @@ export function evaluateScenarioStreamingEvidence(
 
 export function summarizeScenarioReport(
   scenarios,
-  { requireExecuted = false, requireRealWindowTransport = false } = {},
+  { requireExecuted = false, requireRealWindowTransport = false, mode = null } = {},
 ) {
   const list = Array.isArray(scenarios) ? scenarios : [];
   const total = list.length;
@@ -1293,10 +1293,11 @@ export function summarizeScenarioReport(
         (name) => !list.some((s) => s?.name === name && s?.status === 'pass'),
       )
     : [];
+  const isFixtureMode = mode === 'headless-fixture';
   const qualificationStatus =
     failed > 0 || requiredFailed > 0 || !streamingCheck.ok
       ? 'fail'
-      : requiredSkipped > 0 || missingRequiredScenarios.length > 0
+      : requiredSkipped > 0 || missingRequiredScenarios.length > 0 || isFixtureMode
         ? 'incomplete'
         : passed > 0
           ? 'qualified'
@@ -1332,6 +1333,7 @@ export function finalizeScenarioReportOnError(
   const baseSummary = summarizeScenarioReport(report?.scenarios, {
     requireExecuted,
     requireRealWindowTransport,
+    mode: report?.mode ?? null,
   });
   const message = error instanceof Error ? error.message : String(error);
   const isIncompleteQualificationError =
@@ -2079,7 +2081,7 @@ export async function observeTurnStartAndRun({
       throw err;
     }
 
-    let streamingObserved = domRunningObserved || domTypingObserved || Boolean(firstStreamEvent);
+    let streamingObserved = Boolean(firstStreamEvent);
     const terminalObserved =
       runStatus === 'completed' ||
       runStatus === 'failed' ||
@@ -2089,7 +2091,7 @@ export async function observeTurnStartAndRun({
     if (observedRunIds.length === 1 && terminalObserved && !streamingObserved) {
       await sampleEvents();
       matchObservedEvents();
-      streamingObserved = domRunningObserved || domTypingObserved || Boolean(firstStreamEvent);
+      streamingObserved = Boolean(firstStreamEvent);
     }
 
     if (observedRunIds.length === 1 && (streamingObserved || terminalObserved)) {
@@ -2115,7 +2117,7 @@ export async function observeTurnStartAndRun({
     newRunCount: observedRunIds.length,
     runIds: observedRunIds,
     runStatus,
-    streamingObserved: domRunningObserved || domTypingObserved || Boolean(firstStreamEvent),
+    streamingObserved: Boolean(firstStreamEvent),
     domRunningObserved,
     domTypingObserved,
     firstStreamEvent,
@@ -2146,7 +2148,10 @@ async function runScenarios(argv) {
     allowRuntimeIssues: opts.allowRuntimeIssues,
     requireExecuted,
     runtimeIssues: [],
-    summary: summarizeScenarioReport([], { requireExecuted }),
+    summary: summarizeScenarioReport([], {
+      requireExecuted,
+      mode: opts.cdp ? 'real-window-cdp' : 'headless-fixture',
+    }),
     qualificationStatus: 'incomplete',
     releaseQualified: false,
     executedPassed: false,
@@ -3243,14 +3248,18 @@ async function runScenarios(argv) {
 
     report.finishedAt = new Date().toISOString();
     if (!opts.allowRuntimeIssues) runtimeTripwire.assertClean(suiteIssueMark, 'E2E suite');
+    const isRealWindowMode = report.mode === 'real-window-cdp';
     report.summary = summarizeScenarioReport(report.scenarios, {
       requireExecuted,
-      requireRealWindowTransport: report.mode === 'real-window-cdp',
+      requireRealWindowTransport: isRealWindowMode,
+      mode: report.mode,
     });
     report.qualificationStatus = report.summary.qualificationStatus;
     report.releaseQualified = report.summary.releaseQualified;
     report.executedPassed = report.summary.executedPassed;
-    report.passed = report.summary.releaseQualified;
+    report.passed = isRealWindowMode
+      ? report.summary.releaseQualified
+      : report.summary.executedPassed && (!requireExecuted || report.summary.requiredSkipped === 0);
 
     if (requireExecuted && report.summary.requiredSkipped > 0) {
       const skippedNames = report.scenarios
