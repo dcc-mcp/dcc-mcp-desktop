@@ -42,6 +42,7 @@ Send `{"operation":"describe"}` to discover supported commands without opening a
 | Operation | Additional fields | Meaning |
 | --- | --- | --- |
 | `targets` | None | List visible registrations, availability, protocol and existing chat IDs without loading messages. |
+| `readiness` | None | Return read-only connection, scheduler, runtime, and live action-catalog coverage diagnostics with sanitized actionable issues. |
 | `inspect` | None | Read the selected model, available choices, effort, scheduler, activity, service policy, native mode and pending approval references. |
 | `select` | `kind`, `value`, `expectedModel`, `expectedEffort`, `expectedRevision` | Set one advertised `model` or `effort` choice in the selected session. Match the write receipt and an independent read. |
 | `switch` | Target session fields, stream only | Change this controller's destination to an existing chat. Keeps desktop focus, permissions and drafts unchanged. |

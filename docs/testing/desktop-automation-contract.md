@@ -4,7 +4,8 @@ This guide documents the shared local and CI automation contract for `dcc-mcp-de
 
 Coordination boundaries:
 - Product action provider extraction stays in `#348`.
-- CueMesh capability conformance stays in `dcc-mcp/cuemesh#350`.
+- Conversation display receipts and local permission diagnostics (`inspect_conversation`, `set_conversation_display`, `policy.fullAccess`) stay in `#415`.
+- CueMesh capability conformance (`GET /api/v1/capabilities` and dual-client runner) stays in `dcc-mcp/cuemesh#350` / `dcc-mcp/cuemesh#354`.
 - Approval, voice, and existing `#407` / `#411` fixtures remain independent.
 
 ## Offline & CI Commands
@@ -36,6 +37,7 @@ vx just test-ui-scenarios .e2e-scenarios-output
     "session": ["agentId", "sessionId"],
     "commands": {
       "targets": { "scope": "connection" },
+      "readiness": { "scope": "connection", "readOnly": true, "mayConsumeQuota": false },
       "inspect": { "scope": "session" },
       "select": { "scope": "session", "kinds": ["model", "effort"] },
       "preflight": { "scope": "session", "mayConsumeQuota": false, "readOnly": true },
@@ -46,6 +48,63 @@ vx just test-ui-scenarios .e2e-scenarios-output
   }
 }
 ```
+
+### Read-only readiness diagnostic (`{"operation":"readiness", ...}`)
+
+Connects to an authenticated loopback CueMesh instance (`origin`, `instanceId`, `token` passed on stdin, never in argv) and returns sanitized connection, scheduler, runtime, and live catalog coverage diagnostics without mutating state or exposing credentials, local paths, or conversation text.
+
+```json
+{
+  "ok": true,
+  "result": {
+    "evidenceTier": "live_connection",
+    "readOnly": true,
+    "mutatedState": false,
+    "connection": {
+      "instanceId": "inst_diag",
+      "product": "CueMesh",
+      "version": "0.12.0-test",
+      "status": "running",
+      "scheduler": "advancing"
+    },
+    "runtime": {
+      "total": 2,
+      "available": 1,
+      "checking": 0,
+      "unavailable": 1,
+      "entries": [
+        {
+          "agentId": "codex",
+          "available": true,
+          "checking": false,
+          "protocol": "acp",
+          "sessionModels": true,
+          "sessionIds": ["ses_diag_1"]
+        }
+      ]
+    },
+    "capabilities": {
+      "catalogVersion": "1.2.0",
+      "totalActions": 28,
+      "callableCount": 21,
+      "excludedCount": 7
+    },
+    "issues": [
+      {
+        "code": "runtime_unavailable",
+        "scope": "runtime",
+        "target": "offline-agent",
+        "action": "Check local runtime configuration and availability in Desktop settings."
+      }
+    ]
+  }
+}
+```
+
+Evidence tier tags keep fixture checks distinct from installed-product acceptance:
+- `fixture_loopback` / `headless-fixture`: deterministic local loopback fixture or headless Chromium CI run.
+- `live_connection`: live authenticated daemon/runtime readiness check through `agent-session` (no billable turn).
+- `installed_product`: real signed packaged Desktop host verification.
 
 ### Surface Bridge appearance readback (`get_appearance` / `set_appearance`)
 

@@ -3,6 +3,7 @@ import { createInterface } from 'node:readline';
 import { open } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
 import { incidentKinds } from '../src/lib/clientHealth';
+import { summarizeInterfaceActionCoverage } from '../src/lib/interfaceActionCatalog';
 
 class RequestError extends Error {}
 const valid = (value: unknown): value is string => typeof value === 'string' && value.length > 0;
@@ -46,6 +47,7 @@ const contract = {
   session: ['agentId', 'sessionId'],
   commands: {
     targets: { scope: 'connection' },
+    readiness: { scope: 'connection', readOnly: true, mayConsumeQuota: false },
     inspect: { scope: 'session' },
     select: { scope: 'session', required: ['kind', 'value', 'expectedModel', 'expectedEffort', 'expectedRevision'],
       kinds: ['model', 'effort'], optionalInStream: ['afterRunId'] },
@@ -76,6 +78,12 @@ async function connect(request: Request) {
     if (status.product !== 'CueMesh' || status.instance_id !== instanceId || status.status !== 'running') {
       throw new RequestError('instance_mismatch');
     }
+    return {
+      instanceId,
+      product: 'CueMesh' as const,
+      version: typeof status.version === 'string' && status.version.length > 0 ? status.version : null,
+      status: 'running' as const,
+    };
   };
   // Keep informational startup output off the machine-readable stream.
   console.info = console.error;
@@ -92,8 +100,55 @@ async function connect(request: Request) {
       if (typeof operation !== 'string' || !Object.hasOwn(contract.commands, operation)) {
         throw new RequestError('invalid_input');
       }
-      await verifyInstance();
+      const daemon = await verifyInstance();
       if (operation === 'targets') return { agents: await agentDirectory(client) };
+      if (operation === 'readiness') {
+        const issues: Array<{ code: string; scope: 'scheduler' | 'runtime'; target?: string; action: string }> = [];
+        const [scheduler, entries] = await Promise.all([
+          checkScheduler(client, instanceId).then(h => h.state).catch(() => 'unavailable' as const),
+          agentDirectory(client),
+        ]);
+        if (scheduler !== 'advancing') {
+          issues.push({
+            code: 'scheduler_unavailable',
+            scope: 'scheduler',
+            action: 'Wait for the CueMesh scheduler to advance or inspect daemon logs.',
+          });
+        }
+        let available = 0;
+        let checking = 0;
+        let unavailable = 0;
+        for (const entry of entries) {
+          if (entry.available) {
+            available += 1;
+          } else if (entry.checking) {
+            checking += 1;
+            issues.push({
+              code: 'runtime_checking',
+              scope: 'runtime',
+              target: entry.agentId,
+              action: 'Wait for runtime discovery to finish and retry readiness.',
+            });
+          } else {
+            unavailable += 1;
+            issues.push({
+              code: 'runtime_unavailable',
+              scope: 'runtime',
+              target: entry.agentId,
+              action: 'Check local runtime configuration and availability in Desktop settings.',
+            });
+          }
+        }
+        return {
+          evidenceTier: 'live_connection' as const,
+          readOnly: true as const,
+          mutatedState: false as const,
+          connection: { ...daemon, scheduler },
+          runtime: { total: entries.length, available, checking, unavailable, entries },
+          capabilities: summarizeInterfaceActionCoverage(),
+          issues,
+        };
+      }
       if (!valid(agentId) || !valid(sessionId)) throw new RequestError('invalid_input');
       const control = active ?? new AgentControl(client, agentId, sessionId, instanceId);
       if (operation === 'switch' && stream) {
