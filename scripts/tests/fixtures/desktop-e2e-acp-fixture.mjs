@@ -143,7 +143,24 @@ export function createAcpFixtureHandler({
       send({
         jsonrpc: '2.0',
         id,
-        result: { sessionId, configOptions: [] },
+        result: {
+          sessionId,
+          configOptions: [
+            {
+              id: 'model',
+              category: 'model',
+              type: 'select',
+              name: 'Model',
+              currentValue: 'e2e-fixture-model',
+              options: [
+                {
+                  value: 'e2e-fixture-model',
+                  name: 'E2E Local Fixture Model',
+                },
+              ],
+            },
+          ],
+        },
       });
       return;
     }

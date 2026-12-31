@@ -117,11 +117,15 @@ export function buildRealWindowSummary({
       : typeof runError === 'string' && runError.trim().length > 0
         ? runError.trim()
         : null;
+  const isIncompleteOnlyError = (msg) =>
+    typeof msg === 'string' && msg.startsWith('Incomplete E2E qualification:');
+  const hasFatalError =
+    Boolean(reportError && !isIncompleteOnlyError(reportError)) ||
+    Boolean(runnerError && !isIncompleteOnlyError(runnerError));
   const hasError =
-    Boolean(reportError) ||
-    Boolean(runnerError) ||
-    scenariosReport?.passed === false ||
-    scenariosReport?.releaseQualified === false;
+    hasFatalError ||
+    (scenariosReport?.passed === false && summary.requiredSkipped === 0) ||
+    (scenariosReport?.releaseQualified === false && summary.requiredSkipped === 0);
   const releaseQualified =
     bootChecksPassed === true &&
     !hasError &&
@@ -131,12 +135,12 @@ export function buildRealWindowSummary({
     summary.requiredSkipped === 0;
   const qualificationStatus = releaseQualified
     ? 'qualified'
-    : summary.failed > 0 || summary.requiredFailed > 0
+    : hasError || summary.failed > 0 || summary.requiredFailed > 0
       ? 'fail'
       : summary.requiredSkipped > 0
         ? 'incomplete'
-        : hasError
-          ? 'fail'
+        : summary.qualificationStatus === 'qualified'
+          ? 'incomplete'
           : summary.qualificationStatus || 'incomplete';
   const skippedScenarios = Array.isArray(scenariosReport?.scenarios)
     ? scenariosReport.scenarios
@@ -477,6 +481,7 @@ async function main() {
     const scenariosOutDir = path.join(opts.outDir, 'scenarios');
     const scenariosReportPath = path.join(scenariosOutDir, 'scenarios-report.json');
     fs.rmSync(scenariosReportPath, { force: true });
+    const scenariosStartedAtMs = Date.now();
     const scenarioArgs = ['--cdp', cdpEndpoint, '--out', scenariosOutDir];
     if (cuemeshOrigin) {
       scenarioArgs.push('--cuemesh-origin', cuemeshOrigin, '--fixture-agent-id', DEFAULT_FIXTURE_AGENT_ID);
@@ -489,9 +494,10 @@ async function main() {
       scenariosRunError = err;
     }
 
-    const scenariosReport = fs.existsSync(scenariosReportPath)
-      ? JSON.parse(fs.readFileSync(scenariosReportPath, 'utf8'))
-      : null;
+    const scenariosReport =
+      fs.existsSync(scenariosReportPath) && fs.statSync(scenariosReportPath).mtimeMs >= scenariosStartedAtMs - 1000
+        ? JSON.parse(fs.readFileSync(scenariosReportPath, 'utf8'))
+        : null;
     const summary = writeSummary(scenariosReport, scenariosRunError);
     if (scenariosRunError) {
       console.error(

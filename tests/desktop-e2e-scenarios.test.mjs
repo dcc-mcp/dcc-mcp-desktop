@@ -298,6 +298,31 @@ test('buildRealWindowSummary refuses false pass when required scenarios are skip
   assert.equal(bootFailed.passed, false);
   assert.equal(bootFailed.bootChecksPassed, false);
   assert.equal(bootFailed.releaseQualified, false);
+  assert.equal(bootFailed.qualificationStatus, 'incomplete');
+
+  const fatalErrorWithSkipped = buildRealWindowSummary({
+    desktopBin: 'dcc-mcp-desktop.exe',
+    cuemeshOrigin: 'http://127.0.0.1:12345',
+    runtimeStatus: { version: '0.1.7' },
+    cdpEndpoint: 'http://127.0.0.1:9333',
+    bootChecksPassed: true,
+    runError: new Error('Runtime tripwire detected fatal error'),
+    scenariosReport: {
+      passed: false,
+      error: 'Runtime tripwire detected fatal error',
+      summary: summarizeScenarioReport([
+        { name: '1. Send', required: true, status: 'skipped' },
+        { name: '4. Modes', required: true, status: 'pass' },
+      ]),
+      scenarios: [
+        { name: '1. Send', required: true, status: 'skipped', skippedReason: 'Blocked' },
+        { name: '4. Modes', required: true, status: 'pass' },
+      ],
+    },
+  });
+  assert.equal(fatalErrorWithSkipped.passed, false);
+  assert.equal(fatalErrorWithSkipped.releaseQualified, false);
+  assert.equal(fatalErrorWithSkipped.qualificationStatus, 'fail');
 
   const qualified = buildRealWindowSummary({
     desktopBin: 'dcc-mcp-desktop.exe',
@@ -350,8 +375,15 @@ test('createAcpFixtureHandler covers streaming, continuation, cancel, and allow/
   assert.equal(frames.at(-1).result.protocolVersion, 1);
 
   handle({ jsonrpc: '2.0', id: 2, method: 'session/new' });
-  const sessionId = frames.at(-1).result.sessionId;
+  const newSessionResult = frames.at(-1).result;
+  const sessionId = newSessionResult.sessionId;
   assert.ok(sessionId);
+  assert.equal(newSessionResult.configOptions.length, 1);
+  assert.equal(newSessionResult.configOptions[0].category, 'model');
+  assert.equal(newSessionResult.configOptions[0].currentValue, 'e2e-fixture-model');
+  assert.deepEqual(newSessionResult.configOptions[0].options, [
+    { value: 'e2e-fixture-model', name: 'E2E Local Fixture Model' },
+  ]);
 
   // Turn 1 normal reply
   handle({
