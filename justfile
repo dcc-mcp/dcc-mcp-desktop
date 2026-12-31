@@ -296,16 +296,16 @@ build: build-frontend check-rust
 validate target="x86_64-unknown-linux-gnu": check-versions test-assistant-web test-maya-bound-live-diagnostics build-frontend fmt-check (clippy target) test-frontend (test-rust target) check-rust
 
 desktop-smoke target: install (verify-static-sidecars target)
-    just build-voice-bridge {{target}}
-    vx node node_modules/@tauri-apps/cli/tauri.js build --target {{target}} --no-bundle
+    {{ if os_family() == "windows" { "$env:RUSTUP_TOOLCHAIN = '1.98.0-x86_64-pc-windows-msvc'; " } else { "" } }}just build-voice-bridge {{target}}
+    {{ if os_family() == "windows" { "$env:RUSTUP_TOOLCHAIN = '1.98.0-x86_64-pc-windows-msvc'; " } else { "" } }}vx node scripts/ci/node-env.mjs node node_modules/@tauri-apps/cli/tauri.js build --target {{target}} --no-bundle
 
 build-voice-bridge target:
     vx cargo build --manifest-path src-tauri/Cargo.toml -p dcc-voice-bridge --bin dcc-voice-bridge --target {{target}} --release
     vx node scripts/ci/stage-voice-bridge.mjs {{target}}
 
 desktop-bundle target bundles: install (verify-static-sidecars target)
-    just build-voice-bridge {{target}}
-    vx node node_modules/@tauri-apps/cli/tauri.js build --target {{target}} --bundles {{bundles}}
+    {{ if os_family() == "windows" { "$env:RUSTUP_TOOLCHAIN = '1.98.0-x86_64-pc-windows-msvc'; " } else { "" } }}just build-voice-bridge {{target}}
+    {{ if os_family() == "windows" { "$env:RUSTUP_TOOLCHAIN = '1.98.0-x86_64-pc-windows-msvc'; " } else { "" } }}vx node scripts/ci/node-env.mjs node node_modules/@tauri-apps/cli/tauri.js build --target {{target}} --bundles {{bundles}}
 
 desktop-preview-windows cuemesh output: install (fetch-sidecars "x86_64-pc-windows-msvc") (build-voice-bridge "x86_64-pc-windows-msvc")
     powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File scripts/windows/build-preview.ps1 -CueMeshExecutable "{{cuemesh}}" -OutputDirectory "{{output}}"
