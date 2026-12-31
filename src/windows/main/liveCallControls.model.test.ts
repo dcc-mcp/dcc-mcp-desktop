@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import i18n from '../../i18n';
 import { cuemeshClient } from '../../api/cuemeshClient';
 import { CueMeshLiveError, type CueMeshLiveOptionsReceipt, type subscribeCueMeshLiveEvents } from '../../api/liveCallClient';
 import type { DataChannelLike } from '@dcc-mcp/live-call/peer';
@@ -350,5 +351,51 @@ describe('session-scoped live execution model binding', () => {
     await vi.waitFor(() => expect(f.state().modelFeedback).toBe('unconfirmed'));
     expect(f.puts()).toHaveLength(0);
     expect(f.patch).not.toHaveBeenCalled();
+  });
+
+  it('silently ignores live.transcript.ignored and renders code-specific feedback on live.transcript.rejected', async () => {
+    const state = useLiveCallStore.getState;
+    const owner = { callId, sessionId, agentId };
+    const subscribe = vi.fn<typeof subscribeCueMeshLiveEvents>().mockReturnValue(vi.fn());
+    const channel: DataChannelLike = {
+      readyState: 'open', onmessage: null, onopen: null, send: vi.fn(), close: vi.fn(),
+    };
+    configureLiveCallTransportForTest({
+      voiceDeps: {
+        getUserMedia: async () => ({ getAudioTracks: () => [{ enabled: true, stop: vi.fn() }] }),
+        createPeerConnection: () => ({
+          connectionState: 'connected', iceGatheringState: 'complete', localDescription: null,
+          createOffer: async () => ({ sdp: 'fixture-offer' }),
+          setLocalDescription: async () => {}, setRemoteDescription: async () => {},
+          createDataChannel: () => channel, addTrack: vi.fn(), close: vi.fn(),
+        }),
+      },
+      startLiveSession: async () => ({
+        ...owner, model: 'small', modelRevision: 0, provider: 'codex',
+        voice: 'fixture', sdp: 'fixture-answer', eventsUrl: '/events',
+      }),
+      getLiveConfig: async () => null,
+      getLiveSession: async () => ({ ...owner, model: 'small', modelRevision: 0 }),
+      updateLiveSession: async () => ({ ...owner, model: 'small', modelRevision: 0 }),
+      subscribeLiveEvents: subscribe,
+      deleteLiveSession: async () => {},
+      postLiveUtterance: async () => ({ accepted: true }),
+    });
+    try {
+      await state().toggleCall({ agentId, sessionId });
+      const [, emit] = subscribe.mock.calls[0];
+      useLiveCallStore.setState({ caption: 'Listening smoothly' });
+      emit({ seq: 1, event: 'live.transcript.ignored', data: { ...owner, reason: 'breath_filler' } });
+      expect(state().caption).toBe('Listening smoothly');
+
+      emit({ seq: 2, event: 'live.transcript.rejected', data: { ...owner, code: 'unsupported_model', message: 'server detail' } });
+      expect(state().caption).toBe(i18n.t('liveCall.rejection.unsupportedModel'));
+
+      emit({ seq: 3, event: 'live.transcript.rejected', data: { ...owner, code: 'custom_backend_error', message: 'Provider quota exhausted' } });
+      expect(state().caption).toBe('Provider quota exhausted');
+    } finally {
+      await state().hangUp();
+      configureLiveCallTransportForTest(null);
+    }
   });
 });

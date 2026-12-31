@@ -28,6 +28,7 @@ import {
   interruptCueMeshLiveSession,
   patchCueMeshLiveConfig,
   postCueMeshLiveUtterance,
+  prewarmCueMeshLiveSession,
   startCueMeshLiveSession,
   subscribeCueMeshLiveEvents,
   updateCueMeshLiveSession,
@@ -1096,5 +1097,51 @@ describe('Live voice config and inline approval API clients', () => {
     expect(pending[1]?.command_execution?.approval_id).toBe('retry_appr_2');
     expect(pending[1]?.native_command_identified).toBe(true);
     expect(pending[1]?.title).toBe('Run command: rg TODO src/');
+  });
+
+  it('retries start and model PATCH once without effort on 422 unsupported_effort and prewarms best-effort', async () => {
+    desktopWindow('?cuemesh=https://voice.example.invalid');
+    mockFetch
+      .mockResolvedValueOnce(jsonResponse({ code: 'unsupported_effort', error: 'unsupported effort' }, 422))
+      .mockResolvedValueOnce(jsonResponse({ callId: 'call_retry', sessionId: 'one', sdp: 'answer', model: 'acme/fast', effort: null }));
+    const started = await startCueMeshLiveSession({
+      sdp: 'offer',
+      sessionId: 'one',
+      model: 'acme/fast',
+      effort: 'low',
+    });
+    expect(started.callId).toBe('call_retry');
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(mockFetch.mock.calls[0][1].body)).toMatchObject({ model: 'acme/fast', effort: 'low' });
+    expect(JSON.parse(mockFetch.mock.calls[1][1].body)).not.toHaveProperty('effort');
+
+    mockFetch.mockReset();
+    mockFetch
+      .mockResolvedValueOnce(jsonResponse({ code: 'unsupported_effort', error: 'unsupported effort' }, 422))
+      .mockResolvedValueOnce(jsonResponse({ callId: 'call_retry', sessionId: 'one', model: 'acme/fast', effort: null, modelRevision: 2 }));
+    const patched = await updateCueMeshLiveSession('call_retry', {
+      model: 'acme/fast',
+      effort: 'low',
+      expectedModelRevision: 1,
+    });
+    expect(patched?.model).toBe('acme/fast');
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(mockFetch.mock.calls[1][1].body)).not.toHaveProperty('effort');
+
+    // Effort-only PATCH without a model change must never silently drop the requested effort.
+    mockFetch.mockReset();
+    mockFetch.mockResolvedValueOnce(jsonResponse({ code: 'unsupported_effort', error: 'unsupported effort' }, 422));
+    await expect(updateCueMeshLiveSession('call_retry', { effort: 'ultra' })).rejects.toMatchObject({
+      code: 'unsupported_effort',
+      status: 422,
+    });
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+
+    // Prewarm returns true on 200 and silently degrades to false on older servers.
+    mockFetch.mockReset();
+    mockFetch.mockResolvedValueOnce(jsonResponse({ warmed: true }, 200));
+    expect(await prewarmCueMeshLiveSession({ agentId: 'agent-1' })).toBe(true);
+    mockFetch.mockResolvedValueOnce(jsonResponse({}, 404));
+    expect(await prewarmCueMeshLiveSession({ agentId: 'agent-1' })).toBe(false);
   });
 });

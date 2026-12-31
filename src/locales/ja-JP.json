@@ -1381,6 +1381,14 @@
     "youSaid": "あなた",
     "channelNotOpen": "音声は接続しましたがテキストチャネルが開いていません",
     "utteranceFailed": "Agent に依頼を渡せませんでした",
+    "rejection": {
+      "unsupportedModel": "選択したモデルはこのランタイムでは利用できません。別のモデルを選んで再試行してください。",
+      "unsupportedEffort": "選択したモデルはこの推論強度に対応していません。既定設定で再試行してください。",
+      "modelRevisionConflict": "通話のモデル設定が更新されました。もう一度お試しください。",
+      "modelUnavailable": "モデル一覧を一時的に取得できません。しばらくしてから再試行してください。",
+      "taskConflict": "前のタスクを終了処理中です。少し待ってからもう一度お試しください。",
+      "rateLimited": "リクエストが集中しています。しばらく待ってから再試行してください。"
+    },
     "chooseApproval": "複数の操作が承認待ちです。対象のカードで許可または拒否を選んでください。",
     "sendFailed": "音声を Agent に渡せませんでした",
     "listeningPrompt": "聞いています。何でもどうぞ。",

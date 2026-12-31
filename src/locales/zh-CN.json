@@ -1381,6 +1381,14 @@
     "youSaid": "你",
     "channelNotOpen": "已听到声音，但文字通道未打开",
     "utteranceFailed": "把请求交给 Agent 失败",
+    "rejection": {
+      "unsupportedModel": "当前运行时不支持所选模型，请切换其他可用模型。",
+      "unsupportedEffort": "所选模型不支持当前思考强度，请切换为默认强度后重试。",
+      "modelRevisionConflict": "通话模型选项已更新，请重试刚才的操作。",
+      "modelUnavailable": "模型目录暂不可用，请稍后重试。",
+      "taskConflict": "上一条任务仍在收尾中，请稍候再试。",
+      "rateLimited": "请求过于频繁，请稍后再试。"
+    },
     "chooseApproval": "有多项操作等待确认，请在对应的卡片上选择同意或拒绝。",
     "sendFailed": "把语音交给 Agent 失败",
     "listeningPrompt": "正在聆听，请随时提问。",
