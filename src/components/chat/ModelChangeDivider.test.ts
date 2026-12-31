@@ -123,6 +123,36 @@ describe('conversation model changes', () => {
     } finally { act(() => view.unmount()); }
   });
 
+  it('keeps an explicit activation through transient WebView blur and closes on an outside action', () => {
+    const ownerDocument = new EventTarget();
+    const control = { focus: vi.fn(), ownerDocument };
+    let view!: ReactTestRenderer;
+    act(() => {
+      view = create(h(ModelChangeDivider, { from: 'A', to: 'B' }), {
+        createNodeMock: element => element.type === 'button' ? control : null,
+      });
+    });
+    try {
+      const button = view.root.findByType('button');
+      const tip = view.root.findByProps({ role: 'tooltip' });
+      const activate = () => button.props.onClick({ currentTarget: control });
+      act(() => { button.props.onFocus(); activate(); });
+      act(() => button.props.onBlur({ relatedTarget: null }));
+      expect(tip.props.hidden).toBe(false);
+      expect(button.props['aria-expanded']).toBe(true);
+      act(() => { ownerDocument.dispatchEvent(new Event('pointerdown')); });
+      expect(tip.props.hidden).toBe(true);
+      act(activate);
+      expect(tip.props.hidden).toBe(false);
+      act(activate);
+      expect(tip.props.hidden).toBe(true);
+      act(activate);
+      act(() => { ownerDocument.dispatchEvent(new Event('focusin')); });
+      expect(tip.props.hidden).toBe(true);
+      expect(control.focus).not.toHaveBeenCalled();
+    } finally { act(() => view.unmount()); }
+  });
+
   it('shows the context note on hover, focus and touch, and dismisses it on Escape', () => {
     let view!: ReactTestRenderer;
     act(() => { view = create(h(ModelChangeDivider, { from: 'Alpha', to: 'Bravo' })); });
@@ -139,13 +169,13 @@ describe('conversation model changes', () => {
       expect(tip.props.hidden).toBe(false);
       act(() => { button.props.onPointerEnter(); button.props.onPointerLeave(); });
       expect(tip.props.hidden).toBe(false);
-      act(() => { button.props.onPointerEnter(); button.props.onBlur(); });
+      act(() => { button.props.onPointerEnter(); button.props.onBlur({ relatedTarget: {} }); });
       expect(tip.props.hidden).toBe(false);
       act(() => button.props.onKeyDown({ key: 'Escape', stopPropagation: vi.fn() }));
       expect(tip.props.hidden).toBe(true);
       act(() => { button.props.onPointerLeave(); button.props.onClick({ currentTarget: { focus: vi.fn() } }); });
       expect(tip.props.hidden).toBe(false);
-      act(() => button.props.onBlur());
+      act(() => button.props.onBlur({ relatedTarget: {} }));
       expect(tip.props.hidden).toBe(true);
     } finally { act(() => view.unmount()); }
   });

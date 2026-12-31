@@ -158,9 +158,11 @@ export function ComposerModelPicker({ engine, agentId, agentName, selected, live
   const native = live || (tab.id === engine && !catalog?.execution_required && configured === engine);
   const bound = useWorkbenchStore(needsBoundRuntime);
   const runtimes = useWorkbenchStore(state => state.cuemeshRuntimes);
-  // A text-only engine selection cannot carry a registered DCC target.
-  const beforeFirstMessage = (!!thread || !threadId) && beforeFirstTurn(thread);
-  const paired = !bound && !beforeFirstMessage && !catalog?.execution_required ? pairedAgentId(owner, tab.id) : undefined;
+  // Only a paired destination can override the empty-draft path. A paired agent
+  // with the same runtime never blocks the current model's own preview.
+  const paired = !bound && !native && tab.id !== shownEngine && !catalog?.execution_required
+    ? pairedAgentId(owner, tab.id) : undefined;
+  const beforeFirstMessage = !paired && (!!thread || !threadId) && beforeFirstTurn(thread);
   const canSwitch = !!offered?.available && !live && !bound && !paired;
   const browseAgent = online && !live && !native && !canSwitch && tab.id !== shownEngine;
   const separate = browseAgent
@@ -176,8 +178,6 @@ export function ComposerModelPicker({ engine, agentId, agentName, selected, live
   const threads = useWorkbenchStore(state => separate && !bound && !beforeFirstMessage ? state.threads : null);
   const [destination, setDestination] = useState<EngineOwner | null>();
   const destinationId = separate?.agentId;
-  // A prior conversation on a different runtime does not make this
-  // composer a continuation. Never resume a peer from a blank composer.
   const needsPreview = native && !live && !modelCatalog.models.length && online;
   const blankPreview = needsPreview && beforeFirstMessage && !plan;
   const previewAgent = destinationId ?? pendingAgent ?? (needsPreview ? agentId : undefined);
@@ -186,7 +186,8 @@ export function ComposerModelPicker({ engine, agentId, agentName, selected, live
   const choices = useMemo(() => threads && destinationId
     ? threads.filter(row => resumableThread(row, destinationId)) : [], [threads, destinationId]);
   const peer = separate && !beforeFirstMessage && !bound && (destination === undefined ? runtimePeer(owner, separate) : destination);
-  const missing = !!peer && !choices.some(row => ownerKey(engineOwner(row, row.agentId, connection)) === ownerKey(peer));
+  const peerRow = peer && choices.find(row => ownerKey(engineOwner(row, row.agentId, connection)) === ownerKey(peer));
+  const missing = !!peer && !peerRow;
   const hasDraft = useWorkbenchStore(state => !!state.composerText.trim());
   const blocked = useWorkbenchStore(state => runtimeBusy(state) || !!(peer && runtimeBusy(state, peer.threadId)));
   const managed = native && !live && !!modelCatalog.sessionManaged;
@@ -496,10 +497,12 @@ export function ComposerModelPicker({ engine, agentId, agentName, selected, live
           <div className="dcc-picker-results dcc-scroll-thin" role="listbox"
             aria-busy={busy || (reading && !managed) || !!directoryModels?.pending || directory.checking} aria-label={t('runtimePicker.models')}>
             {separate && !query && <button type="button" role="option" aria-selected="false"
-              className="dcc-picker-row" data-testid="composer-runtime-default" disabled={externalBusy}
-              onClick={() => chooseRegistration()}>
+              className="dcc-picker-row" data-testid={peerRow ? 'composer-runtime-resume' : 'composer-runtime-default'}
+              disabled={externalBusy} onClick={() => chooseRegistration()}>
               <ExternalSourceIcon source={tab.id} size={16} />
-              <span className="dcc-picker-name">{t('runtimePicker.defaultModel')}</span>
+              <span className="dcc-picker-name">{peerRow
+                ? t('runtimePicker.resume', { name: peerRow.title || t('sidebar.newConversation') })
+                : t('runtimePicker.defaultModel')}</span>
             </button>}
             {direct.map(row)}
             {routes.length > 0 && <div role="group" aria-label={t('runtimePicker.routes')}>

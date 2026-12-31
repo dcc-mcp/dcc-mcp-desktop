@@ -156,7 +156,8 @@ export async function openRuntimeConversation(
     id = previous.threadId;
     await state().selectThread(id, { focusComposer: true, ...(selection.model && { pendingModel: selection.model }) });
   } else {
-    if (!selection.newChat && runtimePeer(source, candidate)) return false;
+    // A first-turn handoff cannot implicitly create a second copy of a paired chat.
+    if ((!selection.newChat || selection.keepDraft) && runtimePeer(source, candidate)) return false;
     const keepDraft = !!selection.keepDraft && !target.bound;
     id = keepDraft || selection.model
       ? await state().createRuntimeThread(candidate.agentId, revision, owns, { keepDraft, model: selection.model })

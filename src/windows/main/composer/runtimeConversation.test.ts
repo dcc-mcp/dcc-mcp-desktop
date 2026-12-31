@@ -81,7 +81,8 @@ describe('dedicated runtime conversations', () => {
     const origin = { ...agent, id: 'workbuddy' };
     const first = { id: 'first', agentId: origin.id, cuemeshSessionId: 's1',
       title: 'A', turns: [], running: false, updatedAt: '', eventCursor: 0 };
-    const next = { ...first, id: 'second', cuemeshSessionId: 's2', agentId: agent.id };
+    const next = { ...first, id: 'second', cuemeshSessionId: 's2', agentId: agent.id, historyLoaded: true };
+    expect(beforeFirstTurn(next)).toBe(true);
     const live = {
       agents: [origin, agent],
       runtimes: [runtime, { agent_id: origin.id, type: 'workbuddy', entrypoints: {
@@ -121,6 +122,12 @@ describe('dedicated runtime conversations', () => {
     expect(runtimePeer({ ...owner, connection: revision + 1 }, back)).toBeUndefined();
     expect(runtimePeer({ ...owner, sessionId: 'different' }, back)).toBeUndefined();
     expect(await openRuntimeConversation(back, client, read, () => true)).toBe(false);
+    // A pre-message handoff is not consent to start a second copy of a paired chat.
+    expect(await openRuntimeConversation(back, client, read, () => true, {
+      keepDraft: true, newChat: true, model: { value: 'paired', label: 'Paired' },
+    })).toBe(false);
+    expect(create).toHaveBeenCalledOnce();
+    expect(state.activeThreadId).toBe(next.id);
     for (const diff of [{ id: 'different' }, { agent_id: 'other' }, { status: 'closed' }, { archived: true },
       { account_id: 'other' }]) {
       client.getSessionMeta.mockResolvedValueOnce({ ...meta, ...diff });
