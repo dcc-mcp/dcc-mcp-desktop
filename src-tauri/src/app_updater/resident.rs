@@ -13,9 +13,10 @@ use windows_sys::Win32::Storage::FileSystem::{
 // Stable command errors are translated by the updater without exposing OS paths.
 const ACCESS_ERROR: &str = "DCC_BUDDY_CUA_ACCESS";
 const BUSY_ERROR: &str = "DCC_BUDDY_CUA_BUSY";
+const STALE_ERROR: &str = "DCC_BUDDY_CUA_STALE";
 
 /// Shared reservation handle released inside Tauri's `on_before_exit` hook so the
-/// bundled `dcc-cua.exe` image stays protected through verify and extract until
+/// bundled DCC-CUA static sidecar stays protected through verify and extract until
 /// immediately before the OS installer is launched.
 #[derive(Clone, Default)]
 pub(super) struct ReservationSlot(Arc<Mutex<Option<File>>>);
@@ -35,11 +36,61 @@ impl ReservationSlot {
 /// between this check and the installer handoff.
 pub(super) fn reserve_bundled_cua() -> Result<Option<File>, String> {
     let desktop = std::env::current_exe().map_err(|_| ACCESS_ERROR)?;
-    reserve_at(&desktop).map_err(str::to_owned)
+    match reserve_at(&desktop) {
+        Ok(file) => Ok(file),
+        Err(BUSY_ERROR) if !has_running_bundled_cua() => {
+            // A stale handle can survive a failed helper launch or an interrupted
+            // update. There is no process left that could be using the image, so
+            // remove only this application's sidecar and let the verified update
+            // install a fresh copy. A live process still returns BUSY_ERROR.
+            let image = desktop
+                .parent()
+                .ok_or_else(|| ACCESS_ERROR.to_string())?
+                .join(cua_sidecar_name());
+            match fs::remove_file(&image) {
+                Ok(()) => Ok(None),
+                Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+                Err(_) => Err(STALE_ERROR.to_string()),
+            }
+        }
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+#[cfg(windows)]
+fn has_running_bundled_cua() -> bool {
+    let Ok(output) = std::process::Command::new("tasklist")
+        .args(["/FI", "IMAGENAME eq dcc-cua.exe", "/FO", "CSV", "/NH"])
+        .output()
+    else {
+        return true;
+    };
+    if !output.status.success() {
+        return true;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    text.lines()
+        .any(|line| line.trim_start().starts_with("\"dcc-cua.exe\""))
+}
+
+fn cua_sidecar_name() -> &'static str {
+    if cfg!(windows) {
+        "dcc-cua.exe"
+    } else {
+        "dcc-cua"
+    }
+}
+
+#[cfg(not(windows))]
+fn has_running_bundled_cua() -> bool {
+    false
 }
 
 fn reserve_at(desktop: &Path) -> Result<Option<File>, &'static str> {
-    let image = desktop.parent().ok_or(ACCESS_ERROR)?.join("dcc-cua.exe");
+    let image = desktop
+        .parent()
+        .ok_or(ACCESS_ERROR)?
+        .join(cua_sidecar_name());
     match fs::symlink_metadata(&image) {
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
         Ok(metadata)

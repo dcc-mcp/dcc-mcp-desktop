@@ -184,3 +184,12 @@ describe('enterSpace guards', () => {
     expect(useGuidanceStore.getState().visitedSpaceIds).toEqual([]);
   });
 });
+
+describe('skipped onboarding', () => {
+  it('keeps launch quiet after a skip while allowing Settings to reopen it', () => {
+    expect(resolveLaunchGuidance({
+      persisted: baseState({ onboardingStatus: 'skipped', lastLaunchedVersion: null }),
+      currentVersion: '0.1.20', isEmbeddedDcc: false, isMobileWeb: false, isTauriDesktop: true,
+    })).toEqual({ action: 'none' });
+  });
+});

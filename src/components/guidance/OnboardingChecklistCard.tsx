@@ -170,10 +170,13 @@ export function SidebarOnboardingChecklistCard() {
     checklistExpandedInSidebar,
     setChecklistHiddenInSidebar,
     setChecklistExpandedInSidebar,
+    onboardingStatus,
   } = useGuidanceStore();
   const { items, completedCount, totalCount } = useDerivedChecklistMilestones();
 
-  if (checklistHiddenInSidebar || completedCount >= totalCount) return null;
+  // Skipping the first-run wizard is a global choice. Keep the full checklist
+  // available from Settings, while removing its automatic sidebar re-entry.
+  if (checklistHiddenInSidebar || onboardingStatus === 'skipped' || completedCount >= totalCount) return null;
 
   return (
     <section

@@ -3,7 +3,7 @@ import { create, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cuemeshClient } from '../../../api/cuemeshClient';
 import { SessionPolicyError, type SessionPolicy } from '../../../api/sessionPolicy';
-import { sessionPolicyScope, useSessionPolicyStore } from '../../../stores/sessionPolicy';
+import { sessionPolicyBindingKey, sessionPolicyScope, useSessionPolicyStore } from '../../../stores/sessionPolicy';
 import { useWorkbenchStore } from '../../../stores/useWorkbenchStore';
 import { ExecutionPolicyMenu } from './ExecutionPolicyMenu';
 import { policySelection, usePermissionStatus } from './PermissionStatus';
@@ -47,6 +47,15 @@ afterEach(() => {
 });
 
 describe('execution policy menu', () => {
+  it('exposes the exact session and agent binding used for the CueMesh policy request', async () => {
+    await mount();
+    const panel = view.root.findByProps({ 'data-testid': 'execution-policy-panel' });
+    const scope = sessionPolicyScope('shot', 'lead');
+    expect(panel.props['data-policy-binding']).toBe(sessionPolicyBindingKey(scope));
+    expect(panel.props['data-policy-session-id']).toBe('shot');
+    expect(panel.props['data-policy-agent-id']).toBe('lead');
+  });
+
   it('distinguishes a verified workspace default from Ask and hides it on a legacy provider', async () => {
     const limited = { permission_mode: 'workspace-write', sandbox: 'workspace-write', approval_policy: 'never' };
     const record: SessionPolicy = {

@@ -6,6 +6,7 @@ import { formatByteSize, type DesktopUpdaterState } from '../../services/desktop
 export function desktopInstallBlockerKey(message: string | null) {
   if (message === 'DCC_BUDDY_CUA_BUSY') return 'desktopUpdate.cuaBusy';
   if (message === 'DCC_BUDDY_CUA_ACCESS') return 'desktopUpdate.cuaAccess';
+  if (message === 'DCC_BUDDY_CUA_STALE') return 'desktopUpdate.cuaStale';
   return null;
 }
 

@@ -1245,8 +1245,9 @@
       "web-mode": "Open the desktop app to check for and install desktop updates.",
       "error": "The update could not be completed. Check your connection and try “Check now” again."
     },
-    "cuaBusy": "The bundled dcc-cua.exe is in use. Finish active DCC-CUA sessions, quit the host for this installation, then select “Check now”.",
-    "cuaAccess": "DCC Buddy couldn’t verify write access to dcc-cua.exe. Check the installation and file permissions, then select “Check now”.",
+    "cuaBusy": "The static DCC-CUA sidecar for this installation is in use. Finish active DCC-CUA sessions, then select “Check now”.",
+    "cuaAccess": "DCC Buddy couldn’t verify write access to the static DCC-CUA sidecar. Check the installation and file permissions, then select “Check now”.",
+    "cuaStale": "No DCC-CUA process is running, but the installation left a stale lock. It was cleared. Select “Check now” to reinstall the static sidecar.",
     "unconfirmed": "DCC Buddy is still running v{{current}} after restart. The update to v{{target}} was not confirmed. Check for updates and retry.",
     "ecosystemVerified": "Installed version verified",
     "ecosystemScope": "Manage tool and runtime updates here. The desktop app uses its own update settings.",
