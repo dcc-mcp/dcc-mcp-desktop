@@ -76,6 +76,7 @@ describe('verified runtime conversation', () => {
     store.setState({ activeThreadId: null, newChatThreadId: null, threads: [thread], pendingDccRefs: [] });
     vi.spyOn(client, 'getSessionMessages').mockResolvedValue({ messages: [], event_cursor: 0 });
     const approvals = vi.spyOn(client, 'listSessionApprovals').mockResolvedValue([]);
+    vi.spyOn(client, 'listRuns').mockResolvedValue([]);
     const before = read();
     await read().selectThread(thread.id, { focusComposer: true });
     expect(approvals.mock.calls.map(([sessionId]) => sessionId)).toEqual([thread.cuemeshSessionId]);

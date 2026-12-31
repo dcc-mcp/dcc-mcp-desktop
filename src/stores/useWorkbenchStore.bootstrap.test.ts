@@ -48,6 +48,7 @@ beforeEach(() => {
   });
   vi.spyOn(cuemeshClient, 'discoverModelCatalog').mockResolvedValue(catalog);
   vi.spyOn(cuemeshClient, 'listSessionApprovals').mockResolvedValue([]);
+  vi.spyOn(cuemeshClient, 'listRuns').mockResolvedValue([]);
 });
 
 afterEach(() => {
@@ -155,6 +156,91 @@ describe('bootstrap with a different active assistant', () => {
     expect(useWorkbenchStore.getState().activeThreadId).toBe(active);
     expect(cuemeshClient.discoverModelCatalog).toHaveBeenLastCalledWith(agent, active, 'claude-code');
     expect(useWorkbenchStore.getState().modelCatalog.currentModel).toBe('saved-model');
+  });
+
+  it('restores failed run A from authoritative run receipts on cold reopen with identical prompts', async () => {
+    const failedAt = '2026-12-31T03:00:00.000Z';
+    vi.mocked(cuemeshClient.listSessions).mockResolvedValue([session]);
+    vi.mocked(cuemeshClient.getSessionMessages).mockResolvedValue({
+      messages: [
+        { id: 'u-a', session_id: session.id, run_id: 'run-a', seq: 1, role: 'user', content: 'Inspect scene' },
+        { id: 'a-a', session_id: session.id, run_id: 'run-a', seq: 2, role: 'assistant', content: 'Partial output' },
+        { id: 'u-b', session_id: session.id, run_id: 'run-b', seq: 3, role: 'user', content: 'Inspect scene' },
+        { id: 'a-b', session_id: session.id, run_id: 'run-b', seq: 4, role: 'assistant', content: 'Complete output' },
+      ],
+      event_cursor: 4,
+    });
+    vi.mocked(cuemeshClient.listRuns).mockResolvedValue([
+      {
+        id: 'run-a',
+        session_id: session.id,
+        status: 'failed',
+        error: 'HTTP 429 rate_limit_exceeded Bearer secret-token',
+        completed_at: failedAt,
+      },
+      {
+        id: 'run-b',
+        session_id: session.id,
+        status: 'completed',
+        completed_at: '2026-12-31T03:01:00.000Z',
+      },
+    ]);
+    await useWorkbenchStore.getState().bootstrapEcosystem();
+    const turns = useWorkbenchStore.getState().threads.find(thread => thread.id === session.id)?.turns ?? [];
+    expect(turns).toHaveLength(2);
+    expect(turns[0]).toMatchObject({
+      runId: 'run-a',
+      replyMarkdown: 'Partial output',
+      errorText: 'HTTP 429 (rate_limit_exceeded)',
+      failedAtMs: Date.parse(failedAt),
+    });
+    expect(turns[0].errorText).not.toContain('secret-token');
+    expect(turns[1]).toMatchObject({
+      runId: 'run-b',
+      replyMarkdown: 'Complete output',
+    });
+    expect(turns[1].errorText).toBeUndefined();
+    expect(turns[1].failedAtMs).toBeUndefined();
+  });
+
+  it('restores redacted failure from same-session trace cache when run receipts are unavailable', async () => {
+    const failedAtMs = Date.parse('2026-12-31T03:00:00.000Z');
+    localStorage.setItem('dcc_buddy_run_traces_v1', JSON.stringify({
+      'run-a': {
+        sessionId: session.id,
+        thoughtDurationSec: '1.2',
+        steps: [],
+        errorText: 'HTTP 500 server_error private-token',
+        failedAtMs,
+      },
+      'run-other': {
+        sessionId: 'different-session',
+        thoughtDurationSec: '0.5',
+        steps: [],
+        errorText: 'HTTP 500 server_error',
+        failedAtMs,
+      },
+    }));
+    vi.mocked(cuemeshClient.listSessions).mockResolvedValue([session]);
+    vi.mocked(cuemeshClient.listRuns).mockRejectedValue(new Error('offline'));
+    vi.mocked(cuemeshClient.getSessionMessages).mockResolvedValue({
+      messages: [
+        { id: 'u-a', session_id: session.id, run_id: 'run-a', seq: 1, role: 'user', content: 'Inspect scene' },
+        { id: 'a-a', session_id: session.id, run_id: 'run-a', seq: 2, role: 'assistant', content: 'Partial output' },
+        { id: 'u-x', session_id: session.id, run_id: 'run-other', seq: 3, role: 'user', content: 'Inspect scene' },
+      ],
+      event_cursor: 3,
+    });
+    await useWorkbenchStore.getState().bootstrapEcosystem();
+    const turns = useWorkbenchStore.getState().threads.find(thread => thread.id === session.id)?.turns ?? [];
+    expect(turns[0]).toMatchObject({
+      runId: 'run-a',
+      errorText: 'HTTP 500 (server_error)',
+      failedAtMs,
+    });
+    expect(turns[0].errorText).not.toContain('private-token');
+    expect(turns[1].errorText).toBeUndefined();
+    expect(turns[1].failedAtMs).toBeUndefined();
   });
 
   it('does not expose the previous agent model while opening another assistant', async () => {

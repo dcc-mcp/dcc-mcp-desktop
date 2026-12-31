@@ -1,7 +1,76 @@
-import type { CueMeshPromptEvent, cuemeshClient } from '../api/cuemeshClient';
+import type { CueMeshPromptEvent, CueMeshRunRecord, cuemeshClient } from '../api/cuemeshClient';
 import type { ChatTurn } from '../types/workbench';
 import { belongsToRun } from './assistantExecution';
 import { assertEventCursor, eventPageLimit } from './cueMeshCursor';
+import { storedTurnFailure } from './turnDiagnostic';
+
+/** Parse an authoritative terminal timestamp from CueMesh; never substitute wall-clock time. */
+export function parseTerminalTimestampMs(value: unknown): number | undefined {
+  if (typeof value === 'number' && Number.isFinite(value) && value > 0) return value;
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  if (!trimmed) return undefined;
+  const parsed = Date.parse(trimmed);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
+}
+
+/**
+ * Reconcile persisted turns against authoritative CueMesh run records for one session.
+ * Matches strictly by exact `(session_id, run_id)` — never by prompt text, ordering, or
+ * partial output. Missing/mismatched receipts leave turns unchanged.
+ */
+export function applyRunReceiptsToTurns(
+  turns: ChatTurn[],
+  runs: readonly CueMeshRunRecord[] | null | undefined,
+  sessionId: string,
+): ChatTurn[] {
+  const cleanSession = sessionId.trim();
+  if (!cleanSession || !Array.isArray(runs) || runs.length === 0) return turns;
+  const owned = new Map<string, CueMeshRunRecord>();
+  for (const run of runs) {
+    if (!run || typeof run.id !== 'string' || !run.id.trim()) continue;
+    if (run.session_id !== cleanSession) continue;
+    owned.set(run.id, run);
+  }
+  if (owned.size === 0) return turns;
+  let changed = false;
+  const next = turns.map((turn) => {
+    if (turn.streaming || !turn.runId) return turn;
+    const run = owned.get(turn.runId);
+    if (!run) return turn;
+    const status = run.status;
+    if (status === 'failed') {
+      const errorText = run.error ? storedTurnFailure(run.error) : (turn.errorText ? storedTurnFailure(turn.errorText) : 'Failed');
+      const authoritativeMs = parseTerminalTimestampMs(run.completed_at);
+      const failedAtMs = authoritativeMs ?? (
+        typeof turn.failedAtMs === 'number' && Number.isFinite(turn.failedAtMs) && turn.failedAtMs > 0
+          ? turn.failedAtMs
+          : undefined
+      );
+      if (turn.errorText === errorText && turn.failedAtMs === failedAtMs && !turn.interrupted) return turn;
+      changed = true;
+      return { ...turn, errorText, failedAtMs, interrupted: false };
+    }
+    if (status === 'cancelled') {
+      const authoritativeMs = parseTerminalTimestampMs(run.completed_at);
+      const failedAtMs = authoritativeMs ?? (
+        typeof turn.failedAtMs === 'number' && Number.isFinite(turn.failedAtMs) && turn.failedAtMs > 0
+          ? turn.failedAtMs
+          : undefined
+      );
+      if (turn.interrupted && turn.errorText === undefined && turn.failedAtMs === failedAtMs) return turn;
+      changed = true;
+      return { ...turn, interrupted: true, errorText: undefined, failedAtMs };
+    }
+    if (status === 'completed') {
+      if (turn.errorText === undefined && turn.failedAtMs === undefined) return turn;
+      changed = true;
+      return { ...turn, errorText: undefined, failedAtMs: undefined };
+    }
+    return turn;
+  });
+  return changed ? next : turns;
+}
 
 type Receipt = Pick<ChatTurn, 'id' | 'agentId' | 'runId' | 'agentRequestId' | 'modelUsed' | 'effortUsed' | 'streaming'>;
 type Client = Pick<typeof cuemeshClient, 'getSessionEvents' | 'getConnectionRevision'>;

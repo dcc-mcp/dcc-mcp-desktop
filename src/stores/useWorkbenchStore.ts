@@ -1,4 +1,4 @@
-import { acceptedAgentRequest } from '../lib/turnReceipt';
+import { acceptedAgentRequest, applyRunReceiptsToTurns, parseTerminalTimestampMs } from '../lib/turnReceipt';
 import { isWorkspaceDocument, previewDocumentForPane } from './workspaceDocument';
 import { RunAdmissionDenied, RunInputError } from '../api/runAdmission';
 import { RunInputUnsupportedError } from '../api/cuemeshClient';
@@ -348,6 +348,8 @@ interface CachedRunTrace {
   steps: ExecutionStep[];
   modelUsed?: string;
   effortUsed?: string;
+  errorText?: string;
+  failedAtMs?: number;
 }
 
 function loadRunTraceMap(): Record<string, CachedRunTrace> {
@@ -383,6 +385,11 @@ function persistRunTrace(runId: string | undefined, trace: CachedRunTrace): void
         delete current[oldKey];
       }
     }
+    const sanitizedError = trace.errorText ? storedTurnFailure(trace.errorText) : undefined;
+    const validFailedAtMs =
+      typeof trace.failedAtMs === 'number' && Number.isFinite(trace.failedAtMs) && trace.failedAtMs > 0
+        ? trace.failedAtMs
+        : undefined;
     current[runId] = {
       thoughtDurationSec: trace.thoughtDurationSec,
       steps: trace.steps.slice(-32).map(cachedStep),
@@ -390,6 +397,8 @@ function persistRunTrace(runId: string | undefined, trace: CachedRunTrace): void
       sessionId: trace.sessionId,
       modelUsed: trace.modelUsed,
       effortUsed: trace.effortUsed,
+      ...(sanitizedError ? { errorText: sanitizedError } : {}),
+      ...(validFailedAtMs !== undefined ? { failedAtMs: validFailedAtMs } : {}),
     };
     localStorage.setItem(RUN_TRACE_CACHE_KEY, JSON.stringify(current));
   } catch {
@@ -764,6 +773,10 @@ export function parsePersistedMessagesToTurns(
         agentRequestId: msg.session_id && cached?.sessionId === msg.session_id ? cached.agentRequestId : undefined,
         modelUsed: cached?.modelUsed,
         effortUsed: cached?.effortUsed,
+        ...(cached?.errorText ? { errorText: storedTurnFailure(cached.errorText) } : {}),
+        ...(typeof cached?.failedAtMs === 'number' && Number.isFinite(cached.failedAtMs) && cached.failedAtMs > 0
+          ? { failedAtMs: cached.failedAtMs }
+          : {}),
         thoughtText: '',
         thoughtDurationSec: cached?.thoughtDurationSec || '0.0',
         steps: cached?.steps || [],
@@ -805,6 +818,10 @@ export function parsePersistedMessagesToTurns(
           agentRequestId: msg.session_id && cached?.sessionId === msg.session_id ? cached.agentRequestId : undefined,
           modelUsed: cached?.modelUsed,
           effortUsed: cached?.effortUsed,
+          ...(cached?.errorText ? { errorText: storedTurnFailure(cached.errorText) } : {}),
+          ...(typeof cached?.failedAtMs === 'number' && Number.isFinite(cached.failedAtMs) && cached.failedAtMs > 0
+            ? { failedAtMs: cached.failedAtMs }
+            : {}),
           thoughtText: '',
           thoughtDurationSec: cached?.thoughtDurationSec || '0.0',
           steps: cached?.steps || [],
@@ -831,6 +848,17 @@ export function parsePersistedMessagesToTurns(
           if (msg.session_id && cached.sessionId === msg.session_id) matchedTurn.agentRequestId = cached.agentRequestId;
           matchedTurn.modelUsed = matchedTurn.modelUsed || cached.modelUsed;
           matchedTurn.effortUsed = matchedTurn.effortUsed || cached.effortUsed;
+          if (!matchedTurn.errorText && cached.errorText) {
+            matchedTurn.errorText = storedTurnFailure(cached.errorText);
+          }
+          if (
+            matchedTurn.failedAtMs === undefined &&
+            typeof cached.failedAtMs === 'number' &&
+            Number.isFinite(cached.failedAtMs) &&
+            cached.failedAtMs > 0
+          ) {
+            matchedTurn.failedAtMs = cached.failedAtMs;
+          }
         }
       }
     }
@@ -3992,14 +4020,19 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       const { lead: preferredLead, active: preferredActive } = startupAgents(agents, loadPrefs());
 
       // 1a. Hydrate canonical Personal Agent Infinite Timeline (`personal_<lead>`)
-      const timeline = await cuemeshClient
-        .getPersonalTimeline(preferredLead, { limit: 60 })
-        .catch(() => null);
+      const [timeline, runRecords] = await Promise.all([
+        cuemeshClient.getPersonalTimeline(preferredLead, { limit: 60 }).catch(() => null),
+        cuemeshClient.listRuns().catch(() => null),
+      ]);
       const personalSessionId = personalProjectSession(preferredLead);
       const personalTl = timeline?.session?.id === personalSessionId && timeline.session.agent_id === preferredLead &&
         await validSessionIndex([timeline.session], cuemeshClient, rosterRevision) ? timeline : null;
       const personalTurns = personalTl
-        ? parsePersistedMessagesToTurns(personalTl.messages, preferredLead)
+        ? applyRunReceiptsToTurns(
+            parsePersistedMessagesToTurns(personalTl.messages, preferredLead),
+            runRecords,
+            personalSessionId,
+          )
         : [];
       const personalRow = rawSessions.find(row => row.id === personalSessionId && row.agent_id === preferredLead);
       const personalMeta = { ...personalTl?.session, ...personalRow };
@@ -4061,7 +4094,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
           .getSessionMessages(selectedSession.cuemeshSessionId)
           .catch(() => null);
         if (history) {
-          selectedSession.turns = parsePersistedMessagesToTurns(history.messages, preferredActive);
+          selectedSession.turns = applyRunReceiptsToTurns(
+            parsePersistedMessagesToTurns(history.messages, preferredActive),
+            runRecords,
+            selectedSession.cuemeshSessionId,
+          );
           selectedSession.eventCursor = history.event_cursor;
           selectedSession.historyLoaded = true;
         }
@@ -5333,16 +5370,24 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     // selected session may publish the result, even on an away-and-back visit.
     const opening = managed && selected() ? readModels().catch(() => unavailableSessionModels()) : null;
     if (personal) await get().syncPersonalTimeline();
-    const hist = personal ? null :
-      (prefetched?.connection === connection ? prefetched.hist : null) ??
-      (await cuemeshClient.getSessionMessages(thread.cuemeshSessionId).catch((err) => {
-        const message = err instanceof Error ? err.message : String(err);
-        get().showToast(`会话历史加载失败 (${thread.cuemeshSessionId}): ${message}`);
-        return null;
-      }));
+    const [hist, runRecords] = personal
+      ? [null, null]
+      : await Promise.all([
+          (prefetched?.connection === connection ? Promise.resolve(prefetched.hist) : null) ??
+            cuemeshClient.getSessionMessages(thread.cuemeshSessionId).catch((err) => {
+              const message = err instanceof Error ? err.message : String(err);
+              get().showToast(`会话历史加载失败 (${thread.cuemeshSessionId}): ${message}`);
+              return null;
+            }),
+          cuemeshClient.listRuns().catch(() => null),
+        ]);
     if (connection !== cuemeshClient.getConnectionRevision()) return;
     if (hist) {
-      const turns = parsePersistedMessagesToTurns(sessionMessages(hist.messages, thread.cuemeshSessionId), thread.agentId);
+      const turns = applyRunReceiptsToTurns(
+        parsePersistedMessagesToTurns(sessionMessages(hist.messages, thread.cuemeshSessionId), thread.agentId),
+        runRecords,
+        thread.cuemeshSessionId,
+      );
       const agentObj = get().cuemeshAgents.find((a) => a.id === thread.agentId);
       set((s) => ({
         threads: s.threads.map((t) =>
@@ -7198,12 +7243,22 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
             const finishedSteps = settledSteps(tr.steps, finalRun.status);
             const modelUsed = engineTurn ? (verifiedEngine ? selected?.model : undefined) : tr.modelUsed;
             const effortUsed = engineTurn ? undefined : tr.effortUsed;
+            const errorText =
+              finalRun.status === 'failed'
+                ? storedTurnFailure(finalRun.error)
+                : undefined;
+            const terminalAtMs =
+              finalRun.status === 'failed' || finalRun.status === 'cancelled'
+                ? parseTerminalTimestampMs(finalRun.completed_at) ?? Date.now()
+                : undefined;
             persistRunTrace(run.id, {
               agentRequestId: tr.agentRequestId, sessionId: t.cuemeshSessionId,
               thoughtDurationSec: totalSec,
               steps: finishedSteps,
               modelUsed,
               effortUsed,
+              errorText,
+              failedAtMs: terminalAtMs,
             });
             return {
               ...tr,
@@ -7215,14 +7270,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
               interrupted: finalRun.status === 'cancelled',
               thoughtDurationSec: totalSec,
               replyMarkdown: resolvedReply,
-              errorText:
-                finalRun.status === 'failed'
-                  ? storedTurnFailure(finalRun.error)
-                  : undefined,
-              failedAtMs:
-                finalRun.status === 'failed' || finalRun.status === 'cancelled'
-                  ? Date.now()
-                  : undefined,
+              errorText,
+              failedAtMs: terminalAtMs,
               steps: finishedSteps,
             };
           });
@@ -9772,7 +9821,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
               ...timelineReply(existing, lt),
               interrupted: !isLaneActive && !recovered && existing.interrupted,
               errorText: isLaneActive || recovered ? undefined : lt.errorText ?? existing.errorText,
-              failedAtMs: isLaneActive || recovered ? undefined : existing.failedAtMs,
+              failedAtMs: isLaneActive || recovered ? undefined : lt.failedAtMs ?? existing.failedAtMs,
               runReviewResolved:
                 isLaneActive ||
                 recovered ||
@@ -9876,26 +9925,30 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
                   if (tr.runId !== remoteRunId) return tr;
                   const resolvedReply = finalReply(finalRun, tr.replyMarkdown, tr.replySource);
                   const finishedSteps = settledSteps(tr.steps, finalRun.status);
+                  const errorText =
+                    tr.errorText ||
+                    (finalRun.status === 'failed'
+                      ? storedTurnFailure(finalRun.error)
+                      : undefined);
+                  const terminalAtMs =
+                    finalRun.status === 'failed' || finalRun.status === 'cancelled'
+                      ? parseTerminalTimestampMs(finalRun.completed_at) ?? Date.now()
+                      : undefined;
                   persistRunTrace(remoteRunId, {
                     agentRequestId: tr.agentRequestId, sessionId: t.cuemeshSessionId,
                     thoughtDurationSec: totalSec,
                     steps: finishedSteps,
                     modelUsed: tr.modelUsed,
                     effortUsed: tr.effortUsed,
+                    errorText,
+                    failedAtMs: terminalAtMs,
                   });
                   return {
                     ...tr,
                     streaming: false,
                     replyMarkdown: resolvedReply,
-                    errorText:
-                      tr.errorText ||
-                      (finalRun.status === 'failed'
-                        ? storedTurnFailure(finalRun.error)
-                        : undefined),
-                    failedAtMs:
-                      finalRun.status === 'failed' || finalRun.status === 'cancelled'
-                        ? Date.now()
-                        : undefined,
+                    errorText,
+                    failedAtMs: terminalAtMs,
                     thoughtDurationSec: totalSec,
                     interrupted: finalRun.status === 'cancelled',
                     steps: finishedSteps,
