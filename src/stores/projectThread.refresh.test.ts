@@ -67,6 +67,7 @@ function mockBootstrap() {
   vi.spyOn(client, 'getSessionMessages').mockResolvedValue({ messages: [], event_cursor: -1 });
   vi.spyOn(client, 'discoverModelCatalog').mockResolvedValue(publishedCatalog());
   vi.spyOn(client, 'listSessionApprovals').mockResolvedValue([]);
+  vi.spyOn(client, 'listRuns').mockResolvedValue([]);
   return cache;
 }
 
