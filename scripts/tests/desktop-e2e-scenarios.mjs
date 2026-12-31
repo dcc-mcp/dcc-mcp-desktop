@@ -50,6 +50,7 @@ function parseArgs(argv) {
     visualCheck: false,
     updateBaselines: false,
     allowRuntimeIssues: false,
+    requireExecuted: false,
     maxDiffRatio: 0.02,
     port: 9244,
   };
@@ -60,10 +61,143 @@ function parseArgs(argv) {
     else if (a === '--visual-check') opts.visualCheck = true;
     else if (a === '--update-baselines') opts.updateBaselines = true;
     else if (a === '--allow-runtime-issues') opts.allowRuntimeIssues = true;
+    else if (a === '--require-executed') opts.requireExecuted = true;
     else if (a === '--max-diff' && argv[i + 1]) opts.maxDiffRatio = Number(argv[++i]) || 0.02;
     else if (a === '--port' && argv[i + 1]) opts.port = Number(argv[++i]) || 9244;
   }
   return opts;
+}
+
+export function classifyScenarioOutcome(detail) {
+  if (
+    detail &&
+    typeof detail === 'object' &&
+    typeof detail.skippedReason === 'string' &&
+    detail.skippedReason.trim().length > 0
+  ) {
+    return {
+      status: 'skipped',
+      skippedReason: detail.skippedReason.trim(),
+    };
+  }
+  return {
+    status: 'pass',
+    skippedReason: null,
+  };
+}
+
+export function summarizeScenarioReport(scenarios, { requireExecuted = false } = {}) {
+  const list = Array.isArray(scenarios) ? scenarios : [];
+  const total = list.length;
+  const passed = list.filter((s) => s?.status === 'pass').length;
+  const failed = list.filter((s) => s?.status === 'fail').length;
+  const skipped = list.filter((s) => s?.status === 'skipped').length;
+  const requiredScenarios = list.filter((s) => s?.required !== false);
+  const optionalScenarios = list.filter((s) => s?.required === false);
+  const requiredTotal = requiredScenarios.length;
+  const requiredPassed = requiredScenarios.filter((s) => s?.status === 'pass').length;
+  const requiredSkipped = requiredScenarios.filter((s) => s?.status === 'skipped').length;
+  const requiredFailed = requiredScenarios.filter((s) => s?.status === 'fail').length;
+  const optionalTotal = optionalScenarios.length;
+  const optionalPassed = optionalScenarios.filter((s) => s?.status === 'pass').length;
+  const optionalSkipped = optionalScenarios.filter((s) => s?.status === 'skipped').length;
+  const optionalFailed = optionalScenarios.filter((s) => s?.status === 'fail').length;
+  const qualificationStatus =
+    failed > 0 || requiredFailed > 0
+      ? 'fail'
+      : requiredSkipped > 0
+        ? 'incomplete'
+        : total > 0
+          ? 'qualified'
+          : 'incomplete';
+  return {
+    total,
+    passed,
+    failed,
+    skipped,
+    requiredTotal,
+    requiredPassed,
+    requiredSkipped,
+    requiredFailed,
+    optionalTotal,
+    optionalPassed,
+    optionalSkipped,
+    optionalFailed,
+    qualificationStatus,
+    releaseQualified: qualificationStatus === 'qualified',
+    executedPassed: failed === 0 && passed > 0,
+    requireExecuted: Boolean(requireExecuted),
+  };
+}
+
+export async function executeScenario({
+  name,
+  required = true,
+  fn,
+  runtimeTripwire,
+  allowRuntimeIssues = false,
+  getSnapshot = null,
+  logger = console,
+  onResult = null,
+}) {
+  const t0 = Date.now();
+  const issueMark = runtimeTripwire?.mark ? runtimeTripwire.mark() : null;
+  try {
+    const detail = await fn();
+    if (!allowRuntimeIssues && runtimeTripwire?.assertClean && issueMark !== null) {
+      runtimeTripwire.assertClean(issueMark, name);
+    }
+    const ms = Date.now() - t0;
+    const outcome = classifyScenarioOutcome(detail);
+    const runtimeIssues =
+      runtimeTripwire?.issuesSince && issueMark !== null ? runtimeTripwire.issuesSince(issueMark) : [];
+    const entry =
+      outcome.status === 'skipped'
+        ? {
+            name,
+            required: required !== false,
+            status: 'skipped',
+            skippedReason: outcome.skippedReason,
+            durationMs: ms,
+            detail: detail ?? null,
+            runtimeIssues,
+          }
+        : {
+            name,
+            required: required !== false,
+            status: 'pass',
+            durationMs: ms,
+            detail: detail ?? null,
+            runtimeIssues,
+          };
+    if (outcome.status === 'skipped') {
+      logger.log(`  SKIP  ${name} (${ms}ms): ${outcome.skippedReason}`);
+    } else {
+      logger.log(`  PASS  ${name} (${ms}ms)`);
+    }
+    onResult?.(entry);
+    return entry;
+  } catch (err) {
+    const ms = Date.now() - t0;
+    const snap = getSnapshot ? await getSnapshot().catch(() => null) : null;
+    const runtimeIssues =
+      runtimeTripwire?.issuesSince && issueMark !== null ? runtimeTripwire.issuesSince(issueMark) : [];
+    const failure = {
+      name,
+      required: required !== false,
+      status: 'fail',
+      durationMs: ms,
+      error: err instanceof Error ? err.message : String(err),
+      snapshot: snap,
+      runtimeIssues,
+    };
+    if (err && typeof err === 'object' && Array.isArray(err.auditIssues)) {
+      failure.auditIssues = err.auditIssues;
+    }
+    logger.error(`  FAIL  ${name} (${ms}ms): ${err instanceof Error ? err.message : err}`);
+    onResult?.(failure);
+    throw err;
+  }
 }
 
 class LiveCdpHandle {
@@ -263,6 +397,7 @@ async function submitComposerPrompt(evalFn, promptText) {
 
 async function runScenarios(argv) {
   const opts = parseArgs(argv);
+  const requireExecuted = opts.requireExecuted || process.env.CI === 'true';
   if (opts.updateBaselines && process.env.CI === 'true') {
     throw new Error('Refusing to update visual baselines in CI; run the read-only --visual-check gate.');
   }
@@ -274,7 +409,12 @@ async function runScenarios(argv) {
     scenarios: [],
     visualBaselines: [],
     allowRuntimeIssues: opts.allowRuntimeIssues,
+    requireExecuted,
     runtimeIssues: [],
+    summary: summarizeScenarioReport([], { requireExecuted }),
+    qualificationStatus: 'incomplete',
+    releaseQualified: false,
+    executedPassed: false,
     passed: false,
   };
 
@@ -292,40 +432,16 @@ async function runScenarios(argv) {
     return Buffer.from(data, 'base64');
   };
 
-  const runScenario = async (name, fn) => {
-    const t0 = Date.now();
-    const issueMark = runtimeTripwire.mark();
-    try {
-      const detail = await fn();
-      if (!opts.allowRuntimeIssues) runtimeTripwire.assertClean(issueMark, name);
-      const ms = Date.now() - t0;
-      report.scenarios.push({
-        name,
-        status: 'pass',
-        durationMs: ms,
-        detail: detail ?? null,
-        runtimeIssues: runtimeTripwire.issuesSince(issueMark),
-      });
-      console.log(`  PASS  ${name} (${ms}ms)`);
-    } catch (err) {
-      const ms = Date.now() - t0;
-      const snap = await evalJs('window.__DCC_CONTRACT__?.snapshot?.() ?? null').catch(() => null);
-      const failure = {
-        name,
-        status: 'fail',
-        durationMs: ms,
-        error: err instanceof Error ? err.message : String(err),
-        snapshot: snap,
-        runtimeIssues: runtimeTripwire.issuesSince(issueMark),
-      };
-      if (err && typeof err === 'object' && Array.isArray(err.auditIssues)) {
-        failure.auditIssues = err.auditIssues;
-      }
-      report.scenarios.push(failure);
-      console.error(`  FAIL  ${name} (${ms}ms): ${err instanceof Error ? err.message : err}`);
-      throw err;
-    }
-  };
+  const runScenario = (name, fn, { required = true } = {}) =>
+    executeScenario({
+      name,
+      required,
+      fn,
+      runtimeTripwire,
+      allowRuntimeIssues: opts.allowRuntimeIssues,
+      getSnapshot: () => evalJs('window.__DCC_CONTRACT__?.snapshot?.() ?? null'),
+      onResult: (entry) => report.scenarios.push(entry),
+    });
 
   const suiteIssueMark = runtimeTripwire.mark();
   let failure = null;
@@ -956,10 +1072,36 @@ async function runScenarios(argv) {
 
     report.finishedAt = new Date().toISOString();
     if (!opts.allowRuntimeIssues) runtimeTripwire.assertClean(suiteIssueMark, 'E2E suite');
-    report.passed = true;
-    console.log(`\nALL ${report.scenarios.length} E2E SCENARIOS PASSED.`);
+    report.summary = summarizeScenarioReport(report.scenarios, { requireExecuted });
+    report.qualificationStatus = report.summary.qualificationStatus;
+    report.releaseQualified = report.summary.releaseQualified;
+    report.executedPassed = report.summary.executedPassed;
+    report.passed = report.summary.releaseQualified;
+
+    if (requireExecuted && report.summary.requiredSkipped > 0) {
+      const skippedNames = report.scenarios
+        .filter((s) => s.required !== false && s.status === 'skipped')
+        .map((s) => s.name);
+      throw new Error(
+        `Incomplete E2E qualification: ${report.summary.requiredSkipped} required scenario(s) skipped (${skippedNames.join(', ')})`,
+      );
+    }
+
+    if (report.summary.skipped > 0) {
+      console.log(
+        `\nE2E SCENARIOS COMPLETE WITH SKIPS: ${report.summary.passed} passed, ${report.summary.skipped} skipped, ${report.summary.failed} failed (qualification: ${report.summary.qualificationStatus}).`,
+      );
+    } else {
+      console.log(
+        `\nALL ${report.summary.total} E2E SCENARIOS PASSED (${report.summary.passed} executed, 0 skipped).`,
+      );
+    }
   } catch (error) {
     failure = error;
+    report.summary = summarizeScenarioReport(report.scenarios, { requireExecuted });
+    report.qualificationStatus = report.summary.qualificationStatus;
+    report.releaseQualified = report.summary.releaseQualified;
+    report.executedPassed = report.summary.executedPassed;
     report.passed = false;
     report.error = error instanceof Error ? error.message : String(error);
     throw error;
