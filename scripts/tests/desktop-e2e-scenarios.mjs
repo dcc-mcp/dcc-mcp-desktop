@@ -968,6 +968,7 @@ export async function executeScenario({
   runtimeTripwire,
   allowRuntimeIssues = false,
   getSnapshot = null,
+  onCaptureFailure = null,
   logger = console,
   onResult = null,
 }) {
@@ -1024,6 +1025,13 @@ export async function executeScenario({
     };
     if (err && typeof err === 'object' && Array.isArray(err.auditIssues)) {
       failure.auditIssues = err.auditIssues;
+    }
+    if (err && typeof err === 'object' && err.diagnostics && typeof err.diagnostics === 'object') {
+      failure.diagnostics = err.diagnostics;
+    }
+    if (onCaptureFailure) {
+      const screenshotPath = await onCaptureFailure(name).catch(() => null);
+      if (screenshotPath) failure.failureScreenshot = screenshotPath;
     }
     logger.error(`  FAIL  ${name} (${ms}ms): ${err instanceof Error ? err.message : err}`);
     onResult?.(failure);
@@ -1243,47 +1251,387 @@ async function waitUntil(evalFn, predicateExpr, timeoutMs, label) {
   throw new Error(`Timed out after ${timeoutMs}ms waiting for: ${label}`);
 }
 
+export function redactDiagnosticText(value, maxLength = 240) {
+  if (typeof value !== 'string') return null;
+  const cleaned = value
+    .replace(/\b(?:mat|mul|ghp|gho|ghs|sk|pk)_[A-Za-z0-9._-]{8,}\b/g, '[redacted-token]')
+    .replace(/(?:[A-Za-z]:\\[^\s"'<>|]+|\/(?:Users|home|private|tmp|var)\/[^\s"'<>|]+)/g, '[path]')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return null;
+  return cleaned.length > maxLength ? `${cleaned.slice(0, maxLength)}...` : cleaned;
+}
+
+export async function getSessionEventCursor(origin, sessionId, requestFn = cuemeshRequest) {
+  const res = await requestFn(
+    origin,
+    `/api/v1/sessions/${encodeURIComponent(sessionId)}/events.json?after=-1`,
+  );
+  if (!res?.ok || !res.body || typeof res.body !== 'object') return -1;
+  let maxSeq = typeof res.body.next_after === 'number' ? res.body.next_after : -1;
+  if (Array.isArray(res.body.events)) {
+    for (const evt of res.body.events) {
+      if (typeof evt?.seq === 'number' && evt.seq > maxSeq) maxSeq = evt.seq;
+    }
+  }
+  return maxSeq;
+}
+
+function classifyStreamEvent(evt) {
+  if (!evt || typeof evt !== 'object') return null;
+  const type = String(evt.type ?? evt.event_type ?? '').trim();
+  if (!type) return null;
+  const lower = type.toLowerCase();
+  if (
+    lower.includes('delta') ||
+    lower.includes('chunk') ||
+    lower.includes('stream') ||
+    lower === 'agent_message_chunk'
+  ) {
+    return { kind: 'stream', type, seq: typeof evt.seq === 'number' ? evt.seq : null };
+  }
+  if (lower.includes('error') || lower.includes('reject') || lower.includes('fail')) {
+    const rawReason =
+      evt.data?.error ??
+      evt.data?.message ??
+      evt.data?.reason ??
+      evt.error ??
+      evt.message ??
+      type;
+    return {
+      kind: 'error',
+      type,
+      seq: typeof evt.seq === 'number' ? evt.seq : null,
+      reason: redactDiagnosticText(String(rawReason ?? type)),
+    };
+  }
+  return null;
+}
+
 /**
- * Fill composer textarea via accessible role (`textbox`) and trigger Send via accessible button.
+ * Fill composer textarea locked to the active session and click its exact send control once.
  */
-async function submitComposerPrompt(evalFn, promptText) {
-  const ok = await evalFn(`(() => {
-    const box =
-      document.querySelector('textarea[role="textbox"], textarea[data-testid="composer-textarea"], textarea') ||
-      document.querySelector('[role="textbox"]');
-    if (!box) return false;
+export async function submitComposerPrompt(evalFn, promptText, options = {}) {
+  const {
+    expectedSessionId = null,
+    readyTimeoutMs = 2000,
+    pollIntervalMs = 80,
+    allowEnterFallback = !expectedSessionId,
+  } = options;
+
+  const inspectAndFillExpr = `(() => {
+    const expectedSid = ${JSON.stringify(expectedSessionId)};
+    const promptVal = ${JSON.stringify(promptText)};
+    const isVisible = (el) => {
+      if (!el || !el.isConnected) return false;
+      const style = window.getComputedStyle(el);
+      if (style.display === 'none' || style.visibility === 'hidden') return false;
+      const rect = el.getBoundingClientRect();
+      return rect.width > 0 && rect.height > 0;
+    };
+    const candidates = [...document.querySelectorAll('textarea[data-testid="composer-input"]')];
+    const fallbackCandidates = candidates.length > 0
+      ? candidates
+      : [...document.querySelectorAll('textarea[role="textbox"], textarea[data-testid="composer-textarea"], textarea')];
+    const visibleBoxes = fallbackCandidates.filter(isVisible);
+    const matchingBox = expectedSid
+      ? visibleBoxes.find((el) => el.getAttribute('data-session-id') === expectedSid)
+      : null;
+    const box = matchingBox || (expectedSid ? null : (visibleBoxes[0] || document.querySelector('[role="textbox"]')));
+    const diag = {
+      expectedSessionId: expectedSid,
+      composerCount: fallbackCandidates.length,
+      visibleComposerCount: visibleBoxes.length,
+      availableSessionIds: visibleBoxes.map((el) => el.getAttribute('data-session-id') || null),
+      activeThreadId: window.__DCC_CONTRACT__?.snapshot?.()?.activeThreadId ?? null,
+      readOnly: box ? Boolean(box.readOnly) : null,
+      disabled: box ? Boolean(box.disabled) : null,
+    };
+    if (!box) {
+      return { ok: false, reason: expectedSid ? 'composer-session-mismatch-or-hidden' : 'composer-missing', diag };
+    }
+    if (box.disabled || box.readOnly) {
+      return { ok: false, reason: box.disabled ? 'composer-disabled' : 'composer-readonly', diag };
+    }
     box.focus();
     const proto = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value');
-    if (proto?.set) proto.set.call(box, ${JSON.stringify(promptText)});
-    else box.value = ${JSON.stringify(promptText)};
+    if (proto?.set) proto.set.call(box, promptVal);
+    else box.value = promptVal;
     box.dispatchEvent(new Event('input', { bubbles: true }));
     box.dispatchEvent(new Event('change', { bubbles: true }));
-    return true;
-  })()`);
-  assert.ok(ok, 'Composer textbox must be discoverable');
+    return {
+      ok: true,
+      testId: box.getAttribute('data-testid') || null,
+      sessionId: box.getAttribute('data-session-id') || null,
+      draft: box.getAttribute('data-session-draft') || null,
+      promptLength: promptVal.length,
+      diag,
+    };
+  })()`;
 
-  await new Promise((r) => setTimeout(r, 120));
-  const clicked = await evalFn(`(() => {
-    const buttons = [...document.querySelectorAll('button')];
-    const sendBtn = buttons.find((b) => {
-      if (b.disabled) return false;
-      const name = [b.getAttribute('aria-label'), b.getAttribute('title'), b.getAttribute('data-testid'), b.textContent]
-        .filter(Boolean)
-        .join(' ');
-      return /发送|send|composer-send-btn/i.test(name);
-    });
-    if (sendBtn) {
-      sendBtn.click();
-      return 'button';
+  const fillResult = await evalFn(inspectAndFillExpr);
+  if (!fillResult?.ok) {
+    const err = new Error(
+      `Composer textbox unavailable (${fillResult?.reason || 'unknown'}): ${JSON.stringify(fillResult?.diag ?? null)}`,
+    );
+    err.diagnostics = { phase: 'fill', ...(fillResult ?? {}) };
+    throw err;
+  }
+
+  const probeSendExpr = `(() => {
+    const expectedSid = ${JSON.stringify(expectedSessionId)};
+    const isVisible = (el) => {
+      if (!el || !el.isConnected) return false;
+      const style = window.getComputedStyle(el);
+      if (style.display === 'none' || style.visibility === 'hidden') return false;
+      const rect = el.getBoundingClientRect();
+      return rect.width > 0 && rect.height > 0;
+    };
+    const boxes = [...document.querySelectorAll('textarea[data-testid="composer-input"]')].filter(isVisible);
+    const box = expectedSid
+      ? boxes.find((el) => el.getAttribute('data-session-id') === expectedSid)
+      : (boxes[0] || document.querySelector('textarea'));
+    const root = box?.closest('.dcc-composer-box') || box?.parentElement?.parentElement || document;
+    const slotBtns = [...root.querySelectorAll('button[data-dcc-slot="send"]')].filter(isVisible);
+    const exactSend = slotBtns[0] || null;
+    if (exactSend) {
+      if (exactSend.disabled) {
+        return { ready: false, found: true, disabled: true, slot: 'send', count: slotBtns.length };
+      }
+      exactSend.click();
+      return {
+        ready: true,
+        method: 'button',
+        slot: 'send',
+        disabled: false,
+        count: slotBtns.length,
+        ariaLabel: exactSend.getAttribute('aria-label') || null,
+      };
     }
-    const box = document.querySelector('textarea');
-    if (box) {
+    const fallbackBtn = expectedSid
+      ? null
+      : [...document.querySelectorAll('button')].find((b) => {
+          if (b.disabled || !isVisible(b)) return false;
+          const name = [b.getAttribute('aria-label'), b.getAttribute('title'), b.getAttribute('data-testid'), b.textContent]
+            .filter(Boolean)
+            .join(' ');
+          return /发送|send|composer-send-btn/i.test(name);
+        });
+    if (fallbackBtn) {
+      fallbackBtn.click();
+      return {
+        ready: true,
+        method: 'fallback-button',
+        slot: fallbackBtn.getAttribute('data-dcc-slot') || null,
+        disabled: false,
+        ariaLabel: fallbackBtn.getAttribute('aria-label') || null,
+      };
+    }
+    return { ready: false, found: false, disabled: null, slot: null, count: slotBtns.length };
+  })()`;
+
+  const deadline = Date.now() + readyTimeoutMs;
+  let lastProbe = null;
+  while (Date.now() <= deadline) {
+    lastProbe = await evalFn(probeSendExpr);
+    if (lastProbe?.ready) {
+      return {
+        method: lastProbe.method,
+        slot: lastProbe.slot,
+        testId: fillResult.testId,
+        sessionId: fillResult.sessionId,
+        promptLength: fillResult.promptLength,
+        ariaLabel: lastProbe.ariaLabel ?? null,
+      };
+    }
+    await new Promise((r) => setTimeout(r, pollIntervalMs));
+  }
+
+  if (allowEnterFallback && lastProbe?.found === false) {
+    const enterOk = await evalFn(`(() => {
+      const box = document.querySelector('textarea[data-testid="composer-input"]') || document.querySelector('textarea');
+      if (!box || box.disabled || box.readOnly) return false;
       box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true }));
-      return 'enter';
+      return true;
+    })()`);
+    if (enterOk) {
+      return {
+        method: 'enter',
+        slot: null,
+        testId: fillResult.testId,
+        sessionId: fillResult.sessionId,
+        promptLength: fillResult.promptLength,
+        ariaLabel: null,
+      };
     }
-    return null;
-  })()`);
-  assert.ok(clicked, 'Send button or Enter submit must succeed');
+  }
+
+  const err = new Error(
+    `Composer send control unavailable for session ${expectedSessionId ?? 'default'}: ${JSON.stringify(lastProbe)}`,
+  );
+  err.diagnostics = { phase: 'send-control', fill: fillResult, sendProbe: lastProbe };
+  throw err;
+}
+
+/**
+ * Sample CueMesh run admission, session streaming events, and DOM running/rejection state
+ * in parallel after a single composer click so fast fixture replies are never falsely missed
+ * and failures always expose whether the turn was unadmitted, rejected, or failed mid-run.
+ */
+export async function observeTurnStartAndRun({
+  origin,
+  sessionId,
+  knownRunIds,
+  eventCursorAfter = -1,
+  evalJs,
+  requestFn = cuemeshRequest,
+  label = 'turn',
+  timeoutMs = 10000,
+  pollIntervalMs = 100,
+  submitInfo = null,
+}) {
+  const deadline = Date.now() + timeoutMs;
+  const known = knownRunIds instanceof Set ? knownRunIds : new Set(knownRunIds || []);
+  let after = eventCursorAfter;
+  let observedRunIds = [];
+  let runStatus = null;
+  let domRunningObserved = false;
+  let domTypingObserved = false;
+  let firstStreamEvent = null;
+  let rejectionNotice = null;
+  let errorEvent = null;
+  let lastDomState = null;
+
+  const sampleRuns = async () => {
+    const res = await requestFn(origin, '/api/v1/runs');
+    if (!res?.ok) return;
+    const ids = filterSessionRunIds(res.body, sessionId);
+    observedRunIds = ids.filter((id) => !known.has(id));
+    if (observedRunIds.length === 1) {
+      const detail = await requestFn(origin, `/api/v1/runs/${encodeURIComponent(observedRunIds[0])}`);
+      if (detail?.ok && detail.body && typeof detail.body === 'object') {
+        runStatus = detail.body.status ?? null;
+      }
+    }
+  };
+
+  const sampleEvents = async () => {
+    const res = await requestFn(
+      origin,
+      `/api/v1/sessions/${encodeURIComponent(sessionId)}/events.json?after=${after}`,
+    );
+    if (!res?.ok || !res.body) return;
+    if (Array.isArray(res.body.events)) {
+      for (const evt of res.body.events) {
+        const classified = classifyStreamEvent(evt);
+        if (classified?.kind === 'stream' && !firstStreamEvent) {
+          firstStreamEvent = { type: classified.type, seq: classified.seq };
+        }
+        if (classified?.kind === 'error' && !errorEvent) {
+          errorEvent = classified;
+        }
+        if (typeof evt?.seq === 'number' && evt.seq > after) after = evt.seq;
+      }
+    }
+    if (typeof res.body.next_after === 'number' && res.body.next_after > after) {
+      after = res.body.next_after;
+    }
+  };
+
+  const sampleDom = async () => {
+    if (!evalJs) return;
+    const state = await evalJs(`(() => {
+      const snap = window.__DCC_CONTRACT__?.snapshot?.() ?? null;
+      const typing = Boolean(document.querySelector('[data-testid="muse-typing-indicator"]'));
+      const running = Boolean(snap?.activeThreadRunning);
+      const alertEl = document.querySelector('[role="alert"], [data-testid="composer-error"], .dcc-toast');
+      const alertText = alertEl ? (alertEl.textContent || '').trim().slice(0, 300) : null;
+      const box = document.querySelector('textarea[data-testid="composer-input"]');
+      return {
+        typing,
+        running,
+        activeThreadId: snap?.activeThreadId ?? null,
+        queuedPromptsCount: snap?.queuedPromptsCount ?? null,
+        composerValueLength: box ? box.value.length : null,
+        alertText: alertText || null,
+      };
+    })()`).catch(() => null);
+    if (!state) return;
+    lastDomState = state;
+    if (state.typing) domTypingObserved = true;
+    if (state.running) domRunningObserved = true;
+    if (state.alertText && !rejectionNotice) {
+      rejectionNotice = redactDiagnosticText(state.alertText);
+    }
+  };
+
+  while (Date.now() <= deadline) {
+    await Promise.all([sampleRuns(), sampleEvents(), sampleDom()]);
+
+    if (observedRunIds.length > 1) {
+      const diagnostics = {
+        label,
+        submit: submitInfo,
+        newRunCount: observedRunIds.length,
+        runIds: observedRunIds,
+        runStatus,
+        domRunningObserved,
+        domTypingObserved,
+        firstStreamEvent,
+        errorEvent,
+        rejectionNotice,
+        lastDomState,
+      };
+      const err = new Error(
+        `Expected exactly 1 new run for ${label}, observed ${observedRunIds.length}: ${JSON.stringify(diagnostics)}`,
+      );
+      err.diagnostics = diagnostics;
+      throw err;
+    }
+
+    const streamingObserved = domRunningObserved || domTypingObserved || Boolean(firstStreamEvent);
+    const terminalObserved =
+      runStatus === 'completed' ||
+      runStatus === 'failed' ||
+      runStatus === 'cancelled' ||
+      runStatus === 'canceled';
+
+    if (observedRunIds.length === 1 && (streamingObserved || terminalObserved)) {
+      return {
+        runId: observedRunIds[0],
+        newRunCount: 1,
+        runStatus,
+        streamingObserved,
+        domRunningObserved,
+        domTypingObserved,
+        firstStreamEvent,
+        errorEvent,
+        rejectionNotice,
+      };
+    }
+
+    await new Promise((r) => setTimeout(r, pollIntervalMs));
+  }
+
+  const diagnostics = {
+    label,
+    submit: submitInfo,
+    newRunCount: observedRunIds.length,
+    runIds: observedRunIds,
+    runStatus,
+    streamingObserved: domRunningObserved || domTypingObserved || Boolean(firstStreamEvent),
+    domRunningObserved,
+    domTypingObserved,
+    firstStreamEvent,
+    errorEvent,
+    rejectionNotice,
+    lastDomState,
+  };
+  const err = new Error(
+    `Timed out after ${timeoutMs}ms waiting for new run admission and stream for ${label}: ${JSON.stringify(diagnostics)}`,
+  );
+  err.diagnostics = diagnostics;
+  throw err;
 }
 
 async function runScenarios(argv) {
@@ -1331,6 +1679,13 @@ async function runScenarios(argv) {
       runtimeTripwire,
       allowRuntimeIssues: opts.allowRuntimeIssues,
       getSnapshot: () => evalJs('window.__DCC_CONTRACT__?.snapshot?.() ?? null'),
+      onCaptureFailure: async (scenarioName) => {
+        const slug = scenarioName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 48) || 'scenario';
+        const fileName = `failure-${slug}.png`;
+        const png = await capturePng();
+        fs.writeFileSync(path.join(opts.outDir, fileName), png);
+        return fileName;
+      },
       onResult: (entry) => report.scenarios.push(entry),
     });
 
@@ -1439,15 +1794,22 @@ async function runScenarios(argv) {
         const turn1Marker = 'E2E_TURN_MARKER:turn1_uv_mirrors';
         const prompt1 = `Inspect hero_character.ma UV mirrors (${turn1Marker})`;
         const knownBefore1 = new Set(await listSessionRunIds(opts.cuemeshOrigin, isolatedAcpSessionId));
+        const eventCursor1 = await getSessionEventCursor(opts.cuemeshOrigin, isolatedAcpSessionId);
 
-        await submitComposerPrompt(evalJs, prompt1);
-        await waitUntil(
+        const submit1 = await submitComposerPrompt(evalJs, prompt1, {
+          expectedSessionId: isolatedAcpSessionId,
+        });
+        const turn1Observed = await observeTurnStartAndRun({
+          origin: opts.cuemeshOrigin,
+          sessionId: isolatedAcpSessionId,
+          knownRunIds: knownBefore1,
+          eventCursorAfter: eventCursor1,
           evalJs,
-          `Boolean(document.querySelector('[data-testid="muse-typing-indicator"]') || window.__DCC_CONTRACT__?.snapshot?.()?.activeThreadRunning)`,
-          8000,
-          'streaming indicator or activeThreadRunning for turn 1',
-        );
-        const run1Id = await waitForNewSessionRun(opts.cuemeshOrigin, isolatedAcpSessionId, knownBefore1, 10000, 'acp-send-turn1');
+          label: 'acp-send-turn1',
+          timeoutMs: 10000,
+          submitInfo: submit1,
+        });
+        const run1Id = turn1Observed.runId;
         await waitUntil(
           evalJs,
           `document.body.innerText.includes('Deterministic fixture reply') && document.body.innerText.includes('Maya 2025') && document.body.innerText.includes('turn=1') && window.__DCC_CONTRACT__?.snapshot?.()?.activeThreadRunning === false`,
@@ -1478,14 +1840,21 @@ async function runScenarios(argv) {
         // Turn 2 on the same session verifies real ACP session continuation via bounded synthetic marker.
         const prompt2 = 'Follow up on UV mirror seams';
         const knownBefore2 = new Set(await listSessionRunIds(opts.cuemeshOrigin, isolatedAcpSessionId));
-        await submitComposerPrompt(evalJs, prompt2);
-        await waitUntil(
+        const eventCursor2 = await getSessionEventCursor(opts.cuemeshOrigin, isolatedAcpSessionId);
+        const submit2 = await submitComposerPrompt(evalJs, prompt2, {
+          expectedSessionId: isolatedAcpSessionId,
+        });
+        const turn2Observed = await observeTurnStartAndRun({
+          origin: opts.cuemeshOrigin,
+          sessionId: isolatedAcpSessionId,
+          knownRunIds: knownBefore2,
+          eventCursorAfter: eventCursor2,
           evalJs,
-          `Boolean(document.querySelector('[data-testid="muse-typing-indicator"]') || window.__DCC_CONTRACT__?.snapshot?.()?.activeThreadRunning)`,
-          8000,
-          'streaming indicator or activeThreadRunning for turn 2',
-        );
-        const run2Id = await waitForNewSessionRun(opts.cuemeshOrigin, isolatedAcpSessionId, knownBefore2, 10000, 'acp-send-turn2');
+          label: 'acp-send-turn2',
+          timeoutMs: 10000,
+          submitInfo: submit2,
+        });
+        const run2Id = turn2Observed.runId;
         await waitUntil(
           evalJs,
           `document.body.innerText.includes('turn=2') && document.body.innerText.includes(${JSON.stringify(turn1Marker)}) && window.__DCC_CONTRACT__?.snapshot?.()?.activeThreadRunning === false`,
@@ -1515,6 +1884,8 @@ async function runScenarios(argv) {
           transport: 'isolated-local-acp-real-window',
           sessionId: isolatedAcpSessionId,
           runIds: [run1Id, run2Id],
+          submitMethods: [submit1.method, submit2.method],
+          streamingObserved: [turn1Observed.streamingObserved, turn2Observed.streamingObserved],
           turn1Marker,
           continuationVerified: true,
         };

@@ -14,10 +14,13 @@ import {
   isRunAdmissionStatus,
   isTransientNavigationError,
   matchPendingApprovalEvent,
+  observeTurnStartAndRun,
+  redactDiagnosticText,
   reloadAndWaitForReady,
   resolveHistoryDrawerOpener,
   resolveIsolatedSessionRowMatch,
   resolveUniqueApprovalOption,
+  submitComposerPrompt,
   summarizeScenarioReport,
   unwrapSurfaceActionReceipt,
   verifySelectedSessionInSidebar,
@@ -1178,4 +1181,215 @@ test('verifySelectedSessionInSidebar reopens collapsed drawer after selection wi
     },
   );
   assert.equal(dupReopens, 0);
+});
+
+test('redactDiagnosticText strips local paths and tokens and caps length', () => {
+  assert.equal(redactDiagnosticText(null), null);
+  assert.equal(redactDiagnosticText('   '), null);
+  const sanitized = redactDiagnosticText(
+    'Failed with mat_1234567890abcdef at C:\\Users\\alice\\secret.txt and /home/alice/repo/file.ts',
+  );
+  assert.equal(sanitized, 'Failed with [redacted-token] at [path] and [path]');
+  const capped = redactDiagnosticText('x'.repeat(300), 20);
+  assert.equal(capped, `${'x'.repeat(20)}...`);
+});
+
+test('submitComposerPrompt locks exact session composer and fails closed without resending', async () => {
+  const calls = [];
+  const okResult = await submitComposerPrompt(
+    async (expr) => {
+      calls.push(expr);
+      if (calls.length === 1) {
+        return {
+          ok: true,
+          testId: 'composer-input',
+          sessionId: 'ses-1',
+          draft: 'false',
+          promptLength: 5,
+          diag: { expectedSessionId: 'ses-1', activeThreadId: 'ses-1' },
+        };
+      }
+      return {
+        ready: true,
+        method: 'button',
+        slot: 'send',
+        disabled: false,
+        count: 1,
+        ariaLabel: 'Send',
+      };
+    },
+    'hello',
+    { expectedSessionId: 'ses-1', readyTimeoutMs: 50, pollIntervalMs: 5 },
+  );
+  assert.deepEqual(okResult, {
+    method: 'button',
+    slot: 'send',
+    testId: 'composer-input',
+    sessionId: 'ses-1',
+    promptLength: 5,
+    ariaLabel: 'Send',
+  });
+  assert.equal(calls.length, 2);
+
+  await assert.rejects(
+    () =>
+      submitComposerPrompt(
+        async () => ({
+          ok: false,
+          reason: 'composer-session-mismatch-or-hidden',
+          diag: { expectedSessionId: 'ses-expected', availableSessionIds: ['ses-other'] },
+        }),
+        'hello',
+        { expectedSessionId: 'ses-expected', readyTimeoutMs: 20, pollIntervalMs: 5 },
+      ),
+    (err) => {
+      assert.match(err.message, /composer-session-mismatch-or-hidden/);
+      assert.equal(err.diagnostics?.phase, 'fill');
+      return true;
+    },
+  );
+
+  await assert.rejects(
+    () =>
+      submitComposerPrompt(
+        async (expr) =>
+          expr.includes('promptVal')
+            ? { ok: true, testId: 'composer-input', sessionId: 'ses-1', promptLength: 5 }
+            : { ready: false, found: true, disabled: true, slot: 'send', count: 1 },
+        'hello',
+        { expectedSessionId: 'ses-1', readyTimeoutMs: 20, pollIntervalMs: 5 },
+      ),
+    (err) => {
+      assert.match(err.message, /Composer send control unavailable for session ses-1/);
+      assert.equal(err.diagnostics?.sendProbe?.disabled, true);
+      return true;
+    },
+  );
+});
+
+test('observeTurnStartAndRun handles fast completion, duplicate runs, and redacted timeout diagnostics', async () => {
+  // Fast deterministic completion observed via CueMesh run + event stream even when DOM missed typing indicator.
+  const fastResult = await observeTurnStartAndRun({
+    origin: 'http://127.0.0.1:12345',
+    sessionId: 'ses-1',
+    knownRunIds: new Set(['run-0']),
+    eventCursorAfter: 4,
+    label: 'acp-send-turn1',
+    timeoutMs: 100,
+    pollIntervalMs: 5,
+    submitInfo: { method: 'button', slot: 'send', sessionId: 'ses-1' },
+    evalJs: async () => ({
+      typing: false,
+      running: false,
+      activeThreadId: 'ses-1',
+      queuedPromptsCount: 0,
+      composerValueLength: 0,
+      alertText: null,
+    }),
+    requestFn: async (_origin, route) => {
+      if (route === '/api/v1/runs') {
+        return {
+          ok: true,
+          body: { runs: [{ id: 'run-0', session_id: 'ses-1' }, { id: 'run-1', session_id: 'ses-1' }] },
+        };
+      }
+      if (route === '/api/v1/runs/run-1') {
+        return { ok: true, body: { id: 'run-1', status: 'completed' } };
+      }
+      return {
+        ok: true,
+        body: {
+          next_after: 6,
+          events: [{ seq: 5, type: 'agent_message_chunk' }],
+        },
+      };
+    },
+  });
+  assert.equal(fastResult.runId, 'run-1');
+  assert.equal(fastResult.newRunCount, 1);
+  assert.equal(fastResult.runStatus, 'completed');
+  assert.equal(fastResult.streamingObserved, true);
+  assert.deepEqual(fastResult.firstStreamEvent, { type: 'agent_message_chunk', seq: 5 });
+
+  // Multiple new runs on the same session fail immediately.
+  await assert.rejects(
+    () =>
+      observeTurnStartAndRun({
+        origin: 'http://127.0.0.1:12345',
+        sessionId: 'ses-1',
+        knownRunIds: new Set(),
+        label: 'acp-send-dup',
+        timeoutMs: 50,
+        pollIntervalMs: 5,
+        requestFn: async (_origin, route) =>
+          route === '/api/v1/runs'
+            ? {
+                ok: true,
+                body: {
+                  runs: [
+                    { id: 'run-a', session_id: 'ses-1' },
+                    { id: 'run-b', session_id: 'ses-1' },
+                  ],
+                },
+              }
+            : { ok: true, body: { events: [], next_after: -1 } },
+      }),
+    (err) => {
+      assert.match(err.message, /Expected exactly 1 new run/);
+      assert.equal(err.diagnostics?.newRunCount, 2);
+      return true;
+    },
+  );
+
+  // Zero new runs times out with redacted DOM rejection diagnostics.
+  await assert.rejects(
+    () =>
+      observeTurnStartAndRun({
+        origin: 'http://127.0.0.1:12345',
+        sessionId: 'ses-1',
+        knownRunIds: new Set(),
+        label: 'acp-send-timeout',
+        timeoutMs: 30,
+        pollIntervalMs: 10,
+        evalJs: async () => ({
+          typing: false,
+          running: false,
+          activeThreadId: 'ses-1',
+          queuedPromptsCount: 0,
+          composerValueLength: 42,
+          alertText: 'Rejected token mat_secretvalue123 at C:\\Users\\bob\\foo.log',
+        }),
+        requestFn: async () => ({ ok: true, body: { runs: [], events: [], next_after: -1 } }),
+      }),
+    (err) => {
+      assert.match(err.message, /Timed out after 30ms/);
+      assert.equal(err.diagnostics?.newRunCount, 0);
+      assert.equal(err.diagnostics?.rejectionNotice, 'Rejected token [redacted-token] at [path]');
+      return true;
+    },
+  );
+});
+
+test('executeScenario attaches error diagnostics and failure screenshot path', async () => {
+  const logger = createSilentLogger();
+  const recorded = [];
+  await assert.rejects(
+    () =>
+      executeScenario({
+        name: '1. Send message',
+        fn: async () => {
+          const err = new Error('run admission timeout');
+          err.diagnostics = { newRunCount: 0, submit: { method: 'button' } };
+          throw err;
+        },
+        runtimeTripwire: createMockTripwire(),
+        onCaptureFailure: async () => 'failure-1-send-message.png',
+        logger,
+        onResult: (entry) => recorded.push(entry),
+      }),
+    /run admission timeout/,
+  );
+  assert.equal(recorded.length, 1);
+  assert.deepEqual(recorded[0].diagnostics, { newRunCount: 0, submit: { method: 'button' } });
+  assert.equal(recorded[0].failureScreenshot, 'failure-1-send-message.png');
 });
