@@ -1,3 +1,4 @@
+import { DccBuddyAppIcon } from '@auroraview/icons/brand/dcc-buddy-app-icon';
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
@@ -275,19 +276,6 @@ function MagpieToggle({ checked, onChange, disabled = false, size = 'md' }) {
   );
 }
 
-// Minimalist node/hub geometric emblem representing the dcc-mcp gateway
-function DccMcpGlyph({ size = 16 }) {
-  return (
-    <img
-      src="/branding/dcc-mcp-desktop-mark.svg"
-      alt=""
-      aria-hidden="true"
-      width={size}
-      height={size}
-      className="shrink-0 object-contain"
-    />
-  );
-}
 
 function StatusDot({ state = 'connected' }) {
   const cls =
@@ -384,7 +372,7 @@ function CircularHubRoutingGraph({ lifecycleState, gatewayPort, compact = false,
             onClick={() => onSelectNode && onSelectNode('dcc-agent-sdk')}
             className="self-end px-2.5 h-[28px] rounded-[8px] bg-[#242429] border border-[#303036] text-[12px] text-[#e4e4e7] flex items-center gap-1.5 cursor-pointer"
           >
-            <DccMcpGlyph size={16} />
+            <DccBuddyAppIcon decorative size={16} />
             <span className="truncate max-w-[92px]">dcc-agent-sdk</span>
           </button>
 
@@ -407,7 +395,7 @@ function CircularHubRoutingGraph({ lifecycleState, gatewayPort, compact = false,
           onClick={() => onSelectNode && onSelectNode('server')}
           className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-[42px] h-[42px] rounded-full bg-[#232329] border border-[#34343d] hover:border-[#52525e] flex items-center justify-center transition-colors cursor-pointer"
         >
-          <DccMcpGlyph size={17} />
+          <DccBuddyAppIcon decorative size={17} />
         </button>
 
         {/* Right column: native non-MCP DCC instance pills */}
@@ -539,7 +527,7 @@ function CircularHubRoutingGraph({ lifecycleState, gatewayPort, compact = false,
           onClick={() => onSelectNode && onSelectNode('server')}
           className="w-[66px] h-[66px] rounded-full bg-[#202026] border border-[#383842] hover:border-[#525260] flex flex-col items-center justify-center gap-0.5 cursor-pointer transition-colors"
         >
-          <DccMcpGlyph size={20} />
+          <DccBuddyAppIcon decorative size={20} />
           <span className="text-[9.5px] font-mono text-[#a1a1aa]">:{gatewayPort || '未配置'}</span>
         </button>
         <span className="mt-1.5 text-[11px] font-mono text-[#71717a]">DCCMCP Server</span>

@@ -1,7 +1,8 @@
 import { invoke } from '@tauri-apps/api/core';
 import { emitTo, listen } from '@tauri-apps/api/event';
 import { MessageNotSentError } from '@assistant-ui/react';
-import { Blocks, Bot, ChevronDown, Circle, ListChecks, PanelRight, Settings2, UsersRound, Waypoints } from 'lucide-react';
+import { Blocks, Bot, ChevronDown, Circle, ListChecks, Settings2, UsersRound, Waypoints } from 'lucide-react';
+import { DockRightIcon } from '@auroraview/icons/ui/dock-right';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import CueMeshReports from './cuemesh/Reports';
 import { approvalKey, confirmApprovalReceipt, pendingDecision } from '../../lib/approvalDecision';
@@ -2716,12 +2717,27 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
     </p>}
   </section>;
 
+  // Promote the existing StudioPanel without replacing its session or native child.
+  const dccPreviewOpen = tab === 'chat' && inspector && supportsDcc && !subagentRailOpen;
+  const livePreview = {
+    surfaceId: 'dcc-preview',
+    sessionId,
+    scopeKey: JSON.stringify([scopeKey, agentId, instanceId]),
+    enabled: dccPreviewOpen && Boolean(connection) && !error && !runApproval,
+    labels: {
+      launch: '放大预览', pin: '固定布局', unpin: '取消固定',
+      dockLeft: '对话靠左', dockRight: '对话靠右', split: '等宽分栏',
+      focus: '突出预览', restoreChat: '恢复对话布局', more: '更多操作',
+    },
+  };
+
   return <AgentWorkspace className="cm-workbench" preset="desktop" layoutKey="dcc-mcp-desktop.cuemesh.v4"
     layout={{ historyPercent: 17, previewPercent: 18 }}
     labels={{ history: 'Agent', conversation: '对话', preview: 'DCC 预览' }}
     resizeLabels={{ history: '调整会话侧栏宽度', preview: '调整预览宽度' }}
-    selectedPanel={panel} onPanelChange={setPanel}
-    previewVisible={tab === 'chat' && (subagentRailOpen || (inspector && supportsDcc))}
+    selectedPanel={tab === 'chat' && (runApproval || error) ? 'conversation' : panel} onPanelChange={setPanel}
+    previewVisible={dccPreviewOpen || (tab === 'chat' && subagentRailOpen)}
+    livePreview={livePreview}
     history={<WorkspaceSidebar agents={agents} runtimes={runtimes} mainAgentId={mainAgent?.id}
       workbuddyLocalAgentIds={workbuddyLocalAgentIds}
       agentId={tab === 'settings' && (settingsSection === 'agents' || settingsSection === 'extensions') ? configurationAgent?.id ?? '' : agentId}
@@ -2820,7 +2836,7 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
             setPanel(inspector ? 'conversation' : 'preview');
             setInspector(!inspector);
           }}>
-            <PanelRight size={17} />
+            <DockRightIcon decorative size={17} />
           </button>}
           {tab !== 'chat' && <button type="button" className="cm-icon" onClick={() => navigate('chat')}>返回对话</button>}
         </div>

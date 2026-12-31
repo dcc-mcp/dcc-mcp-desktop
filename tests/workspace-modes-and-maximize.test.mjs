@@ -72,7 +72,7 @@ async function bundleTsModule(...entries) {
           const workspaceModule = aliases.some(alias => alias.endsWith('/*')
             ? args.path.startsWith(alias.slice(0, -1)) : alias === args.path);
           if (args.kind === 'entry-point' || path.isAbsolute(args.path) || workspaceModule ||
-              args.path.startsWith('@auroraview/agent-ui') || args.path.endsWith('.css')) return null;
+              args.path.startsWith('@auroraview/') || args.path.endsWith('.css')) return null;
           return { path: pathToFileURL(require.resolve(args.path)).href, external: true };
         });
       },

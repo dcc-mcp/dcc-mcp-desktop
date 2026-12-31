@@ -67,6 +67,8 @@ import {
   type ParsedAgentActionLink,
 } from '@auroraview/agent-ui/link-protocol';
 import { AgentDiagramBlock } from '@auroraview/agent-ui/diagrams';
+import { AGENT_A2UI_PROTOCOL, normalizeAgentA2UISurface } from '@auroraview/agent-ui/a2ui-model';
+import { A2UISurface } from './a2ui/A2UISurface';
 import {
   classifyMermaidSource,
   verifyRenderedMermaidBlock,
@@ -707,6 +709,17 @@ function CodeBlockCard({
         preview?: string;
         sizeBytes?: number;
       };
+      // A complete, explicitly marked document can draft a response. It cannot execute a prompt or load a URL.
+      if (lowLang === 'a2ui') {
+        const document = normalizeAgentA2UISurface(parsed);
+        if (document) return <A2UISurface surface={document} disabled={!onSelectAgUiChoice}
+          onAction={onSelectAgUiChoice && (({ surfaceId, action, revision, componentId }) => {
+            onSelectAgUiChoice(JSON.stringify({
+              type: 'a2ui.action', protocol: AGENT_A2UI_PROTOCOL, surface_id: surfaceId,
+              component_id: componentId, revision, action,
+            }), 'draft');
+          })} />;
+      }
       const cleanType = (parsed.type || '').replace(/^(?:a2ui|ag-ui|agui)[.:/_-]/i, '');
       if (cleanType === 'file-card' && typeof parsed.path === 'string') {
         return <ChatFileCard path={parsed.path} name={parsed.name} sizeBytes={parsed.sizeBytes} />;
@@ -910,6 +923,7 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
   const reply = embedded && variant === 'assistant' && !streaming && props.surface !== 'report'
     ? props.linkedReply : undefined;
   const canOpenImage = Boolean(onZoomImage || onPinImageToBrowser);
+  const canDraftAction = variant === 'assistant' && props.surface !== 'report' && Boolean(props.onSelectAgUiChoice);
   const previewLinks = !embedded && variant === 'assistant' && Boolean(onZoomImage);
   const viewed = pictures?.filter(picture => picture.viewed);
   const outputs = pictures?.filter(picture => !picture.viewed);
@@ -1162,7 +1176,7 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
               incomplete={incomplete}
               foldCode={variant === 'assistant' && props.surface !== 'report'}
               surface={props.surface ?? 'chat'}
-              onSelectAgUiChoice={(v, m) => cbRef.current.onSelectAgUiChoice?.(v, m)}
+              onSelectAgUiChoice={canDraftAction ? (v, m) => cbRef.current.onSelectAgUiChoice?.(v, m) : undefined}
               onOpenFile={(fp) => cbRef.current.onOpenFile?.(fp)}
               onOpenWebLink={(u, l) => cbRef.current.onOpenWebLink?.(u, l)}
             />
@@ -1708,7 +1722,7 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
         return <del className="text-[var(--dcc-muted)] line-through">{children}</del>;
       },
     }),
-    [openImageLabel, canOpenImage, previewLinks, linkHost, openFileActionMenu, variant, props.surface, embedded, reply],
+    [openImageLabel, canOpenImage, canDraftAction, previewLinks, linkHost, openFileActionMenu, variant, props.surface, embedded, reply],
   );
 
   if (!content && !pictures?.length) return null;

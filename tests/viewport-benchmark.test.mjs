@@ -4,21 +4,21 @@ import test from 'node:test';
 import { collect, plan } from '../scripts/viewport-benchmark.mjs';
 import { summarize } from '../scripts/viewport-benchmark/summary.mjs';
 import reader from '../scripts/viewport-benchmark/reader.cjs';
+import { resolveMonitorGridLayout } from '@auroraview/agent-ui/live-viewport';
 
 test('default matrix covers single, idle and tile budgets plus the native width cap without a target', () => {
   const { cases, binding } = plan([]);
   assert.deepEqual(binding, {});
-  const geometry = readFileSync(new URL('../src/components/viewport/viewportGeometry.ts', import.meta.url), 'utf8');
   const surface = readFileSync(new URL('../src/components/viewport/DccLiveViewportSurface.tsx', import.meta.url), 'utf8');
   const presets = surface.match(/type ViewportFpsPreset = ([\d |]+);/)[1].split('|').map(Number);
-  const layouts = [...geometry.matchAll(/maxFps: (\d+), captureMaxWidth: (\d+)/g)];
-  assert.ok(layouts.length >= 6);
+  const layouts = [1, 2, 4, 8, 16, 24].map(count => resolveMonitorGridLayout(count, count));
+  assert.deepEqual(layouts.map(layout => layout.slotCount), [1, 2, 4, 8, 16, 24]);
   for (const fixture of ['grid', 'detail']) {
     for (const path of ['wgc', 'gdi', 'frame']) {
       const has = (width, fps) => cases.some(c =>
         c.width === width && c.fps === fps && c.fixture === fixture && c.path === path);
-      for (const [, cap, width] of layouts) {
-        for (const preset of presets) assert.ok(has(Number(width), Math.min(preset, cap)));
+      for (const { maxFps, captureMaxWidth } of layouts) {
+        for (const preset of presets) assert.ok(has(captureMaxWidth, Math.min(preset, maxFps)));
       }
       assert.ok(has(1440, 60));
     }

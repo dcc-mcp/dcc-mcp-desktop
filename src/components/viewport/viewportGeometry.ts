@@ -1,171 +1,23 @@
-/**
- * Pure geometry, layout, wheel-zoom, and canvas-compositing utilities for
- * `DccLiveViewportSurface` (single screen & 1/2/4/8/16/24-channel monitor wall).
- */
+import {
+  computeRenderedImageRect, normalizeRegion, resolveMonitorGridLayout as resolveSharedGrid,
+  type AgentViewportGridPreset, type AgentViewportNormalizedRegion as NormalizedRegion,
+} from '@auroraview/agent-ui/live-viewport';
 
-export type ViewportGridPreset = 'auto' | 1 | 2 | 4 | 8 | 16 | 24;
-export type ResolvedSlotCount = 1 | 2 | 4 | 8 | 16 | 24;
+export {
+  AGENT_VIEWPORT_MAX_ZOOM as VIEWPORT_MAX_ZOOM,
+  AGENT_VIEWPORT_MIN_ZOOM as VIEWPORT_MIN_ZOOM,
+  clientPointToImageNormalized, computeRenderedImageRect, computeWheelZoom, formatChannelNumber,
+  normalizeRegion, type AgentViewportBoxRect as BoxRect, type AgentViewportNormalizedRegion as NormalizedRegion,
+} from '@auroraview/agent-ui/live-viewport';
 
-export interface BoxRect {
-  left: number;
-  top: number;
-  width: number;
-  height: number;
-}
+// The host compositor requires a uniform grid for whole-wall capture and region selection.
+export type ViewportGridPreset = Exclude<AgentViewportGridPreset, 5 | 6 | 7>;
 
-export interface NormalizedRegion {
-  x1: number;
-  y1: number;
-  x2: number;
-  y2: number;
-}
-
-export interface MonitorGridLayout {
-  slotCount: ResolvedSlotCount;
-  cols: number;
-  rows: number;
-  maxFps: number;
-  captureMaxWidth: number;
-}
-
-export const VIEWPORT_MIN_ZOOM = 0.25;
-export const VIEWPORT_MAX_ZOOM = 5.0;
-
-/**
- * Computes the exact painted rectangle of an `object-contain` image inside its CSS layout box.
- * Prevents letterbox margins from skewing snip coordinates, click pass-through, or buddy overlays.
- */
-export function computeRenderedImageRect(
-  box: BoxRect,
-  naturalWidth: number,
-  naturalHeight: number,
-): BoxRect {
-  if (
-    box.width <= 0 ||
-    box.height <= 0 ||
-    !Number.isFinite(naturalWidth) ||
-    !Number.isFinite(naturalHeight) ||
-    naturalWidth <= 0 ||
-    naturalHeight <= 0
-  ) {
-    return { ...box };
-  }
-  const boxRatio = box.width / box.height;
-  const imgRatio = naturalWidth / naturalHeight;
-  if (imgRatio > boxRatio) {
-    const renderedHeight = box.width / imgRatio;
-    const offsetY = (box.height - renderedHeight) / 2;
-    return {
-      left: box.left,
-      top: box.top + offsetY,
-      width: box.width,
-      height: renderedHeight,
-    };
-  }
-  const renderedWidth = box.height * imgRatio;
-  const offsetX = (box.width - renderedWidth) / 2;
-  return {
-    left: box.left + offsetX,
-    top: box.top,
-    width: renderedWidth,
-    height: box.height,
-  };
-}
-
-/**
- * Maps client pointer coordinates `(clientX, clientY)` onto normalized `[0..1]` image coordinates
- * using the exact painted content rectangle.
- */
-export function clientPointToImageNormalized(
-  clientX: number,
-  clientY: number,
-  imgRect: BoxRect,
-): { nx: number; ny: number } | null {
-  if (imgRect.width <= 0 || imgRect.height <= 0) return null;
-  const nx = Math.min(1, Math.max(0, (clientX - imgRect.left) / imgRect.width));
-  const ny = Math.min(1, Math.max(0, (clientY - imgRect.top) / imgRect.height));
-  return { nx, ny };
-}
-
-/**
- * Resolves grid rows/cols and per-tile capture budgets for `auto | 1 | 2 | 4 | 8 | 16 | 24` monitor walls.
- */
 export function resolveMonitorGridLayout(
-  preset: ViewportGridPreset,
-  connectedCount: number,
-  containerWidth = 1280,
-  containerHeight = 720,
-): MonitorGridLayout {
-  const slotCount: ResolvedSlotCount =
-    preset === 'auto'
-      ? connectedCount <= 1
-        ? 1
-        : connectedCount <= 2
-          ? 2
-          : connectedCount <= 4
-            ? 4
-            : connectedCount <= 8
-              ? 8
-              : connectedCount <= 16
-                ? 16
-                : 24
-      : preset;
-
-  const portrait = containerWidth > 0 && containerHeight > 0 && containerHeight > containerWidth * 1.15;
-
-  switch (slotCount) {
-    case 1:
-      return { slotCount: 1, cols: 1, rows: 1, maxFps: 60, captureMaxWidth: 1080 };
-    case 2:
-      return portrait
-        ? { slotCount: 2, cols: 1, rows: 2, maxFps: 30, captureMaxWidth: 960 }
-        : { slotCount: 2, cols: 2, rows: 1, maxFps: 30, captureMaxWidth: 960 };
-    case 4:
-      return { slotCount: 4, cols: 2, rows: 2, maxFps: 20, captureMaxWidth: 680 };
-    case 8:
-      return portrait
-        ? { slotCount: 8, cols: 2, rows: 4, maxFps: 12, captureMaxWidth: 480 }
-        : { slotCount: 8, cols: 4, rows: 2, maxFps: 12, captureMaxWidth: 480 };
-    case 16:
-      return { slotCount: 16, cols: 4, rows: 4, maxFps: 8, captureMaxWidth: 360 };
-    case 24:
-      return portrait
-        ? { slotCount: 24, cols: 4, rows: 6, maxFps: 6, captureMaxWidth: 300 }
-        : { slotCount: 24, cols: 6, rows: 4, maxFps: 6, captureMaxWidth: 300 };
-  }
-}
-
-/**
- * Computes smooth multiplicative zoom from mouse wheel delta.
- */
-export function computeWheelZoom(
-  currentZoom: number,
-  deltaY: number,
-  minZoom = VIEWPORT_MIN_ZOOM,
-  maxZoom = VIEWPORT_MAX_ZOOM,
-): number {
-  if (!Number.isFinite(deltaY) || deltaY === 0) return currentZoom;
-  // Scale gently for small trackpad deltas and crisply for notched mouse wheels
-  const mag = Math.min(1.35, Math.max(0.45, Math.abs(deltaY) / 100));
-  const factor = deltaY < 0 ? Math.pow(1.14, mag) : Math.pow(1 / 1.14, mag);
-  const next = currentZoom * factor;
-  const clamped = Math.min(maxZoom, Math.max(minZoom, next));
-  // Snap softly to 1.00 when crossing right over 100%
-  if (Math.abs(clamped - 1) < 0.03) return 1;
-  return Math.round(clamped * 100) / 100;
-}
-
-export function normalizeRegion(roi: NormalizedRegion): NormalizedRegion {
-  return {
-    x1: Math.min(roi.x1, roi.x2),
-    y1: Math.min(roi.y1, roi.y2),
-    x2: Math.max(roi.x1, roi.x2),
-    y2: Math.max(roi.y1, roi.y2),
-  };
-}
-
-export function formatChannelNumber(index: number): string {
-  return `CH-${String(index + 1).padStart(2, '0')}`;
+  preset: ViewportGridPreset, connectedCount: number, width?: number, height?: number,
+) {
+  const uniform = preset === 'auto' && connectedCount >= 5 && connectedCount <= 7 ? 8 : preset;
+  return resolveSharedGrid(uniform, connectedCount, width, height);
 }
 
 export interface MonitorWallTileSnapshot {

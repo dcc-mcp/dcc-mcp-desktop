@@ -1,4 +1,5 @@
-import { ChevronDown, Monitor } from 'lucide-react';
+import { ChevronDown } from 'lucide-react';
+import { RemoteDisplayIcon } from '@auroraview/icons/ui/remote-display';
 import { useTranslation } from 'react-i18next';
 import { DccBrandLogo } from '../DccBrandLogo';
 
@@ -31,7 +32,7 @@ export function ViewportSources({ choices, activeKey, onSelect }: {
     return (
       <span data-testid="viewport-standby-status" title={t('viewport.standby')}
         className="inline-flex h-[24px] min-w-0 items-center gap-1.5 rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 font-mono-tabular text-[10.5px] text-[var(--dcc-muted)]">
-        <Monitor size={11} className="shrink-0 opacity-75" />
+        <RemoteDisplayIcon decorative size={11} className="shrink-0 opacity-75" />
         <span className="min-w-0 flex-1 truncate">{t('viewport.standby')}</span>
       </span>
     );

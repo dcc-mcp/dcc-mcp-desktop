@@ -1,4 +1,6 @@
-import React from 'react';
+import type { ReactNode } from 'react';
+import { AgentDccIcon, AgentHostIcon, AgentIconProvider } from '@auroraview/agent-ui/icons';
+import type { AgentHostIconResolver } from '@auroraview/agent-ui/icon-pack';
 import {
   DCC_ECOSYSTEM_CATALOG,
   DCC_OFFICIAL_LOGO_MAP,
@@ -12,6 +14,10 @@ export interface DccBrandLogoProps {
   dccApp: string;
   size?: number;
   className?: string;
+  /** Installed integrations can supply their original label and a distinct missing-asset glyph. */
+  fallbackLabel?: string;
+  fallbackIcon?: ReactNode;
+  iconLabel?: (name: string) => string;
 }
 
 export function resolveDccReferenceMeta(
@@ -69,68 +75,24 @@ export function resolveDccReferenceMeta(
   };
 }
 
-export const DccBrandLogo: React.FC<DccBrandLogoProps> = ({
-  dccApp,
-  size = 16,
-  className = '',
-}) => {
-  const key = normalizeDccKey(dccApp);
-  const catalogMatch = DCC_ECOSYSTEM_CATALOG.find((p) => p.id === key);
-  const officialLogo = DCC_OFFICIAL_LOGO_MAP[key];
-  const radiusPx = Math.max(3.5, Math.round(size * 0.23 * 10) / 10);
+// Desktop owns authorized vendor files and display names. The SDK owns the tile, fallback and loading state.
+const productNames = new Map(DCC_ECOSYSTEM_CATALOG.map(item => [item.id, item.name]));
 
-  if (officialLogo) {
-    const innerPad = officialLogo.pad ? Math.max(1.5, Math.round(size * 0.11 * 10) / 10) : 0;
-    return (
-      <span
-        style={{
-          width: size,
-          height: size,
-          borderRadius: `${radiusPx}px`,
-          padding: innerPad ? `${innerPad}px` : undefined,
-          background: officialLogo.tileBg ?? 'transparent',
-        }}
-        className={`inline-flex shrink-0 items-center justify-center overflow-hidden select-none ${
-          officialLogo.tileBg ? 'ring-1 ring-inset ring-white/12' : ''
-        } ${className}`}
-        title={catalogMatch?.name || dccApp}
-      >
-        <img
-          src={officialLogo.src}
-          alt={catalogMatch?.name || dccApp}
-          width={size}
-          height={size}
-          loading="eager"
-          decoding="async"
-          draggable={false}
-          className="h-full w-full object-contain"
-        />
-      </span>
-    );
-  }
-
-  const label = catalogMatch
-    ? catalogMatch.monogram
-    : dccApp
-      ? dccApp.slice(0, 2).toUpperCase()
-      : 'DC';
-  const bg = catalogMatch ? catalogMatch.bg : '#232630';
-  const fg = catalogMatch ? catalogMatch.fg : '#93c5fd';
-
-  return (
-    <span
-      style={{
-        width: size,
-        height: size,
-        borderRadius: `${radiusPx}px`,
-        background: bg,
-        color: fg,
-        fontSize: `${Math.max(8, Math.round(size * 0.48))}px`,
-      }}
-      className={`inline-grid shrink-0 place-items-center border border-white/12 font-mono-tabular font-bold leading-none select-none ${className}`}
-      title={catalogMatch?.name || dccApp}
-    >
-      {label}
-    </span>
-  );
+export const resolveDesktopIcon: AgentHostIconResolver = (kind, id) => {
+  if (kind !== 'dcc' || !Object.hasOwn(DCC_OFFICIAL_LOGO_MAP, id)) return;
+  return { ...DCC_OFFICIAL_LOGO_MAP[id], label: productNames.get(id) ?? id };
 };
+
+export function DccBrandLogo({ dccApp, size = 16, className, fallbackLabel, fallbackIcon, iconLabel }: DccBrandLogoProps) {
+  const id = normalizeDccKey(dccApp);
+  const label = productNames.get(id) || fallbackLabel || dccApp || 'DCC';
+  return <AgentIconProvider resolve={resolveDesktopIcon}>
+    {fallbackIcon ? (
+      <span role="img" aria-label={iconLabel?.(label) ?? label} title={label}
+        className={['inline-flex shrink-0 items-center justify-center', className].filter(Boolean).join(' ')}
+        style={{ width: size, height: size }}>
+        <AgentHostIcon kind="dcc" name={id} size={size} decorative fallback={fallbackIcon} />
+      </span>
+    ) : <AgentDccIcon app={id} size={size} className={className} />}
+  </AgentIconProvider>;
+}

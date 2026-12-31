@@ -1,17 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import {
-  AppWindow,
-  Hand,
-  Maximize2,
-  Minimize2,
-  MonitorCheck,
-  Pause,
-  Play,
-  Rotate3D,
-  Scan,
-  ShieldCheck,
-} from 'lucide-react';
+import { FitViewIcon } from '@auroraview/icons/ui/fit-view';
+import { AppWindow, Minimize2, MonitorCheck, ShieldCheck } from 'lucide-react';
+import { ScreenCommandIcon } from './ScreenCommandIcon';
 import {
   createAgentScreenController,
   normalizeScreenStage,
@@ -30,15 +21,6 @@ const SNAPSHOT_COMMIT_INTERVAL_MS = 200;
 // change is reported by advanceScreenFrame on the next successful response, so
 // a short tolerance here only absorbs jitter, not a genuinely stale channel.
 const MAX_CONSECUTIVE_POLL_FAILURES = 3;
-
-const commandIcon: Record<ScreenCommand, typeof Pause> = {
-  pause: Pause,
-  take: Hand,
-  resume: Play,
-  front: Scan,
-  side: Scan,
-  perspective: Rotate3D,
-};
 
 function recordX11Frame(seq: number) {
   if (typeof window === 'undefined' || new URLSearchParams(window.location.search).get('dcc_buddy_x11') !== '1') return;
@@ -294,7 +276,7 @@ export function PrivateDisplayMonitor({
             })}
             className="inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-2 text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
           >
-            {expanded ? <Minimize2 size={13} aria-hidden /> : <Maximize2 size={13} aria-hidden />}
+            {expanded ? <Minimize2 size={13} aria-hidden /> : <FitViewIcon decorative size={13} />}
           </button>
         )}
         {localSwitch}
@@ -443,21 +425,18 @@ export function PrivateDisplayMonitor({
                 </p>
               )}
               <div className="dcc-scroll-thin mt-2 flex min-w-0 items-center gap-1 overflow-x-auto">
-                {actions.map((action) => {
-                  const Icon = commandIcon[action];
-                  return (
-                    <button
-                      key={action}
-                      type="button"
-                      onClick={() => void controller?.sendControl(action)}
-                      disabled={locked}
-                      className="inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 text-[11px] hover:bg-[var(--dcc-hover)] disabled:opacity-50"
-                    >
-                      <Icon size={13} aria-hidden />
-                      {t('displayMonitor.actions.' + action)}
-                    </button>
-                  );
-                })}
+                {actions.map((action) => (
+                  <button
+                    key={action}
+                    type="button"
+                    onClick={() => void controller?.sendControl(action)}
+                    disabled={locked}
+                    className="inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 text-[11px] hover:bg-[var(--dcc-hover)] disabled:opacity-50"
+                  >
+                    <ScreenCommandIcon action={action} size={13} />
+                    {t('displayMonitor.actions.' + action)}
+                  </button>
+                ))}
                 {!actions.length && (
                   <span className="text-[11px] text-[var(--dcc-muted)]">{t('displayMonitor.readOnly')}</span>
                 )}

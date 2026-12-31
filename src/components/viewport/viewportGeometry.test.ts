@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import * as shared from '@auroraview/agent-ui/live-viewport';
 import {
   clientPointToImageNormalized,
+  compositeMonitorWallToDataUrl,
   computeRenderedImageRect,
   computeWheelZoom,
   cropFrameToDataUrl,
@@ -15,7 +17,70 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+function captureFixture(contextAvailable = true) {
+  const ctx = {
+    drawImage: vi.fn(), fillRect: vi.fn(), fillText: vi.fn(), strokeRect: vi.fn(),
+    beginPath: vi.fn(), arc: vi.fn(), fill: vi.fn(), moveTo: vi.fn(), lineTo: vi.fn(), stroke: vi.fn(),
+  };
+  const canvas = { width: 0, height: 0, getContext: () => contextAvailable ? ctx : null,
+    toDataURL: vi.fn(() => 'data:image/jpeg;base64,fixture') };
+  vi.stubGlobal('document', { createElement: () => canvas });
+  vi.stubGlobal('Image', class {
+    naturalWidth = 400;
+    naturalHeight = 400;
+    onload?: () => void;
+    onerror?: () => void;
+    set src(value: string) {
+      if (value === 'broken') this.onerror?.();
+      else this.onload?.();
+    }
+  });
+  return { ctx, canvas };
+}
+
 describe('viewportGeometry', () => {
+  it('maps reversed drag coordinates through the SDK before cropping the requested region', async () => {
+    const { ctx, canvas } = captureFixture();
+    const result = await cropFrameToDataUrl('source', { x1: 0.75, x2: 0.25, y1: 0.9, y2: 0.5 });
+    expect(result).toEqual({ dataUrl: 'data:image/jpeg;base64,fixture', width: 200, height: 160 });
+    expect(ctx.drawImage).toHaveBeenCalledWith(expect.anything(), 100, 200, 200, 160, 0, 0, 200, 160);
+    expect(canvas.toDataURL).toHaveBeenCalledWith('image/jpeg', 0.9);
+  });
+
+  it.each([[2, 640], [4, 420], [6, 320]])('preserves every tile and its aspect ratio in a %i-column capture', async (cols, width) => {
+    const { ctx, canvas } = captureFixture();
+    const result = await compositeMonitorWallToDataUrl(['source', null, 'broken'].map((frameUrl, slotIndex) => ({
+      slotIndex, frameUrl, title: 'Review', channelLabel: formatChannelNumber(slotIndex), online: slotIndex === 0,
+    })), cols, 2);
+    expect(result).toBe('data:image/jpeg;base64,fixture');
+    expect(canvas.width).toBe(cols * width + 8 * (cols + 1));
+    expect(ctx.drawImage).toHaveBeenCalledTimes(1);
+    const [, x, y, w, h] = ctx.drawImage.mock.calls[0];
+    expect(w).toBe(h);
+    expect(x + w / 2).toBeCloseTo(8 + width / 2);
+    expect(y).toBe(30);
+    expect(ctx.fillText.mock.calls.map(([text]) => text)).toEqual([
+      'CH-01 · Review', 'CH-02 · Review', 'NO SIGNAL · STANDBY', 'CH-03 · Review', 'NO SIGNAL · STANDBY',
+    ]);
+  });
+
+  it('returns no substitute image when the capture canvas is unavailable', async () => {
+    captureFixture(false);
+    expect(await compositeMonitorWallToDataUrl([], 2, 2)).toBe('');
+    expect(await cropFrameToDataUrl('source', { x1: 0, x2: 0.5, y1: 0, y2: 0.5 })).toBeNull();
+  });
+
+  it('uses SDK coordinates and only projects asymmetric presets for the uniform capture canvas', () => {
+    expect(computeRenderedImageRect).toBe(shared.computeRenderedImageRect);
+    expect(computeWheelZoom).toBe(shared.computeWheelZoom);
+    expect(clientPointToImageNormalized).toBe(shared.clientPointToImageNormalized);
+    for (const count of [5, 6, 7]) {
+      const actual = resolveMonitorGridLayout('auto', count, 400, 800);
+      expect(actual).toEqual(shared.resolveMonitorGridLayout(8, count, 400, 800));
+      expect(actual.cols * actual.rows).toBe(actual.slotCount);
+    }
+  });
+
   it('computes exact object-contain painted image rect for wide and tall letterboxed containers', () => {
     // 16:9 image inside square 400x400 container -> vertically centered 400x225
     const wide = computeRenderedImageRect(

@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Hand, Maximize2, Pause, Play, Radio, Rotate3D, Scan, ShieldCheck } from 'lucide-react';
+import { FitViewIcon, LiveStreamIcon } from '@auroraview/icons/ui';
+import { ShieldCheck } from 'lucide-react';
+import { ScreenCommandIcon } from './ScreenCommandIcon';
 import {
   createAgentScreenController,
   normalizeScreenStage,
@@ -12,15 +14,6 @@ import {
 } from '@dcc-mcp/agent-screen';
 
 const PRIMARY_ACTION_PRIORITY: ScreenCommand[] = ['take', 'resume', 'pause'];
-
-const COMMAND_ICON: Record<ScreenCommand, typeof Pause> = {
-  pause: Pause,
-  take: Hand,
-  resume: Play,
-  front: Scan,
-  side: Scan,
-  perspective: Rotate3D,
-};
 
 export interface AgentScreenCardProps {
   scope?: ScreenScope | null;
@@ -141,7 +134,7 @@ export function AgentScreenCard({
             title={t('displayMonitor.openScreen', { defaultValue: 'Open screen' })}
             className="inline-flex h-6 shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 text-[10.5px] text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
           >
-            <Maximize2 size={11} aria-hidden className="shrink-0" />
+            <FitViewIcon decorative size={11} className="shrink-0" />
             <span>{t('displayMonitor.openScreen', { defaultValue: 'Open' })}</span>
           </button>
         )}
@@ -157,7 +150,7 @@ export function AgentScreenCard({
           />
         ) : (
           <div className="flex h-full w-full items-center justify-center gap-1.5 text-[11px] text-[var(--dcc-muted)]">
-            <Radio size={13} aria-hidden className="shrink-0" />
+            <LiveStreamIcon decorative size={13} className="shrink-0" />
             <span>{t('displayMonitor.waiting', { defaultValue: 'Waiting for live frame…' })}</span>
           </div>
         )}
@@ -173,21 +166,18 @@ export function AgentScreenCard({
           <span className="min-w-0 flex-1 truncate text-[var(--dcc-secondary)]">
             {t(`displayMonitor.owners.${liveOwner ?? frame.owner}`, { defaultValue: liveOwner ?? frame.owner })}
           </span>
-          {primaryAction && canSendControl && (() => {
-            const Icon = COMMAND_ICON[primaryAction];
-            return (
-              <button
-                type="button"
-                data-testid="agent-screen-card-action"
-                disabled={busy}
-                onClick={() => triggerControl(primaryAction)}
-                className="inline-flex h-6 shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 text-[10.5px] font-medium hover:bg-[var(--dcc-hover)] disabled:opacity-50"
-              >
-                <Icon size={11} aria-hidden className="shrink-0" />
-                {t(`displayMonitor.actions.${primaryAction}`, { defaultValue: primaryAction })}
-              </button>
-            );
-          })()}
+          {primaryAction && canSendControl && (
+            <button
+              type="button"
+              data-testid="agent-screen-card-action"
+              disabled={busy}
+              onClick={() => triggerControl(primaryAction)}
+              className="inline-flex h-6 shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 text-[10.5px] font-medium hover:bg-[var(--dcc-hover)] disabled:opacity-50"
+            >
+              <ScreenCommandIcon action={primaryAction} size={11} />
+              {t(`displayMonitor.actions.${primaryAction}`, { defaultValue: primaryAction })}
+            </button>
+          )}
         </div>
       )}
     </div>

@@ -8,10 +8,12 @@
 import { useLayoutEffect, useRef, useState, type MouseEvent } from 'react';
 import {
   AppWindow, Box, Check, ChevronRight, CircleAlert, CircleHelp, Clapperboard,
-  FolderOpen, LockKeyhole, Minus, Monitor, Paintbrush, Plus, RefreshCw, Search,
+  FolderOpen, LockKeyhole, Minus, Paintbrush, Plus, RefreshCw, Search,
   ShieldX, Terminal, Workflow, X,
 } from 'lucide-react';
-import { DCC_OFFICIAL_LOGO_MAP } from '../../../../config/dccCatalog';
+import { AgentHostIcon, AgentIconProvider } from '@auroraview/agent-ui/icons';
+import { RemoteDisplayIcon } from '@auroraview/icons/ui/remote-display';
+import { resolveDesktopIcon } from '../../../../components/DccBrandLogo';
 import './AppsRegistryPanel.css';
 
 type EvidenceDomain = 'discovery' | 'installation' | 'authorization' | 'connection' | 'capability';
@@ -86,20 +88,14 @@ function AppMark({ app }: { app: AppsRegistryRow }) {
   const Glyph = app.glyph ? glyphs[app.glyph]
     : app.kind === 'job' ? Terminal
       : app.kind === 'service' ? Workflow : AppWindow;
-  const logo = app.brandCatalogId && Object.hasOwn(DCC_OFFICIAL_LOGO_MAP, app.brandCatalogId)
-    ? DCC_OFFICIAL_LOGO_MAP[app.brandCatalogId] : undefined;
+  // The registry only accepts an explicit canonical ID, never a display-name guess.
+  const id = app.brandCatalogId;
+  const fallback = <Glyph size={21} strokeWidth={1.75} />;
   return (
-    <span className="apps-registry-mark" aria-hidden="true" style={logo?.tileBg ? { background: logo.tileBg } : undefined}>
-      {logo ? (
-        <img
-          src={logo.src}
-          alt=""
-          className={logo.pad ? 'apps-registry-brand-logo apps-registry-brand-logo-padded' : 'apps-registry-brand-logo'}
-          draggable={false}
-        />
-      ) : (
-        <Glyph size={21} strokeWidth={1.75} />
-      )}
+    <span className="apps-registry-mark" aria-hidden="true">
+      {id ? <AgentIconProvider resolve={resolveDesktopIcon}>
+        <AgentHostIcon kind="dcc" name={id} size={30} decorative fallback={fallback} />
+      </AgentIconProvider> : fallback}
     </span>
   );
 }
@@ -311,7 +307,7 @@ export function AppsRegistryPanel({
           <h2>Apps</h2>
           {state.kind === 'ready' ? (
             <span className="apps-registry-context" title={state.nodeLabel}>
-              <Monitor size={14} strokeWidth={1.8} aria-hidden="true" />
+              <RemoteDisplayIcon decorative size={14} strokeWidth={1.8} />
               <span>{state.nodeLabel}</span>
             </span>
           ) : (

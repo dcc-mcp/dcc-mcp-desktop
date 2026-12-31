@@ -153,9 +153,8 @@ it('keeps the active 60 FPS budget and stops background keyframes', async () => 
 });
 
 it('runs one independent loop per tile without a duplicate single-window capture', async () => {
-  vi.spyOn(geometry, 'resolveMonitorGridLayout').mockReturnValue({
-    slotCount: 2, cols: 2, rows: 1, maxFps: 30, captureMaxWidth: 960,
-  });
+  const dual = geometry.resolveMonitorGridLayout(2, 2);
+  vi.spyOn(geometry, 'resolveMonitorGridLayout').mockReturnValue(dual);
   useWorkbenchStore.setState({ runningDccWindows: [sample(711), sample(712)] });
   reply = async (pid) => Response.json(pid === 711 ? frame(pid) : { ok: false, liveWindowFound: false });
   await select(711);

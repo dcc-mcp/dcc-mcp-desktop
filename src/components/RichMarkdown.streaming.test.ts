@@ -87,6 +87,36 @@ const output = () => JSON.stringify(tree.toJSON());
 const fileCard = (path: string) => '~~~ag-ui\n' + JSON.stringify({ type: 'file-card', path }) + '\n~~~';
 
 describe('RichMarkdown stream', () => {
+  it('renders a complete A2UI document through the SDK and drafts a scoped action without fetching media', () => {
+    const choose = vi.fn();
+    const payload = {
+      protocol: 'a2ui.v1', surfaceId: 'review', revision: 7, rootId: 'root',
+      components: [
+        { id: 'root', type: 'Column', children: ['note', 'image', 'review'] },
+        { id: 'note', type: 'TextField', props: { label: 'Note', value: 'Ready' } },
+        { id: 'image', type: 'Image', props: { src: 'https://example.invalid/panel.png', alt: 'Proof' } },
+        { id: 'review', type: 'Button', props: { label: 'Review' }, action: { name: 'review', context: { stage: 2 } } },
+      ],
+    };
+    const fence = '~~~a2ui\n' + JSON.stringify(payload);
+    render(fence, { onSelectAgUiChoice: choose });
+    expect(tree.root.findAllByProps({ className: 'av-a2ui' })).toHaveLength(0);
+    render(fence + '\n~~~', { streaming: false, onSelectAgUiChoice: choose });
+    expect(tree.root.findByProps({ className: 'av-a2ui' }).props['data-surface-id']).toBe('review');
+    expect(tree.root.findAllByType('img')).toHaveLength(0);
+    expect(choose).not.toHaveBeenCalled();
+    act(() => tree.root.findByType('button').props.onClick());
+    expect(choose).toHaveBeenCalledOnce();
+    const [text, mode] = choose.mock.calls[0];
+    expect(mode).toBe('draft');
+    expect(JSON.parse(text)).toEqual({
+      type: 'a2ui.action', protocol: 'a2ui.v1', surface_id: 'review', component_id: 'review', revision: 7,
+      action: { name: 'review', context: { note: 'Ready', stage: 2 } },
+    });
+    render(fence + '\n~~~', { streaming: false });
+    expect(tree.root.findByType('button').props.disabled).toBe(true);
+  });
+
   it('keeps equal plain-text lines visible before a final rewrite without doubling hard breaks', () => {
     for (const [text, streaming] of [['A\nA\n', true], ['A\nB\n', false]] as const) {
       render(text, { streaming });
@@ -403,7 +433,11 @@ describe('RichMarkdown stream', () => {
     act(() => { tree.root.findByProps({ title: 'Zoom' }).props.onClick(); });
     expect(oldZoom).not.toHaveBeenCalled();
     expect(onZoomImage).toHaveBeenCalledWith('https://example.org/file.png');
-    act(() => { tree.root.findByProps({ title: '点击在右侧内置容器中打开文件' }).props.onClick(); });
+    const fileButtons = tree.root.findAllByType('button').filter(
+      (button: { props: { title?: string } }) => button.props.title === '点击在右侧内置容器中打开文件',
+    );
+    expect(fileButtons).toHaveLength(1);
+    act(() => { fileButtons[0].props.onClick(); });
     expect(onOpenFile).toHaveBeenCalledWith('src/mod.ts');
     render(content + ' pending');
     expect(tree.root.findAllByProps({ title: 'Zoom' })).toHaveLength(0);

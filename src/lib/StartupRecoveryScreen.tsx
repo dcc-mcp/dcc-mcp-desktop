@@ -1,3 +1,4 @@
+import { DccBuddyAppIcon } from '@auroraview/icons/brand/dcc-buddy-app-icon';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { openExternalUrl } from '../api/workbenchCommands';
@@ -143,7 +144,7 @@ export function StartupRecoveryScreen({
       aria-labelledby="desktop-startup-recovery-title"
       aria-describedby="desktop-startup-recovery-detail"
     >
-      <img src="/branding/dcc-mcp-desktop-mark.svg" width={48} height={48} alt="" />
+      <DccBuddyAppIcon decorative size={48} />
       <h1 id="desktop-startup-recovery-title" className="dcc-startup-recovery-title">
         {t(`lifecycle.${titleKey}`)}
       </h1>

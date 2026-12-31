@@ -55,7 +55,7 @@ export interface AgentInstallToolModel {
 
 // The installation catalogue and the CLI bridge use different identifiers.
 // WorkBuddy Desktop and CodeBuddy CLI deliberately remain separate products.
-const toolAliases = new Map([
+export const toolAliases: ReadonlyMap<string, string> = new Map([
   ['claude', 'claude-code'], ['gemini', 'gemini-cli'], ['copilot', 'github-copilot'],
   ['gh-copilot', 'github-copilot'], ['cursor-agent', 'cursor'], ['cursor-cli', 'cursor'],
   ['workbuddy-code', 'codebuddy'], ['codebuddy-code', 'codebuddy'], ['agy', 'antigravity'],

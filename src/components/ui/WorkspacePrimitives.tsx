@@ -1,114 +1,18 @@
-/**
- * Reusable matte-dark workspace UI primitives (`WorkspacePrimitives.tsx`).
- *
- * Centralizes icon buttons, non-wrapping action pills, clickable file/protocol
- * reference chips, and floating dynamic agent identity pills so all workspace
- * modes and secondary panes stay visually unified without CSS duplication.
- */
-
+/** Host adapters for workspace paths, context actions and assistant identity. */
 import { memo, type ReactNode } from 'react';
+import { AgentFileReferenceChip } from '@auroraview/agent-ui/surface-controls';
 import {
   Box,
   FileCode2,
-  FileText,
   Film,
   FolderOpen,
   Image as ImageIcon,
-  Sun,
 } from 'lucide-react';
 import { formatFileChipDisplay, type ParsedFileRef } from '../../lib/fileUri';
+import { DocumentIcon } from '@auroraview/icons/ui/document';
+import { ThemeSunIcon } from '@auroraview/icons/ui/theme-sun';
 import { AssistantAvatar } from '../AssistantAvatar';
 import type { AssistantAppearance } from '../../types/workbench';
-
-export interface SurfaceIconButtonProps {
-  onClick: () => void;
-  title: string;
-  ariaLabel?: string;
-  active?: boolean;
-  disabled?: boolean;
-  badgeDot?: 'running' | 'connected' | 'warning' | null;
-  children: ReactNode;
-  className?: string;
-}
-
-export const SurfaceIconButton = memo(function SurfaceIconButton({
-  onClick,
-  title,
-  ariaLabel,
-  active = false,
-  disabled = false,
-  badgeDot = null,
-  children,
-  className = '',
-}: SurfaceIconButtonProps) {
-  return (
-    <button
-      type="button"
-      disabled={disabled}
-      onClick={onClick}
-      title={title}
-      aria-label={ariaLabel || title}
-      className={`relative grid h-[30px] w-[30px] shrink-0 place-items-center rounded-[8px] transition-all duration-150 active:scale-[0.95] disabled:opacity-40 ${
-        active
-          ? 'bg-[var(--dcc-active)] text-[var(--dcc-text)]'
-          : 'text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
-      } ${className}`}
-    >
-      {children}
-      {badgeDot && (
-        <span
-          className={`absolute right-1 top-1 h-1.5 w-1.5 rounded-full ${
-            badgeDot === 'running'
-              ? 'bg-[var(--dcc-running)]'
-              : badgeDot === 'warning'
-                ? 'bg-[var(--dcc-warning)]'
-                : 'bg-[var(--dcc-connected)]'
-          }`}
-        />
-      )}
-    </button>
-  );
-});
-
-export interface SurfaceActionPillProps {
-  onClick: () => void;
-  title?: string;
-  active?: boolean;
-  disabled?: boolean;
-  icon?: ReactNode;
-  label: ReactNode;
-  trailing?: ReactNode;
-  className?: string;
-}
-
-export const SurfaceActionPill = memo(function SurfaceActionPill({
-  onClick,
-  title,
-  active = false,
-  disabled = false,
-  icon,
-  label,
-  trailing,
-  className = '',
-}: SurfaceActionPillProps) {
-  return (
-    <button
-      type="button"
-      disabled={disabled}
-      onClick={onClick}
-      title={title}
-      className={`inline-flex h-[30px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 text-[12px] transition-all duration-150 active:scale-[0.97] disabled:opacity-40 ${
-        active
-          ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
-          : 'border-[var(--dcc-card-border)] bg-[var(--dcc-card)] text-[var(--dcc-secondary)] hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]'
-      } ${className}`}
-    >
-      {icon && <span className="shrink-0">{icon}</span>}
-      <span>{label}</span>
-      {trailing}
-    </button>
-  );
-});
 
 export interface FileReferenceChipProps {
   fileRef: ParsedFileRef;
@@ -140,13 +44,13 @@ export const FileReferenceChip = memo(function FileReferenceChip({
   ) : fileRef.mediaKind === 'model3d' ? (
     <Box size={11.5} className="shrink-0 text-[var(--dcc-link)]" />
   ) : fileRef.mediaKind === 'hdr' ? (
-    <Sun size={11.5} className="shrink-0 text-[var(--dcc-warning)]" />
+    <ThemeSunIcon decorative size={12} className="shrink-0 text-[var(--dcc-warning)]" />
   ) : fileRef.mediaKind === 'image' ? (
     <ImageIcon size={11.5} className="shrink-0 text-[var(--dcc-link)]" />
   ) : fileRef.mediaKind === 'video' ? (
     <Film size={11.5} className="shrink-0 text-[var(--dcc-link)]" />
   ) : fileRef.mediaKind === 'document' ? (
-    <FileText size={11.5} className="shrink-0 text-[var(--dcc-link)]" />
+    <DocumentIcon decorative size={12} className="shrink-0 text-[var(--dcc-link)]" />
   ) : (
     <FileCode2 size={11.5} className="shrink-0 opacity-80" />
   );
@@ -159,23 +63,11 @@ export const FileReferenceChip = memo(function FileReferenceChip({
         ? '点击在右侧内置媒体容器中预览'
         : '点击在右侧内置容器中打开预览';
 
-  return (
-    <button
-      type="button"
-      onClick={() => onOpen(fileRef.path, fileRef)}
-      onContextMenu={onContextMenu ? (e) => onContextMenu(e, fileRef) : undefined}
-      title={titleOverride || `${fileRef.path}${lineBadge ? ` (${lineBadge})` : ''}\n${actionHint}`}
-      className={`mx-0.5 inline-flex max-w-full items-center gap-1 rounded-[6px] border border-[var(--dcc-divider)] bg-[var(--dcc-code-pill)] px-1.5 py-0.5 align-baseline font-mono-tabular text-[12.2px] leading-[1.45] text-[var(--dcc-file-link)] transition-colors hover:border-[var(--dcc-border-strong)] hover:bg-[var(--dcc-active)] ${className}`}
-    >
-      {icon}
-      <span className="min-w-0 truncate">{shownLabel}</span>
-      {lineBadge && (
-        <span className="shrink-0 rounded bg-[var(--dcc-hover)] px-1 py-[0.5px] text-[10px] text-[var(--dcc-muted)]">
-          {lineBadge}
-        </span>
-      )}
-    </button>
-  );
+  return <AgentFileReferenceChip referenceId={fileRef.path} label={shownLabel} badge={lineBadge ?? undefined}
+    title={titleOverride || `${fileRef.path}${lineBadge ? ` (${lineBadge})` : ''}\n${actionHint}`}
+    icon={icon} className={`mx-0.5 ${className}`}
+    onOpen={path => onOpen(path, fileRef)}
+    onContextMenu={onContextMenu && (event => onContextMenu(event, fileRef))} />;
 });
 
 export interface FloatingAgentPillProps {

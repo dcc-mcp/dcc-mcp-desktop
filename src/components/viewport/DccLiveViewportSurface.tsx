@@ -1,29 +1,18 @@
+import {
+  ChatIcon, DockRightIcon, FitViewIcon, HandoverControlIcon, LayersIcon, LiveStreamIcon,
+  MonitorWallIcon, MoreIcon, PauseStreamIcon, PlayStreamIcon, RemoteDisplayIcon,
+  SnipRegionIcon, SnapshotCameraIcon, SplitGridIcon, ZoomInIcon, ZoomOutIcon,
+} from '@auroraview/icons/ui';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
+import { resolveDccMeta } from '@auroraview/agent-ui/icons-catalog';
 import {
-  Camera,
   Check,
   ChevronDown,
-  Columns2,
-  Crop,
   ExternalLink,
   Eye,
-  Hand,
-  Layers,
-  LayoutGrid,
-  Maximize2,
-  MessageSquare,
-  Monitor,
-  MoreHorizontal,
   MousePointerClick,
-  Pause,
-  Play,
-  Radio,
-  Scissors,
-  SplitSquareHorizontal,
   Square,
-  ZoomIn,
-  ZoomOut,
 } from 'lucide-react';
 import { cuemeshClient } from '../../api/cuemeshClient';
 import { getDccViewportStreamUrlNative } from '../../api/workbenchCommands';
@@ -110,13 +99,7 @@ function parsePidFromInstanceName(name?: string): number | undefined {
 }
 
 function formatCleanDccTitle(dccApp: string): string {
-  const lower = dccApp.toLowerCase();
-  if (lower === 'houdini') return 'Houdini';
-  if (lower === 'unreal' || lower === 'ue' || lower === 'ue5') return 'Unreal';
-  if (lower === '3dsmax' || lower === 'max') return '3ds Max';
-  if (lower === 'speedtree') return 'SpeedTree';
-  if (lower === 'cinema4d' || lower === 'c4d') return 'Cinema 4D';
-  return lower.charAt(0).toUpperCase() + lower.slice(1);
+  return resolveDccMeta(dccApp)?.shortName ?? (dccApp.charAt(0).toUpperCase() + dccApp.slice(1));
 }
 
 function HeadlessWorkerTelemetryTile({
@@ -174,7 +157,7 @@ function HeadlessWorkerTelemetryTile({
           onClick={onJumpToParent}
           className="mt-1 inline-flex h-[26px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[7px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 text-[11px] font-medium text-[var(--dcc-text)] hover:border-[var(--dcc-border-strong)]"
         >
-          <Monitor size={11.5} />
+          <RemoteDisplayIcon decorative size={11.5} />
           <span>切回父主机 GUI 视口 (#{choice.parentPid})</span>
         </button>
       )}
@@ -406,7 +389,7 @@ function MultiScreenViewportTile({
                 title={`放大并框选截取 ${channelLabel} · ${choice.label}`}
                 className="grid h-[18px] w-[18px] shrink-0 place-items-center rounded text-[var(--dcc-muted)] opacity-75 transition-opacity group-hover:opacity-100 hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
               >
-                <Scissors size={10} />
+                <SnipRegionIcon decorative size={10} />
               </button>
               <button
                 type="button"
@@ -415,7 +398,7 @@ function MultiScreenViewportTile({
                 title={`一键截取 ${channelLabel} · ${choice.label} 发至对话`}
                 className="grid h-[18px] w-[18px] shrink-0 place-items-center rounded text-[var(--dcc-muted)] opacity-75 transition-opacity group-hover:opacity-100 hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
               >
-                <Camera size={10} />
+                <SnapshotCameraIcon decorative size={10} />
               </button>
             </>
           )}
@@ -427,7 +410,7 @@ function MultiScreenViewportTile({
               title="聚焦单屏"
               className="grid h-[18px] w-[18px] shrink-0 place-items-center rounded text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
             >
-              <Maximize2 size={10} />
+              <FitViewIcon decorative size={10} />
             </button>
           )}
         </div>
@@ -1357,7 +1340,7 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
                   : 'border-[var(--dcc-card-border)] bg-[var(--dcc-card)] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]'
               }`}
             >
-              <LayoutGrid size={10.5} className="shrink-0" />
+              <MonitorWallIcon decorative size={10.5} className="shrink-0" />
               <span>{gridPreset === 'auto' ? `自适应(${gridMode}屏)` : `${gridMode}屏`}</span>
               <ChevronDown size={10} className="shrink-0 opacity-75" />
             </button>
@@ -1417,7 +1400,7 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
                 : 'border-[var(--dcc-card-border)] bg-[var(--dcc-card)] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]'
             }`}
           >
-            <Crop size={11.5} />
+            <SnipRegionIcon decorative size={11.5} />
           </button>
 
           <button
@@ -1427,7 +1410,7 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
             title={gridMode > 1 ? `一键截取 ${gridMode} 屏全景监视墙发给对话` : '一键截取当前视口发给对话'}
             className="grid h-[25px] w-[25px] shrink-0 place-items-center rounded-[7px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] text-[var(--dcc-secondary)] hover:bg-[var(--dcc-active)] hover:text-[var(--dcc-text)]"
           >
-            <Camera size={11.5} />
+            <SnapshotCameraIcon decorative size={11.5} />
           </button>
 
           <button
@@ -1453,7 +1436,7 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
             title={`在右侧预览或联动 ${formatCleanDccTitle(targetDcc)} 内嵌 AI 助手（共享 CueMesh 主脑会话）`}
             className="inline-flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[7px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 text-[10.5px] text-[var(--dcc-secondary)] transition-colors hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]"
           >
-            <MessageSquare size={10.5} className="shrink-0" />
+            <ChatIcon decorative size={10.5} className="shrink-0" />
             <span className="hidden xl:inline">AI 助手联动</span>
           </button>
 
@@ -1509,7 +1492,7 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
                   : 'border-[var(--dcc-card-border)] bg-[var(--dcc-card)] text-[var(--dcc-muted)] hover:text-[var(--dcc-text)]'
               }`}
             >
-              <MoreHorizontal size={12.5} />
+              <MoreIcon decorative size={12.5} />
             </button>
 
             {toolsMenuOpen && (
@@ -1524,7 +1507,7 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
                   className="flex w-full items-center justify-between gap-2 rounded-[7px] px-2.5 py-1.5 text-left text-[var(--dcc-text)] hover:bg-[var(--dcc-hover)]"
                 >
                   <span className="inline-flex items-center gap-2 whitespace-nowrap">
-                    <Radio size={11.5} className={autoFollowDccViewport ? 'text-[var(--dcc-connected)]' : 'text-[var(--dcc-muted)]'} />
+                    <LiveStreamIcon decorative size={11.5} className={autoFollowDccViewport ? 'text-[var(--dcc-connected)]' : 'text-[var(--dcc-muted)]'} />
                     <span>跟随 Agent 自动切屏</span>
                   </span>
                   {autoFollowDccViewport && <Check size={11} className="text-[var(--dcc-connected)]" />}
@@ -1540,7 +1523,7 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
                   className="flex w-full items-center justify-between gap-2 rounded-[7px] px-2.5 py-1.5 text-left text-[var(--dcc-text)] hover:bg-[var(--dcc-hover)]"
                 >
                   <span className="inline-flex items-center gap-2 whitespace-nowrap">
-                    <SplitSquareHorizontal size={11.5} className="text-[var(--dcc-secondary)]" />
+                    <SplitGridIcon decorative size={11.5} className="text-[var(--dcc-secondary)]" />
                     <span>前后对比卷帘</span>
                   </span>
                   {compareOpen && <Check size={11} className="text-[var(--dcc-connected)]" />}
@@ -1554,7 +1537,7 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
                   }}
                   className="flex w-full items-center gap-2 rounded-[7px] px-2.5 py-1.5 text-left text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
                 >
-                  <Layers size={11.5} />
+                  <LayersIcon decorative size={11.5} />
                   <span>{beforeFrameUrl ? '更新 Before 基准帧' : '标记 Before 基准帧'}</span>
                 </button>
 
@@ -1585,7 +1568,7 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
                   className="flex w-full items-center justify-between gap-2 rounded-[7px] px-2.5 py-1.5 text-left text-[var(--dcc-text)] hover:bg-[var(--dcc-hover)] disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   <span className="inline-flex items-center gap-2 whitespace-nowrap">
-                    {remoteControl ? <MousePointerClick size={11.5} className="text-[var(--dcc-running)]" /> : <Hand size={11.5} className="text-[var(--dcc-secondary)]" />}
+                    {remoteControl ? <MousePointerClick size={11.5} className="text-[var(--dcc-running)]" /> : <HandoverControlIcon decorative size={11.5} className="text-[var(--dcc-secondary)]" />}
                     <span>{directControlAuthorized ? (remoteControl ? '退出直接操控' : '开启直接操控') : '仅预览（需要 DCC-CUA 绑定）'}</span>
                   </span>
                 </button>
@@ -1598,7 +1581,7 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
                   }}
                   className="flex w-full items-center gap-2 rounded-[7px] px-2.5 py-1.5 text-left text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
                 >
-                  <Columns2 size={11.5} />
+                  <DockRightIcon decorative size={11.5} />
                   <span>磁吸窗口至右侧分屏</span>
                 </button>
 
@@ -1607,14 +1590,14 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
                 <div className="flex items-center justify-between px-2 py-1 text-[10.5px] text-[var(--dcc-secondary)]">
                   <span>画面缩放</span>
                   <div className="inline-flex items-center gap-1 rounded-[6px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-1 py-0.5">
-                    <button type="button" onClick={() => setZoom((z) => clampZoom(z - 0.25))} className="p-0.5 hover:text-[var(--dcc-text)]">
-                      <ZoomOut size={10.5} />
+                    <button type="button" aria-label={t('viewport.zoomOut')} onClick={() => setZoom((z) => clampZoom(z - 0.25))} className="p-0.5 hover:text-[var(--dcc-text)]">
+                      <ZoomOutIcon decorative size={10.5} />
                     </button>
-                    <button type="button" onClick={resetView} className="px-1 font-mono-tabular text-[10px] text-[var(--dcc-text)]">
+                    <button type="button" aria-label={t('viewport.resetZoom')} onClick={resetView} className="px-1 font-mono-tabular text-[10px] text-[var(--dcc-text)]">
                       {Math.round(zoom * 100)}%
                     </button>
-                    <button type="button" onClick={() => setZoom((z) => clampZoom(z + 0.25))} className="p-0.5 hover:text-[var(--dcc-text)]">
-                      <ZoomIn size={10.5} />
+                    <button type="button" aria-label={t('viewport.zoomIn')} onClick={() => setZoom((z) => clampZoom(z + 0.25))} className="p-0.5 hover:text-[var(--dcc-text)]">
+                      <ZoomInIcon decorative size={10.5} />
                     </button>
                   </div>
                 </div>
@@ -1627,7 +1610,7 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
                   }}
                   className="flex w-full items-center gap-2 rounded-[7px] px-2.5 py-1.5 text-left text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
                 >
-                  {streaming ? <Pause size={11.5} /> : <Play size={11.5} />}
+                  {streaming ? <PauseStreamIcon decorative size={11.5} /> : <PlayStreamIcon decorative size={11.5} />}
                   <span>{streaming ? '暂停实时流' : '恢复实时流'}</span>
                 </button>
               </div>
@@ -1944,7 +1927,7 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
                 title="缩小画面（支持滚轮直接缩放）"
                 className="grid h-[18px] w-[18px] place-items-center rounded-full hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
               >
-                <ZoomOut size={10} />
+                <ZoomOutIcon decorative size={10} />
               </button>
               <button
                 type="button"
@@ -1962,7 +1945,7 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
                 title="放大画面（支持滚轮直接缩放）"
                 className="grid h-[18px] w-[18px] place-items-center rounded-full hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
               >
-                <ZoomIn size={10} />
+                <ZoomInIcon decorative size={10} />
               </button>
             </div>
 
@@ -2027,7 +2010,7 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
           </>
         ) : !hasWindow && targetDcc && (streamFailed || brokenFrame || frame?.liveWindowFound) ? (
           <div role="status" className="flex max-h-full min-w-0 max-w-full flex-col items-center gap-3 overflow-y-auto p-4 text-center text-sm text-[var(--dcc-secondary)]">
-            <Monitor size={22} aria-hidden />
+            <RemoteDisplayIcon decorative size={22} />
             <span className="max-w-full break-words">{t('viewport.noFrame', { dcc: formatCleanDccTitle(targetDcc) })}</span>
             {retryButton}
           </div>

@@ -11,7 +11,7 @@ import { useProactiveAgentStore } from '../../stores/useProactiveAgentStore';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
 import { CardMarkdown } from '../CardMarkdown';
 import { AnchoredPopover } from '../ui/AnchoredPopover';
-import { SurfaceActionPill } from '../ui/WorkspacePrimitives';
+import { AgentSurfaceActionPill } from '@auroraview/agent-ui/surface-controls';
 import { checkReceipt, EcosystemCheckNotice } from './EcosystemCheckNotice';
 import { desktopInstallBlockerKey } from './UpdateStatus';
 
@@ -180,7 +180,7 @@ export function QuietUpdateCorner({ expanded = false }: { expanded?: boolean }) 
                 {t('desktopUpdate.ecosystemRetry')}
               </button>
             )}
-            <SurfaceActionPill onClick={settings} title={t('proactive.updateCorner.settings')}
+            <AgentSurfaceActionPill onClick={settings} title={t('proactive.updateCorner.settings')}
               label={t('proactive.updateCorner.settings')} icon={<Settings2 size={14} aria-hidden />}
               className="min-h-8 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--dcc-link)] [@media(pointer:coarse)]:min-h-11" />
             {hotItems.length > 0 && (

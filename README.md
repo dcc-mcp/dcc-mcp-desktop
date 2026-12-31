@@ -19,6 +19,8 @@ Download the latest multi-platform build from [GitHub Releases (Latest)](https:/
 
 ## Brand assets
 
+Use the [offline host icon pack](docs/host-icons.md) to share the installed DCC, agent, model provider, product and tool marks with other authorized clients.
+
 The [DCC-MCP artwork studio](https://github.com/dcc-mcp/artwork) supplies the DCC Buddy desktop and companion marks, three personal assistants and seven specialist skins. Builds use the local Studio 0.2.0-rc.1 files. Choose Xiao L, Xiao X, Xiao C or a specialist in Settings. The selection changes appearance only. A custom agent image takes priority.
 
 During conversation, the three assistants show expressions for thinking, searching, running ordinary tools, speaking, waiting for approval, success and failure. Only live, identified MCP and CUA calls bring out their work pets. See [avatar behavior, host integration and sources](docs/assistant-appearance.md).

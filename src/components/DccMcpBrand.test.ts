@@ -7,8 +7,8 @@ describe('DCC Buddy branding', () => {
   it('names the product once and keeps the default square icon decorative', () => {
     const markup = renderToStaticMarkup(createElement(DccMcpBrand));
     expect(markup.match(/DCC Buddy/g)).toHaveLength(1);
-    expect(markup).toContain('src="/branding/dcc-buddy-app-icon.svg"');
-    expect(markup).toContain('alt=""');
+    expect(markup).toContain('viewBox="0 0 96 96"');
+    expect(markup).not.toContain('<img');
     expect(markup).toContain('aria-hidden="true"');
     expect(markup).toContain('width="20"');
     expect(markup).toContain('height="20"');
@@ -20,7 +20,7 @@ describe('DCC Buddy branding', () => {
     }));
     expect(markup).not.toContain('DCC Buddy');
     expect(markup).toContain('rail-brand');
-    expect(markup).toContain('src="/branding/dcc-buddy-app-icon.svg"');
+    expect(markup).toContain('viewBox="0 0 96 96"');
     expect(markup).toContain('width="24"');
     expect(markup).toContain('height="24"');
   });

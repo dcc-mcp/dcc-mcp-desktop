@@ -22,7 +22,14 @@ it('keeps cold start still, permits cached interaction and clears activity on co
   const entry = readFileSync('index.html', 'utf8');
   expect(entry).toContain('id="desktop-startup-label"');
   expect(entry).toContain('id="desktop-startup-dots" class="dc-activity-dots" aria-hidden="true"');
-  expect(entry).toContain(cold.match(/src="[^"]+"/)![0]);
+  const startupIcon = entry.match(/<img src="(\/branding\/[^"]+)" width="48" height="48"/)?.[1];
+  expect(startupIcon).toBe('/branding/dcc-mcp-desktop-mark.svg');
+  const source = readFileSync('public' + startupIcon, 'utf8');
+  const geometry = source.slice(source.indexOf('<rect'), source.indexOf('</svg>')).trim()
+    .replaceAll(' stroke="none" stroke-width="0"', '');
+  expect(geometry).toContain('<path');
+  expect(cold).toContain(geometry);
+  expect(cold).toContain('width="48" height="48"');
   expect(cold).toContain('lifecycle.restoringWorkspace');
   expect(cold).toContain('class="av-agent-dots" data-variant="compact"');
   expect(cold).not.toContain('dc-activity-dots');

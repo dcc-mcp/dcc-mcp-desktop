@@ -7,7 +7,7 @@ import { isLocalSessionReview } from '../../api/runReview';
 import { getCueMeshHostStatus } from '../../api/workbenchCommands';
 import { resolveCueMeshOrigin, resolveLocalStudioBridgeOrigin, usesManagedCueMeshOrigin } from '../../platform/platformAdapter';
 import { validOutgoingWebhook } from '../../components/guidance/botRuntime';
-import { SurfaceIconButton } from '../../components/ui/WorkspacePrimitives';
+import { AgentIconButton } from '@auroraview/agent-ui/surface-controls';
 import { buddyName } from '../../lib/buddyIdentity';
 import { useOverlayOcclusion } from '../../lib/useOverlayOcclusion';
 import { isComposingKey } from '../../lib/useResultNavigation';
@@ -258,7 +258,7 @@ function BindingDialog({ agentId, connection, currentRoster }: Owner & { current
             {t('bots.im.title')}
             {verified && <span className="block truncate" title={agentName}>{agentName}</span>}
           </h2>
-          <SurfaceIconButton title={t('guidance.common.close')} onClick={close}><X size={16} aria-hidden /></SurfaceIconButton>
+          <AgentIconButton label={t('guidance.common.close')} onClick={close}><X size={16} aria-hidden /></AgentIconButton>
         </header>
         {origin && pairing ? (
           <div className="dcc-im-pairing dcc-scroll-thin">
@@ -282,9 +282,9 @@ function BindingDialog({ agentId, connection, currentRoster }: Owner & { current
                       <p>{t('bots.im.' + row.platform)} · {t(bindingLabel(row))}</p>
                     </div>
                     {!row.cuemeshChannelId &&
-                      <SurfaceIconButton title={t('bots.deleteBtn')} disabled={busy} onClick={() => void remove(row.id)}>
+                      <AgentIconButton label={t('bots.deleteBtn')} disabled={busy} onClick={() => void remove(row.id)}>
                         <Trash2 size={15} aria-hidden />
-                      </SurfaceIconButton>}
+                      </AgentIconButton>}
                   </div>)}
                   {removeFailed && <p role="alert">{t('bots.im.removeFailed')}</p>}
                 </>}

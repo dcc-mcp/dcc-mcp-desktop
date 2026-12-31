@@ -26,6 +26,7 @@ export function useAttachmentDropZone(ref: RefObject<HTMLElement | null>, {
   // A local drag can outlast a change of permissions or a running turn.
   const localDrag = useRef<DragEvent | null>(null);
 
+  // Pending reads belong to the draft, even while its drop listeners are disabled.
   useLayoutEffect(() => {
     const controller = new AbortController();
     transferRef.current = controller;
@@ -72,7 +73,7 @@ export function useAttachmentDropZone(ref: RefObject<HTMLElement | null>, {
         if (batch instanceof Promise) {
           const transfer = transferRef.current;
           void batch.then(value => {
-            if (!transfer?.signal.aborted) deliver(value);
+            if (transfer && !transfer.signal.aborted) deliver(value);
           });
         } else deliver(batch);
       } else if (!accept) {
