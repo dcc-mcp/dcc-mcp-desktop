@@ -313,6 +313,28 @@ describe('mobile conversation and live author', () => {
     expect(find({ 'data-assistant-turn': true })).toHaveLength(0);
   });
 
+  it('copies only public status and field information from rejected history', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal('navigator', { clipboard: { writeText } });
+    update({ showToast: vi.fn() });
+    const message = (id: string, field: string) => ({
+      ...turn(id), errorText: `CueMesh HTTP 422 (${field}): private-file.txt`, failedAtMs: Date.now(),
+    });
+    update({ threads: [thread([message('replay', 'private-file.txt')])] });
+    mount();
+    const copy = async () => {
+      const button = view.root.findByProps({ 'aria-label': 'chat.copyReply' });
+      await act(async () => { await button.props.onClick(); });
+    };
+    await copy();
+    expect(writeText).toHaveBeenLastCalledWith('chat.failure.inputRejectedTitle: CueMesh HTTP 422');
+    expect(JSON.stringify(view.toJSON())).not.toContain('private-file.txt');
+    update({ threads: [thread([message('valid', 'options.model')])] });
+    await copy();
+    expect(writeText).toHaveBeenLastCalledWith('chat.failure.inputRejectedTitle: CueMesh HTTP 422 (options.model)');
+    expect(JSON.stringify(view.toJSON())).not.toContain('private-file.txt');
+  });
+
   it('does not render an empty author header while a cancelled turn is still marked streaming but idle', () => {
     update({
       reasoningDisplayMode: 'hidden',

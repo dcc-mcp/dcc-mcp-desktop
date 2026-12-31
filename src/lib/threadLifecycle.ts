@@ -5,6 +5,7 @@
  */
 
 import type { ChatTurn, WorkbenchThread } from '../types/workbench';
+import { isRunInputField } from './runInputFields';
 import {
   classifyAcpTimeoutStage,
   DEFAULT_ACP_APPROVAL_WAIT_MS,
@@ -160,7 +161,7 @@ function formatInputRejectedDetail(message: string): string {
   );
   if (!match) return 'Invalid run input';
   const [, prefix, field, rawReason] = match;
-  if (field) return `${prefix} (${field})`;
+  if (field) return isRunInputField(field) ? `${prefix} (${field})` : prefix;
   const reason = rawReason?.trim();
   if (reason && SAFE_INPUT_REJECTION_REASONS.has(reason.toLowerCase())) {
     return `${prefix}: ${reason}`;

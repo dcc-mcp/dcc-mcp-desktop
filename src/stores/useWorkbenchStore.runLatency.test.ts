@@ -75,6 +75,19 @@ afterEach(() => {
 });
 
 describe('useWorkbenchStore run latency and pre-delta state', () => {
+  it('reports a rejected model with its public code without copying provider text to the trace', async () => {
+    vi.mocked(client.startSessionRun).mockRejectedValueOnce(
+      new Error('HTTP 400 model_not_found: PRIVATE_COMMAND --input private-file.txt'),
+    );
+    await get().sendPrompt('PRIVATE_USER_REQUEST');
+    const spans = getTelemetrySpans();
+    const trace = JSON.stringify([spans, getTelemetryLogs()]);
+    expect(trace).not.toMatch(/PRIVATE_COMMAND|private-file\.txt|PRIVATE_USER_REQUEST/);
+    expect(spans.find(s => s.name === 'conversation.turn')).toMatchObject({
+      status: 'error', meta: { error: 'model_rejected', detail: 'HTTP 400 (model_not_found)' },
+    });
+  });
+
   it('tracks pre-delta stages, retains promoted public summaries, and emits redacted prompt.latency telemetry', async () => {
     const t0 = Date.now();
     let finish!: (receipt: CueMeshRunRecord) => void;
