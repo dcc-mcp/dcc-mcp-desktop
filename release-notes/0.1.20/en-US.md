@@ -7,3 +7,5 @@ Switch engines and models directly before sending your first message. DCC Buddy 
 - Time spent waiting for approval no longer counts toward a local task’s execution limit. Approval requests still expire on schedule.
 - Failure details and history hide local paths and command arguments from error messages.
 - Windows updates no longer pause for an installer language prompt.
+- Time spent waiting for approval no longer counts toward a local task’s execution limit. Approval requests still expire on schedule.
+- Failure details and history hide local paths and command arguments from error messages.
