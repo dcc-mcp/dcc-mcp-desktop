@@ -1,4 +1,24 @@
 {
+  "temporary": {
+    "title": "Temporary chat",
+    "hint": "Local Codex only",
+    "choose": "Choose a connected local Codex model first. Finish any active call or recording.",
+    "details": "Only text entered here is sent. This chat clears when closed, hidden or inactive for 15 minutes. History and long-term memory are off. Tools and projects are unavailable. The model provider may retain requests.",
+    "prompt": "Write a temporary message",
+    "ready": "Messages stay within this conversation",
+    "close": "Close and clear",
+    "send": "Send temporary message",
+    "opening": "Checking local model and memory settings…",
+    "sending": "Waiting for a reply…",
+    "busy": "Close the other temporary chat first.",
+    "unavailable": "Use the built-in local service and a verified Codex installation. No message was sent.",
+    "model": "The model could not be verified. Refresh the model list and try again.",
+    "isolation": "Could not confirm memory and tools are off. This chat has stopped.",
+    "delivery": "No complete reply was received. This chat has stopped. Messages are never retried automatically.",
+    "expired": "The connection changed or this chat expired. Close it and start again.",
+    "limit": "You reached 32 turns. Close this chat and start a new one.",
+    "long": "Shorten this message to 32 KB or less."
+  },
   "accessReview": {
     "textOnly": "Full access supports text only. Switch to a limited mode to include attachments, references or tools.",
     "notSent": "Not sent. Your newer draft is still in the editor.",

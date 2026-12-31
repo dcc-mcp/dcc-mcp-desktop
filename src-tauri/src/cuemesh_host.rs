@@ -101,10 +101,14 @@ const TEMPLATE_ANTIGRAVITY: &str =
 const TEMPLATE_CURSOR: &str = include_str!("../../scripts/windows/preview-cursor.cuemesh.yaml");
 
 mod live_diagnostics;
+#[cfg(windows)]
+pub(crate) mod temporary_chat;
 
 #[derive(Clone)]
 struct HostedLoopbackCredentials {
     live_target: live_diagnostics::Verifier,
+    #[cfg(windows)]
+    temporary: Option<Arc<temporary_chat::Host>>,
     port: u16,
     lan_enabled: bool,
     bearer_token: Option<String>,
@@ -117,9 +121,16 @@ fn creds_slot() -> &'static Mutex<Option<HostedLoopbackCredentials>> {
 }
 
 fn publish_hosted_credentials(creds: Option<HostedLoopbackCredentials>) {
-    if let Ok(mut guard) = creds_slot().lock() {
-        *guard = creds;
+    let previous = creds_slot()
+        .lock()
+        .ok()
+        .and_then(|mut entry| std::mem::replace(&mut *entry, creds));
+    #[cfg(windows)]
+    if let Some(host) = previous.and_then(|entry| entry.temporary) {
+        host.retire();
     }
+    #[cfg(not(windows))]
+    drop(previous);
 }
 
 /// Returns `(loopback_base_url, token_required, lan_enabled)` when Desktop's
@@ -704,6 +715,8 @@ impl<R: Runtime> CueMeshHostManager<R> {
 
         publish_hosted_credentials(Some(HostedLoopbackCredentials {
             live_target: live_diagnostics::verifier(&app_state),
+            #[cfg(windows)]
+            temporary: temporary_chat::Host::attach(main, &app_state, &policy_programs),
             port: actual_port,
             lan_enabled,
             bearer_token: token.clone(),

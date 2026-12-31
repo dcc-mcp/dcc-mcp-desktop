@@ -286,6 +286,8 @@ fn handle_close_requested<R: tauri::Runtime>(window: &tauri::Window<R>) {
         window.hide().is_ok()
     };
     if hidden {
+        #[cfg(windows)]
+        cuemesh_host::temporary_chat::retire_window();
         if let Some(lifecycle) = window
             .app_handle()
             .try_state::<Arc<DesktopLifecycleState>>()
@@ -313,6 +315,8 @@ fn hide_main_window<R: tauri::Runtime>(window: tauri::Window<R>) -> Result<(), S
         return Err("only the main window can be hidden to the tray".to_string());
     }
     window.hide().map_err(|error| error.to_string())?;
+    #[cfg(windows)]
+    cuemesh_host::temporary_chat::retire_window();
     if let Some(lifecycle) = window
         .app_handle()
         .try_state::<Arc<DesktopLifecycleState>>()
@@ -1325,6 +1329,7 @@ fn run() {
             if webview.label() == "main" {
                 #[cfg(windows)]
                 if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
+                    cuemesh_host::temporary_chat::retire_window();
                     cuemesh_host::management::navigation(webview, payload.url());
                 }
                 webview
@@ -1554,6 +1559,8 @@ fn run() {
             cuemesh_host::management::desktop_management,
             #[cfg(windows)]
             cuemesh_host::foreground_review::host::desktop_foreground_policy,
+            #[cfg(windows)]
+            cuemesh_host::temporary_chat::temporary_chat,
             cuemesh_host::verify_live_call_target,
             cuemesh_host::get_local_cuemesh_origin,
             cuemesh_host::set_cuemesh_lan_access,
