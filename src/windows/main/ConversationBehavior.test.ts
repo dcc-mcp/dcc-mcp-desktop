@@ -121,6 +121,17 @@ describe('chat start layout', () => {
     expect(read()).toHaveLength(1);
   });
 
+  it('offers one manual recovery action after a policy change without showing private revisions', () => {
+    const errorText = 'Session policy revision changed before dispatch (private-input)';
+    update({ threads: [thread([{ ...turn('stale'), errorText }])] });
+    mount();
+    const card = view.root.findByProps({ 'data-testid': 'failed-turn-recovery-card' });
+    expect(card.findAllByType('button')).toHaveLength(1);
+    expect(card.findAllByType('details')).toHaveLength(0);
+    expect(JSON.stringify(view.toJSON())).toContain('chat.failure.policyChangedHint');
+    expect(JSON.stringify(view.toJSON())).not.toContain('private-input');
+  });
+
   it.each(['hidden', 'expanded'] as const)('keeps legacy failures private in %s mode, including details and copy', async mode => {
     const failure = {
       ...turn('historic'), errorText: 'unexpected status 400 invalid_request_error\nfolder/sample.asset --private-input',

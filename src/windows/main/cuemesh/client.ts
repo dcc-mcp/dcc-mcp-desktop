@@ -796,6 +796,7 @@ export function errorMessage(cause: unknown) {
   }
   const failure = turnDiagnostic(detail);
   if (failure.kind === 'auth') return '请检查当前引擎的登录状态和配置。';
+  if (failure.kind === 'policy_changed') return '会话设置已更改，请核对当前引擎和权限后重试。';
   if (failure.kind === 'rate_limit') return '请求受限，请稍后重试或切换模型。';
   if (failure.kind === 'model_rejected') return '当前模型无法完成请求，请检查模型设置。';
   if (failure.kind === 'reconciliation') return '请先核对上一次运行的结果，再决定是否重试。';

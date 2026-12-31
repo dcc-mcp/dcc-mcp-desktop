@@ -7,6 +7,7 @@ export type TurnFailureKind =
   | 'predecessor_blocked'
   | 'rate_limit'
   | 'auth'
+  | 'policy_changed'
   | 'model_rejected'
   | 'timeout'
   | 'dcc_cua'
@@ -118,6 +119,13 @@ function failureKind(message: string, low: string, auth: boolean): TurnFailureKi
   ) return 'rate_limit';
   if (auth) return 'auth';
   if (
+    low === 'policy_changed' ||
+    low.includes('session policy revision changed before dispatch') ||
+    low.includes('session policy revision is stale') ||
+    low.includes('stale policy revision') ||
+    low.includes('coding runtime or originating policy changed before dispatch')
+  ) return 'policy_changed';
+  if (
     low === 'model_rejected' ||
     low.includes('model_not_found') ||
     low.includes('not supported') ||
@@ -134,7 +142,7 @@ export function turnDiagnostic(raw: unknown) {
   const low = message.toLowerCase();
   const auth = isAuthenticationFailure(low);
   const kind = failureKind(message, low, auth);
-  const technicalDetail = auth ? '' : kind === 'input_rejected'
+  const technicalDetail = auth || kind === 'policy_changed' ? '' : kind === 'input_rejected'
     ? formatInputRejectedDetail(message) : formatPublicFailureDetail(message);
   return { kind, technicalDetail };
 }
@@ -154,6 +162,7 @@ export function storedTurnFailure(raw: unknown, fallback: 'Failed' | 'Run status
     case 'predecessor_blocked': return 'blocked_by_uncertain_predecessor';
     case 'rate_limit': return 'rate_limit';
     case 'auth': return 'auth_failed';
+    case 'policy_changed': return 'policy_changed';
     case 'model_rejected': return 'model_rejected';
     case 'timeout': return 'timeout' + cancelled;
     case 'dcc_cua': return 'dcc_cua';

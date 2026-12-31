@@ -201,6 +201,24 @@ describe('threadLifecycle', () => {
     expect(JSON.stringify([saved, original])).not.toMatch(/folder|synthetic|sample-argument|private_field/);
   });
 
+  it.each([
+    'Session policy revision changed before dispatch',
+    'Session policy revision is stale',
+    'Stale policy revision',
+    'Coding runtime or originating policy changed before dispatch',
+  ])('keeps permission guidance for %s through a history reload', cause => {
+    const error = cause + ' (private-input) HTTP 409';
+    const saved = storedTurnFailure(error);
+    expect(saved).toBe('policy_changed');
+    const failure = classifyTurnFailure(saved);
+    expect(failure).toEqual(classifyTurnFailure(error));
+    expect(failure).toMatchObject({
+      kind: 'policy_changed', rawDetail: '', canRetry: true, suggestFreshStart: false,
+      defaultTitle: en.chat.failure.policyChangedTitle, defaultHint: en.chat.failure.policyChangedHint,
+    });
+    expect(classifyTurnFailure('needs_reconciliation ' + error).kind).toBe('reconciliation');
+  });
+
   it('does not report a missing model when the provider only confirmed an incomplete turn', () => {
     const incomplete = storedTurnFailure('The selected model did not complete the turn');
     expect(classifyTurnFailure(incomplete)).toMatchObject({ kind: 'model_rejected', rawDetail: '' });

@@ -225,6 +225,19 @@ export function classifyTurnFailure(
     };
   }
 
+  if (kind === 'policy_changed') {
+    return {
+      kind,
+      titleKey: 'chat.failure.policyChangedTitle',
+      defaultTitle: 'Chat settings changed',
+      hintKey: 'chat.failure.policyChangedHint',
+      defaultHint: 'Check the current engine and permissions below the message box before retrying.',
+      rawDetail: '',
+      canRetry: true,
+      suggestFreshStart: false,
+    };
+  }
+
   if (kind === 'model_rejected') {
     return {
       kind: 'model_rejected',
