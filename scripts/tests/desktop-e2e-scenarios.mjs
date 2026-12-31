@@ -1009,6 +1009,58 @@ export function classifyScenarioOutcome(detail) {
   };
 }
 
+export const REQUIRED_E2E_SCENARIO_NAMES = [
+  '1. Send message and receive deterministic streamed reply',
+  '2. Stop or cancel a running streamed turn',
+  '3. Inline tool approval card (approve and deny)',
+  '4. Workspace mode switching with __DCC_CONTRACT__ state verification',
+  '5. Open and close live DCC viewport stage',
+  '6. Agent-first automation contract (appearance, disposable chat, refusals)',
+];
+
+/**
+ * Verify streaming evidence recorded on Scenario 1 when present or required for real-window ACP runs.
+ * Returns `{ ok: true }` or `{ ok: false, reason: string }`.
+ */
+export function evaluateScenarioStreamingEvidence(scenarios) {
+  const list = Array.isArray(scenarios) ? scenarios : [];
+  const sendScenario = list.find(
+    (entry) =>
+      entry?.name === REQUIRED_E2E_SCENARIO_NAMES[0] ||
+      (typeof entry?.name === 'string' && entry.name.startsWith('1. ')),
+  );
+  if (!sendScenario || sendScenario.status !== 'pass') return { ok: true };
+  const detail = sendScenario.detail;
+  if (!detail || typeof detail !== 'object') return { ok: true };
+  if (detail.transport === 'isolated-local-acp-real-window') {
+    if (
+      !Array.isArray(detail.streamingObserved) ||
+      detail.streamingObserved.length < 2 ||
+      !detail.streamingObserved.every((v) => v === true)
+    ) {
+      return {
+        ok: false,
+        reason: 'Scenario 1 real-window ACP run lacks verified streaming evidence for both turns.',
+      };
+    }
+    return { ok: true };
+  }
+  if (Array.isArray(detail.streamingObserved)) {
+    if (detail.streamingObserved.length === 0 || !detail.streamingObserved.every((v) => v === true)) {
+      return {
+        ok: false,
+        reason: 'Scenario 1 reported missing streaming evidence.',
+      };
+    }
+  } else if (detail.streamingObserved === false) {
+    return {
+      ok: false,
+      reason: 'Scenario 1 reported streamingObserved=false.',
+    };
+  }
+  return { ok: true };
+}
+
 export function summarizeScenarioReport(scenarios, { requireExecuted = false } = {}) {
   const list = Array.isArray(scenarios) ? scenarios : [];
   const total = list.length;
@@ -1025,10 +1077,16 @@ export function summarizeScenarioReport(scenarios, { requireExecuted = false } =
   const optionalPassed = optionalScenarios.filter((s) => s?.status === 'pass').length;
   const optionalSkipped = optionalScenarios.filter((s) => s?.status === 'skipped').length;
   const optionalFailed = optionalScenarios.filter((s) => s?.status === 'fail').length;
+  const streamingCheck = evaluateScenarioStreamingEvidence(list);
+  const missingRequiredScenarios = requireExecuted
+    ? REQUIRED_E2E_SCENARIO_NAMES.filter(
+        (name) => !list.some((s) => s?.name === name && s?.status === 'pass'),
+      )
+    : [];
   const qualificationStatus =
-    failed > 0 || requiredFailed > 0
+    failed > 0 || requiredFailed > 0 || !streamingCheck.ok
       ? 'fail'
-      : requiredSkipped > 0
+      : requiredSkipped > 0 || missingRequiredScenarios.length > 0
         ? 'incomplete'
         : passed > 0
           ? 'qualified'
@@ -1046,9 +1104,12 @@ export function summarizeScenarioReport(scenarios, { requireExecuted = false } =
     optionalPassed,
     optionalSkipped,
     optionalFailed,
+    missingRequiredScenarios,
+    streamingEvidenceValid: streamingCheck.ok,
+    streamingEvidenceError: streamingCheck.ok ? null : streamingCheck.reason,
     qualificationStatus,
     releaseQualified: qualificationStatus === 'qualified',
-    executedPassed: failed === 0 && passed > 0,
+    executedPassed: failed === 0 && streamingCheck.ok && passed > 0,
     requireExecuted: Boolean(requireExecuted),
   };
 }
@@ -1618,6 +1679,29 @@ export async function observeTurnStartAndRun({
   let rejectionNotice = null;
   let errorEvent = null;
   let lastDomState = null;
+  const candidateStreamEvents = [];
+  const candidateErrorEvents = [];
+
+  const sanitizeDomState = (raw) => {
+    if (!raw || typeof raw !== 'object') return null;
+    return {
+      typing: Boolean(raw.typing),
+      running: Boolean(raw.running),
+      activeThreadId:
+        typeof raw.activeThreadId === 'string'
+          ? redactDiagnosticText(raw.activeThreadId)
+          : null,
+      queuedPromptsCount:
+        typeof raw.queuedPromptsCount === 'number' && Number.isFinite(raw.queuedPromptsCount)
+          ? raw.queuedPromptsCount
+          : null,
+      composerValueLength:
+        typeof raw.composerValueLength === 'number' && Number.isFinite(raw.composerValueLength)
+          ? raw.composerValueLength
+          : null,
+      alertText: raw.alertText ? redactDiagnosticText(String(raw.alertText)) : null,
+    };
+  };
 
   const sampleRuns = async () => {
     const res = await requestFn(origin, '/api/v1/runs');
@@ -1638,19 +1722,56 @@ export async function observeTurnStartAndRun({
       `/api/v1/sessions/${encodeURIComponent(sessionId)}/events.json?after=${after}`,
     );
     if (!res?.ok || !res.body) return;
+    const envelopeSessionId =
+      typeof res.body.session_id === 'string' ? res.body.session_id : null;
+    if (envelopeSessionId && envelopeSessionId !== sessionId) return;
     if (Array.isArray(res.body.events)) {
       for (const evt of res.body.events) {
+        if (!evt || typeof evt !== 'object') continue;
+        const seq = typeof evt.seq === 'number' && Number.isFinite(evt.seq) ? evt.seq : null;
+        if (seq === null || seq <= eventCursorAfter) continue;
+        const evtSessionId =
+          typeof evt.session_id === 'string'
+            ? evt.session_id
+            : typeof evt.data?.session_id === 'string'
+              ? evt.data.session_id
+              : envelopeSessionId;
+        if (evtSessionId !== sessionId) continue;
+        const evtRunId =
+          typeof evt.run_id === 'string'
+            ? evt.run_id
+            : typeof evt.data?.run_id === 'string'
+              ? evt.data.run_id
+              : null;
+        if (evtRunId !== null && known.has(evtRunId)) {
+          if (seq > after) after = seq;
+          continue;
+        }
         const classified = classifyStreamEvent(evt);
-        if (classified?.kind === 'stream' && !firstStreamEvent) {
-          firstStreamEvent = { type: classified.type, seq: classified.seq };
+        if (classified?.kind === 'stream') {
+          candidateStreamEvents.push({
+            type: classified.type,
+            seq,
+            sessionId: evtSessionId,
+            runId: evtRunId,
+          });
         }
-        if (classified?.kind === 'error' && !errorEvent) {
-          errorEvent = classified;
+        if (classified?.kind === 'error') {
+          candidateErrorEvents.push({
+            ...classified,
+            seq,
+            sessionId: evtSessionId,
+            runId: evtRunId,
+          });
         }
-        if (typeof evt?.seq === 'number' && evt.seq > after) after = evt.seq;
+        if (seq > after) after = seq;
       }
     }
-    if (typeof res.body.next_after === 'number' && res.body.next_after > after) {
+    if (
+      typeof res.body.next_after === 'number' &&
+      Number.isFinite(res.body.next_after) &&
+      res.body.next_after > after
+    ) {
       after = res.body.next_after;
     }
   };
@@ -1674,16 +1795,46 @@ export async function observeTurnStartAndRun({
       };
     })()`).catch(() => null);
     if (!state) return;
-    lastDomState = state;
-    if (state.typing) domTypingObserved = true;
-    if (state.running) domRunningObserved = true;
-    if (state.alertText && !rejectionNotice) {
-      rejectionNotice = redactDiagnosticText(state.alertText);
+    const sanitizedState = sanitizeDomState(state);
+    if (!sanitizedState) return;
+    lastDomState = sanitizedState;
+    const matchesActiveThread = state.activeThreadId === sessionId;
+    if (matchesActiveThread) {
+      if (sanitizedState.typing) domTypingObserved = true;
+      if (sanitizedState.running) domRunningObserved = true;
+    }
+    if (sanitizedState.alertText && !rejectionNotice) {
+      rejectionNotice = sanitizedState.alertText;
     }
   };
 
   while (Date.now() <= deadline) {
     await Promise.all([sampleRuns(), sampleEvents(), sampleDom()]);
+
+    if (observedRunIds.length === 1) {
+      const targetRunId = observedRunIds[0];
+      if (!firstStreamEvent) {
+        const matchedStream = candidateStreamEvents.find(
+          (evt) => evt.sessionId === sessionId && evt.runId === targetRunId && evt.seq > eventCursorAfter,
+        );
+        if (matchedStream) {
+          firstStreamEvent = { type: matchedStream.type, seq: matchedStream.seq };
+        }
+      }
+      if (!errorEvent) {
+        const matchedError = candidateErrorEvents.find(
+          (evt) => evt.sessionId === sessionId && evt.runId === targetRunId && evt.seq > eventCursorAfter,
+        );
+        if (matchedError) {
+          errorEvent = {
+            kind: matchedError.kind,
+            type: matchedError.type,
+            seq: matchedError.seq,
+            reason: matchedError.reason,
+          };
+        }
+      }
+    }
 
     if (observedRunIds.length > 1) {
       const diagnostics = {
@@ -1912,6 +2063,14 @@ async function runScenarios(argv) {
         const prompt1 = `Inspect hero_character.ma UV mirrors (${turn1Marker})`;
         const knownBefore1 = new Set(await listSessionRunIds(opts.cuemeshOrigin, isolatedAcpSessionId));
         const eventCursor1 = await getSessionEventCursor(opts.cuemeshOrigin, isolatedAcpSessionId);
+        const msgs0Res = await cuemeshRequest(
+          opts.cuemeshOrigin,
+          `/api/v1/sessions/${encodeURIComponent(isolatedAcpSessionId)}/messages`,
+        );
+        const msgs0AssistantCount =
+          msgs0Res.ok && Array.isArray(msgs0Res.body?.messages)
+            ? msgs0Res.body.messages.filter((m) => m.role === 'assistant').length
+            : 0;
 
         const submit1 = await submitComposerPrompt(evalJs, prompt1, {
           expectedSessionId: isolatedAcpSessionId,
@@ -1926,6 +2085,11 @@ async function runScenarios(argv) {
           timeoutMs: 10000,
           submitInfo: submit1,
         });
+        assert.equal(
+          turn1Observed.streamingObserved,
+          true,
+          `Expected bound streaming evidence for turn 1 (${turn1Observed.runId}): ${JSON.stringify(turn1Observed)}`,
+        );
         const run1Id = turn1Observed.runId;
         await waitUntil(
           evalJs,
@@ -1935,6 +2099,13 @@ async function runScenarios(argv) {
         );
         const run1Done = await waitForCuemeshRun(opts.cuemeshOrigin, run1Id, ['completed', 'failed', 'cancelled'], 20000, 'acp-send-turn1');
         assert.equal(run1Done.status, 'completed', `Run 1 failed: ${JSON.stringify(run1Done)}`);
+        const runsAfter1 = await listSessionRunIds(opts.cuemeshOrigin, isolatedAcpSessionId);
+        assert.equal(
+          runsAfter1.length,
+          knownBefore1.size + 1,
+          `Expected exactly 1 new run after turn 1, got ${JSON.stringify(runsAfter1)}`,
+        );
+        assert.ok(runsAfter1.includes(run1Id), `Expected run ${run1Id} in session runs after turn 1`);
 
         const msgs1Res = await cuemeshRequest(
           opts.cuemeshOrigin,
@@ -1942,6 +2113,12 @@ async function runScenarios(argv) {
         );
         assert.equal(msgs1Res.ok, true);
         const msgs1 = msgs1Res.body?.messages ?? [];
+        const msgs1AssistantCount = msgs1.filter((m) => m.role === 'assistant').length;
+        assert.equal(
+          msgs1AssistantCount,
+          msgs0AssistantCount + 1,
+          `Expected exactly 1 new assistant message after turn 1 (before=${msgs0AssistantCount}, after=${msgs1AssistantCount})`,
+        );
         assert.ok(
           msgs1.some(
             (m) =>
@@ -1956,7 +2133,7 @@ async function runScenarios(argv) {
 
         // Turn 2 on the same session verifies real ACP session continuation via bounded synthetic marker.
         const prompt2 = 'Follow up on UV mirror seams';
-        const knownBefore2 = new Set(await listSessionRunIds(opts.cuemeshOrigin, isolatedAcpSessionId));
+        const knownBefore2 = new Set(runsAfter1);
         const eventCursor2 = await getSessionEventCursor(opts.cuemeshOrigin, isolatedAcpSessionId);
         const submit2 = await submitComposerPrompt(evalJs, prompt2, {
           expectedSessionId: isolatedAcpSessionId,
@@ -1971,6 +2148,11 @@ async function runScenarios(argv) {
           timeoutMs: 10000,
           submitInfo: submit2,
         });
+        assert.equal(
+          turn2Observed.streamingObserved,
+          true,
+          `Expected bound streaming evidence for turn 2 (${turn2Observed.runId}): ${JSON.stringify(turn2Observed)}`,
+        );
         const run2Id = turn2Observed.runId;
         await waitUntil(
           evalJs,
@@ -1980,6 +2162,13 @@ async function runScenarios(argv) {
         );
         const run2Done = await waitForCuemeshRun(opts.cuemeshOrigin, run2Id, ['completed', 'failed', 'cancelled'], 20000, 'acp-send-turn2');
         assert.equal(run2Done.status, 'completed', `Run 2 failed: ${JSON.stringify(run2Done)}`);
+        const runsAfter2 = await listSessionRunIds(opts.cuemeshOrigin, isolatedAcpSessionId);
+        assert.equal(
+          runsAfter2.length,
+          knownBefore2.size + 1,
+          `Expected exactly 1 new run after turn 2, got ${JSON.stringify(runsAfter2)}`,
+        );
+        assert.ok(runsAfter2.includes(run2Id), `Expected run ${run2Id} in session runs after turn 2`);
 
         const msgs2Res = await cuemeshRequest(
           opts.cuemeshOrigin,
@@ -1987,6 +2176,12 @@ async function runScenarios(argv) {
         );
         assert.equal(msgs2Res.ok, true);
         const msgs2 = msgs2Res.body?.messages ?? [];
+        const msgs2AssistantCount = msgs2.filter((m) => m.role === 'assistant').length;
+        assert.equal(
+          msgs2AssistantCount,
+          msgs1AssistantCount + 1,
+          `Expected exactly 1 new assistant message after turn 2 (before=${msgs1AssistantCount}, after=${msgs2AssistantCount})`,
+        );
         assert.ok(
           msgs2.some(
             (m) =>

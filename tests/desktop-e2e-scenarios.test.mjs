@@ -18,6 +18,7 @@ import {
   observeTurnStartAndRun,
   redactDiagnosticText,
   reloadAndWaitForReady,
+  REQUIRED_E2E_SCENARIO_NAMES,
   resolveHistoryDrawerOpener,
   resolveIsolatedSessionRowMatch,
   resolveUniqueApprovalOption,
@@ -326,6 +327,16 @@ test('buildRealWindowSummary refuses false pass when required scenarios are skip
   assert.equal(fatalErrorWithSkipped.releaseQualified, false);
   assert.equal(fatalErrorWithSkipped.qualificationStatus, 'fail');
 
+  const allSixScenarios = REQUIRED_E2E_SCENARIO_NAMES.map((name, index) => ({
+    name,
+    required: true,
+    status: 'pass',
+    detail:
+      index === 0
+        ? { transport: 'isolated-local-acp-real-window', streamingObserved: [true, true] }
+        : undefined,
+  }));
+
   const qualified = buildRealWindowSummary({
     desktopBin: 'dcc-mcp-desktop.exe',
     cuemeshOrigin: 'http://127.0.0.1:12345',
@@ -334,14 +345,8 @@ test('buildRealWindowSummary refuses false pass when required scenarios are skip
     bootChecksPassed: true,
     scenariosReport: {
       passed: true,
-      summary: summarizeScenarioReport([
-        { name: '1. Send', required: true, status: 'pass' },
-        { name: '4. Modes', required: true, status: 'pass' },
-      ]),
-      scenarios: [
-        { name: '1. Send', required: true, status: 'pass' },
-        { name: '4. Modes', required: true, status: 'pass' },
-      ],
+      summary: summarizeScenarioReport(allSixScenarios, { requireExecuted: true }),
+      scenarios: allSixScenarios,
     },
   });
   assert.equal(qualified.passed, true);
@@ -350,6 +355,56 @@ test('buildRealWindowSummary refuses false pass when required scenarios are skip
   assert.equal(qualified.qualificationStatus, 'qualified');
   assert.equal(qualified.error, null);
   assert.deepEqual(qualified.skippedScenarios, []);
+
+  // Only 1 scenario passing must NOT be qualified.
+  const oneOnly = [{ name: REQUIRED_E2E_SCENARIO_NAMES[0], required: true, status: 'pass' }];
+  const oneOnlySummary = summarizeScenarioReport(oneOnly, { requireExecuted: true });
+  assert.equal(oneOnlySummary.qualificationStatus, 'incomplete');
+  assert.equal(oneOnlySummary.releaseQualified, false);
+  assert.equal(oneOnlySummary.missingRequiredScenarios.length, 5);
+  const oneOnlyParent = buildRealWindowSummary({
+    desktopBin: 'dcc-mcp-desktop.exe',
+    cuemeshOrigin: 'http://127.0.0.1:12345',
+    runtimeStatus: { version: '0.1.7' },
+    cdpEndpoint: 'http://127.0.0.1:9333',
+    bootChecksPassed: true,
+    scenariosReport: {
+      passed: true,
+      summary: summarizeScenarioReport(oneOnly),
+      scenarios: oneOnly,
+    },
+  });
+  assert.equal(oneOnlyParent.releaseQualified, false);
+  assert.equal(oneOnlyParent.qualificationStatus, 'incomplete');
+
+  // All 6 passing but Scenario 1 lacking streaming evidence must fail qualification.
+  const terminalOnlyScenarios = allSixScenarios.map((entry, index) =>
+    index === 0
+      ? {
+          ...entry,
+          detail: { transport: 'isolated-local-acp-real-window', streamingObserved: [false, false] },
+        }
+      : entry,
+  );
+  const terminalOnlySummary = summarizeScenarioReport(terminalOnlyScenarios, { requireExecuted: true });
+  assert.equal(terminalOnlySummary.qualificationStatus, 'fail');
+  assert.equal(terminalOnlySummary.releaseQualified, false);
+  assert.equal(terminalOnlySummary.streamingEvidenceValid, false);
+  const terminalOnlyParent = buildRealWindowSummary({
+    desktopBin: 'dcc-mcp-desktop.exe',
+    cuemeshOrigin: 'http://127.0.0.1:12345',
+    runtimeStatus: { version: '0.1.7' },
+    cdpEndpoint: 'http://127.0.0.1:9333',
+    bootChecksPassed: true,
+    scenariosReport: {
+      passed: true,
+      summary: summarizeScenarioReport(terminalOnlyScenarios),
+      scenarios: terminalOnlyScenarios,
+    },
+  });
+  assert.equal(terminalOnlyParent.releaseQualified, false);
+  assert.equal(terminalOnlyParent.qualificationStatus, 'fail');
+  assert.match(terminalOnlyParent.error, /streaming evidence/i);
 });
 
 test('createAcpFixtureHandler covers streaming, continuation, cancel, and allow/deny permissions', () => {
@@ -1334,7 +1389,7 @@ test('observeTurnStartAndRun handles fast completion, duplicate runs, and redact
         ok: true,
         body: {
           next_after: 6,
-          events: [{ seq: 5, type: 'agent_message_chunk' }],
+          events: [{ seq: 5, type: 'agent_message_chunk', session_id: 'ses-1', run_id: 'run-1' }],
         },
       };
     },
@@ -1345,7 +1400,9 @@ test('observeTurnStartAndRun handles fast completion, duplicate runs, and redact
   assert.equal(fastResult.streamingObserved, true);
   assert.deepEqual(fastResult.firstStreamEvent, { type: 'agent_message_chunk', seq: 5 });
 
-  // Multiple new runs on the same session fail immediately.
+  // Multiple new runs on the same session fail immediately with sanitized lastDomState.
+  const dupPathMarker = 'C:\\Users\\synthetic\\duplicate-leak.log';
+  const dupTokenMarker = 'mat_syntheticdup12345';
   await assert.rejects(
     () =>
       observeTurnStartAndRun({
@@ -1355,6 +1412,15 @@ test('observeTurnStartAndRun handles fast completion, duplicate runs, and redact
         label: 'acp-send-dup',
         timeoutMs: 50,
         pollIntervalMs: 5,
+        evalJs: async () => ({
+          typing: false,
+          running: false,
+          activeThreadId: 'ses-1',
+          queuedPromptsCount: 0,
+          composerValueLength: 7,
+          alertText: `Dup error ${dupTokenMarker} at ${dupPathMarker}`,
+          unexpectedExtra: dupPathMarker,
+        }),
         requestFn: async (_origin, route) =>
           route === '/api/v1/runs'
             ? {
@@ -1371,11 +1437,19 @@ test('observeTurnStartAndRun handles fast completion, duplicate runs, and redact
     (err) => {
       assert.match(err.message, /Expected exactly 1 new run/);
       assert.equal(err.diagnostics?.newRunCount, 2);
+      assert.equal(err.diagnostics?.rejectionNotice, 'Dup error [redacted-token] at [path]');
+      assert.equal(err.diagnostics?.lastDomState?.alertText, 'Dup error [redacted-token] at [path]');
+      assert.equal('unexpectedExtra' in (err.diagnostics?.lastDomState ?? {}), false);
+      const serialized = JSON.stringify({ message: err.message, diagnostics: err.diagnostics });
+      assert.equal(serialized.includes(dupPathMarker), false);
+      assert.equal(serialized.includes(dupTokenMarker), false);
       return true;
     },
   );
 
-  // Zero new runs times out with redacted DOM rejection diagnostics.
+  // Zero new runs times out with redacted DOM rejection diagnostics and sanitized lastDomState.
+  const timeoutPathMarker = 'C:\\Users\\bob\\foo.log';
+  const timeoutTokenMarker = 'mat_secretvalue123';
   await assert.rejects(
     () =>
       observeTurnStartAndRun({
@@ -1391,7 +1465,8 @@ test('observeTurnStartAndRun handles fast completion, duplicate runs, and redact
           activeThreadId: 'ses-1',
           queuedPromptsCount: 0,
           composerValueLength: 42,
-          alertText: 'Rejected token mat_secretvalue123 at C:\\Users\\bob\\foo.log',
+          alertText: `Rejected token ${timeoutTokenMarker} at ${timeoutPathMarker}`,
+          unexpectedExtra: timeoutPathMarker,
         }),
         requestFn: async () => ({ ok: true, body: { runs: [], events: [], next_after: -1 } }),
       }),
@@ -1399,9 +1474,98 @@ test('observeTurnStartAndRun handles fast completion, duplicate runs, and redact
       assert.match(err.message, /Timed out after 30ms/);
       assert.equal(err.diagnostics?.newRunCount, 0);
       assert.equal(err.diagnostics?.rejectionNotice, 'Rejected token [redacted-token] at [path]');
+      assert.equal(err.diagnostics?.lastDomState?.alertText, 'Rejected token [redacted-token] at [path]');
+      assert.equal('unexpectedExtra' in (err.diagnostics?.lastDomState ?? {}), false);
+      const subReport = { passed: false, scenarios: [] };
+      finalizeScenarioReportOnError(subReport, err, { requireExecuted: true });
+      const parentReport = buildRealWindowSummary({
+        desktopBin: 'dcc-mcp-desktop.exe',
+        cuemeshOrigin: 'http://127.0.0.1:12345',
+        cdpEndpoint: 'http://127.0.0.1:9333',
+        bootChecksPassed: true,
+        scenariosReport: subReport,
+        runError: err,
+      });
+      const serialized = JSON.stringify({
+        message: err.message,
+        diagnostics: err.diagnostics,
+        subReport,
+        parentReport,
+      });
+      assert.equal(serialized.includes(timeoutPathMarker), false);
+      assert.equal(serialized.includes(timeoutTokenMarker), false);
       return true;
     },
   );
+});
+
+test('observeTurnStartAndRun rejects unbound streaming evidence from wrong run, session, cursor, or thread DOM', async () => {
+  const cases = [
+    {
+      name: 'terminal-only',
+      events: [],
+      dom: { typing: false, running: false, activeThreadId: 'ses-1', alertText: null },
+    },
+    {
+      name: 'wrong-run-known',
+      events: [{ seq: 5, type: 'prompt.delta', session_id: 'ses-1', run_id: 'run-0' }],
+      dom: { typing: false, running: false, activeThreadId: 'ses-1', alertText: null },
+    },
+    {
+      name: 'wrong-run-other',
+      events: [{ seq: 5, type: 'prompt.delta', session_id: 'ses-1', run_id: 'run-other' }],
+      dom: { typing: false, running: false, activeThreadId: 'ses-1', alertText: null },
+    },
+    {
+      name: 'wrong-session',
+      events: [{ seq: 5, type: 'prompt.delta', session_id: 'ses-other', run_id: 'run-1' }],
+      dom: { typing: false, running: false, activeThreadId: 'ses-1', alertText: null },
+    },
+    {
+      name: 'prior-cursor',
+      events: [{ seq: 4, type: 'prompt.delta', session_id: 'ses-1', run_id: 'run-1' }],
+      dom: { typing: false, running: false, activeThreadId: 'ses-1', alertText: null },
+    },
+    {
+      name: 'other-thread-dom',
+      events: [],
+      dom: { typing: true, running: true, activeThreadId: 'ses-other', alertText: null },
+    },
+  ];
+
+  for (const tc of cases) {
+    const result = await observeTurnStartAndRun({
+      origin: 'http://127.0.0.1:12345',
+      sessionId: 'ses-1',
+      knownRunIds: new Set(['run-0']),
+      eventCursorAfter: 4,
+      label: `negative-${tc.name}`,
+      timeoutMs: 100,
+      pollIntervalMs: 5,
+      evalJs: async () => tc.dom,
+      requestFn: async (_origin, route) => {
+        if (route === '/api/v1/runs') {
+          return {
+            ok: true,
+            body: {
+              runs: [
+                { id: 'run-0', session_id: 'ses-1' },
+                { id: 'run-1', session_id: 'ses-1' },
+              ],
+            },
+          };
+        }
+        if (route === '/api/v1/runs/run-1') {
+          return { ok: true, body: { id: 'run-1', status: 'completed' } };
+        }
+        return { ok: true, body: { next_after: 5, events: tc.events } };
+      },
+    });
+    assert.equal(result.streamingObserved, false, `Case ${tc.name} must not report streamingObserved=true`);
+    assert.equal(result.firstStreamEvent, null, `Case ${tc.name} must not record firstStreamEvent`);
+    assert.equal(result.domTypingObserved, false, `Case ${tc.name} must not record domTypingObserved`);
+    assert.equal(result.domRunningObserved, false, `Case ${tc.name} must not record domRunningObserved`);
+  }
 });
 
 test('executeScenario attaches error diagnostics and failure screenshot path', async () => {

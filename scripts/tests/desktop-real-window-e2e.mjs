@@ -24,6 +24,10 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+  evaluateScenarioStreamingEvidence,
+  REQUIRED_E2E_SCENARIO_NAMES,
+} from './desktop-e2e-scenarios.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '../..');
@@ -122,13 +126,21 @@ export function buildRealWindowSummary({
   const hasFatalError =
     Boolean(reportError && !isIncompleteOnlyError(reportError)) ||
     Boolean(runnerError && !isIncompleteOnlyError(runnerError));
+  const scenarioList = Array.isArray(scenariosReport?.scenarios) ? scenariosReport.scenarios : [];
+  const streamingCheck = evaluateScenarioStreamingEvidence(scenarioList);
+  const missingRequiredScenarios = REQUIRED_E2E_SCENARIO_NAMES.filter(
+    (name) => !scenarioList.some((entry) => entry?.name === name && entry?.status === 'pass'),
+  );
   const hasError =
     hasFatalError ||
+    !streamingCheck.ok ||
     (scenariosReport?.passed === false && summary.requiredSkipped === 0) ||
     (scenariosReport?.releaseQualified === false && summary.requiredSkipped === 0);
   const releaseQualified =
     bootChecksPassed === true &&
     !hasError &&
+    streamingCheck.ok &&
+    missingRequiredScenarios.length === 0 &&
     summary.releaseQualified === true &&
     summary.passed > 0 &&
     summary.failed === 0 &&
@@ -137,31 +149,34 @@ export function buildRealWindowSummary({
     ? 'qualified'
     : hasError || summary.failed > 0 || summary.requiredFailed > 0
       ? 'fail'
-      : summary.requiredSkipped > 0
+      : summary.requiredSkipped > 0 || missingRequiredScenarios.length > 0
         ? 'incomplete'
         : summary.qualificationStatus === 'qualified'
           ? 'incomplete'
           : summary.qualificationStatus || 'incomplete';
-  const skippedScenarios = Array.isArray(scenariosReport?.scenarios)
-    ? scenariosReport.scenarios
-        .filter((entry) => entry?.status === 'skipped')
-        .map((entry) => ({
-          name: entry.name,
-          required: entry.required !== false,
-          skippedReason: entry.skippedReason ?? entry.detail?.skippedReason ?? null,
-        }))
-    : [];
+  const skippedScenarios = scenarioList
+    .filter((entry) => entry?.status === 'skipped')
+    .map((entry) => ({
+      name: entry.name,
+      required: entry.required !== false,
+      skippedReason: entry.skippedReason ?? entry.detail?.skippedReason ?? null,
+    }));
   return {
     passed: releaseQualified,
     bootChecksPassed: bootChecksPassed === true,
     qualificationStatus,
     releaseQualified,
-    error: reportError ?? runnerError ?? null,
+    error: reportError ?? runnerError ?? (streamingCheck.ok ? null : streamingCheck.reason),
     desktopBin,
     cuemeshOrigin: cuemeshOrigin || 'embedded-desktop-cuemesh',
     runtimeVersion: typeof runtimeStatus?.version === 'string' ? runtimeStatus.version : null,
     cdpEndpoint,
-    scenariosSummary: summary,
+    scenariosSummary: {
+      ...summary,
+      missingRequiredScenarios,
+      streamingEvidenceValid: streamingCheck.ok,
+      streamingEvidenceError: streamingCheck.ok ? null : streamingCheck.reason,
+    },
     skippedScenarios,
     finishedAt,
   };
