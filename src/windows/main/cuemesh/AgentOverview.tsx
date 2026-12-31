@@ -20,6 +20,7 @@ import CueMeshAvatar from './Avatar';
 import type { PersonaState } from '../../../vendor/conversation/Persona';
 import AgentIntegrations, { type AgentIntegrationsData } from './AgentIntegrations';
 import { supportsCueMeshConversation } from './chatRequests';
+import { errorMessage } from './client';
 import type { GatewayCallEvent } from '../../../types/gateway';
 import type {
   Agent,
@@ -318,7 +319,7 @@ export default function AgentOverview({
         status,
         statusLabel: statusLabel(status),
         category,
-        searchText: [run.id, run.kind, run.status, run.output, run.error].filter(Boolean).join(' ').toLowerCase(),
+        searchText: [run.id, run.kind, run.status, run.output, run.error && errorMessage(run.error)].filter(Boolean).join(' ').toLowerCase(),
       });
     }
 
@@ -382,6 +383,7 @@ export default function AgentOverview({
       return rightTime - leftTime;
     }), [agent.id, artifacts, sessions]);
   const resultRun = work.attributedRuns.find((run) => trimmed(run.output) || trimmed(run.error));
+  const resultText = resultRun?.error ? errorMessage(resultRun.error) : trimmed(resultRun?.output);
   const resultSession = resultRun?.session_id ? work.ownedSessions.find((session) => session.id === resultRun.session_id) : undefined;
   const skillsSupported = skills?.status === 'supported';
   const skillItems = skillsSupported ? skills.items ?? [] : [];
@@ -580,8 +582,8 @@ export default function AgentOverview({
               {runsState === 'idle' && <p className="ao-summary-empty">未读取</p>}
               {runsState === 'error' && !resultRun && <p className="ao-summary-empty">运行输出读取失败。</p>}
               {runsState === 'ready' && !resultRun && <p className="ao-summary-empty">暂无可显示的输出。</p>}
-              {resultRun && <p className="ao-result-copy" title={trimmed(resultRun.error) ?? trimmed(resultRun.output)}>
-                {trimmed(resultRun.error) ?? trimmed(resultRun.output)}
+              {resultRun && <p className="ao-result-copy" title={resultText}>
+                {resultText}
               </p>}
               {resultRun && <p className="ao-result-source">
                 {resultSession?.title ? `${resultSession.title} · ` : ''}运行 {shortId(resultRun.id)}

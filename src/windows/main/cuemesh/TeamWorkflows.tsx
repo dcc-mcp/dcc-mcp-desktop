@@ -150,7 +150,7 @@ export default function TeamWorkflows({ connection, agents, instances, initialRu
       <div className="cm-team-status"><strong role="status">团队{statusNames[run.status] ?? run.status}</strong>
         {!terminal(run.status) && <button type="button" className={secondary} disabled={busy || run.status === 'cancel_requested'} onClick={() => void cancel()}>取消运行</button>}
       </div>
-      {run.error && <p className="cm-error" role="alert">{run.error}</p>}
+      {run.error && <p className="cm-error" role="alert">{errorMessage(run.error)}</p>}
       <ol className="cm-team-steps">
         {run.steps.map((step) => <li key={step.id}>
           <div><strong>{step.label}</strong><small>{agentName(step.agent_id)}</small></div>

@@ -1,5 +1,5 @@
-import { isRunInputField, scalarOptions } from '../lib/runInputFields';
 import { engineRunOptions, type EngineRunOptions } from './engineOptions';
+import { runFields, scalarOptions } from './runFields';
 
 // CueMesh deserializes RunOptions with deny_unknown_fields. Server capabilities are
 // discovered from /api/v1/runtime; desktop-only preferences such as orchestration
@@ -76,7 +76,7 @@ function rejectedField(value: unknown, depth = 0): string | undefined {
   if (depth > 3 || !value) return;
   if (typeof value === 'string') {
     const path = value.match(/(?:^|:\s+)(options\.[a-z_]+|[a-z_]+)(?::|$)/)?.[1];
-    if (path && isRunInputField(path)) return path;
+    if (path && runFields.has(path)) return path;
     return;
   }
   if (Array.isArray(value)) return rejectedField(value[0], depth + 1);
@@ -84,7 +84,7 @@ function rejectedField(value: unknown, depth = 0): string | undefined {
   const record = value as Record<string, unknown>;
   if (Array.isArray(record.loc)) {
     const path = record.loc.filter(part => typeof part === 'string' && part !== 'body').join('.');
-    if (isRunInputField(path)) return path;
+    if (runFields.has(path)) return path;
   }
   return rejectedField(record.field, depth + 1) ?? rejectedField(record.detail, depth + 1)
     ?? rejectedField(record.error, depth + 1) ?? rejectedField(record.message, depth + 1);
@@ -101,7 +101,7 @@ export class RunAdmissionDenied extends Error {
 export class RunInputError extends Error {
   constructor(field?: string, serverRejected = false) {
     const reason = serverRejected ? 'CueMesh HTTP 422' : 'Invalid run input';
-    super(field && isRunInputField(field) ? reason + ' (' + field + ')' : reason);
+    super(field && runFields.has(field) ? reason + ' (' + field + ')' : reason);
     this.name = 'RunInputError';
   }
 

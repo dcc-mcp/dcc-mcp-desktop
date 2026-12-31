@@ -9,6 +9,8 @@ interface PanelFailure {
   readonly threadId: string;
   readonly panel: LinkedDcc;
   readonly unconfirmed: boolean;
+  /** A local, translated preflight notice. Never populated from the service response. */
+  readonly notice?: string;
   readonly draftRevision?: number;
 }
 

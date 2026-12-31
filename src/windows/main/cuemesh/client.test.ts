@@ -215,7 +215,7 @@ describe('assignment retries', () => {
     ['not enabled for delegation', /父 Agent/],
     ['selected Agent is unavailable for delegation', /接收方/],
     ['timed out', /复用本次幂等键/],
-    ['409 other conflict', /other conflict/],
+    ['409 other conflict', /刷新父会话/],
   ])('explains the recovery action for %s', (cause, expected) => {
     expect(subagentAssignmentErrorMessage(new Error(cause))).toMatch(expected);
   });
@@ -241,14 +241,26 @@ describe('runtime readiness and actionable failures', () => {
     ['UserPromptSubmit hook blocked the prompt', /hook 阻断/],
     ['Quota exceeded', /额度/],
     ['Codex app-server: authentication required', /登录/],
+    ['Provider authentication failed · private-input', /登录/],
+    ['Stale policy revision · private-input', /核对当前引擎和权限/],
+    ['The selected DCC process changed. Please choose it again.', /重新选择目标实例/],
+    ['Provider rate limit exceeded · private-input', /请求受限/],
+    ['model_not_found · private-input', /模型设置/],
+    ['needs_reconciliation · private-input', /核对/],
+    ['Failed to fetch · private-input', /连接中断/],
+    ['HTTP 400 invalid_request_error · private-input', /HTTP 400 \(invalid_request_error\)/],
     ['HTTP 412', /刷新/],
   ])('provides specific guidance for %s', (cause, expected) => {
     expect(errorMessage(cause)).toMatch(expected);
+    expect(errorMessage(cause)).not.toContain('private-input');
   });
 
-  it('preserves unknown provider errors instead of guessing a cause', () => {
-    const detail = 'Codex app-server: provider-specific error';
-    expect(errorMessage(new Error(detail))).toBe(detail);
-    expect(subagentAssignmentErrorMessage('gateway offline')).toContain('gateway offline');
+  it('keeps provider payloads out of run history, reports and handoff notices', () => {
+    for (const detail of ['Codex app-server: sample.scene', 'HTTP 400 invalid_request_error sample.scene', 'sample.scene']) {
+      expect(errorMessage(new Error(detail))).not.toContain('sample.scene');
+      expect(subagentAssignmentErrorMessage(detail)).not.toContain('sample.scene');
+    }
+    expect(errorMessage('HTTP 404 sample.scene')).toContain('HTTP 404');
+    expect(subagentAssignmentErrorMessage('gateway offline')).toContain('网关离线');
   });
 });

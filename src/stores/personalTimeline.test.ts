@@ -578,7 +578,7 @@ describe('personal timeline windows', () => {
     lanes.mockResolvedValue({ active: [lane(run)], recent: [] });
     vi.spyOn(cuemeshClient, 'watchSessionRun').mockRejectedValue(new Error('read lost'));
     await store.getState().syncPersonalTimeline();
-    expect(store.getState().threads[0].turns[0].errorText).toBe('read lost');
+    expect(store.getState().threads[0].turns[0].errorText).toBe('Run status unavailable');
     expect(store.getState().lastResult).toBeUndefined();
     lanes.mockResolvedValue({ active: [], recent: [] });
     await store.getState().refreshActiveLanes();
@@ -593,7 +593,7 @@ describe('personal timeline windows', () => {
     vi.mocked(cuemeshClient.listPersonalLanes).mockResolvedValueOnce({ active: [lane(run)], recent: [] });
     vi.spyOn(cuemeshClient, 'watchSessionRun').mockRejectedValue(new Error('lost'));
     await store.getState().syncPersonalTimeline();
-    expect(store.getState().threads[0].turns[0].errorText).toBe('lost');
+    expect(store.getState().threads[0].turns[0].errorText).toBe('Run status unavailable');
     const reply = { ...messages[1], run_id: run, content: '', images: [picture] };
     request.mockResolvedValue(page([prompt(run), reply], false, 601));
     await store.getState().syncPersonalTimeline();
@@ -607,13 +607,14 @@ describe('personal timeline windows', () => {
     const request = setup().mockResolvedValue(page([prompt(run)], false));
     vi.mocked(cuemeshClient.listPersonalLanes).mockResolvedValue({ active: [lane(run)], recent: [] });
     vi.spyOn(cuemeshClient, 'watchSessionRun').mockResolvedValue({
-      id: run, session_id: id, status: 'failed', output: 'partial', error: 'server failure',
+      id: run, session_id: id, status: 'failed', output: 'partial', error: 'HTTP 400 invalid_request_error sample.asset',
     });
     await store.getState().syncPersonalTimeline();
     await vi.waitFor(() => expect(store.getState().threads[0].running).toBe(false));
     request.mockResolvedValue(page([prompt(run), { ...messages[1], run_id: run }], false, 601));
     await store.getState().syncPersonalTimeline();
-    expect(store.getState().threads[0].turns[0].errorText).toBe('server failure');
+    expect(store.getState().threads[0].turns[0].errorText).toBe('HTTP 400 (invalid_request_error)');
+    expect(JSON.stringify(store.getState().threads[0].turns)).not.toContain('sample.asset');
     expect(selectWorkbenchAppearance(store.getState()).state).toBe('failed');
   });
 

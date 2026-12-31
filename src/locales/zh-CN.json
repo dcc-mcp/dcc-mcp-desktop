@@ -947,6 +947,8 @@
       "rateLimitTitle": "模型提供商配额或速率受限",
       "rateLimitHint": "请在输入框切换其他模型，或稍候片刻再重试。",
       "authTitle": "请检查引擎的登录状态",
+      "policyChangedTitle": "会话设置已更改",
+      "policyChangedHint": "请核对输入框下方的引擎和权限设置，再手动重试。",
       "authHint": "登录可能已过期。请核对 Desktop 所选引擎及其配置是否与平时一致，必要时重新登录该引擎。",
       "modelRejectedTitle": "当前所选模型无法完成本轮回复",
       "modelRejectedHint": "可尝试重试、开启全新上下文，或在底部切换其他模型。",

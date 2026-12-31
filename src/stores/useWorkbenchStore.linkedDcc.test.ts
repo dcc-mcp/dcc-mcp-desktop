@@ -367,16 +367,16 @@ describe('linked DCC run requests', () => {
 
   it('retains a verified failure when the editor is no longer available for a manual retry', async () => {
     vi.mocked(cuemeshClient.watchSessionRun).mockResolvedValueOnce({
-      id: 'run-linked', status: 'failed', error: 'Original failure',
+      id: 'run-linked', status: 'failed', error: 'HTTP 503 · original private failure',
     });
     await state().sendPrompt();
     const failed = state().threads[0].turns[0];
-    expect(failed.errorText).toBe('Original failure');
+    expect(failed.errorText).toBe('HTTP 503');
     expect(submitted).toHaveBeenCalledOnce();
     inventory.mockReturnValue({ instances: [other] });
     await state().retryFailedTurn(failed.id);
     expect(submitted).toHaveBeenCalledOnce();
-    expect(state().threads[0].turns[0].errorText).toBe('Original failure');
+    expect(state().threads[0].turns[0].errorText).toBe('HTTP 503');
     expect(state().threads[0].turns.at(-1)?.errorText).toContain('DCC');
   });
 

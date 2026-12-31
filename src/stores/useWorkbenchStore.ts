@@ -176,6 +176,7 @@ import {
   isDraftThreadId,
   isRawSessionIdTitle,
   shouldSuppressRepeatStop,
+  storedTurnFailure,
   updateThreadTurns,
 } from '../lib/threadLifecycle';
 import { planPostRunRefresh } from '../lib/eventInvalidation';
@@ -1243,7 +1244,7 @@ async function watchWorkbenchRun(
       threads: state.threads.map((thread) => thread.cuemeshSessionId !== sessionId ? thread
         : updateThreadTurns(thread, thread.turns.map((turn) => turn.runId !== runId ? turn : {
           ...turn, [readError]: true, streaming: false, reconnecting: false,
-          errorText: error instanceof Error ? error.message : String(error),
+          errorText: storedTurnFailure(error instanceof Error ? error.message : error, 'Run status unavailable'),
         }))),
     }));
     throw error;
@@ -2667,10 +2668,7 @@ async function readDccInventory(rt: StudioRuntimeConfig | null) {
       // Keep a last-known display on transport errors, never use it to authorize.
       const newest = scope.settled?.instances;
       if (!instances || !newest) {
-        throw new Error(i18n.t('chat.dccInventoryFailed', {
-          defaultValue: i18n.language?.startsWith('zh') ? '无法查询 DCC 实例，请检查连接后重试。' :
-            'Could not check DCC instances. Check the connection and try again.',
-        }));
+        throw new Error(dccInventoryFailedMessage());
       }
       if (scope.settled !== observation &&
           !sameDccTarget(resolveDccRun(intent, instances), resolveDccRun(intent, newest))) {
@@ -3188,6 +3186,25 @@ function captureDispatchPolicy(
       return result.permission_mode;
     },
   };
+}
+
+function dccInventoryFailedMessage() {
+  return i18n.t('chat.dccInventoryFailed', {
+    defaultValue: i18n.language?.startsWith('zh') ? '无法查询 DCC 实例，请检查连接后重试。' :
+      'Could not check DCC instances. Check the connection and try again.',
+  });
+}
+
+function localSendNotice(error: unknown): string | undefined {
+  if (error instanceof SessionPolicyError) return policyFailureMessage(error);
+  if (error instanceof EngineSelectionError) {
+    return i18n.t('runtimePicker.' + (error.code === 'not-confirmed' ? 'uncertain' : error.code));
+  }
+  if (!(error instanceof Error)) return;
+  return [
+    dccInventoryFailedMessage(), i18n.t('chat.dccTargetUnavailable'), i18n.t('chat.attachments.uploadFailed'),
+    i18n.t('conversationNav.connectionChanged'), i18n.t('runtimePicker.uncertain'),
+  ].find(notice => notice === error.message);
 }
 
 function policyFailureMessage(error: SessionPolicyError) {
@@ -5954,7 +5971,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
                     streaming: false,
                     replyMarkdown: finalReply(finalRun, turn.replyMarkdown, turn.replySource),
                     interrupted: finalRun.status === 'cancelled',
-                    errorText: finalRun.status === 'failed' ? finalRun.error || 'Run failed' : undefined,
+                    errorText: finalRun.status === 'failed' ? storedTurnFailure(finalRun.error) : undefined,
                     failedAtMs: finalRun.status === 'failed' || finalRun.status === 'cancelled'
                       ? Date.now()
                       : undefined,
@@ -7201,7 +7218,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
               replyMarkdown: resolvedReply,
               errorText:
                 finalRun.status === 'failed'
-                  ? finalRun.error || 'CueMesh run failed'
+                  ? storedTurnFailure(finalRun.error)
                   : undefined,
               failedAtMs:
                 finalRun.status === 'failed' || finalRun.status === 'cancelled'
@@ -7336,8 +7353,9 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       const unconfirmed = panelAttempt && admission.submitted && !refused && !review && !(err instanceof RunInputError);
       // The response body can echo a prompt or a private path. Keep only the status.
       const status = unconfirmed && err instanceof Error && /^CueMesh HTTP [45]\d{2}\b/.exec(err.message)?.[0];
+      const notice = refused ? i18n.t('runtimePicker.sendDenied') : localSendNotice(err);
       const message = unconfirmed ? [i18n.t('chat.failure.panelUnconfirmedTitle'), status].filter(Boolean).join(' · ')
-        : err instanceof Error ? err.message : String(err);
+        : notice || storedTurnFailure(err instanceof Error ? err.message : err);
       // The native host returns cancelled only before it routes the request.
       // An ambiguous transport failure must still remain visible.
       const withdrawn = err instanceof SessionPolicyError && !panelAttempt && !useOwnInputs &&
@@ -7426,19 +7444,16 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         settleOraPhase();
         return;
       }
-      const errorText = refused ? i18n.t('runtimePicker.sendDenied') : err instanceof EngineSelectionError
-        ? i18n.t('runtimePicker.' + (err.code === 'not-confirmed' ? 'uncertain' : err.code))
-        : err instanceof SessionPolicyError ? policyFailureMessage(err) : message;
       set(s => ({
         ...recovered,
         threads: s.threads.map(t => t.id !== admission.threadId ? t : updateThreadTurns(t, t.turns.map(tr => {
           if (tr.id !== turnId || hasReadError(tr)) return tr;
           const failed = {
-            ...tr, dccRun: retryDccRun, streaming: false, errorText, failedAtMs: Date.now(),
+            ...tr, dccRun: retryDccRun, streaming: false, errorText: message, failedAtMs: Date.now(),
             steps: settledSteps(tr.steps, 'failed'),
           };
           return panelAttempt && !tr.runId ? failedPanelTurn(failed, {
-            threadId: admission.threadId, panel, unconfirmed,
+            threadId: admission.threadId, panel, unconfirmed, notice,
             draftRevision: recovered.draftsByThreadId ? inputRevision : undefined,
           }) : failed;
         }))),
@@ -7902,7 +7917,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
                   replyMarkdown: finalReply(finalRun, tr.replyMarkdown, tr.replySource),
                   interrupted: finalRun.status === 'cancelled',
                   steps: settledSteps(tr.steps, finalRun.status),
-                  errorText: finalRun.status === 'failed' ? finalRun.error || 'Task execution failed' : undefined,
+                  errorText: finalRun.status === 'failed' ? storedTurnFailure(finalRun.error) : undefined,
                 }
               : tr,
           );
@@ -9879,7 +9894,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
                     errorText:
                       tr.errorText ||
                       (finalRun.status === 'failed'
-                        ? finalRun.error || 'Task execution failed'
+                        ? storedTurnFailure(finalRun.error)
                         : undefined),
                     failedAtMs:
                       finalRun.status === 'failed' || finalRun.status === 'cancelled'

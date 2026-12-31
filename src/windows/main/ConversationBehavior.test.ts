@@ -10,6 +10,8 @@ import { CenterChatPane } from './CenterChatPane';
 import { HybridComposer } from './HybridComposer';
 import { useChatLayout, type ChatLayout } from './useChatLayout';
 
+const copyReply = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
+vi.mock('../../lib/copyTextToClipboard', () => ({ copyTextToClipboard: copyReply }));
 vi.mock('./HybridComposer', () => ({ HybridComposer: () => null }));
 vi.mock('../../components/artifacts/ThreadOutputsAndIssueControls', () => ({
   ThreadIssueHeaderPill: () => null, ThreadOutputsHeaderControl: () => null,
@@ -119,13 +121,48 @@ describe('chat start layout', () => {
     expect(read()).toHaveLength(1);
   });
 
+  it('requires choosing the DCC again without offering a retry on a replacement process', () => {
+    update({ threads: [thread([{ ...turn('replaced'), errorText: 'dcc_target_changed' }])] });
+    mount();
+    const card = view.root.findByProps({ 'data-testid': 'failed-turn-recovery-card' });
+    expect(card.findAllByType('button')).toHaveLength(0);
+    expect(JSON.stringify(view.toJSON())).toContain('chat.dccTargetUnavailable');
+  });
+
+  it('offers one manual recovery action after a policy change without showing private revisions', () => {
+    const errorText = 'Session policy revision changed before dispatch (private-input)';
+    update({ threads: [thread([{ ...turn('stale'), errorText }])] });
+    mount();
+    const card = view.root.findByProps({ 'data-testid': 'failed-turn-recovery-card' });
+    expect(card.findAllByType('button')).toHaveLength(1);
+    expect(card.findAllByType('details')).toHaveLength(0);
+    expect(JSON.stringify(view.toJSON())).toContain('chat.failure.policyChangedHint');
+    expect(JSON.stringify(view.toJSON())).not.toContain('private-input');
+  });
+
+  it.each(['hidden', 'expanded'] as const)('keeps legacy failures private in %s mode, including details and copy', async mode => {
+    const failure = {
+      ...turn('historic'), errorText: 'unexpected status 400 invalid_request_error\nfolder/sample.asset --private-input',
+    };
+    update({ reasoningDisplayMode: mode, showToast: vi.fn(), threads: [thread([JSON.parse(JSON.stringify(failure))])] });
+    mount();
+    const card = view.root.findByProps({ 'data-testid': 'failed-turn-recovery-card' });
+    expect(card.findAllByType('button')).toHaveLength(2);
+    const details = card.findByType('details');
+    expect(details.findByType('pre').children.join('')).toBe('HTTP 400 (invalid_request_error)');
+    expect(JSON.stringify(view.toJSON())).not.toMatch(/sample\.asset|private-input|folder\//);
+    copyReply.mockClear();
+    await act(async () => { await view.root.findByProps({ 'aria-label': 'chat.copyReply' }).props.onClick(); });
+    expect(copyReply).toHaveBeenCalledWith('chat.failure.genericTitle\nchat.failure.genericHint\nHTTP 400 (invalid_request_error)');
+  });
+
   it.each(['hidden', 'expanded'] as const)('shows one panel send error and no blind retry in %s mode', mode => {
     const panel = { app: 'maya', id: 'a0000001-0000-4000-8000-000000000001', pid: 101,
       origin: 'http://127.0.0.1:7474' };
     const failure = (unconfirmed: boolean) => failedPanelTurn({
       ...turn('local'), runId: undefined,
-      errorText: unconfirmed ? 'Unconfirmed · CueMesh HTTP 503' : 'DCC is unavailable',
-    }, { panel, threadId: id, unconfirmed });
+      errorText: unconfirmed ? 'Unconfirmed · CueMesh HTTP 503 private-input' : 'private-input',
+    }, { panel, threadId: id, unconfirmed, notice: 'DCC is unavailable' });
     update({ reasoningDisplayMode: mode, threads: [thread([failure(false)])] });
     mount();
     for (const unconfirmed of [false, true]) {
@@ -136,7 +173,8 @@ describe('chat start layout', () => {
       expect(card.findAllByType('button').map(item => item.children.join(''))).toEqual([
         unconfirmed ? 'chat.runReview.confirm' : 'chat.failure.dismissSendFailure',
       ]);
-      expect(JSON.stringify(view.toJSON())).toContain(unconfirmed ? 'CueMesh HTTP 503' : 'DCC is unavailable');
+      expect(JSON.stringify(view.toJSON())).toContain(unconfirmed ? 'HTTP 503' : 'DCC is unavailable');
+      expect(JSON.stringify(view.toJSON())).not.toContain('private-input');
     }
   });
 
@@ -314,8 +352,8 @@ describe('mobile conversation and live author', () => {
   });
 
   it('copies only public status and field information from rejected history', async () => {
-    const writeText = vi.fn().mockResolvedValue(undefined);
-    vi.stubGlobal('navigator', { clipboard: { writeText } });
+    copyReply.mockClear();
+    const rejected = 'chat.failure.inputRejectedTitle\nchat.failure.inputRejectedHint\nCueMesh HTTP 422';
     update({ showToast: vi.fn() });
     const message = (id: string, field: string) => ({
       ...turn(id), errorText: `CueMesh HTTP 422 (${field}): private-file.txt`, failedAtMs: Date.now(),
@@ -327,11 +365,12 @@ describe('mobile conversation and live author', () => {
       await act(async () => { await button.props.onClick(); });
     };
     await copy();
-    expect(writeText).toHaveBeenLastCalledWith('chat.failure.inputRejectedTitle: CueMesh HTTP 422');
+    expect(copyReply).toHaveBeenLastCalledWith(rejected);
     expect(JSON.stringify(view.toJSON())).not.toContain('private-file.txt');
     update({ threads: [thread([message('valid', 'options.model')])] });
     await copy();
-    expect(writeText).toHaveBeenLastCalledWith('chat.failure.inputRejectedTitle: CueMesh HTTP 422 (options.model)');
+    expect(copyReply).toHaveBeenLastCalledWith(rejected + ' (options.model)');
+    expect(JSON.stringify(copyReply.mock.calls)).not.toContain('private-file.txt');
     expect(JSON.stringify(view.toJSON())).not.toContain('private-file.txt');
   });
 

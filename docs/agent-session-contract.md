@@ -10,6 +10,8 @@ An explicit session permission takes priority. For a new local chat, the desktop
 
 An approval belongs to a session, run, request and offered option. When a runtime only supports one-time decisions, the local operator can allow the exact command for the current session. CueMesh sends a one-time decision to the runtime. A change of command, directory, permission revision or session requires another decision. Restarting the service discards the in-memory grant.
 
+Failed turns show a recovery action and, when available, a known error code, HTTP status or rejected input field. The same rules apply to older history, copied errors and voice captions. CueMesh stores a fixed diagnostic for a confirmed provider rejection. The failure receipt preserves the attempt identity so a client can distinguish a rejection from an unconfirmed outcome.
+
 | Command | Scope | Model traffic |
 | --- | --- | --- |
 | `vx just test-agent-session` | Offline regression cases for session ownership, policy, approval, model and error handling | None |
