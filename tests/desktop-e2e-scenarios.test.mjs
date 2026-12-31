@@ -12,6 +12,7 @@ import {
   finalizeScenarioReportOnError,
   isRunAdmissionStatus,
   matchPendingApprovalEvent,
+  resolveIsolatedSessionRowMatch,
   resolveUniqueApprovalOption,
   summarizeScenarioReport,
   unwrapSurfaceActionReceipt,
@@ -735,4 +736,45 @@ test('verifyStableSessionHistory requires identical ordered message IDs and unch
     () => verifyStableSessionHistory([], [], 0, 0),
     /must be non-empty/,
   );
+});
+
+test('resolveIsolatedSessionRowMatch requires exactly one visible sidebar row', () => {
+  const muse = { kind: 'muse-history-thread', index: 0, visible: true, active: false };
+  const hiddenMuse = { kind: 'muse-history-thread', index: 1, visible: false, active: false };
+  const studio = { kind: 'thread-row', index: 0, visible: true, active: true };
+
+  // Valid unique visible Muse or Studio rows (ignoring hidden duplicates).
+  assert.deepEqual(resolveIsolatedSessionRowMatch([muse, hiddenMuse], 'sess-1'), {
+    ok: true,
+    reason: null,
+    count: 1,
+    match: muse,
+  });
+  assert.deepEqual(resolveIsolatedSessionRowMatch([hiddenMuse, studio], 'sess-1'), {
+    ok: true,
+    reason: null,
+    count: 1,
+    match: studio,
+  });
+
+  // Zero visible rows fails closed.
+  assert.deepEqual(resolveIsolatedSessionRowMatch([], 'sess-1'), {
+    ok: false,
+    reason: 'none',
+    count: 0,
+    match: null,
+  });
+  assert.deepEqual(resolveIsolatedSessionRowMatch([hiddenMuse], 'sess-1'), {
+    ok: false,
+    reason: 'none',
+    count: 0,
+    match: null,
+  });
+
+  // Ambiguous visible rows fail closed.
+  const ambiguous = resolveIsolatedSessionRowMatch([muse, studio], 'sess-1');
+  assert.equal(ambiguous.ok, false);
+  assert.equal(ambiguous.count, 2);
+  assert.equal(ambiguous.match, null);
+  assert.match(ambiguous.reason, /Ambiguous visible sidebar rows/);
 });

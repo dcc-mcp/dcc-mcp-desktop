@@ -324,41 +324,111 @@ async function waitForSurfaceActionReceipt(origin, actionId, expected = {}, time
   throw new Error(`Timed out waiting for Surface Bridge receipt for ${actionId}`);
 }
 
-async function focusIsolatedSessionInWindow(evalJs, sessionId, sessionTitle) {
-  const alreadyActive = await evalJs(
-    `window.__DCC_CONTRACT__?.snapshot?.()?.activeThreadId === ${JSON.stringify(sessionId)}`,
-  );
-  if (alreadyActive) return;
+export function resolveIsolatedSessionRowMatch(candidates, sessionId) {
+  const rows = Array.isArray(candidates) ? candidates : [];
+  const visible = rows.filter((row) => row && row.visible === true);
+  if (visible.length === 0) {
+    return { ok: false, reason: 'none', count: 0, match: null };
+  }
+  if (visible.length > 1) {
+    const kinds = visible.map((row) => row.kind || 'unknown').join(', ');
+    return {
+      ok: false,
+      reason: `Ambiguous visible sidebar rows for session ${sessionId}: expected 1, found ${visible.length} (${kinds})`,
+      count: visible.length,
+      match: null,
+    };
+  }
+  return { ok: true, reason: null, count: 1, match: visible[0] };
+}
 
-  const selectorExpr = `(() => {
+async function dismissOnboardingModalIfPresent(evalJs) {
+  await evalJs(`(() => {
+    const modal = document.querySelector('[data-testid="onboarding-wizard-modal"]');
+    if (!modal) return;
+    const skipBtn = [...modal.querySelectorAll('button')].find((b) =>
+      /跳过|skip|稍后|关闭|close/i.test([b.getAttribute('aria-label'), b.getAttribute('title'), b.textContent].filter(Boolean).join(' '))
+    );
+    if (skipBtn) skipBtn.click();
+  })()`);
+  await new Promise((r) => setTimeout(r, 300));
+}
+
+function buildSidebarSessionCandidatesExpr(sessionId) {
+  return `(() => {
     const sid = ${JSON.stringify(sessionId)};
     const escaped = CSS.escape(sid);
-    return Boolean(
-      document.querySelector(\`button[data-testid="muse-history-thread"][data-session-id="\${escaped}"]\`) ||
-      document.querySelector(\`[data-session-id="\${escaped}"], [data-thread-id="\${escaped}"]\`),
-    );
+    const isVisible = (el) => {
+      if (!el || !el.isConnected) return false;
+      const style = window.getComputedStyle(el);
+      if (style.display === 'none' || style.visibility === 'hidden') return false;
+      const rect = el.getBoundingClientRect();
+      return rect.width > 0 && rect.height > 0;
+    };
+    const isActiveRow = (el, kind) => {
+      if (el.getAttribute('aria-current') === 'page') return true;
+      const row = kind === 'thread-row'
+        ? el.closest('[data-testid^="thread-row-"]')
+        : el.closest('[data-active]');
+      return row?.getAttribute('data-active') === 'true';
+    };
+    const items = [];
+    const seen = new Set();
+    const push = (el, kind, index) => {
+      if (!el || seen.has(el)) return;
+      seen.add(el);
+      items.push({
+        kind,
+        index,
+        visible: isVisible(el),
+        active: isActiveRow(el, kind),
+      });
+    };
+    const museButtons = [...document.querySelectorAll(\`button[data-testid="muse-history-thread"][data-session-id="\${escaped}"]\`)];
+    museButtons.forEach((el, idx) => push(el, 'muse-history-thread', idx));
+    const studioButtons = [...document.querySelectorAll(\`[data-testid="thread-row-\${escaped}"] > button\`)];
+    studioButtons.forEach((el, idx) => push(el, 'thread-row', idx));
+    return items;
   })()`;
+}
+
+async function focusIsolatedSessionInWindow(evalJs, sessionId, sessionTitle) {
+  const candidatesExpr = buildSidebarSessionCandidatesExpr(sessionId);
+  const alreadyFocused = await evalJs(`(() => {
+    if (window.__DCC_CONTRACT__?.snapshot?.()?.activeThreadId !== ${JSON.stringify(sessionId)}) return false;
+    const rows = ${candidatesExpr}.filter((r) => r.visible);
+    return rows.length === 1 && rows[0].active === true;
+  })()`);
+  if (alreadyFocused) return;
+
   await waitUntil(
     evalJs,
-    selectorExpr,
+    `(${candidatesExpr}).some((r) => r.visible)`,
     12000,
-    `isolated ACP session "${sessionTitle}" (${sessionId}) mounted in sidebar`,
+    `isolated ACP session "${sessionTitle}" (${sessionId}) visible in sidebar`,
+  );
+
+  const candidates = await evalJs(candidatesExpr);
+  const resolved = resolveIsolatedSessionRowMatch(candidates, sessionId);
+  assert.equal(
+    resolved.ok,
+    true,
+    resolved.reason ||
+      `Isolated ACP session "${sessionTitle}" (${sessionId}) must resolve to a single visible sidebar row`,
   );
 
   const clicked = await evalJs(`(() => {
     const sid = ${JSON.stringify(sessionId)};
     const escaped = CSS.escape(sid);
-    const exact = document.querySelector(\`button[data-testid="muse-history-thread"][data-session-id="\${escaped}"]\`);
-    if (exact) {
-      exact.click();
-      return 'muse-history-thread';
-    }
-    const byAttr = document.querySelector(\`[data-session-id="\${escaped}"], [data-thread-id="\${escaped}"]\`);
-    if (byAttr) {
-      byAttr.click();
-      return 'attr';
-    }
-    return null;
+    const kind = ${JSON.stringify(resolved.match.kind)};
+    const index = ${JSON.stringify(resolved.match.index)};
+    const list = kind === 'muse-history-thread'
+      ? document.querySelectorAll(\`button[data-testid="muse-history-thread"][data-session-id="\${escaped}"]\`)
+      : document.querySelectorAll(\`[data-testid="thread-row-\${escaped}"] > button\`);
+    const target = list[index];
+    if (!target) return null;
+    target.click();
+    return kind;
   })()`);
   assert.ok(
     clicked,
@@ -366,9 +436,13 @@ async function focusIsolatedSessionInWindow(evalJs, sessionId, sessionTitle) {
   );
   await waitUntil(
     evalJs,
-    `window.__DCC_CONTRACT__?.snapshot?.()?.activeThreadId === ${JSON.stringify(sessionId)}`,
+    `(() => {
+      if (window.__DCC_CONTRACT__?.snapshot?.()?.activeThreadId !== ${JSON.stringify(sessionId)}) return false;
+      const rows = ${candidatesExpr}.filter((r) => r.visible);
+      return rows.length === 1 && rows[0].active === true;
+    })()`,
     8000,
-    `activeThreadId switched to isolated session ${sessionId}`,
+    `isolated session ${sessionId} selected and marked active in sidebar`,
   );
 }
 
@@ -831,15 +905,7 @@ async function runScenarios(argv) {
 
     // In real-window mode on a fresh isolated temp profile, dismiss onboarding wizard cleanly via accessible control.
     if (opts.cdp) {
-      await evalJs(`(() => {
-        const modal = document.querySelector('[data-testid="onboarding-wizard-modal"]');
-        if (!modal) return;
-        const skipBtn = [...modal.querySelectorAll('button')].find((b) =>
-          /跳过|skip|稍后|关闭|close/i.test([b.getAttribute('aria-label'), b.getAttribute('title'), b.textContent].filter(Boolean).join(' '))
-        );
-        if (skipBtn) skipBtn.click();
-      })()`);
-      await new Promise((r) => setTimeout(r, 300));
+      await dismissOnboardingModalIfPresent(evalJs);
     }
 
     let isolatedAcpSessionId = null;
@@ -867,6 +933,13 @@ async function runScenarios(argv) {
       );
       isolatedAcpSessionId = createRes.body?.id;
       assert.ok(isolatedAcpSessionId, 'Created isolated ACP session must include an id');
+
+      // Because POST /api/v1/sessions runs after initial workbench bootstrap, reload via CDP
+      // so the client hydrates the newly persisted session through its supported startup sync path.
+      await sendCdp('Page.reload', { ignoreCache: true });
+      await waitUntil(evalJs, 'Boolean(window.__DCC_CONTRACT__?.snapshot?.()?.workbenchRootAlive)', 15000, 'workbench root alive after reload');
+      await waitUntil(evalJs, 'Boolean(window.__DCC_CONTRACT__?.snapshot?.()?.activeThreadId)', 12000, 'active chat thread ready after reload');
+      await dismissOnboardingModalIfPresent(evalJs);
     }
 
     // Scenario 1: Send message and receive streamed reply (+ session continuation)
