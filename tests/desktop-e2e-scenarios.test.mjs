@@ -23,6 +23,7 @@ import {
   resolveIsolatedSessionRowMatch,
   resolveUniqueApprovalOption,
   submitComposerPrompt,
+  submitPromptWithRunReviewSupport,
   summarizeScenarioReport,
   unwrapSurfaceActionReceipt,
   verifySelectedSessionInSidebar,
@@ -1938,4 +1939,132 @@ test('waitForComposerModelReady waits until session model is confirmed and fails
       },
     );
   }
+});
+
+test('submitPromptWithRunReviewSupport handles direct admission, expected run review recovery, and fail-closed errors', async () => {
+  // 1. Direct admission without run-review banner.
+  const directSubmits = [];
+  const direct = await submitPromptWithRunReviewSupport({
+    origin: 'http://127.0.0.1:1234',
+    sessionId: 'ses-1',
+    promptText: 'TRIGGER_APPROVAL check',
+    knownRunIds: new Set(['run-old']),
+    evalJs: async () => ({ present: false }),
+    label: 'direct',
+    timeoutMs: 100,
+    pollIntervalMs: 5,
+    listRuns: async () => ['run-old', 'run-new'],
+    submitPrompt: async (_evalFn, text, opts) => {
+      directSubmits.push({ text, opts });
+    },
+  });
+  assert.deepEqual(direct, { runId: 'run-new', reconciledRunReview: false });
+  assert.equal(directSubmits.length, 1);
+  assert.equal(directSubmits[0].opts.expectedSessionId, 'ses-1');
+
+  // 2. Banner appears for expected cancelled run suffix, confirms once, clears, resubmits once.
+  let stage = 'review';
+  const recoverySubmits = [];
+  let clicks = 0;
+  const recovered = await submitPromptWithRunReviewSupport({
+    origin: 'http://127.0.0.1:1234',
+    sessionId: 'ses-1',
+    promptText: 'TRIGGER_APPROVAL approve',
+    knownRunIds: new Set(['run_3b2444f9066b40a3b4fbb0bea0c92eac']),
+    expectedCancelledRunId: 'run_3b2444f9066b40a3b4fbb0bea0c92eac',
+    label: 'recover',
+    timeoutMs: 200,
+    pollIntervalMs: 5,
+    reviewGraceMs: 20,
+    listRuns: async () =>
+      stage === 'admitted'
+        ? ['run_3b2444f9066b40a3b4fbb0bea0c92eac', 'run-approved']
+        : ['run_3b2444f9066b40a3b4fbb0bea0c92eac'],
+    submitPrompt: async (_evalFn, text, opts) => {
+      recoverySubmits.push({ text, opts });
+      if (recoverySubmits.length === 2) stage = 'admitted';
+    },
+    evalJs: async (expr) => {
+      if (expr.includes('btn.click()')) {
+        clicks += 1;
+        stage = 'cleared';
+        return { ok: true };
+      }
+      if (expr.includes('=== null')) {
+        return stage !== 'review';
+      }
+      if (stage === 'review') {
+        return {
+          present: true,
+          busy: false,
+          buttonDisabled: false,
+          buttonPresent: true,
+          isConfirmButton: true,
+          hasExpectedSuffix: true,
+          text: 'Run a0c92eac was interrupted. Check for changes before sending a new message.',
+          buttonText: 'I checked, allow sending',
+        };
+      }
+      return { present: false };
+    },
+  });
+  assert.deepEqual(recovered, { runId: 'run-approved', reconciledRunReview: true });
+  assert.equal(clicks, 1);
+  assert.equal(recoverySubmits.length, 2);
+
+  // 3. Fail-closed on unexpected run suffix and non-confirmable banner.
+  await assert.rejects(
+    () =>
+      submitPromptWithRunReviewSupport({
+        origin: 'http://127.0.0.1:1234',
+        sessionId: 'ses-1',
+        promptText: 'TRIGGER_APPROVAL mismatch',
+        knownRunIds: new Set(),
+        expectedCancelledRunId: 'run_expected_a0c92eac',
+        label: 'mismatch',
+        timeoutMs: 200,
+        pollIntervalMs: 5,
+        reviewGraceMs: 10,
+        listRuns: async () => [],
+        submitPrompt: async () => {},
+        evalJs: async () => ({
+          present: true,
+          busy: false,
+          buttonDisabled: false,
+          buttonPresent: true,
+          isConfirmButton: true,
+          hasExpectedSuffix: false,
+          text: 'Run deadbeef was interrupted.',
+          buttonText: 'I checked, allow sending',
+        }),
+      }),
+    /did not match cancelled run suffix a0c92eac/,
+  );
+
+  await assert.rejects(
+    () =>
+      submitPromptWithRunReviewSupport({
+        origin: 'http://127.0.0.1:1234',
+        sessionId: 'ses-1',
+        promptText: 'TRIGGER_APPROVAL unavailable',
+        knownRunIds: new Set(),
+        label: 'unavailable',
+        timeoutMs: 200,
+        pollIntervalMs: 5,
+        reviewGraceMs: 15,
+        listRuns: async () => [],
+        submitPrompt: async () => {},
+        evalJs: async () => ({
+          present: true,
+          busy: false,
+          buttonDisabled: false,
+          buttonPresent: true,
+          isConfirmButton: false,
+          hasExpectedSuffix: false,
+          text: 'Could not verify the previous run.',
+          buttonText: 'Check again',
+        }),
+      }),
+    /Non-confirmable run-review banner/,
+  );
 });

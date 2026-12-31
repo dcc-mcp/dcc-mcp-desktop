@@ -288,6 +288,150 @@ async function waitForNewSessionRun(origin, sessionId, knownRunIds, timeoutMs = 
   throw new Error(`Timed out waiting for a new run on session ${sessionId} (${label})`);
 }
 
+/**
+ * Submit a prompt to the locked session and wait for a single new CueMesh run.
+ * If a prior cancelled turn triggers the RunReviewNotice confirmation banner for
+ * that interrupted run, confirm it once via the UI button, wait for the banner
+ * to clear, and resubmit the prompt once. Fails closed on unconfirmable banners,
+ * unexpected run IDs, or repeated reconciliation prompts.
+ */
+export async function submitPromptWithRunReviewSupport({
+  origin,
+  sessionId,
+  promptText,
+  knownRunIds,
+  evalJs,
+  label = 'new-run',
+  expectedCancelledRunId = null,
+  timeoutMs = 10000,
+  pollIntervalMs = 120,
+  reviewGraceMs = 2000,
+  listRuns = listSessionRunIds,
+  submitPrompt = submitComposerPrompt,
+}) {
+  const expectedSuffix =
+    typeof expectedCancelledRunId === 'string' && expectedCancelledRunId.length > 0
+      ? expectedCancelledRunId.slice(-8)
+      : null;
+
+  const probeRunReviewExpr = `(() => {
+    const el = document.querySelector('[data-testid="run-review"]');
+    if (!el || !el.isConnected) return { present: false };
+    const text = (el.textContent || '').trim();
+    const btn = el.querySelector('button');
+    const buttonText = btn ? (btn.textContent || '').trim() : '';
+    const busy = el.getAttribute('aria-busy') === 'true';
+    const buttonDisabled = btn ? Boolean(btn.disabled) : true;
+    const isConfirmButton = /allow sending|允许发送|送信を許可/i.test(buttonText);
+    const hasExpectedSuffix = ${JSON.stringify(expectedSuffix)}
+      ? text.includes(${JSON.stringify(expectedSuffix)})
+      : false;
+    return {
+      present: true,
+      busy,
+      buttonDisabled,
+      buttonPresent: Boolean(btn),
+      isConfirmButton,
+      hasExpectedSuffix,
+      text: text.slice(0, 200),
+      buttonText: buttonText.slice(0, 80),
+    };
+  })()`;
+
+  const clickRunReviewExpr = `(() => {
+    const el = document.querySelector('[data-testid="run-review"]');
+    if (!el || !el.isConnected) return { ok: false, reason: 'missing' };
+    const btn = el.querySelector('button');
+    if (!btn || btn.disabled) return { ok: false, reason: 'button_disabled' };
+    btn.click();
+    return { ok: true };
+  })()`;
+
+  await submitPrompt(evalJs, promptText, { expectedSessionId: sessionId });
+
+  const waitForRunOrReview = async (allowReview) => {
+    const deadline = Date.now() + timeoutMs;
+    let nonConfirmableSince = null;
+    while (Date.now() < deadline) {
+      const ids = await listRuns(origin, sessionId);
+      const added = ids.filter((id) => !knownRunIds.has(id));
+      if (added.length > 1) {
+        throw new Error(`Expected exactly 1 new run for ${label}, observed ${added.length}: ${JSON.stringify(added)}`);
+      }
+      if (added.length === 1) return { runId: added[0], reviewProbe: null };
+
+      const probe = await evalJs(probeRunReviewExpr);
+      if (probe?.present) {
+        if (!allowReview) {
+          throw new Error(
+            `Run review banner reappeared after confirmation for ${label}: ${JSON.stringify({
+              text: probe.text,
+              buttonText: probe.buttonText,
+            })}`,
+          );
+        }
+        if (!probe.busy) {
+          if (probe.buttonPresent && !probe.buttonDisabled && probe.isConfirmButton) {
+            return { runId: null, reviewProbe: probe };
+          }
+          if (nonConfirmableSince === null) {
+            nonConfirmableSince = Date.now();
+          } else if (Date.now() - nonConfirmableSince >= reviewGraceMs) {
+            return { runId: null, reviewProbe: probe };
+          }
+        } else {
+          nonConfirmableSince = null;
+        }
+      } else {
+        nonConfirmableSince = null;
+      }
+      await new Promise((r) => setTimeout(r, pollIntervalMs));
+    }
+    throw new Error(`Timed out waiting for a new run on session ${sessionId} (${label})`);
+  };
+
+  const first = await waitForRunOrReview(true);
+  if (first.runId) {
+    return { runId: first.runId, reconciledRunReview: false };
+  }
+
+  const probe = first.reviewProbe;
+  if (!probe.buttonPresent || probe.buttonDisabled || !probe.isConfirmButton) {
+    throw new Error(
+      `Non-confirmable run-review banner for ${label}: ${JSON.stringify({
+        text: probe.text,
+        buttonText: probe.buttonText,
+        buttonDisabled: probe.buttonDisabled,
+      })}`,
+    );
+  }
+  if (expectedSuffix && !probe.hasExpectedSuffix) {
+    throw new Error(
+      `Run review banner did not match cancelled run suffix ${expectedSuffix} for ${label}: ${JSON.stringify({
+        text: probe.text,
+      })}`,
+    );
+  }
+
+  const clickRes = await evalJs(clickRunReviewExpr);
+  assert.equal(
+    clickRes?.ok,
+    true,
+    `Failed to click run-review confirm button for ${label}: ${JSON.stringify(clickRes)}`,
+  );
+
+  await waitUntil(
+    evalJs,
+    `document.querySelector('[data-testid="run-review"]') === null`,
+    timeoutMs,
+    `run-review banner cleared after confirming ${expectedSuffix ?? 'interrupted run'} (${label})`,
+  );
+
+  await submitPrompt(evalJs, promptText, { expectedSessionId: sessionId });
+  const second = await waitForRunOrReview(false);
+  return { runId: second.runId, reconciledRunReview: true };
+}
+
 async function waitForPendingApproval(origin, sessionId, runId, seenApprovalIds = new Set(), timeoutMs = 15000) {
   const deadline = Date.now() + timeoutMs;
   let after = -1;
@@ -2087,6 +2231,7 @@ async function runScenarios(argv) {
     }
 
     let isolatedAcpSessionId = null;
+    let lastCancelledRunId = null;
     const isolatedAcpSessionTitle = 'Isolated Real-Window E2E ACP Session';
     if (opts.cdp && opts.cuemeshOrigin) {
       const agentsRes = await cuemeshRequest(opts.cuemeshOrigin, '/api/v1/agents');
@@ -2340,6 +2485,7 @@ async function runScenarios(argv) {
           1,
           'Stopping LONG_STREAM must not trigger an extra run',
         );
+        lastCancelledRunId = runId;
         return {
           transport: 'isolated-local-acp-real-window',
           sessionId: isolatedAcpSessionId,
@@ -2405,8 +2551,19 @@ async function runScenarios(argv) {
 
         for (const flow of flows) {
           const knownBefore = new Set(await listSessionRunIds(opts.cuemeshOrigin, isolatedAcpSessionId));
-          await submitComposerPrompt(evalJs, flow.prompt);
-          const runId = await waitForNewSessionRun(opts.cuemeshOrigin, isolatedAcpSessionId, knownBefore, 10000, `acp-${flow.label}`);
+          const { runId, reconciledRunReview } = await submitPromptWithRunReviewSupport({
+            origin: opts.cuemeshOrigin,
+            sessionId: isolatedAcpSessionId,
+            promptText: flow.prompt,
+            knownRunIds: knownBefore,
+            evalJs,
+            label: `acp-${flow.label}`,
+            expectedCancelledRunId: flow.label === 'approve' ? lastCancelledRunId : null,
+            timeoutMs: 10000,
+          });
+          if (reconciledRunReview && flow.label === 'approve') {
+            lastCancelledRunId = null;
+          }
           const req = await waitForPendingApproval(opts.cuemeshOrigin, isolatedAcpSessionId, runId, seen);
           const targetOption = resolveUniqueApprovalOption(req, { kind: flow.optionKind });
           assert.ok(
