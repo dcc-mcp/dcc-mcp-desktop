@@ -24,10 +24,46 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+  evaluateScenarioStreamingEvidence,
+  REQUIRED_E2E_SCENARIO_NAMES,
+} from './desktop-e2e-scenarios.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '../..');
 const DEFAULT_CDP_PORT = 9333;
+const DEFAULT_FIXTURE_AGENT_ID = 'e2e-acp-fixture';
+const ACP_FIXTURE_SCRIPT = path.join(REPO_ROOT, 'scripts', 'tests', 'fixtures', 'desktop-e2e-acp-fixture.mjs');
+
+export function writeIsolatedAcpFixtureManifest(
+  targetDir,
+  fixtureScriptPath = ACP_FIXTURE_SCRIPT,
+  { agentId = DEFAULT_FIXTURE_AGENT_ID, nodeExec = process.execPath } = {},
+) {
+  fs.mkdirSync(targetDir, { recursive: true });
+  const manifestPath = path.join(targetDir, `${agentId}.cuemesh.yaml`);
+  const manifest = {
+    apiVersion: 'cuemesh.dev/v1',
+    kind: 'Team',
+    metadata: { manifest: agentId },
+    agents: [
+      {
+        id: agentId,
+        type: 'generic',
+        name: 'Isolated E2E ACP Fixture',
+        capabilities: { sessions: 'supported', acp: 'supported' },
+        entrypoints: {
+          acp: {
+            command: [nodeExec, fixtureScriptPath],
+            cwd: targetDir,
+          },
+        },
+      },
+    ],
+  };
+  fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2), 'utf8');
+  return manifestPath;
+}
 
 function parseArgs(argv) {
   const opts = {
@@ -36,6 +72,7 @@ function parseArgs(argv) {
     outDir: path.join(REPO_ROOT, '.real-window-e2e'),
     timeoutSec: 45,
     cdpPort: DEFAULT_CDP_PORT,
+    requireExecuted: false,
   };
   for (let i = 0; i < argv.length; i += 1) {
     if (argv[i] === '--desktop' && argv[i + 1]) opts.desktop = path.resolve(argv[++i]);
@@ -43,8 +80,118 @@ function parseArgs(argv) {
     else if (argv[i] === '--out' && argv[i + 1]) opts.outDir = path.resolve(argv[++i]);
     else if (argv[i] === '--timeout' && argv[i + 1]) opts.timeoutSec = Number(argv[++i]) || 45;
     else if (argv[i] === '--cdp-port' && argv[i + 1]) opts.cdpPort = Number(argv[++i]) || DEFAULT_CDP_PORT;
+    else if (argv[i] === '--require-executed') opts.requireExecuted = true;
   }
   return opts;
+}
+
+export function buildRealWindowSummary({
+  desktopBin,
+  cuemeshOrigin,
+  runtimeStatus = null,
+  cdpEndpoint,
+  bootChecksPassed = false,
+  scenariosReport = null,
+  runError = null,
+  finishedAt = new Date().toISOString(),
+}) {
+  const summary =
+    scenariosReport && typeof scenariosReport === 'object' && scenariosReport.summary
+      ? scenariosReport.summary
+      : {
+          total: 0,
+          passed: 0,
+          failed: 0,
+          skipped: 0,
+          requiredTotal: 0,
+          requiredPassed: 0,
+          requiredSkipped: 0,
+          requiredFailed: 0,
+          qualificationStatus: 'incomplete',
+          releaseQualified: false,
+          executedPassed: false,
+        };
+  const reportError =
+    typeof scenariosReport?.error === 'string' && scenariosReport.error.trim().length > 0
+      ? scenariosReport.error.trim()
+      : null;
+  const runnerError =
+    runError instanceof Error
+      ? runError.message
+      : typeof runError === 'string' && runError.trim().length > 0
+        ? runError.trim()
+        : null;
+  const isIncompleteOnlyError = (msg) =>
+    typeof msg === 'string' && msg.startsWith('Incomplete E2E qualification:');
+  const isIncompleteChildExit = (msg) =>
+    msg === 'desktop-e2e-scenarios.mjs exited with code 1' &&
+    Boolean(scenariosReport) &&
+    isIncompleteOnlyError(reportError) &&
+    summary.failed === 0 &&
+    summary.requiredFailed === 0 &&
+    summary.requiredSkipped > 0;
+  const hasFatalError =
+    Boolean(reportError && !isIncompleteOnlyError(reportError)) ||
+    Boolean(runnerError && !isIncompleteOnlyError(runnerError) && !isIncompleteChildExit(runnerError));
+  const scenarioList = Array.isArray(scenariosReport?.scenarios) ? scenariosReport.scenarios : [];
+  const missingRequiredScenarios = REQUIRED_E2E_SCENARIO_NAMES.filter(
+    (name) => !scenarioList.some((entry) => entry?.name === name && entry?.status === 'pass'),
+  );
+  const streamingCheck = evaluateScenarioStreamingEvidence(scenarioList, {
+    requireRealWindowTransport: bootChecksPassed === true && missingRequiredScenarios.length === 0,
+  });
+  const hasError =
+    hasFatalError ||
+    !streamingCheck.ok ||
+    (scenariosReport?.passed === false && summary.requiredSkipped === 0) ||
+    (scenariosReport?.releaseQualified === false && summary.requiredSkipped === 0);
+  const releaseQualified =
+    bootChecksPassed === true &&
+    !hasError &&
+    streamingCheck.ok &&
+    missingRequiredScenarios.length === 0 &&
+    summary.releaseQualified === true &&
+    summary.passed > 0 &&
+    summary.failed === 0 &&
+    summary.requiredSkipped === 0;
+  const qualificationStatus = releaseQualified
+    ? 'qualified'
+    : hasError ||
+        summary.qualificationStatus === 'fail' ||
+        summary.failed > 0 ||
+        summary.requiredFailed > 0
+      ? 'fail'
+      : summary.requiredSkipped > 0 || missingRequiredScenarios.length > 0
+        ? 'incomplete'
+        : summary.qualificationStatus === 'qualified'
+          ? 'incomplete'
+          : summary.qualificationStatus || 'incomplete';
+  const skippedScenarios = scenarioList
+    .filter((entry) => entry?.status === 'skipped')
+    .map((entry) => ({
+      name: entry.name,
+      required: entry.required !== false,
+      skippedReason: entry.skippedReason ?? entry.detail?.skippedReason ?? null,
+    }));
+  return {
+    passed: releaseQualified,
+    bootChecksPassed: bootChecksPassed === true,
+    qualificationStatus,
+    releaseQualified,
+    error: reportError ?? runnerError ?? (streamingCheck.ok ? null : streamingCheck.reason),
+    desktopBin,
+    cuemeshOrigin: cuemeshOrigin || 'embedded-desktop-cuemesh',
+    runtimeVersion: typeof runtimeStatus?.version === 'string' ? runtimeStatus.version : null,
+    cdpEndpoint,
+    scenariosSummary: {
+      ...summary,
+      missingRequiredScenarios,
+      streamingEvidenceValid: streamingCheck.ok,
+      streamingEvidenceError: streamingCheck.ok ? null : streamingCheck.reason,
+    },
+    skippedScenarios,
+    finishedAt,
+  };
 }
 
 function findFirstExisting(paths) {
@@ -218,6 +365,8 @@ async function main() {
 
   const cdpEndpoint = `http://127.0.0.1:${opts.cdpPort}`;
   fs.mkdirSync(opts.outDir, { recursive: true });
+  const summaryPath = path.join(opts.outDir, 'real-window-summary.json');
+  fs.rmSync(summaryPath, { force: true });
   const tempHome = fs.mkdtempSync(path.join(os.tmpdir(), 'dcc-real-window-e2e-'));
   const startupLogPath = path.join(opts.outDir, 'desktop-startup.log');
   const restorePolicy = ensureWindowsCdpPolicy(desktopBin, opts.cdpPort);
@@ -225,7 +374,25 @@ async function main() {
   let cuemeshProc = null;
   let desktopProc = null;
   let cuemeshOrigin = null;
+  let runtimeStatus = null;
+  let bootChecksPassed = false;
+  let summaryWritten = false;
   const stderrChunks = [];
+
+  const writeSummary = (scenariosReport, runError = null) => {
+    const summary = buildRealWindowSummary({
+      desktopBin,
+      cuemeshOrigin,
+      runtimeStatus,
+      cdpEndpoint,
+      bootChecksPassed,
+      scenariosReport,
+      runError,
+    });
+    fs.writeFileSync(path.join(opts.outDir, 'real-window-summary.json'), JSON.stringify(summary, null, 2));
+    summaryWritten = true;
+    return summary;
+  };
 
   try {
     const gatewayPort = await getFreePort();
@@ -233,13 +400,19 @@ async function main() {
     const cuemeshPort = await getFreePort();
     const registryDir = path.join(tempHome, 'registry');
     const cueHome = path.join(tempHome, 'cuemesh-home');
+    const cueManifestsDir = path.join(cueHome, 'manifests');
     fs.mkdirSync(registryDir, { recursive: true });
-    fs.mkdirSync(cueHome, { recursive: true });
+    fs.mkdirSync(cueManifestsDir, { recursive: true });
     cuemeshOrigin = `http://127.0.0.1:${cuemeshPort}`;
+
+    // Always install the isolated local stdio ACP fixture manifest (zero user accounts,
+    // zero paid models) so Desktop's embedded CueMesh and any isolated sidecar load it.
+    writeIsolatedAcpFixtureManifest(cueManifestsDir, ACP_FIXTURE_SCRIPT);
 
     if (cuemeshBin) {
       const cmDataDir = path.join(tempHome, 'cuemesh-data');
       fs.mkdirSync(cmDataDir, { recursive: true });
+      writeIsolatedAcpFixtureManifest(cmDataDir, ACP_FIXTURE_SCRIPT);
       cuemeshProc = spawn(
         cuemeshBin,
         [
@@ -263,7 +436,11 @@ async function main() {
           stdio: 'ignore',
         },
       );
-      await waitForHttpOk(`${cuemeshOrigin}/api/v1/daemon/status`, 20000, 'isolated CueMesh server');
+      runtimeStatus = await waitForHttpOk(
+        `${cuemeshOrigin}/api/v1/daemon/status`,
+        20000,
+        'isolated CueMesh server',
+      );
       console.log(`  READY  Isolated CueMesh process on ${cuemeshOrigin}`);
     }
 
@@ -315,7 +492,7 @@ async function main() {
     console.log(`  READY  Real desktop window WebView2 CDP bridge at ${cdpEndpoint}`);
 
     if (!cuemeshBin) {
-      await waitForHttpOk(
+      runtimeStatus = await waitForHttpOk(
         `${cuemeshOrigin}/api/v1/daemon/status`,
         25000,
         `embedded in-process CueMesh server (${cuemeshOrigin})`,
@@ -326,29 +503,52 @@ async function main() {
     const uiE2eArgs = ['--cdp', cdpEndpoint, '--out', path.join(opts.outDir, 'ui-e2e')];
     if (cuemeshOrigin) uiE2eArgs.push('--cuemesh-origin', cuemeshOrigin);
     await runNodeScript(path.join(REPO_ROOT, 'scripts', 'tests', 'ui-e2e-automation.mjs'), uiE2eArgs);
+    bootChecksPassed = true;
 
-    await runNodeScript(path.join(REPO_ROOT, 'scripts', 'tests', 'desktop-e2e-scenarios.mjs'), [
-      '--cdp',
-      cdpEndpoint,
-      '--out',
-      path.join(opts.outDir, 'scenarios'),
-    ]);
+    const scenariosOutDir = path.join(opts.outDir, 'scenarios');
+    const scenariosReportPath = path.join(scenariosOutDir, 'scenarios-report.json');
+    fs.rmSync(scenariosReportPath, { force: true });
+    const scenariosStartedAtMs = Date.now();
+    const scenarioArgs = ['--cdp', cdpEndpoint, '--out', scenariosOutDir];
+    if (cuemeshOrigin) {
+      scenarioArgs.push('--cuemesh-origin', cuemeshOrigin, '--fixture-agent-id', DEFAULT_FIXTURE_AGENT_ID);
+    }
+    if (opts.requireExecuted) scenarioArgs.push('--require-executed');
+    let scenariosRunError = null;
+    try {
+      await runNodeScript(path.join(REPO_ROOT, 'scripts', 'tests', 'desktop-e2e-scenarios.mjs'), scenarioArgs);
+    } catch (err) {
+      scenariosRunError = err;
+    }
 
-    fs.writeFileSync(
-      path.join(opts.outDir, 'real-window-summary.json'),
-      JSON.stringify(
-        {
-          passed: true,
-          desktopBin,
-          cuemeshOrigin: cuemeshOrigin || 'embedded-desktop-cuemesh',
-          cdpEndpoint,
-          finishedAt: new Date().toISOString(),
-        },
-        null,
-        2,
-      ),
-    );
-    console.log(`\nREAL DESKTOP WINDOW E2E TIER PASSED (artifacts: ${opts.outDir}).`);
+    const scenariosReport =
+      fs.existsSync(scenariosReportPath) && fs.statSync(scenariosReportPath).mtimeMs >= scenariosStartedAtMs - 1000
+        ? JSON.parse(fs.readFileSync(scenariosReportPath, 'utf8'))
+        : null;
+    const summary = writeSummary(scenariosReport, scenariosRunError);
+    if (scenariosRunError) {
+      console.error(
+        `\nREAL DESKTOP WINDOW E2E FAILED OR INCOMPLETE (bootChecksPassed=${summary.bootChecksPassed}, qualification=${summary.qualificationStatus}, runtimeVersion=${summary.runtimeVersion ?? 'unknown'}, artifacts: ${opts.outDir}).`,
+      );
+      throw scenariosRunError;
+    }
+
+    if (summary.releaseQualified) {
+      console.log(`\nREAL DESKTOP WINDOW E2E TIER PASSED (qualified: all required scenarios executed, artifacts: ${opts.outDir}).`);
+    } else {
+      console.log(
+        `\nREAL DESKTOP WINDOW E2E BOOT CHECKS PASSED, QUALIFICATION ${summary.qualificationStatus.toUpperCase()} (${summary.scenariosSummary.passed} passed, ${summary.scenariosSummary.skipped} skipped, ${summary.scenariosSummary.failed} failed; artifacts: ${opts.outDir}).`,
+      );
+    }
+  } catch (err) {
+    if (!summaryWritten) {
+      try {
+        writeSummary(null, err);
+      } catch (summaryErr) {
+        console.error('Failed to write real-window-summary.json:', summaryErr);
+      }
+    }
+    throw err;
   } finally {
     killProcessTree(desktopProc);
     killProcessTree(cuemeshProc);
@@ -361,7 +561,9 @@ async function main() {
   }
 }
 
-main().catch((err) => {
-  console.error(err);
-  process.exit(1);
-});
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });
+}
