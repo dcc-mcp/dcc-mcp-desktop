@@ -26,10 +26,10 @@ cuemesh-lifecycle = { git = "https://github.com/dcc-mcp/cuemesh.git", rev = "d08
 cuemesh-manifest = { git = "https://github.com/dcc-mcp/cuemesh.git", rev = "d080d9513f53a6b7cc91ddedd3711c560d5a928e" }
 cuemesh-persist = { git = "https://github.com/dcc-mcp/cuemesh.git", rev = "d080d9513f53a6b7cc91ddedd3711c560d5a928e" }
 cuemesh-server = { git = "https://github.com/dcc-mcp/cuemesh.git", rev = "d080d9513f53a6b7cc91ddedd3711c560d5a928e" }
-agent-buddy-client = { git = "https://github.com/dcc-mcp/agent-buddy.git", tag = "v0.3.7" }
+agent-buddy-client = { git = "https://github.com/dcc-mcp/agent-buddy.git", tag = "v0.3.10" }
 agent-buddy-protocol = { git = "https://github.com/dcc-mcp/agent-buddy.git", tag = "v0.3.7" }
-dcc-mcp-gateway = { git = "https://github.com/dcc-mcp/dcc-mcp-core.git", tag = "v0.22.6", default-features = false, features = ["admin-persist-sqlite"] }
-dcc-mcp-sdk = { git = "https://github.com/dcc-mcp/dcc-mcp-core.git", tag = "v0.22.6", default-features = false, features = ["control-plane", "marketplace", "gateway-admin"] }
+dcc-mcp-gateway = { git = "https://github.com/dcc-mcp/dcc-mcp-core.git", tag = "v0.22.7", default-features = false, features = ["admin-persist-sqlite"] }
+dcc-mcp-sdk = { git = "https://github.com/dcc-mcp/dcc-mcp-core.git", tag = "v0.22.7", default-features = false, features = ["control-plane", "marketplace", "gateway-admin"] }
 dcc-voice-bridge = { path = "crates/dcc-voice-bridge" }
 flate2 = "1.1"
 hmac = "0.12"

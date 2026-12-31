@@ -21,10 +21,11 @@ dependencies = [
 
 [[package]]
 name = "agent-buddy-client"
-version = "0.3.7"
-source = "git+https://github.com/dcc-mcp/agent-buddy.git?tag=v0.3.7#98e4ecaf6ba8f00713f8faf3c95118e650e52d1c"
+version = "0.3.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "75a3370fcbb0ea898c9bd47c916bbc6df4055bdab39f2969af2f286b7e2f8846"
 dependencies = [
- "agent-buddy-protocol 0.3.7",
+ "agent-buddy-protocol 0.3.10 (registry+https://github.com/rust-lang/crates.io-index)",
  "ipckit",
  "serde_json",
  "sidecarkit",
@@ -33,10 +34,9 @@ dependencies = [
 [[package]]
 name = "agent-buddy-client"
 version = "0.3.10"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "75a3370fcbb0ea898c9bd47c916bbc6df4055bdab39f2969af2f286b7e2f8846"
+source = "git+https://github.com/dcc-mcp/agent-buddy.git?tag=v0.3.10#0c6306cd7a60897636c0a091100b6cbb06e65daf"
 dependencies = [
- "agent-buddy-protocol 0.3.10",
+ "agent-buddy-protocol 0.3.10 (git+https://github.com/dcc-mcp/agent-buddy.git?tag=v0.3.10)",
  "ipckit",
  "serde_json",
  "sidecarkit",
@@ -56,6 +56,15 @@ name = "agent-buddy-protocol"
 version = "0.3.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "496b66d357f7a298acc4b61da5f1b2f999e046c43cce80c2734228350ea09353"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "agent-buddy-protocol"
+version = "0.3.10"
+source = "git+https://github.com/dcc-mcp/agent-buddy.git?tag=v0.3.10#0c6306cd7a60897636c0a091100b6cbb06e65daf"
 dependencies = [
  "serde",
  "serde_json",
@@ -1377,8 +1386,8 @@ dependencies = [
 
 [[package]]
 name = "dcc-mcp-actions"
-version = "0.22.6"
-source = "git+https://github.com/dcc-mcp/dcc-mcp-core.git?tag=v0.22.6#18df7eda1ec40bf37ebe65e0f862aec99cf4102b"
+version = "0.22.7"
+source = "git+https://github.com/dcc-mcp/dcc-mcp-core.git?tag=v0.22.7#e2694b391c59013649807a39544b361e378849c4"
 dependencies = [
  "dashmap",
  "dcc-mcp-models",
@@ -1392,8 +1401,8 @@ dependencies = [
 
 [[package]]
 name = "dcc-mcp-artefact"
-version = "0.22.6"
-source = "git+https://github.com/dcc-mcp/dcc-mcp-core.git?tag=v0.22.6#18df7eda1ec40bf37ebe65e0f862aec99cf4102b"
+version = "0.22.7"
+source = "git+https://github.com/dcc-mcp/dcc-mcp-core.git?tag=v0.22.7#e2694b391c59013649807a39544b361e378849c4"
 dependencies = [
  "chrono",
  "hex",
@@ -1411,8 +1420,8 @@ dependencies = [
 
 [[package]]
 name = "dcc-mcp-attestation"
-version = "0.22.6"
-source = "git+https://github.com/dcc-mcp/dcc-mcp-core.git?tag=v0.22.6#18df7eda1ec40bf37ebe65e0f862aec99cf4102b"
+version = "0.22.7"
+source = "git+https://github.com/dcc-mcp/dcc-mcp-core.git?tag=v0.22.7#e2694b391c59013649807a39544b361e378849c4"
 dependencies = [
  "sha2 0.11.1",
  "sigstore-verify",
@@ -1422,8 +1431,8 @@ dependencies = [
 
 [[package]]
 name = "dcc-mcp-capture"
-version = "0.22.6"
-source = "git+https://github.com/dcc-mcp/dcc-mcp-core.git?tag=v0.22.6#18df7eda1ec40bf37ebe65e0f862aec99cf4102b"
+version = "0.22.7"
+source = "git+https://github.com/dcc-mcp/dcc-mcp-core.git?tag=v0.22.7#e2694b391c59013649807a39544b361e378849c4"
 dependencies = [
  "image",
  "libc",
@@ -1437,8 +1446,8 @@ dependencies = [
 
 [[package]]
 name = "dcc-mcp-catalog"
-version = "0.22.6"
-source = "git+https://github.com/dcc-mcp/dcc-mcp-core.git?tag=v0.22.6#18df7eda1ec40bf37ebe65e0f862aec99cf4102b"
+version = "0.22.7"
+source = "git+https://github.com/dcc-mcp/dcc-mcp-core.git?tag=v0.22.7#e2694b391c59013649807a39544b361e378849c4"
 dependencies = [
  "dcc-mcp-gateway-search",
  "jsonschema",
@@ -1453,8 +1462,8 @@ dependencies = [
 
 [[package]]
 name = "dcc-mcp-client"
-version = "0.22.6"
-source = "git+https://github.com/dcc-mcp/dcc-mcp-core.git?tag=v0.22.6#18df7eda1ec40bf37ebe65e0f862aec99cf4102b"
+version = "0.22.7"
+source = "git+https://github.com/dcc-mcp/dcc-mcp-core.git?tag=v0.22.7#e2694b391c59013649807a39544b361e378849c4"
 dependencies = [
  "dcc-mcp-jsonrpc",
  "reqwest 0.13.5",
@@ -1465,8 +1474,8 @@ dependencies = [
 
 [[package]]
 name = "dcc-mcp-db"
-version = "0.22.6"
-source = "git+https://github.com/dcc-mcp/dcc-mcp-core.git?tag=v0.22.6#18df7eda1ec40bf37ebe65e0f862aec99cf4102b"
+version = "0.22.7"
+source = "git+https://github.com/dcc-mcp/dcc-mcp-core.git?tag=v0.22.7#e2694b391c59013649807a39544b361e378849c4"
 dependencies = [
  "dcc-mcp-artefact",
  "dcc-mcp-models",
@@ -1483,7 +1492,7 @@ dependencies = [
 name = "dcc-mcp-desktop"
 version = "0.1.20"
 dependencies = [
- "agent-buddy-client 0.3.7",
+ "agent-buddy-client 0.3.10 (git+https://github.com/dcc-mcp/agent-buddy.git?tag=v0.3.10)",
  "agent-buddy-protocol 0.3.7",
  "axum",
  "base64 0.22.1",
@@ -1531,11 +1540,11 @@ dependencies = [
 
 [[package]]
 name = "dcc-mcp-gateway"
-version = "0.22.6"
-source = "git+https://github.com/dcc-mcp/dcc-mcp-core.git?tag=v0.22.6#18df7eda1ec40bf37ebe65e0f862aec99cf4102b"
+version = "0.22.7"
+source = "git+https://github.com/dcc-mcp/dcc-mcp-core.git?tag=v0.22.7#e2694b391c59013649807a39544b361e378849c4"
 dependencies = [
- "agent-buddy-client 0.3.10",
- "agent-buddy-protocol 0.3.10",
+ "agent-buddy-client 0.3.10 (registry+https://github.com/rust-lang/crates.io-index)",
+ "agent-buddy-protocol 0.3.10 (registry+https://github.com/rust-lang/crates.io-index)",
  "arc-swap",
  "axum",
  "base64 0.22.1",
@@ -1588,8 +1597,8 @@ dependencies = [
 
 [[package]]
 name = "dcc-mcp-gateway-admin"
-version = "0.22.6"
-source = "git+https://github.com/dcc-mcp/dcc-mcp-core.git?tag=v0.22.6#18df7eda1ec40bf37ebe65e0f862aec99cf4102b"
+version = "0.22.7"
+source = "git+https://github.com/dcc-mcp/dcc-mcp-core.git?tag=v0.22.7#e2694b391c59013649807a39544b361e378849c4"
 dependencies = [
  "axum",
  "chrono",
@@ -1608,8 +1617,8 @@ dependencies = [
 
 [[package]]
 name = "dcc-mcp-gateway-core"
-version = "0.22.6"
-source = "git+https://github.com/dcc-mcp/dcc-mcp-core.git?tag=v0.22.6#18df7eda1ec40bf37ebe65e0f862aec99cf4102b"
+version = "0.22.7"
+source = "git+https://github.com/dcc-mcp/dcc-mcp-core.git?tag=v0.22.7#e2694b391c59013649807a39544b361e378849c4"
 dependencies = [
  "chrono",
  "dcc-mcp-gateway-search",
@@ -1624,8 +1633,8 @@ dependencies = [
 
 [[package]]
 name = "dcc-mcp-gateway-ensure"
-version = "0.22.6"
-source = "git+https://github.com/dcc-mcp/dcc-mcp-core.git?tag=v0.22.6#18df7eda1ec40bf37ebe65e0f862aec99cf4102b"
+version = "0.22.7"
+source = "git+https://github.com/dcc-mcp/dcc-mcp-core.git?tag=v0.22.7#e2694b391c59013649807a39544b361e378849c4"
 dependencies = [
  "anyhow",
  "dcc-mcp-paths",
@@ -1640,8 +1649,8 @@ dependencies = [
 
 [[package]]
 name = "dcc-mcp-gateway-search"
-version = "0.22.6"
-source = "git+https://github.com/dcc-mcp/dcc-mcp-core.git?tag=v0.22.6#18df7eda1ec40bf37ebe65e0f862aec99cf4102b"
+version = "0.22.7"
+source = "git+https://github.com/dcc-mcp/dcc-mcp-core.git?tag=v0.22.7#e2694b391c59013649807a39544b361e378849c4"
 dependencies = [
  "nucleo-matcher",
  "serde",
@@ -1652,8 +1661,8 @@ dependencies = [
 
 [[package]]
 name = "dcc-mcp-host"
-version = "0.22.6"
-source = "git+https://github.com/dcc-mcp/dcc-mcp-core.git?tag=v0.22.6#18df7eda1ec40bf37ebe65e0f862aec99cf4102b"
+version = "0.22.7"
+source = "git+https://github.com/dcc-mcp/dcc-mcp-core.git?tag=v0.22.7#e2694b391c59013649807a39544b361e378849c4"
 dependencies = [
  "parking_lot 0.12.5",
  "thiserror 2.0.21",
@@ -1664,8 +1673,8 @@ dependencies = [
 
 [[package]]
 name = "dcc-mcp-jsonrpc"
-version = "0.22.6"
-source = "git+https://github.com/dcc-mcp/dcc-mcp-core.git?tag=v0.22.6#18df7eda1ec40bf37ebe65e0f862aec99cf4102b"
+version = "0.22.7"
+source = "git+https://github.com/dcc-mcp/dcc-mcp-core.git?tag=v0.22.7#e2694b391c59013649807a39544b361e378849c4"
 dependencies = [
  "base64 0.22.1",
  "dcc-mcp-protocols",
@@ -1677,8 +1686,8 @@ dependencies = [
 
 [[package]]
 name = "dcc-mcp-marketplace"
-version = "0.22.6"
-source = "git+https://github.com/dcc-mcp/dcc-mcp-core.git?tag=v0.22.6#18df7eda1ec40bf37ebe65e0f862aec99cf4102b"
+version = "0.22.7"
+source = "git+https://github.com/dcc-mcp/dcc-mcp-core.git?tag=v0.22.7#e2694b391c59013649807a39544b361e378849c4"
 dependencies = [
  "dcc-mcp-attestation",
  "dcc-mcp-catalog",
@@ -1698,8 +1707,8 @@ dependencies = [
 
 [[package]]
 name = "dcc-mcp-models"
-version = "0.22.6"
-source = "git+https://github.com/dcc-mcp/dcc-mcp-core.git?tag=v0.22.6#18df7eda1ec40bf37ebe65e0f862aec99cf4102b"
+version = "0.22.7"
+source = "git+https://github.com/dcc-mcp/dcc-mcp-core.git?tag=v0.22.7#e2694b391c59013649807a39544b361e378849c4"
 dependencies = [
  "dcc-mcp-naming",
  "rmp-serde",
@@ -1713,8 +1722,8 @@ dependencies = [
 
 [[package]]
 name = "dcc-mcp-naming"
-version = "0.22.6"
-source = "git+https://github.com/dcc-mcp/dcc-mcp-core.git?tag=v0.22.6#18df7eda1ec40bf37ebe65e0f862aec99cf4102b"
+version = "0.22.7"
+source = "git+https://github.com/dcc-mcp/dcc-mcp-core.git?tag=v0.22.7#e2694b391c59013649807a39544b361e378849c4"
 dependencies = [
  "thiserror 2.0.21",
  "workspace-hack",
@@ -1722,8 +1731,8 @@ dependencies = [
 
 [[package]]
 name = "dcc-mcp-paths"
-version = "0.22.6"
-source = "git+https://github.com/dcc-mcp/dcc-mcp-core.git?tag=v0.22.6#18df7eda1ec40bf37ebe65e0f862aec99cf4102b"
+version = "0.22.7"
+source = "git+https://github.com/dcc-mcp/dcc-mcp-core.git?tag=v0.22.7#e2694b391c59013649807a39544b361e378849c4"
 dependencies = [
  "dirs 6.0.0",
  "serde_json",
@@ -1732,8 +1741,8 @@ dependencies = [
 
 [[package]]
 name = "dcc-mcp-process"
-version = "0.22.6"
-source = "git+https://github.com/dcc-mcp/dcc-mcp-core.git?tag=v0.22.6#18df7eda1ec40bf37ebe65e0f862aec99cf4102b"
+version = "0.22.7"
+source = "git+https://github.com/dcc-mcp/dcc-mcp-core.git?tag=v0.22.7#e2694b391c59013649807a39544b361e378849c4"
 dependencies = [
  "dcc-mcp-models",
  "ipckit",
@@ -1750,8 +1759,8 @@ dependencies = [
 
 [[package]]
 name = "dcc-mcp-protocols"
-version = "0.22.6"
-source = "git+https://github.com/dcc-mcp/dcc-mcp-core.git?tag=v0.22.6#18df7eda1ec40bf37ebe65e0f862aec99cf4102b"
+version = "0.22.7"
+source = "git+https://github.com/dcc-mcp/dcc-mcp-core.git?tag=v0.22.7#e2694b391c59013649807a39544b361e378849c4"
 dependencies = [
  "parking_lot 0.12.5",
  "serde",
@@ -1762,8 +1771,8 @@ dependencies = [
 
 [[package]]
 name = "dcc-mcp-sandbox"
-version = "0.22.6"
-source = "git+https://github.com/dcc-mcp/dcc-mcp-core.git?tag=v0.22.6#18df7eda1ec40bf37ebe65e0f862aec99cf4102b"
+version = "0.22.7"
+source = "git+https://github.com/dcc-mcp/dcc-mcp-core.git?tag=v0.22.7#e2694b391c59013649807a39544b361e378849c4"
 dependencies = [
  "parking_lot 0.12.5",
  "serde",
@@ -1776,8 +1785,8 @@ dependencies = [
 
 [[package]]
 name = "dcc-mcp-sdk"
-version = "0.22.6"
-source = "git+https://github.com/dcc-mcp/dcc-mcp-core.git?tag=v0.22.6#18df7eda1ec40bf37ebe65e0f862aec99cf4102b"
+version = "0.22.7"
+source = "git+https://github.com/dcc-mcp/dcc-mcp-core.git?tag=v0.22.7#e2694b391c59013649807a39544b361e378849c4"
 dependencies = [
  "anyhow",
  "dcc-mcp-actions",
@@ -1814,8 +1823,8 @@ dependencies = [
 
 [[package]]
 name = "dcc-mcp-shm"
-version = "0.22.6"
-source = "git+https://github.com/dcc-mcp/dcc-mcp-core.git?tag=v0.22.6#18df7eda1ec40bf37ebe65e0f862aec99cf4102b"
+version = "0.22.7"
+source = "git+https://github.com/dcc-mcp/dcc-mcp-core.git?tag=v0.22.7#e2694b391c59013649807a39544b361e378849c4"
 dependencies = [
  "bytemuck",
  "ipckit",
@@ -1832,8 +1841,8 @@ dependencies = [
 
 [[package]]
 name = "dcc-mcp-skill-rest"
-version = "0.22.6"
-source = "git+https://github.com/dcc-mcp/dcc-mcp-core.git?tag=v0.22.6#18df7eda1ec40bf37ebe65e0f862aec99cf4102b"
+version = "0.22.7"
+source = "git+https://github.com/dcc-mcp/dcc-mcp-core.git?tag=v0.22.7#e2694b391c59013649807a39544b361e378849c4"
 dependencies = [
  "arc-swap",
  "async-trait",
@@ -1860,8 +1869,8 @@ dependencies = [
 
 [[package]]
 name = "dcc-mcp-skills"
-version = "0.22.6"
-source = "git+https://github.com/dcc-mcp/dcc-mcp-core.git?tag=v0.22.6#18df7eda1ec40bf37ebe65e0f862aec99cf4102b"
+version = "0.22.7"
+source = "git+https://github.com/dcc-mcp/dcc-mcp-core.git?tag=v0.22.7#e2694b391c59013649807a39544b361e378849c4"
 dependencies = [
  "dashmap",
  "dcc-mcp-actions",
@@ -1886,8 +1895,8 @@ dependencies = [
 
 [[package]]
 name = "dcc-mcp-telemetry"
-version = "0.22.6"
-source = "git+https://github.com/dcc-mcp/dcc-mcp-core.git?tag=v0.22.6#18df7eda1ec40bf37ebe65e0f862aec99cf4102b"
+version = "0.22.7"
+source = "git+https://github.com/dcc-mcp/dcc-mcp-core.git?tag=v0.22.7#e2694b391c59013649807a39544b361e378849c4"
 dependencies = [
  "dashmap",
  "opentelemetry",
@@ -1906,8 +1915,8 @@ dependencies = [
 
 [[package]]
 name = "dcc-mcp-transport"
-version = "0.22.6"
-source = "git+https://github.com/dcc-mcp/dcc-mcp-core.git?tag=v0.22.6#18df7eda1ec40bf37ebe65e0f862aec99cf4102b"
+version = "0.22.7"
+source = "git+https://github.com/dcc-mcp/dcc-mcp-core.git?tag=v0.22.7#e2694b391c59013649807a39544b361e378849c4"
 dependencies = [
  "dashmap",
  "dcc-mcp-models",
@@ -1928,8 +1937,8 @@ dependencies = [
 
 [[package]]
 name = "dcc-mcp-updater"
-version = "0.22.6"
-source = "git+https://github.com/dcc-mcp/dcc-mcp-core.git?tag=v0.22.6#18df7eda1ec40bf37ebe65e0f862aec99cf4102b"
+version = "0.22.7"
+source = "git+https://github.com/dcc-mcp/dcc-mcp-core.git?tag=v0.22.7#e2694b391c59013649807a39544b361e378849c4"
 dependencies = [
  "anyhow",
  "fs4",
@@ -1949,8 +1958,8 @@ dependencies = [
 
 [[package]]
 name = "dcc-mcp-usd"
-version = "0.22.6"
-source = "git+https://github.com/dcc-mcp/dcc-mcp-core.git?tag=v0.22.6#18df7eda1ec40bf37ebe65e0f862aec99cf4102b"
+version = "0.22.7"
+source = "git+https://github.com/dcc-mcp/dcc-mcp-core.git?tag=v0.22.7#e2694b391c59013649807a39544b361e378849c4"
 dependencies = [
  "dcc-mcp-protocols",
  "serde",
@@ -1963,8 +1972,8 @@ dependencies = [
 
 [[package]]
 name = "dcc-mcp-wire"
-version = "0.22.6"
-source = "git+https://github.com/dcc-mcp/dcc-mcp-core.git?tag=v0.22.6#18df7eda1ec40bf37ebe65e0f862aec99cf4102b"
+version = "0.22.7"
+source = "git+https://github.com/dcc-mcp/dcc-mcp-core.git?tag=v0.22.7#e2694b391c59013649807a39544b361e378849c4"
 dependencies = [
  "dcc-mcp-protocols",
  "serde",
@@ -1975,8 +1984,8 @@ dependencies = [
 
 [[package]]
 name = "dcc-mcp-workflow"
-version = "0.22.6"
-source = "git+https://github.com/dcc-mcp/dcc-mcp-core.git?tag=v0.22.6#18df7eda1ec40bf37ebe65e0f862aec99cf4102b"
+version = "0.22.7"
+source = "git+https://github.com/dcc-mcp/dcc-mcp-core.git?tag=v0.22.7#e2694b391c59013649807a39544b361e378849c4"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -2403,7 +2412,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4324,7 +4333,7 @@ dependencies = [
  "png",
  "serde",
  "thiserror 2.0.21",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4519,7 +4528,7 @@ version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7957b9740744892f114936ab4a57b3f487491bbeafaf8083688b16841a4240e5"
 dependencies = [
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5805,7 +5814,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -6346,7 +6355,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -6405,7 +6414,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -7167,7 +7176,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c3d1e2c7f27f8d4cb10542a02c49005dbd6e93095799d6f3be745fae9f8fedd4"
 dependencies = [
  "libc",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -7278,7 +7287,7 @@ dependencies = [
  "cfg-if",
  "libc",
  "psm",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -7851,7 +7860,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -8391,7 +8400,7 @@ dependencies = [
  "png",
  "serde",
  "thiserror 2.0.21",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -8991,7 +9000,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -9012,7 +9021,7 @@ dependencies = [
  "objc2-foundation",
  "objc2-quartz-core",
  "raw-window-handle",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
  "windows-version",
 ]
 
@@ -9421,7 +9430,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7d6f32a0ff4a9f6f01231eb2059cc85479330739333e0e58cadf03b6af2cca10"
 dependencies = [
  "cfg-if",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -9433,7 +9442,7 @@ checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 [[package]]
 name = "workspace-hack"
 version = "0.1.0"
-source = "git+https://github.com/dcc-mcp/dcc-mcp-core.git?tag=v0.22.6#18df7eda1ec40bf37ebe65e0f862aec99cf4102b"
+source = "git+https://github.com/dcc-mcp/dcc-mcp-core.git?tag=v0.22.7#e2694b391c59013649807a39544b361e378849c4"
 dependencies = [
  "aho-corasick",
  "aws-lc-rs",
@@ -9803,7 +9812,7 @@ dependencies = [
  "memchr",
  "nix",
  "typed-path",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
  "zeroize",
 ]
 
