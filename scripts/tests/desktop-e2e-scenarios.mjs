@@ -313,7 +313,7 @@ export async function submitPromptWithRunReviewSupport({
     typeof expectedCancelledRunId === 'string' && expectedCancelledRunId.length > 0
       ? expectedCancelledRunId.slice(-8)
       : null;
-  const confirmButtonPattern = '/allow sending|允许发送|送信を許可/i';
+  const confirmButtonPattern = '/allow sending|已核对[，,]\\s*允许继续|確認して続行を許可/i';
   const expectedSuffixLiteral = JSON.stringify(expectedSuffix);
   const summarizeProbe = (p) => ({
     present: Boolean(p?.present),

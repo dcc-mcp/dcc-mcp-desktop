@@ -398,6 +398,30 @@ test('buildRealWindowSummary refuses false pass when required scenarios are skip
   assert.equal(fatalErrorWithSkipped.releaseQualified, false);
   assert.equal(fatalErrorWithSkipped.qualificationStatus, 'fail');
 
+  const explicitSummaryFailWithSkipped = buildRealWindowSummary({
+    desktopBin: 'dcc-mcp-desktop.exe',
+    cuemeshOrigin: 'http://127.0.0.1:12345',
+    runtimeStatus: { version: '0.1.7' },
+    cdpEndpoint: 'http://127.0.0.1:9333',
+    bootChecksPassed: true,
+    scenariosReport: {
+      summary: {
+        ...summarizeScenarioReport([
+          { name: '1. Send', required: true, status: 'skipped' },
+          { name: '4. Modes', required: true, status: 'pass' },
+        ]),
+        qualificationStatus: 'fail',
+      },
+      scenarios: [
+        { name: '1. Send', required: true, status: 'skipped', skippedReason: 'Blocked' },
+        { name: '4. Modes', required: true, status: 'pass' },
+      ],
+    },
+  });
+  assert.equal(explicitSummaryFailWithSkipped.passed, false);
+  assert.equal(explicitSummaryFailWithSkipped.releaseQualified, false);
+  assert.equal(explicitSummaryFailWithSkipped.qualificationStatus, 'fail');
+
   const allSixScenarios = REQUIRED_E2E_SCENARIO_NAMES.map((name, index) => ({
     name,
     required: true,
@@ -2197,6 +2221,48 @@ test('submitPromptWithRunReviewSupport handles direct admission, expected run re
   assert.equal(clicks, 1);
   assert.equal(recoverySubmits.length, 2);
   assert.ok(recoveryListReads.includes('cleared'));
+
+  // 2b. Translated catalog confirmation labels (zh-CN and ja-JP) are accepted.
+  for (const labelText of ['已核对，允许继续', '確認して続行を許可']) {
+    let localeStage = 'review';
+    let localeClicks = 0;
+    const localeSubmits = [];
+    const localeRecovered = await submitPromptWithRunReviewSupport({
+      origin: 'http://127.0.0.1:1234',
+      sessionId: 'ses-1',
+      promptText: 'TRIGGER_APPROVAL approve',
+      knownRunIds: new Set(['run_3b2444f9066b40a3b4fbb0bea0c92eac']),
+      expectedCancelledRunId: 'run_3b2444f9066b40a3b4fbb0bea0c92eac',
+      label: `recover-${labelText}`,
+      timeoutMs: 200,
+      pollIntervalMs: 5,
+      reviewGraceMs: 20,
+      listRuns: async () =>
+        localeStage === 'admitted'
+          ? ['run_3b2444f9066b40a3b4fbb0bea0c92eac', 'run-approved-locale']
+          : ['run_3b2444f9066b40a3b4fbb0bea0c92eac'],
+      submitPrompt: async (_evalFn, text, opts) => {
+        localeSubmits.push({ text, opts });
+        if (localeSubmits.length === 2) localeStage = 'admitted';
+      },
+      evalJs: createMockEval(
+        () =>
+          localeStage === 'review'
+            ? {
+                text: 'run a0c92eac interrupted',
+                buttonText: labelText,
+              }
+            : null,
+        () => {
+          localeClicks += 1;
+          localeStage = 'cleared';
+        },
+      ),
+    });
+    assert.deepEqual(localeRecovered, { runId: 'run-approved-locale', reconciledRunReview: true });
+    assert.equal(localeClicks, 1);
+    assert.equal(localeSubmits.length, 2);
+  }
 
   // 3. Fail-closed on unexpected run suffix without leaking raw banner text.
   const secretMarker = 'SYNTHETIC_NOTICE_MARKER_DEAD_BEEF';

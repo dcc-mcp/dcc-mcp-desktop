@@ -156,7 +156,10 @@ export function buildRealWindowSummary({
     summary.requiredSkipped === 0;
   const qualificationStatus = releaseQualified
     ? 'qualified'
-    : hasError || summary.failed > 0 || summary.requiredFailed > 0
+    : hasError ||
+        summary.qualificationStatus === 'fail' ||
+        summary.failed > 0 ||
+        summary.requiredFailed > 0
       ? 'fail'
       : summary.requiredSkipped > 0 || missingRequiredScenarios.length > 0
         ? 'incomplete'
