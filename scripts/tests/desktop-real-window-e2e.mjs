@@ -28,6 +28,38 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '../..');
 const DEFAULT_CDP_PORT = 9333;
+const DEFAULT_FIXTURE_AGENT_ID = 'e2e-acp-fixture';
+const ACP_FIXTURE_SCRIPT = path.join(REPO_ROOT, 'scripts', 'tests', 'fixtures', 'desktop-e2e-acp-fixture.mjs');
+
+export function writeIsolatedAcpFixtureManifest(
+  targetDir,
+  fixtureScriptPath = ACP_FIXTURE_SCRIPT,
+  { agentId = DEFAULT_FIXTURE_AGENT_ID, nodeExec = process.execPath } = {},
+) {
+  fs.mkdirSync(targetDir, { recursive: true });
+  const manifestPath = path.join(targetDir, `${agentId}.cuemesh.yaml`);
+  const manifest = {
+    apiVersion: 'cuemesh.dev/v1',
+    kind: 'Team',
+    metadata: { manifest: agentId },
+    agents: [
+      {
+        id: agentId,
+        type: 'generic',
+        name: 'Isolated E2E ACP Fixture',
+        capabilities: { sessions: 'supported', acp: 'supported' },
+        entrypoints: {
+          acp: {
+            command: [nodeExec, fixtureScriptPath],
+            cwd: targetDir,
+          },
+        },
+      },
+    ],
+  };
+  fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2), 'utf8');
+  return manifestPath;
+}
 
 function parseArgs(argv) {
   const opts = {
@@ -335,13 +367,19 @@ async function main() {
     const cuemeshPort = await getFreePort();
     const registryDir = path.join(tempHome, 'registry');
     const cueHome = path.join(tempHome, 'cuemesh-home');
+    const cueManifestsDir = path.join(cueHome, 'manifests');
     fs.mkdirSync(registryDir, { recursive: true });
-    fs.mkdirSync(cueHome, { recursive: true });
+    fs.mkdirSync(cueManifestsDir, { recursive: true });
     cuemeshOrigin = `http://127.0.0.1:${cuemeshPort}`;
+
+    // Always install the isolated local stdio ACP fixture manifest (zero user accounts,
+    // zero paid models) so Desktop's embedded CueMesh and any isolated sidecar load it.
+    writeIsolatedAcpFixtureManifest(cueManifestsDir, ACP_FIXTURE_SCRIPT);
 
     if (cuemeshBin) {
       const cmDataDir = path.join(tempHome, 'cuemesh-data');
       fs.mkdirSync(cmDataDir, { recursive: true });
+      writeIsolatedAcpFixtureManifest(cmDataDir, ACP_FIXTURE_SCRIPT);
       cuemeshProc = spawn(
         cuemeshBin,
         [
@@ -436,6 +474,9 @@ async function main() {
 
     const scenariosOutDir = path.join(opts.outDir, 'scenarios');
     const scenarioArgs = ['--cdp', cdpEndpoint, '--out', scenariosOutDir];
+    if (cuemeshOrigin) {
+      scenarioArgs.push('--cuemesh-origin', cuemeshOrigin, '--fixture-agent-id', DEFAULT_FIXTURE_AGENT_ID);
+    }
     if (opts.requireExecuted) scenarioArgs.push('--require-executed');
     let scenariosRunError = null;
     try {

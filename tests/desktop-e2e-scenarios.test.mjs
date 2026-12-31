@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 import {
   classifyScenarioOutcome,
@@ -6,7 +9,14 @@ import {
   finalizeScenarioReportOnError,
   summarizeScenarioReport,
 } from '../scripts/tests/desktop-e2e-scenarios.mjs';
-import { buildRealWindowSummary } from '../scripts/tests/desktop-real-window-e2e.mjs';
+import {
+  buildRealWindowSummary,
+  writeIsolatedAcpFixtureManifest,
+} from '../scripts/tests/desktop-real-window-e2e.mjs';
+import {
+  createAcpFixtureHandler,
+  extractPromptText,
+} from '../scripts/tests/fixtures/desktop-e2e-acp-fixture.mjs';
 
 function createSilentLogger() {
   const logs = [];
@@ -295,4 +305,130 @@ test('buildRealWindowSummary refuses false pass when required scenarios are skip
   assert.equal(qualified.qualificationStatus, 'qualified');
   assert.equal(qualified.error, null);
   assert.deepEqual(qualified.skippedScenarios, []);
+});
+
+test('createAcpFixtureHandler covers streaming, continuation, cancel, and allow/deny permissions', () => {
+  const frames = [];
+  let intervalCb = null;
+  let cleared = 0;
+  const handle = createAcpFixtureHandler({
+    send: (msg) => frames.push(msg),
+    setIntervalFn: (cb) => {
+      intervalCb = cb;
+      return 1;
+    },
+    clearIntervalFn: () => {
+      cleared += 1;
+      intervalCb = null;
+    },
+  });
+
+  // Malformed / non-object input is safely ignored.
+  handle(null);
+  assert.equal(frames.length, 0);
+  assert.equal(extractPromptText([{ type: 'text', text: 'hello' }, 'world']), 'hello world');
+
+  handle({ jsonrpc: '2.0', id: 1, method: 'initialize' });
+  assert.equal(frames.at(-1).result.protocolVersion, 1);
+
+  handle({ jsonrpc: '2.0', id: 2, method: 'session/new' });
+  const sessionId = frames.at(-1).result.sessionId;
+  assert.ok(sessionId);
+
+  // Turn 1 normal reply
+  handle({
+    jsonrpc: '2.0',
+    id: 3,
+    method: 'session/prompt',
+    params: { sessionId, prompt: [{ type: 'text', text: 'Inspect UV mirrors' }] },
+  });
+  const turn1Chunks = frames
+    .filter((f) => f.method === 'session/update')
+    .map((f) => f.params.update.content.text)
+    .join('');
+  assert.match(turn1Chunks, /Deterministic fixture reply/);
+  assert.match(turn1Chunks, /turn=1/);
+  assert.equal(frames.at(-1).result.stopReason, 'end_turn');
+
+  // Turn 2 continuation remembers turn 1 prompt
+  const beforeTurn2 = frames.length;
+  handle({
+    jsonrpc: '2.0',
+    id: 4,
+    method: 'session/prompt',
+    params: { sessionId, prompt: [{ type: 'text', text: 'Follow up' }] },
+  });
+  const turn2Chunks = frames
+    .slice(beforeTurn2)
+    .filter((f) => f.method === 'session/update')
+    .map((f) => f.params.update.content.text)
+    .join('');
+  assert.match(turn2Chunks, /turn=2/);
+  assert.match(turn2Chunks, /Inspect UV mirrors/);
+
+  // LONG_STREAM + session/cancel
+  handle({
+    jsonrpc: '2.0',
+    id: 5,
+    method: 'session/prompt',
+    params: { sessionId, prompt: [{ type: 'text', text: 'LONG_STREAM weights' }] },
+  });
+  assert.ok(intervalCb, 'LONG_STREAM must start streaming timer');
+  intervalCb();
+  handle({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId } });
+  assert.equal(cleared, 1);
+  assert.equal(frames.at(-1).id, 5);
+  assert.equal(frames.at(-1).result.stopReason, 'cancelled');
+
+  // TRIGGER_APPROVAL allow_once and reject_once
+  for (const [promptId, optionId, expected] of [
+    [6, 'allow_once', /Tool call approved and completed in Maya 2025\./],
+    [7, 'reject_once', /Tool call denied by user\./],
+  ]) {
+    const start = frames.length;
+    handle({
+      jsonrpc: '2.0',
+      id: promptId,
+      method: 'session/prompt',
+      params: { sessionId, prompt: [{ type: 'text', text: 'TRIGGER_APPROVAL check' }] },
+    });
+    const permReq = frames.at(-1);
+    assert.equal(permReq.method, 'session/request_permission');
+    handle({
+      jsonrpc: '2.0',
+      id: permReq.id,
+      result: { outcome: { outcome: 'selected', optionId } },
+    });
+    const text = frames
+      .slice(start)
+      .filter((f) => f.method === 'session/update')
+      .map((f) => f.params.update.content.text)
+      .join('');
+    assert.match(text, expected);
+    assert.equal(frames.at(-1).id, promptId);
+    assert.equal(frames.at(-1).result.stopReason, 'end_turn');
+  }
+});
+
+test('writeIsolatedAcpFixtureManifest emits a valid CueMesh Team manifest', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dcc-acp-manifest-test-'));
+  try {
+    const manifestPath = writeIsolatedAcpFixtureManifest(dir, 'C:\\synthetic\\fixture.mjs', {
+      agentId: 'e2e-acp-fixture',
+      nodeExec: 'C:\\synthetic\\node.exe',
+    });
+    const parsed = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    assert.equal(parsed.apiVersion, 'cuemesh.dev/v1');
+    assert.equal(parsed.kind, 'Team');
+    assert.equal(parsed.agents.length, 1);
+    assert.equal(parsed.agents[0].id, 'e2e-acp-fixture');
+    assert.equal(parsed.agents[0].type, 'generic');
+    assert.deepEqual(parsed.agents[0].capabilities, { sessions: 'supported', acp: 'supported' });
+    assert.deepEqual(parsed.agents[0].entrypoints.acp.command, [
+      'C:\\synthetic\\node.exe',
+      'C:\\synthetic\\fixture.mjs',
+    ]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

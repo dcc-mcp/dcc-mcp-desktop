@@ -46,6 +46,8 @@ const VISUAL_PROFILES = [
 function parseArgs(argv) {
   const opts = {
     cdp: null,
+    cuemeshOrigin: null,
+    fixtureAgentId: 'e2e-acp-fixture',
     outDir: path.join(REPO_ROOT, '.e2e-scenarios-output'),
     visualCheck: false,
     updateBaselines: false,
@@ -57,6 +59,8 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     if (a === '--cdp' && argv[i + 1]) opts.cdp = argv[++i];
+    else if (a === '--cuemesh-origin' && argv[i + 1]) opts.cuemeshOrigin = argv[++i].replace(/\/+$/, '');
+    else if (a === '--fixture-agent-id' && argv[i + 1]) opts.fixtureAgentId = argv[++i];
     else if (a === '--out' && argv[i + 1]) opts.outDir = path.resolve(argv[++i]);
     else if (a === '--visual-check') opts.visualCheck = true;
     else if (a === '--update-baselines') opts.updateBaselines = true;
@@ -66,6 +70,82 @@ function parseArgs(argv) {
     else if (a === '--port' && argv[i + 1]) opts.port = Number(argv[++i]) || 9244;
   }
   return opts;
+}
+
+async function cuemeshRequest(origin, routePath, method = 'GET', body) {
+  const response = await fetch(`${origin}${routePath}`, {
+    method,
+    headers: body ? { 'Content-Type': 'application/json' } : undefined,
+    body: body ? JSON.stringify(body) : undefined,
+    signal: AbortSignal.timeout(15000),
+  });
+  const text = await response.text();
+  let json = null;
+  if (text) {
+    try {
+      json = JSON.parse(text);
+    } catch {
+      json = text;
+    }
+  }
+  return { status: response.status, ok: response.ok, body: json };
+}
+
+async function waitForCuemeshRun(origin, runId, terminalStatuses, timeoutMs = 20000, label = runId) {
+  const deadline = Date.now() + timeoutMs;
+  let last = null;
+  while (Date.now() < deadline) {
+    const res = await cuemeshRequest(origin, `/api/v1/runs/${encodeURIComponent(runId)}`);
+    if (res.ok && res.body && typeof res.body === 'object') {
+      last = res.body;
+      if (terminalStatuses.includes(last.status)) return last;
+    }
+    await new Promise((r) => setTimeout(r, 120));
+  }
+  throw new Error(`Timed out waiting for CueMesh run ${label} to reach [${terminalStatuses.join(', ')}]; last=${JSON.stringify(last)}`);
+}
+
+async function waitForPendingApproval(origin, sessionId, runId, seenApprovalIds = new Set(), timeoutMs = 15000) {
+  const deadline = Date.now() + timeoutMs;
+  let after = -1;
+  while (Date.now() < deadline) {
+    const res = await cuemeshRequest(
+      origin,
+      `/api/v1/sessions/${encodeURIComponent(sessionId)}/events.json?after=${after}`,
+    );
+    if (res.ok && res.body && Array.isArray(res.body.events)) {
+      for (const evt of res.body.events) {
+        const data = evt?.data;
+        const approvalId = data?.approval_id;
+        if (
+          approvalId &&
+          !seenApprovalIds.has(approvalId) &&
+          (!runId || !data.run_id || data.run_id === runId) &&
+          (evt.type === 'approval_requested' || evt.event_type === 'approval_requested' || evt.type === 'approval' || evt.event_type === 'approval' || Boolean(data.options))
+        ) {
+          return { approvalId, event: evt };
+        }
+        if (typeof evt?.seq === 'number' && evt.seq > after) after = evt.seq;
+      }
+      if (typeof res.body.next_after === 'number' && res.body.next_after > after) {
+        after = res.body.next_after;
+      }
+    }
+    await new Promise((r) => setTimeout(r, 120));
+  }
+  throw new Error(`Timed out waiting for pending approval event on session ${sessionId} (run=${runId})`);
+}
+
+async function waitForSurfaceActionReceipt(origin, actionId, timeoutMs = 8000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const res = await cuemeshRequest(origin, `/api/v1/client/actions/${encodeURIComponent(actionId)}/result`);
+    if (res.ok && res.body && (res.body.receipt || res.body.result !== undefined || typeof res.body.ok === 'boolean')) {
+      return res.body.receipt ?? res.body;
+    }
+    await new Promise((r) => setTimeout(r, 80));
+  }
+  throw new Error(`Timed out waiting for Surface Bridge receipt for ${actionId}`);
 }
 
 export function classifyScenarioOutcome(detail) {
@@ -538,10 +618,104 @@ async function runScenarios(argv) {
       await new Promise((r) => setTimeout(r, 300));
     }
 
-    // Scenario 1: Send message and receive streamed reply
+    let isolatedAcpSessionId = null;
+    if (opts.cdp && opts.cuemeshOrigin) {
+      const agentsRes = await cuemeshRequest(opts.cuemeshOrigin, '/api/v1/agents');
+      assert.equal(agentsRes.ok, true, `Failed to list CueMesh agents: HTTP ${agentsRes.status}`);
+      const agentsList = Array.isArray(agentsRes.body?.agents)
+        ? agentsRes.body.agents
+        : Array.isArray(agentsRes.body)
+          ? agentsRes.body
+          : [];
+      const hasFixture = agentsList.some((a) => a?.id === opts.fixtureAgentId);
+      assert.ok(
+        hasFixture,
+        `Isolated ACP fixture agent "${opts.fixtureAgentId}" was not loaded by CueMesh at ${opts.cuemeshOrigin}. Loaded: ${JSON.stringify(agentsList.map((a) => a?.id))}`,
+      );
+      const createRes = await cuemeshRequest(opts.cuemeshOrigin, '/api/v1/sessions', 'POST', {
+        agent_id: opts.fixtureAgentId,
+        title: 'Isolated Real-Window E2E ACP Session',
+      });
+      assert.ok(
+        createRes.status === 200 || createRes.status === 201,
+        `Failed to create isolated ACP session: HTTP ${createRes.status} ${JSON.stringify(createRes.body)}`,
+      );
+      isolatedAcpSessionId = createRes.body?.id;
+      assert.ok(isolatedAcpSessionId, 'Created isolated ACP session must include an id');
+    }
+
+    // Scenario 1: Send message and receive streamed reply (+ session continuation)
     await runScenario('1. Send message and receive deterministic streamed reply', async () => {
-      if (opts.cdp) {
-        return { skippedReason: 'Real window mode has no synthetic model provider; verified workbench boot & contract snapshot.' };
+      if (opts.cdp && !opts.cuemeshOrigin) {
+        return { skippedReason: 'Real window mode has no isolated CueMesh origin configured.' };
+      }
+      if (opts.cdp && opts.cuemeshOrigin) {
+        const prompt1 = 'Inspect hero_character.ma UV mirrors';
+        const run1Res = await cuemeshRequest(
+          opts.cuemeshOrigin,
+          `/api/v1/sessions/${encodeURIComponent(isolatedAcpSessionId)}/runs`,
+          'POST',
+          { content: prompt1 },
+        );
+        assert.ok(run1Res.status === 200 || run1Res.status === 201, `Run 1 admission failed: HTTP ${run1Res.status}`);
+        const run1Id = run1Res.body?.id;
+        assert.ok(run1Id, 'Run 1 must include an id');
+        const run1Done = await waitForCuemeshRun(opts.cuemeshOrigin, run1Id, ['completed', 'failed', 'cancelled'], 20000, 'acp-send-turn1');
+        assert.equal(run1Done.status, 'completed', `Run 1 failed: ${JSON.stringify(run1Done)}`);
+
+        const msgs1Res = await cuemeshRequest(
+          opts.cuemeshOrigin,
+          `/api/v1/sessions/${encodeURIComponent(isolatedAcpSessionId)}/messages`,
+        );
+        assert.equal(msgs1Res.ok, true);
+        const msgs1 = msgs1Res.body?.messages ?? [];
+        assert.ok(
+          msgs1.some(
+            (m) =>
+              m.role === 'assistant' &&
+              typeof m.content === 'string' &&
+              m.content.includes('Deterministic fixture reply') &&
+              m.content.includes('Maya 2025') &&
+              m.content.includes('turn=1'),
+          ),
+          `Expected deterministic turn=1 streamed reply in messages: ${JSON.stringify(msgs1)}`,
+        );
+
+        // Turn 2 on the same session verifies real ACP session continuation.
+        const prompt2 = 'Follow up on UV mirror seams';
+        const run2Res = await cuemeshRequest(
+          opts.cuemeshOrigin,
+          `/api/v1/sessions/${encodeURIComponent(isolatedAcpSessionId)}/runs`,
+          'POST',
+          { content: prompt2 },
+        );
+        assert.ok(run2Res.status === 200 || run2Res.status === 201, `Run 2 admission failed: HTTP ${run2Res.status}`);
+        const run2Id = run2Res.body?.id;
+        const run2Done = await waitForCuemeshRun(opts.cuemeshOrigin, run2Id, ['completed', 'failed', 'cancelled'], 20000, 'acp-send-turn2');
+        assert.equal(run2Done.status, 'completed', `Run 2 failed: ${JSON.stringify(run2Done)}`);
+
+        const msgs2Res = await cuemeshRequest(
+          opts.cuemeshOrigin,
+          `/api/v1/sessions/${encodeURIComponent(isolatedAcpSessionId)}/messages`,
+        );
+        assert.equal(msgs2Res.ok, true);
+        const msgs2 = msgs2Res.body?.messages ?? [];
+        assert.ok(
+          msgs2.some(
+            (m) =>
+              m.role === 'assistant' &&
+              typeof m.content === 'string' &&
+              m.content.includes('turn=2') &&
+              m.content.includes('Inspect hero_character.ma UV mirrors'),
+          ),
+          `Expected turn=2 reply to continue session from turn=1: ${JSON.stringify(msgs2)}`,
+        );
+        return {
+          transport: 'isolated-local-acp',
+          sessionId: isolatedAcpSessionId,
+          runIds: [run1Id, run2Id],
+          continuationVerified: true,
+        };
       }
       await submitComposerPrompt(evalJs, 'Inspect hero_character.ma UV mirrors');
       await waitUntil(
@@ -564,8 +738,53 @@ async function runScenarios(argv) {
 
     // Scenario 2: Stop / cancel a running turn
     await runScenario('2. Stop or cancel a running streamed turn', async () => {
-      if (opts.cdp) {
-        return { skippedReason: 'Requires deterministic LONG_STREAM fixture run.' };
+      if (opts.cdp && !opts.cuemeshOrigin) {
+        return { skippedReason: 'Requires isolated CueMesh origin with deterministic LONG_STREAM ACP fixture.' };
+      }
+      if (opts.cdp && opts.cuemeshOrigin) {
+        const runRes = await cuemeshRequest(
+          opts.cuemeshOrigin,
+          `/api/v1/sessions/${encodeURIComponent(isolatedAcpSessionId)}/runs`,
+          'POST',
+          { content: 'LONG_STREAM inspect every bone weight' },
+        );
+        assert.ok(runRes.status === 200 || runRes.status === 201, `LONG_STREAM admission failed: HTTP ${runRes.status}`);
+        const runId = runRes.body?.id;
+        assert.ok(runId, 'LONG_STREAM run must include an id');
+
+        // Wait briefly for the isolated ACP child to begin streaming before cancelling.
+        const startPoll = Date.now();
+        while (Date.now() - startPoll < 8000) {
+          const live = await cuemeshRequest(opts.cuemeshOrigin, `/api/v1/runs/${encodeURIComponent(runId)}`);
+          if (live.ok && (live.body?.status === 'running' || live.body?.status === 'streaming')) break;
+          await new Promise((r) => setTimeout(r, 80));
+        }
+        await new Promise((r) => setTimeout(r, 250));
+
+        const cancelRes = await cuemeshRequest(
+          opts.cuemeshOrigin,
+          `/api/v1/runs/${encodeURIComponent(runId)}/cancel`,
+          'POST',
+          {},
+        );
+        assert.equal(cancelRes.ok, true, `Cancel request failed: HTTP ${cancelRes.status} ${JSON.stringify(cancelRes.body)}`);
+        const settled = await waitForCuemeshRun(
+          opts.cuemeshOrigin,
+          runId,
+          ['cancelled', 'canceled', 'completed', 'failed'],
+          15000,
+          'acp-long-stream-cancel',
+        );
+        assert.ok(
+          settled.status === 'cancelled' || settled.status === 'canceled',
+          `Expected cancelled run status after stop, got ${settled.status}: ${JSON.stringify(settled)}`,
+        );
+        return {
+          transport: 'isolated-local-acp',
+          sessionId: isolatedAcpSessionId,
+          cancelledRunId: runId,
+          finalStatus: settled.status,
+        };
       }
       await submitComposerPrompt(evalJs, 'LONG_STREAM inspect every bone weight');
       // The composer can already be running during local preparation. This
@@ -601,8 +820,76 @@ async function runScenarios(argv) {
 
     // Scenario 3: Tool approval card — Approve AND Deny flows
     await runScenario('3. Inline tool approval card (approve and deny)', async () => {
-      if (opts.cdp) {
-        return { skippedReason: 'Requires deterministic TRIGGER_APPROVAL fixture.' };
+      if (opts.cdp && !opts.cuemeshOrigin) {
+        return { skippedReason: 'Requires isolated CueMesh origin with deterministic TRIGGER_APPROVAL ACP fixture.' };
+      }
+      if (opts.cdp && opts.cuemeshOrigin) {
+        const seen = new Set();
+        const decisions = [];
+
+        // 3a. Approve flow via real CueMesh ACP permission bridge
+        const approveRunRes = await cuemeshRequest(
+          opts.cuemeshOrigin,
+          `/api/v1/sessions/${encodeURIComponent(isolatedAcpSessionId)}/runs`,
+          'POST',
+          { content: 'TRIGGER_APPROVAL run Maya export check' },
+        );
+        assert.ok(approveRunRes.status === 200 || approveRunRes.status === 201);
+        const approveRunId = approveRunRes.body?.id;
+        const approveReq = await waitForPendingApproval(opts.cuemeshOrigin, isolatedAcpSessionId, approveRunId, seen);
+        seen.add(approveReq.approvalId);
+        const approvePost = await cuemeshRequest(
+          opts.cuemeshOrigin,
+          `/api/v1/runs/${encodeURIComponent(approveRunId)}/approvals/${encodeURIComponent(approveReq.approvalId)}`,
+          'POST',
+          { option_id: 'allow_once' },
+        );
+        assert.equal(approvePost.ok, true, `Approve decision failed: HTTP ${approvePost.status}`);
+        const approveDone = await waitForCuemeshRun(opts.cuemeshOrigin, approveRunId, ['completed', 'failed', 'cancelled'], 15000, 'acp-approve');
+        assert.equal(approveDone.status, 'completed', `Approve run failed: ${JSON.stringify(approveDone)}`);
+        decisions.push({ runId: approveRunId, approvalId: approveReq.approvalId, optionId: 'allow_once' });
+
+        // 3b. Deny flow via real CueMesh ACP permission bridge
+        const denyRunRes = await cuemeshRequest(
+          opts.cuemeshOrigin,
+          `/api/v1/sessions/${encodeURIComponent(isolatedAcpSessionId)}/runs`,
+          'POST',
+          { content: 'TRIGGER_APPROVAL second destructive action' },
+        );
+        assert.ok(denyRunRes.status === 200 || denyRunRes.status === 201);
+        const denyRunId = denyRunRes.body?.id;
+        const denyReq = await waitForPendingApproval(opts.cuemeshOrigin, isolatedAcpSessionId, denyRunId, seen);
+        seen.add(denyReq.approvalId);
+        const denyPost = await cuemeshRequest(
+          opts.cuemeshOrigin,
+          `/api/v1/runs/${encodeURIComponent(denyRunId)}/approvals/${encodeURIComponent(denyReq.approvalId)}`,
+          'POST',
+          { option_id: 'reject_once' },
+        );
+        assert.equal(denyPost.ok, true, `Deny decision failed: HTTP ${denyPost.status}`);
+        const denyDone = await waitForCuemeshRun(opts.cuemeshOrigin, denyRunId, ['completed', 'failed', 'cancelled'], 15000, 'acp-deny');
+        assert.equal(denyDone.status, 'completed', `Deny run failed: ${JSON.stringify(denyDone)}`);
+        decisions.push({ runId: denyRunId, approvalId: denyReq.approvalId, optionId: 'reject_once' });
+
+        const msgsRes = await cuemeshRequest(
+          opts.cuemeshOrigin,
+          `/api/v1/sessions/${encodeURIComponent(isolatedAcpSessionId)}/messages`,
+        );
+        assert.equal(msgsRes.ok, true);
+        const msgs = msgsRes.body?.messages ?? [];
+        assert.ok(
+          msgs.some((m) => m.role === 'assistant' && String(m.content || '').includes('Tool call approved and completed in Maya 2025.')),
+          `Approved outcome missing from session messages: ${JSON.stringify(msgs)}`,
+        );
+        assert.ok(
+          msgs.some((m) => m.role === 'assistant' && String(m.content || '').includes('Tool call denied by user.')),
+          `Denied outcome missing from session messages: ${JSON.stringify(msgs)}`,
+        );
+        return {
+          transport: 'isolated-local-acp',
+          sessionId: isolatedAcpSessionId,
+          decisions,
+        };
       }
       // 3a. Approve flow
       await submitComposerPrompt(evalJs, 'TRIGGER_APPROVAL run Maya export check');
@@ -868,8 +1155,106 @@ async function runScenarios(argv) {
 
     // Scenario 6: Agent-first automation contract (Surface Bridge appearance, disposable chat reopen, refusals)
     await runScenario('6. Agent-first automation contract (appearance, disposable chat, refusals)', async () => {
-      if (opts.cdp) {
-        return { skippedReason: 'Requires deterministic fixture Surface Bridge SSE & isolated session endpoints.' };
+      if (opts.cdp && !opts.cuemeshOrigin) {
+        return { skippedReason: 'Requires isolated CueMesh origin for Surface Bridge SSE & session endpoints.' };
+      }
+      if (opts.cdp && opts.cuemeshOrigin) {
+        // Wait for the real desktop window to publish its Surface Bridge state.
+        const stateDeadline = Date.now() + 12000;
+        let publishedState = null;
+        while (Date.now() < stateDeadline) {
+          const sRes = await cuemeshRequest(opts.cuemeshOrigin, '/api/v1/client/state');
+          if (sRes.ok && sRes.body?.state) {
+            publishedState = sRes.body.state;
+            break;
+          }
+          await new Promise((r) => setTimeout(r, 120));
+        }
+        assert.ok(publishedState, 'Desktop window did not publish /api/v1/client/state to embedded CueMesh');
+
+        const dispatchRealAction = async (action, params = {}) => {
+          const res = await cuemeshRequest(opts.cuemeshOrigin, '/api/v1/client/actions', 'POST', { action, params });
+          assert.ok(res.ok, `Surface Bridge action ${action} failed: HTTP ${res.status} ${JSON.stringify(res.body)}`);
+          const actionId = res.body?.action?.id ?? res.body?.id ?? res.body?.actionId;
+          assert.ok(actionId, `Surface Bridge action ${action} returned no action id: ${JSON.stringify(res.body)}`);
+          return waitForSurfaceActionReceipt(opts.cuemeshOrigin, actionId);
+        };
+
+        // 6a. Appearance readback and round-trip against the real Windows DOM
+        const initialReceipt = await dispatchRealAction('get_appearance', {});
+        assert.equal(initialReceipt.ok, true, `get_appearance failed: ${JSON.stringify(initialReceipt)}`);
+        const initialTheme = initialReceipt.result?.effectiveTheme || 'dark';
+        const initialDomTheme = await evalJs(`document.documentElement.getAttribute('data-theme')`);
+        assert.equal(initialDomTheme, initialTheme, 'get_appearance receipt must match real DOM data-theme');
+
+        const lightReceipt = await dispatchRealAction('set_appearance', { theme: 'light' });
+        assert.equal(lightReceipt.ok, true, `set_appearance(light) failed: ${JSON.stringify(lightReceipt)}`);
+        assert.equal(lightReceipt.result?.effectiveTheme, 'light');
+        await waitUntil(
+          evalJs,
+          `document.documentElement.getAttribute('data-theme') === 'light'`,
+          5000,
+          'real DOM data-theme updated to light',
+        );
+
+        const restoreReceipt = await dispatchRealAction('set_appearance', { theme: initialTheme });
+        assert.equal(restoreReceipt.ok, true, `set_appearance(${initialTheme}) restore failed`);
+        await waitUntil(
+          evalJs,
+          `document.documentElement.getAttribute('data-theme') === ${JSON.stringify(initialTheme)}`,
+          5000,
+          `real DOM data-theme restored to ${initialTheme}`,
+        );
+
+        // 6b. Refused invalid input at embedded server boundary
+        const badRes = await cuemeshRequest(opts.cuemeshOrigin, '/api/v1/client/actions', 'POST', {
+          action: 'set_appearance',
+          params: { theme: 'invalid-neon' },
+        });
+        assert.equal(badRes.status, 400, `Invalid theme preference must be refused with HTTP 400, got ${badRes.status}`);
+        assert.equal(
+          await evalJs(`document.documentElement.getAttribute('data-theme')`),
+          initialTheme,
+          'Refused set_appearance must leave real DOM theme unchanged',
+        );
+
+        // 6c. Disposable chat creation, isolated run completion, stable history reopen, and 404
+        const createRes = await cuemeshRequest(opts.cuemeshOrigin, '/api/v1/sessions', 'POST', {
+          agent_id: opts.fixtureAgentId,
+          title: 'Automation Contract Disposable Chat',
+        });
+        assert.ok(createRes.status === 200 || createRes.status === 201);
+        const createdId = createRes.body?.id;
+        assert.ok(createdId, 'Disposable session must have an id');
+
+        const marker = 'Verify disposable session receipt';
+        const runRes = await cuemeshRequest(
+          opts.cuemeshOrigin,
+          `/api/v1/sessions/${encodeURIComponent(createdId)}/runs`,
+          'POST',
+          { content: marker },
+        );
+        assert.ok(runRes.status === 200 || runRes.status === 201);
+        const runDone = await waitForCuemeshRun(opts.cuemeshOrigin, runRes.body?.id, ['completed', 'failed', 'cancelled'], 15000, 'disposable-chat');
+        assert.equal(runDone.status, 'completed');
+
+        const msgs1 = await cuemeshRequest(opts.cuemeshOrigin, `/api/v1/sessions/${encodeURIComponent(createdId)}/messages`);
+        const msgs2 = await cuemeshRequest(opts.cuemeshOrigin, `/api/v1/sessions/${encodeURIComponent(createdId)}/messages`);
+        assert.equal(msgs1.ok, true);
+        assert.equal(msgs2.ok, true);
+        assert.equal((msgs1.body?.messages ?? []).length, (msgs2.body?.messages ?? []).length);
+        assert.ok((msgs1.body?.messages ?? []).some((m) => m.role === 'user' && String(m.content || '').includes(marker)));
+
+        const missingRes = await cuemeshRequest(opts.cuemeshOrigin, '/api/v1/sessions/does-not-exist-wrong-session/messages');
+        assert.equal(missingRes.status, 404, 'Unknown session must return 404');
+
+        return {
+          transport: 'embedded-surface-bridge',
+          verifiedThemeRoundTrip: [initialTheme, 'light', initialTheme],
+          refusedInvalidThemeStatus: badRes.status,
+          disposableSessionId: createdId,
+          unknownSessionStatus: missingRes.status,
+        };
       }
 
       const waitForSurfaceStream = async (timeoutMs = 8000) => {
