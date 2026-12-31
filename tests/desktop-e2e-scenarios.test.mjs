@@ -11,7 +11,9 @@ import {
   filterSessionRunIds,
   finalizeScenarioReportOnError,
   isRunAdmissionStatus,
+  isTransientNavigationError,
   matchPendingApprovalEvent,
+  reloadAndWaitForReady,
   resolveIsolatedSessionRowMatch,
   resolveUniqueApprovalOption,
   summarizeScenarioReport,
@@ -777,4 +779,115 @@ test('resolveIsolatedSessionRowMatch requires exactly one visible sidebar row', 
   assert.equal(ambiguous.count, 2);
   assert.equal(ambiguous.match, null);
   assert.match(ambiguous.reason, /Ambiguous visible sidebar rows/);
+});
+
+test('isTransientNavigationError matches CDP reload errors and rejects unrelated failures', () => {
+  assert.equal(isTransientNavigationError(new Error('Execution context was destroyed.')), true);
+  assert.equal(
+    isTransientNavigationError(new Error('Cannot find context with specified id')),
+    true,
+  );
+  assert.equal(
+    isTransientNavigationError(
+      new Error('Execution context was destroyed, most likely because of a navigation.'),
+    ),
+    true,
+  );
+  assert.equal(
+    isTransientNavigationError(new Error('Inspected target navigated or closed')),
+    true,
+  );
+  assert.equal(
+    isTransientNavigationError(new Error('Frame with the given id was not found.')),
+    true,
+  );
+  assert.equal(
+    isTransientNavigationError(new Error('Live WebView2 CDP socket closed unexpectedly')),
+    false,
+  );
+  assert.equal(isTransientNavigationError(new Error('Assertion failed')), false);
+});
+
+test('reloadAndWaitForReady fences old document, retries transient navigation errors, and fails closed', async () => {
+  const commands = [];
+  const evalSteps = [
+    // Step 0: stamp token before Page.reload
+    true,
+    // Step 1: old document still alive (must NOT falsely pass!)
+    { sameDocument: true, readyState: 'complete', workbenchRootAlive: true, activeThreadId: true },
+    // Step 2: transient error during document unload
+    new Error('Execution context was destroyed, most likely because of a navigation.'),
+    // Step 3: new document still loading
+    { sameDocument: false, readyState: 'loading', workbenchRootAlive: false, activeThreadId: false },
+    // Step 4: new document hydrated and ready
+    { sameDocument: false, readyState: 'complete', workbenchRootAlive: true, activeThreadId: true },
+  ];
+  let idx = 0;
+  let clock = 0;
+
+  const result = await reloadAndWaitForReady({
+    token: 'tok-test-1',
+    timeoutMs: 5000,
+    pollIntervalMs: 100,
+    now: () => clock,
+    sleep: async (ms) => {
+      clock += ms;
+    },
+    sendCdp: async (method, params) => {
+      commands.push({ method, params });
+    },
+    evalJs: async () => {
+      const next = evalSteps[idx++];
+      if (next instanceof Error) throw next;
+      return next;
+    },
+  });
+
+  assert.deepEqual(result, { reloaded: true, token: 'tok-test-1', readyState: 'complete' });
+  assert.deepEqual(commands, [{ method: 'Page.reload', params: { ignoreCache: true } }]);
+  assert.equal(idx, evalSteps.length);
+
+  // Non-transient error must fail fast without retrying until timeout.
+  let nonTransientCalls = 0;
+  await assert.rejects(
+    () =>
+      reloadAndWaitForReady({
+        token: 'tok-test-2',
+        timeoutMs: 5000,
+        pollIntervalMs: 100,
+        now: () => 0,
+        sleep: async () => {
+          throw new Error('should not sleep on non-transient error');
+        },
+        sendCdp: async () => {},
+        evalJs: async () => {
+          nonTransientCalls += 1;
+          if (nonTransientCalls === 1) return true;
+          throw new Error('Live WebView2 CDP socket closed unexpectedly');
+        },
+      }),
+    /CDP socket closed unexpectedly/,
+  );
+  assert.equal(nonTransientCalls, 2);
+
+  // Timeout when old document never reloads must throw with diagnostic details.
+  let staleClock = 0;
+  await assert.rejects(
+    () =>
+      reloadAndWaitForReady({
+        token: 'tok-test-3',
+        timeoutMs: 300,
+        pollIntervalMs: 100,
+        now: () => staleClock,
+        sleep: async (ms) => {
+          staleClock += ms;
+        },
+        sendCdp: async () => {},
+        evalJs: async (expr) =>
+          expr.includes('__DCC_E2E_RELOAD_TOKEN__ =')
+            ? true
+            : { sameDocument: true, readyState: 'complete', workbenchRootAlive: true, activeThreadId: true },
+      }),
+    /Timed out after 300ms waiting for new document ready after Page\.reload/,
+  );
 });

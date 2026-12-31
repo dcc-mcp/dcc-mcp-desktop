@@ -745,6 +745,66 @@ async function connectToMainWindowCdp(cdpOrigin, runtimeTripwire) {
   throw new Error(`Could not attach to main desktop window at ${cdpOrigin}`);
 }
 
+export function isTransientNavigationError(err) {
+  const message = err instanceof Error ? err.message : String(err || '');
+  return /execution context was destroyed|cannot find context|inspected target navigated or closed|frame with the given id was not found|most likely because of a navigation/i.test(
+    message,
+  );
+}
+
+/**
+ * Reload the active page via CDP and wait until a genuinely new document has
+ * replaced the pre-reload JS realm and hydrated the workbench contract.
+ * Prevents both stale pre-unload readiness false positives and aborts on
+ * transient execution-context destruction during navigation.
+ */
+export async function reloadAndWaitForReady({
+  sendCdp,
+  evalJs,
+  token = `e2e-reload-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
+  timeoutMs = 15000,
+  pollIntervalMs = 120,
+  now = () => Date.now(),
+  sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+}) {
+  await evalJs(`(() => { globalThis.__DCC_E2E_RELOAD_TOKEN__ = ${JSON.stringify(token)}; return true; })()`);
+  await sendCdp('Page.reload', { ignoreCache: true });
+
+  const start = now();
+  let lastTransientError = null;
+  let lastState = null;
+
+  while (now() - start < timeoutMs) {
+    try {
+      const state = await evalJs(`(() => ({
+        sameDocument: globalThis.__DCC_E2E_RELOAD_TOKEN__ === ${JSON.stringify(token)},
+        readyState: typeof document === 'undefined' ? '' : String(document.readyState || ''),
+        workbenchRootAlive: Boolean(window.__DCC_CONTRACT__?.snapshot?.()?.workbenchRootAlive),
+        activeThreadId: Boolean(window.__DCC_CONTRACT__?.snapshot?.()?.activeThreadId),
+      }))()`);
+      lastState = state ?? null;
+      if (
+        state &&
+        state.sameDocument === false &&
+        (state.readyState === 'interactive' || state.readyState === 'complete') &&
+        state.workbenchRootAlive === true &&
+        state.activeThreadId === true
+      ) {
+        return { reloaded: true, token, readyState: state.readyState };
+      }
+    } catch (err) {
+      if (!isTransientNavigationError(err)) throw err;
+      lastTransientError = err instanceof Error ? err.message : String(err);
+    }
+    await sleep(pollIntervalMs);
+  }
+
+  throw new Error(
+    `Timed out after ${timeoutMs}ms waiting for new document ready after Page.reload` +
+      ` (lastState=${JSON.stringify(lastState)}, lastTransientError=${JSON.stringify(lastTransientError)})`,
+  );
+}
+
 async function waitUntil(evalFn, predicateExpr, timeoutMs, label) {
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {
@@ -935,10 +995,9 @@ async function runScenarios(argv) {
       assert.ok(isolatedAcpSessionId, 'Created isolated ACP session must include an id');
 
       // Because POST /api/v1/sessions runs after initial workbench bootstrap, reload via CDP
-      // so the client hydrates the newly persisted session through its supported startup sync path.
-      await sendCdp('Page.reload', { ignoreCache: true });
-      await waitUntil(evalJs, 'Boolean(window.__DCC_CONTRACT__?.snapshot?.()?.workbenchRootAlive)', 15000, 'workbench root alive after reload');
-      await waitUntil(evalJs, 'Boolean(window.__DCC_CONTRACT__?.snapshot?.()?.activeThreadId)', 12000, 'active chat thread ready after reload');
+      // and wait behind a pre-reload marker fence so the client hydrates the newly persisted
+      // session in a genuinely new document without pre-unload or context-destroyed races.
+      await reloadAndWaitForReady({ sendCdp, evalJs, timeoutMs: 15000 });
       await dismissOnboardingModalIfPresent(evalJs);
     }
 
