@@ -187,6 +187,7 @@ describe('interfaceActionCatalog', () => {
       isMobile: false,
       supportsRightPane: true,
       scopedSession: true,
+      conversationSession: true,
       sidebarAvailable: true,
       targetedDispatch: true,
     });
