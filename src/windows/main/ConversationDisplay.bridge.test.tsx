@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { flushSync } from 'react-dom';
 import { createRoot } from 'react-dom/client';
 import { describe, expect, it, vi } from 'vitest';
+vi.mock('../../components/ModelProviderLogo', () => ({ ModelProviderLogo: () => null }));
 import { cuemeshClient } from '../../api/cuemeshClient';
 import * as sessionPolicyApi from '../../api/sessionPolicy';
 import { SessionPolicyError, type SessionPolicy } from '../../api/sessionPolicy';

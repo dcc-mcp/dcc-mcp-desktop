@@ -2,6 +2,7 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+vi.mock('../../components/ModelProviderLogo', () => ({ ModelProviderLogo: () => null }));
 import type { ChatTurn, WorkbenchThread } from '../../types/workbench';
 import type { ReasoningDisplayMode } from '../../types/ecosystem';
 import { renderedConversation } from '../../lib/conversationDisplay';
