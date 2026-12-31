@@ -7,7 +7,7 @@ import type { ClientSurfaceActionEvent } from '../../../api/surfaceBridgeClient'
 import { conversationDisplayRequest, renderedConversation } from '../../../lib/conversationDisplay';
 import { isDraftThreadId } from '../../../lib/threadLifecycle';
 import { resolveCueMeshOrigin } from '../../../platform/platformAdapter';
-import { accessReviewStatus } from '../../../stores/foregroundPolicy';
+import { accessReviewStatus, workbenchAccessBlock } from '../../../stores/foregroundPolicy';
 import { sessionPolicyScope, sameSessionPolicyScope, useSessionPolicyStore } from '../../../stores/sessionPolicy';
 import { logTelemetry } from '../../../lib/telemetryLogger';
 import { readSavedConversationDisplay, useWorkbenchStore, type WorkbenchState } from '../../../stores/useWorkbenchStore';
@@ -50,9 +50,7 @@ async function inspectAccess(scope: SessionPolicyScope, current: () => boolean):
           selected.policy.revision !== policy.revision)) return describeReview('stale');
       return accessReviewStatus(scope);
     }
-    const state = useWorkbenchStore.getState();
-    const thread = state.threads.find(row => row.id === state.activeThreadId);
-    return describeReview(thread?.running || thread?.activeRunId ? 'busy' : state.persistentMode ? 'continuous' : null);
+    return describeReview(workbenchAccessBlock(scope));
   } catch (error) {
     if (error instanceof SessionPolicyError) {
       if (error.code === 'forbidden') return describeReview('readOnly');
@@ -146,7 +144,13 @@ export async function conversationAction(
       await settleHistory(scope, current);
       if (!current()) return fail('stale');
     }
-    const result = conversationSnapshot(useWorkbenchStore.getState(), review);
+    const currentReview = review.state === 'needs_local_review' || review.state === 'confirmed'
+      ? (() => {
+          const block = workbenchAccessBlock(scope);
+          return block ? describeReview(block) : review;
+        })()
+      : review;
+    const result = conversationSnapshot(useWorkbenchStore.getState(), currentReview);
     if (request.kind === 'write') {
       if (!result.persisted || !result.explicit) return fail('display_persistence_failed');
       if (result.display !== request.display || result.render.state !== 'applied') return fail('display_not_applied');

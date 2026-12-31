@@ -153,9 +153,12 @@ describe('conversation action boundary', () => {
       expect(stalePolicyRes.ok).toBe(true);
       expect((stalePolicyRes.result?.fullAccess as { reason?: string } | undefined)?.reason).toBe('stale');
 
-      // Unselected scope reports continuous or null based on persistentMode
+      // Unselected scope reuses shared workbench blockers (voice activity, continuation mode)
       useSessionPolicyStore.setState({ state: policyInitial });
-      store.setState({ persistentMode: true });
+      store.setState({ voiceListening: true });
+      const voiceRes = await conversationAction(makeEvent('inspect_conversation', {}), clientId, () => true);
+      expect((voiceRes.result?.fullAccess as { reason?: string } | undefined)?.reason).toBe('inCall');
+      store.setState({ voiceListening: false, persistentMode: true });
       const contRes = await conversationAction(makeEvent('inspect_conversation', {}), clientId, () => true);
       expect((contRes.result?.fullAccess as { reason?: string } | undefined)?.reason).toBe('continuous');
       store.setState({ persistentMode: false });

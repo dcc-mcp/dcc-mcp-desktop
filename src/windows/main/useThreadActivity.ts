@@ -8,6 +8,8 @@ import { logTelemetry } from '../../lib/telemetryLogger';
 interface History {
   owner: string;
   source: string;
+  sessionId: string;
+  revision: number;
   cursor: number;
   trace: SessionActivity | null;
 }
@@ -36,8 +38,9 @@ export function useThreadActivity(
   const [history, setHistory] = useState<History>();
   const sessionId = thread?.cuemeshSessionId;
   const cursor = thread?.eventCursor ?? -1;
-  const eligible = enabled && sessionId && !thread.isDraft &&
+  const baseEligible = Boolean(sessionId) && !thread?.isDraft &&
     Number.isSafeInteger(cursor) && cursor >= 0 && revision !== undefined;
+  const eligible = enabled && baseEligible;
   const targets = useMemo(() => eligible ? turns.slice(-60).flatMap(turn =>
     !turn.streaming && turn.runId && !turn.steps.length && (!turn.inputOwner ||
       (turn.inputOwner.sessionId === sessionId && turn.inputOwner.connection === revision)) ? [turn.runId] : [],
@@ -61,7 +64,7 @@ export function useThreadActivity(
     let current = true;
     const unavailable = () => {
       if (!current || revision !== cuemeshClient.getConnectionRevision()) return;
-      setHistory({ owner, source, cursor, trace: null });
+      setHistory({ owner, source, sessionId, revision, cursor, trace: null });
       logTelemetry({ category: 'ui', action: 'render.failed', ok: false, meta: { code: 'activity_history_unavailable' } });
     };
     const timer = setTimeout(() => {
@@ -70,7 +73,7 @@ export function useThreadActivity(
     }, 8000);
     void readRecentActivity(sessionId, cursor, new Set<string>(JSON.parse(runKeys)), controller.signal).then(trace => {
       if (!controller.signal.aborted && revision === cuemeshClient.getConnectionRevision()) {
-        setHistory({ owner, source, cursor, trace });
+        setHistory({ owner, source, sessionId, revision, cursor, trace });
       }
     }).catch(() => {
       if (!controller.signal.aborted) unavailable();
@@ -79,11 +82,32 @@ export function useThreadActivity(
   }, [owner, source, sessionId, revision, runKeys, loadedOwner]);
 
   const hydrated = useMemo(() => {
-    if (!owner || history?.owner !== owner || !history.trace || revision !== cuemeshClient.getConnectionRevision()) return turns;
+    const trace = history?.trace;
+    if (!trace || !baseEligible || !sessionId || revision === undefined ||
+        history.sessionId !== sessionId || history.revision !== revision ||
+        revision !== cuemeshClient.getConnectionRevision()) return turns;
+    const fullMatch = Boolean(owner && history.owner === owner);
     return turns.map(turn => {
-      const steps = history.trace.steps(turn.runId);
-      return steps?.length && !turn.streaming && !turn.steps.length ? { ...turn, steps } : turn;
+      if (turn.streaming || !turn.runId) return turn;
+      if (turn.inputOwner && (turn.inputOwner.sessionId !== sessionId || turn.inputOwner.connection !== revision)) return turn;
+      const steps = trace.steps(turn.runId);
+      const runFailed = trace.failed(turn.runId) && !turn.errorText;
+      if (fullMatch) {
+        const nextSteps = steps?.length && !turn.steps.length ? steps : turn.steps;
+        if (nextSteps === turn.steps && !runFailed) return turn;
+        return { ...turn, steps: nextSteps, ...(runFailed ? { errorText: 'Run failed' } : {}) };
+      }
+      // Hidden mode still needs recovered failure evidence for the failure card and Retry.
+      const failedSteps = !turn.steps.length && steps?.some(step => step.status === 'failed' && !step.cancelled)
+        ? steps
+        : undefined;
+      if (!failedSteps && !runFailed) return turn;
+      return {
+        ...turn,
+        ...(failedSteps ? { steps: failedSteps } : {}),
+        ...(runFailed ? { errorText: 'Run failed' } : {}),
+      };
     });
-  }, [turns, owner, history, revision]);
+  }, [turns, owner, history, baseEligible, sessionId, revision]);
   return { turns: hydrated, status: failed ? 'unavailable' : owner && loadedOwner !== owner ? 'pending' : 'ready' };
 }

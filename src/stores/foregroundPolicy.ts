@@ -104,16 +104,8 @@ function busy(state: WorkbenchState, thread: WorkbenchThread, admittingTurn?: st
       (memory.sensor_state?.pending_autonomy_tasks ?? 0) > 0));
 }
 
-function foregroundBlock(scope: SessionPolicyScope | null, policy: SessionPolicy | null | undefined,
-  admittingTurn?: string): AccessReviewBlock | null {
-  if (!scope || !policy || policy.session_id !== scope.sessionId ||
-      scope.connectionRevision !== cuemeshClient.getConnectionRevision()) return 'stale';
-  if (isDraftThreadId(scope.sessionId)) return 'draft';
-  if (scope.sessionId.startsWith('personal_')) return 'localChat';
-  if (policy.revoked || policy.can_write !== true || !fullAccessTransition(policy)) return 'unverified';
-  if (typeof confirmedTransport() !== 'function' || !isTauriShell() ||
-      resolveCurrentSurfaceSource() !== 'desktop') return 'hostRequired';
-  if (!usesManagedCueMeshOrigin(cuemeshClient.getBaseUrl())) return 'localConnection';
+/** Shared workbench-state blocker checks, independent of private consent or policy selection. */
+export function workbenchAccessBlock(scope: SessionPolicyScope, admittingTurn?: string): AccessReviewBlock | null {
   const state = useWorkbenchStore.getState();
   if (state.railView !== 'home' || !state.cuemeshOnline || state.bootstrapPhase !== 'ready' ||
       state.liveRosterRevision !== scope.connectionRevision || state.activeAgentId !== scope.agentId) return 'stale';
@@ -127,7 +119,22 @@ function foregroundBlock(scope: SessionPolicyScope | null, policy: SessionPolicy
   if (thread.isDraft || isDraftThreadId(thread.id) || thread.scheduledJobId || thread.createdByPersonal ||
       thread.dispatchedFromThreadId || thread.sourceChannel || thread.threadKind === 'voice') return 'localChat';
   if (busy(state, thread, admittingTurn)) return 'busy';
-  return nativeRuntime(state, scope, policy) ? null : 'runtime';
+  return null;
+}
+
+function foregroundBlock(scope: SessionPolicyScope | null, policy: SessionPolicy | null | undefined,
+  admittingTurn?: string): AccessReviewBlock | null {
+  if (!scope || !policy || policy.session_id !== scope.sessionId ||
+      scope.connectionRevision !== cuemeshClient.getConnectionRevision()) return 'stale';
+  if (isDraftThreadId(scope.sessionId)) return 'draft';
+  if (scope.sessionId.startsWith('personal_')) return 'localChat';
+  if (policy.revoked || policy.can_write !== true || !fullAccessTransition(policy)) return 'unverified';
+  if (typeof confirmedTransport() !== 'function' || !isTauriShell() ||
+      resolveCurrentSurfaceSource() !== 'desktop') return 'hostRequired';
+  if (!usesManagedCueMeshOrigin(cuemeshClient.getBaseUrl())) return 'localConnection';
+  const block = workbenchAccessBlock(scope, admittingTurn);
+  if (block) return block;
+  return nativeRuntime(useWorkbenchStore.getState(), scope, policy) ? null : 'runtime';
 }
 
 function eligible(scope: SessionPolicyScope | null, policy: SessionPolicy | null | undefined, admittingTurn?: string) {

@@ -3643,6 +3643,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       layoutOverrides: nextOverrides,
       chatSkin: nextChatSkin,
       reasoningDisplayMode: nextReasoning,
+      reasoningDisplayModeExplicit: get().reasoningDisplayModeExplicit,
     });
     applyDocumentAppearance(
       get().theme,

@@ -186,6 +186,18 @@ it('presents a retryable policy read separately from an unsupported engine', asy
   expect(cuemeshClient.updateSessionPolicy).not.toHaveBeenCalled();
 });
 
+it('allows refresh after a native busy review block when the conversation is idle', async () => {
+  const { rememberReviewBlock } = await import('../../../api/accessReview');
+  const row = { ...base };
+  rememberReviewBlock(row, 'busy');
+  vi.mocked(cuemeshClient.getSessionPolicy).mockResolvedValueOnce(row);
+  await mount();
+  expect(choice('full').props['data-unavailable-access']).toBe('busy');
+  await act(async () => view.root.findByProps({ className: 'dcc-policy-reload' }).props.onClick());
+  expect(cuemeshClient.getSessionPolicy).toHaveBeenCalledTimes(2);
+  expect(choice('full').props['data-unavailable-access']).toBe('hostRequired');
+});
+
 it('rechecks once when the operator returns after a background inspection', async () => {
   const { rememberReviewBlock } = await import('../../../api/accessReview');
   const row = { ...base };

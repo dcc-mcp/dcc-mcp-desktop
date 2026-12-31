@@ -367,6 +367,13 @@ const TurnItem = memo(function TurnItem({
   // Identity of the currently active utterance. Superseded/cancelled utterances
   // must not flip `speakingReply` after a replacement has started speaking.
   const activeUtteranceRef = useRef<SpeechSynthesisUtterance | null>(null);
+  useEffect(() => () => {
+    if (!activeUtteranceRef.current) return;
+    activeUtteranceRef.current = null;
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+    }
+  }, []);
   const [speechRate, setSpeechRate] = useState<number>(() => {
     try {
       const saved = Number(window.localStorage.getItem('dcc.tts.rate'));

@@ -10,6 +10,7 @@ interface RunActivity {
   cursor: number;
   draft: string;
   steps: ExecutionStep[];
+  failed: boolean;
 }
 
 /** A bounded, read-only projection of one connection's session events. Never
@@ -21,6 +22,10 @@ export class SessionActivity {
 
   steps(runId?: string) {
     return runId ? this.runs.get(runId)?.steps : undefined;
+  }
+
+  failed(runId?: string) {
+    return runId ? this.runs.get(runId)?.failed === true : false;
   }
 
   snapshot(): ReadonlyMap<string, ExecutionStep[]> {
@@ -42,7 +47,7 @@ export class SessionActivity {
           (run && (attempt < run.attempt || event.seq <= run.cursor))) continue;
       if (!run || attempt > run.attempt || event.event_type === 'prompt.started') {
         if (run?.steps.length) changed.add(runId);
-        run = { attempt, cursor: -1, draft: '', steps: [] };
+        run = { attempt, cursor: -1, draft: '', steps: [], failed: false };
         this.runs.set(runId, run);
         if (this.runs.size > 60) this.runs.delete(this.runs.keys().next().value!);
       }
@@ -63,12 +68,17 @@ export class SessionActivity {
       } else if (event.event_type === 'prompt.completed' || event.event_type === 'prompt.failed' ||
           event.event_type === 'prompt.cancelled') {
         run.draft = '';
-        if (!run.steps.some(step => step.status === 'running')) continue;
-        run.steps = run.steps.map(step => {
-          if (step.status !== 'running') return step;
-          if (event.event_type === 'prompt.cancelled') return { ...step, cancelled: true, status: 'failed' };
-          return { ...step, resultUnknown: true, status: 'done' };
-        });
+        const runFailed = event.event_type === 'prompt.failed';
+        if (runFailed) run.failed = true;
+        if (!run.steps.some(step => step.status === 'running')) {
+          if (!runFailed) continue;
+        } else {
+          run.steps = run.steps.map(step => {
+            if (step.status !== 'running') return step;
+            if (event.event_type === 'prompt.cancelled') return { ...step, cancelled: true, status: 'failed' };
+            return { ...step, resultUnknown: true, status: 'done' };
+          });
+        }
       } else {
         const next = projectTool(run.steps, event);
         if (!next) continue;
@@ -96,6 +106,7 @@ function projectTool(previous: ExecutionStep[], event: CueMeshPromptEvent) {
   const cancelled = type === 'prompt.tool.cancelled' || data.status === 'cancelled' || outcome?.outcome === 'cancelled';
   const failed = type === 'prompt.tool.failed' || data.status === 'failed' || outcome?.isFailure;
   const terminal = type === 'prompt.tool.completed' || data.status === 'completed' || data.status === 'done' || outcome?.isTerminal;
+  const unknown = !failed && !cancelled && outcome?.outcome === 'unknown';
   if (prior && prior.status !== 'running' && !(terminal || failed || cancelled)) return;
   const toolName = prior?.toolName ?? publicToolName(eventToolName(event));
   const label = typeof data.title === 'string' ? data.title : '';
@@ -108,6 +119,7 @@ function projectTool(previous: ExecutionStep[], event: CueMeshPromptEvent) {
     id, toolName, text,
     status: failed || cancelled ? 'failed' : terminal ? 'done' : 'running',
     command: command ?? prior?.command, cancelled,
+    ...(unknown ? { resultUnknown: true } : {}),
   };
   if (!isCommand && label && !/[{}]/.test(label)) {
     const sources = activitySources([{ ...step, text: label.slice(0, 2048) }]);

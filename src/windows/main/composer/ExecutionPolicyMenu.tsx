@@ -54,7 +54,7 @@ export function ExecutionPolicyMenu({ sessionId, agentId, busy, live, liveMode, 
   const full = access.state === 'needs_local_review' || access.state === 'confirmed';
   const confirmed = access.state === 'confirmed';
   const unavailable = access.reason;
-  const retryable = ['background', 'stale', 'readFailed', 'pending', 'unverified', 'runtime'].includes(unavailable ?? '');
+  const retryable = ['background', 'busy', 'stale', 'readFailed', 'pending', 'unverified', 'runtime'].includes(unavailable ?? '');
   const pending = selection ?? configured;
   const changed = pending !== configured && pending !== null && choices.includes(pending);
   const canSave = !locked && changed && (local || current?.canSave);

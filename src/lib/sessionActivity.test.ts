@@ -76,6 +76,25 @@ describe('activity history ownership and display', () => {
     await expect(readRecentActivity('s', 1, new Set(['r']), new AbortController().signal)).rejects.toThrow('different session');
   });
 
+  it('retains run failure separately from tool outcomes and keeps unknown command outcomes unconfirmed', () => {
+    const unknownReceipt = { schema: 'cuemesh.command_receipt.v1', state: 'exited', termination_reason: 'unknown',
+      attempt: 1, command_id: 'u', run_id: 'r' };
+    const exitZeroReceipt = { schema: 'cuemesh.command_receipt.v1', state: 'exited', termination_reason: 'exit',
+      attempt: 1, command_id: 'u', run_id: 'r', exit_code: 0 };
+    expect([...trace.append([
+      event(1, 'prompt.tool.updated', { tool_id: 'u', kind: 'commandExecution', title: 'git status', command_receipt: unknownReceipt }),
+    ], include)]).toEqual(['r']);
+    expect(trace.steps('r')).toMatchObject([{ status: 'done', resultUnknown: true }]);
+    trace.append([
+      event(2, 'prompt.tool.updated', { tool_id: 'u', kind: 'commandExecution', title: 'git status', command_receipt: exitZeroReceipt }),
+    ], include);
+    expect(trace.steps('r')?.[0]?.resultUnknown).toBeUndefined();
+    expect(trace.failed('r')).toBe(false);
+    expect([...trace.append([event(3, 'prompt.failed')], include)]).toEqual(['r']);
+    expect(trace.failed('r')).toBe(true);
+    expect(trace.steps('r')?.[0]?.status).toBe('done');
+  });
+
   it('keeps only recognized command tokens', () => {
     expect(publicCommandLabel('vx cargo test -- ignored-argument')).toBe('vx cargo test …');
     expect(publicCommandLabel('git status --short --branch')).toBe('git status --short --branch');
