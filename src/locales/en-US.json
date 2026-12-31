@@ -927,6 +927,8 @@
       "rateLimitTitle": "Provider usage or rate limit reached",
       "rateLimitHint": "Switch models in the composer or wait briefly before retrying.",
       "authTitle": "Check your sign-in for the selected engine",
+      "policyChangedTitle": "Chat settings changed",
+      "policyChangedHint": "Check the current engine and permissions below the message box before retrying.",
       "authHint": "Your sign-in may have expired. Check that the engine selected in Desktop and its settings match your usual setup. Sign in again if needed.",
       "modelRejectedTitle": "The selected model could not complete this turn",
       "modelRejectedHint": "Try Retry, Start Fresh, or switch to another model in the composer.",

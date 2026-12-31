@@ -52,7 +52,7 @@ export default function CueMeshReports({ connection, onOpen }: {
       id: item.id, title: '待确认', detail: item.preview || item.title, target: item.target,
     })),
     ...failed.slice(0, 3).map((run) => ({
-      id: run.id, title: run.name, detail: run.error || '团队执行失败，打开运行查看中断步骤。',
+      id: run.id, title: run.name, detail: run.error ? errorMessage(run.error) : '团队执行失败，打开运行查看中断步骤。',
       target: { team_run_id: run.id, instance_id: run.instance_id },
     })),
   ];

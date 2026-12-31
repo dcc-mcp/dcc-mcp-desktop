@@ -28,15 +28,15 @@ test('explains an explicit upstream quota exhaustion without exposing provider d
   assert.equal(errorMessage(new Error('invalid request: Quota exceeded: 429 internal diagnostic')),
     '当前 Agent 的可用额度已用尽，请检查该服务的额度后重试。');
   assert.equal(errorMessage(new Error('CueMesh returned HTTP 429 Too Many Requests')),
-    'CueMesh returned HTTP 429 Too Many Requests', 'a rate limit alone must not be called quota exhaustion');
-  assert.equal(errorMessage(new Error('unrelated failure')), 'unrelated failure');
+    '请求受限，请稍后重试或切换模型。', 'a rate limit alone must not be called quota exhaustion');
+  assert.doesNotMatch(errorMessage(new Error('unrelated failure')), /unrelated failure/);
 });
 
 test('shows only recognized Codex runtime failure classifications', () => {
   assert.equal(errorMessage(new Error('Codex app-server: rate limit exceeded')), 'Codex 请求过于频繁，请稍后重试。');
   assert.equal(errorMessage(new Error('Codex app-server: authentication required')), 'Codex 登录状态未通过验证，请检查登录后重试。');
   assert.equal(errorMessage(new Error('Codex app-server: turn failed; cause not confirmed')), 'Codex 本次运行失败，原因尚未确认。');
-  assert.equal(errorMessage(new Error('Codex app-server: unrecognized')), 'Codex app-server: unrecognized');
+  assert.doesNotMatch(errorMessage(new Error('Codex app-server: unrecognized')), /unrecognized/);
 });
 
 test('explains an unconfirmed runtime option without claiming it changed', () => {
@@ -45,7 +45,7 @@ test('explains an unconfirmed runtime option without claiming it changed', () =>
   assert.match(result, /当前设置/);
   assert.match(result, /重试/);
   assert.doesNotMatch(result, /已切换|已更改/);
-  assert.equal(errorMessage(new Error('unrelated failure')), 'unrelated failure');
+  assert.equal(errorMessage(new Error('unrelated failure')), '操作未完成，请检查当前状态后重试。');
 });
 
 test('chooses a preferred chat agent or falls back to an available runtime', () => {

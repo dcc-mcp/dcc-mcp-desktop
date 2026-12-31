@@ -230,7 +230,7 @@ test('distinguishes loading, unsupported, empty, and failed studio catalogs', as
       });
     }
     if (catalogCalls === 2) return { data: { enabled: true, instances: [] }, revision: null };
-    throw new Error('connection lost');
+    throw new Error('connection lost · sample.scene --private-input');
   };
   let renderer;
   try {
@@ -257,7 +257,8 @@ test('distinguishes loading, unsupported, empty, and failed studio catalogs', as
     await act(async () => { studio().findByProps({ 'aria-label': '刷新场景' }).props.onClick(); await flush(); });
     assert.equal(studio().props['data-catalog-state'], 'error');
     assert.match(JSON.stringify(renderer.toJSON()), /场景实例读取失败/);
-    assert.match(JSON.stringify(renderer.toJSON()), /connection lost/);
+    assert.match(JSON.stringify(renderer.toJSON()), /连接中断/);
+    assert.doesNotMatch(JSON.stringify(renderer.toJSON()), /sample\.scene|private-input/);
   } finally {
     if (renderer) await act(async () => renderer.unmount());
     globalThis.__studioTestInvoke = previousInvoke;
