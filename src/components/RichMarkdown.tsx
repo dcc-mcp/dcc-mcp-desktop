@@ -24,6 +24,8 @@ import { attachmentLimit, attachmentName, canOpenChatPathExternally, canPreviewC
 import { publicReceiptText } from './chat/activityTrace';
 import { MathExpression, markOpenBlocks, safeWidget } from './chat/TranscriptBlocks';
 import { FoldedOutput, longOutput } from './chat/FoldedOutput';
+import { FitViewIcon } from '@auroraview/icons/ui';
+import { ChatGlyph, LayersGlyph } from './ui/choiceIcons';
 import {
   AlertTriangle,
   CalendarCheck2,
@@ -36,10 +38,7 @@ import {
   GitPullRequest,
   ImagePlus,
   Info,
-  Layers,
   Lightbulb,
-  Maximize2,
-  MessageSquare,
   PanelRightOpen,
   Plug,
   Scan,
@@ -92,9 +91,9 @@ import {
 import { useWorkbenchStore } from '../stores/useWorkbenchStore';
 import {
   AgUiInteractiveCard,
-  DocumentPreviewCard,
   type AgUiBlockPayload,
 } from './AgUiWidgets';
+import { DocumentPreviewCard } from '../vendor/conversation/DocumentPreviewCard';
 import { ConversationGallery, ImagePreviewGroup } from './ConversationGallery';
 import type { Picture } from '../vendor/conversation/images';
 import { useTranslation } from 'react-i18next';
@@ -479,7 +478,7 @@ function RenderGallery({ pictures, onZoomImage, onPinImageToBrowser, onQuoteImag
   return <ConversationGallery pictures={pictures} actions={({ src, alt }) => <>
     <ImageDownload src={src} name={alt} />
     {onZoomImage && !src.startsWith('data:') && <button type="button" onClick={() => onZoomImage(src)}>
-      <Maximize2 size={12} />全屏
+      <FitViewIcon decorative size={12} />全屏
     </button>}
     {onPinImageToBrowser && <button type="button" onClick={() => onPinImageToBrowser(src, alt)}>
       <PanelRightOpen size={12} />右侧对比
@@ -1298,9 +1297,9 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
                 : richRef.kind === 'skill'
                   ? Sparkles
                   : richRef.kind === 'mcp-app'
-                    ? Layers
+                    ? LayersGlyph
                     : richRef.kind === 'thread'
-                      ? MessageSquare
+                      ? ChatGlyph
                       : Plug;
           const badgePrefix =
             richRef.kind === 'skill'
@@ -1626,7 +1625,7 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
             if (cbRef.current.onZoomImage) cbRef.current.onZoomImage(media.url);
             else cbRef.current.onPinImageToBrowser?.(media.url, label);
           }}>
-          <Maximize2 className="shrink-0" size={13} /><span className="truncate">{label}</span>
+          <FitViewIcon decorative className="shrink-0" size={13} /><span className="truncate">{label}</span>
         </button>;
       },
 

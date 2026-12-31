@@ -93,6 +93,12 @@ describe('slashCommands', () => {
     expect(matchExactSlashCommand('/new')).toBe('new');
     expect(matchExactSlashCommand('/tour')).toBe('tour');
     expect(matchExactSlashCommand('/whats-new')).toBe('whats-new');
+    expect(matchExactSlashCommand('  /WHATSNEW ')).toBe('whats-new');
+    expect(matchExactSlashCommand('/speed')).toBe('fast');
+    expect(matchExactSlashCommand('/continuous')).toBe('persistent');
+    expect(matchExactSlashCommand('/quota')).toBeNull();
+    expect(matchExactSlashCommand('/compress')).toBeNull();
+    expect(matchExactSlashCommand('constructor')).toBeNull();
     expect(matchExactSlashCommand('/status extra words')).toBeNull();
     expect(matchExactSlashCommand('check /status please')).toBeNull();
     expect(matchExactSlashCommand('/unknown')).toBeNull();

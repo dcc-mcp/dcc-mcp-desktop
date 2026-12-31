@@ -1,16 +1,12 @@
 import React, { useMemo, useState } from 'react';
+import { DockRightIcon, DocumentIcon, LayersIcon, PinIcon, RemoteDisplayIcon } from '@auroraview/icons/ui';
 import {
   ArrowUpRight,
   AtSign,
   BookMarked,
   Clock,
-  FileText,
   ImagePlus,
-  Layers,
-  Monitor,
-  PanelRight,
   Pencil,
-  Pin,
   Plus,
   Send,
   Sparkles,
@@ -212,7 +208,7 @@ export function CueStudioSessionPanel() {
                   : 'border-[#2c2c33] bg-[#18181c] text-[#b4b4bc] hover:border-[#454550] hover:text-[#ececef]'
               }`}
             >
-              <Monitor size={12} />
+              <RemoteDisplayIcon decorative size={12} />
               <span>{isEmbeddedDock ? '退出 AuroraView 宿主模式' : 'AuroraView 内嵌预览'}</span>
             </button>
           )}
@@ -223,7 +219,7 @@ export function CueStudioSessionPanel() {
             className="rounded-[6px] border border-[#2b2b32] bg-[#18181c] p-1.5 text-[#a1a1aa] hover:text-[#ececef]"
             title="导入 / 导出会话记录"
           >
-            <FileText size={14} />
+            <DocumentIcon decorative size={14} />
           </button>
 
           <button
@@ -232,7 +228,7 @@ export function CueStudioSessionPanel() {
             className="rounded-[6px] border border-[#2b2b32] bg-[#18181c] p-1.5 text-[#a1a1aa] hover:text-[#ececef]"
             title="切换右侧现场与记忆检视面板"
           >
-            <PanelRight size={14} />
+            <DockRightIcon decorative size={14} />
           </button>
         </div>
       </header>
@@ -556,7 +552,7 @@ export function CueStudioSessionPanel() {
                     : 'text-[#8e8e93] hover:text-[#ececef]'
                 }`}
               >
-                <Layers size={12} /> 现场与回访闹钟
+                <LayersIcon decorative size={12} /> 现场与回访闹钟
               </button>
               <button
                 type="button"
@@ -684,7 +680,7 @@ export function CueStudioSessionPanel() {
                                   : 'text-[#71717a] hover:text-[#ececef]'
                               }
                             >
-                              <Pin size={11} />
+                              <PinIcon decorative size={11} />
                             </button>
                             <button
                               type="button"

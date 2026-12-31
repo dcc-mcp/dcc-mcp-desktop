@@ -1,4 +1,4 @@
-import { Download } from 'lucide-react';
+import { DownloadsIcon } from '@auroraview/icons/ui';
 import { useTranslation } from 'react-i18next';
 import { formatByteSize, type DesktopUpdaterState } from '../../services/desktopUpdater';
 
@@ -40,6 +40,6 @@ export function InstallButton({ onInstall }: { onInstall: () => void }) {
   const { t } = useTranslation();
   return <button type="button" data-testid="install-update" onClick={onInstall}
     className="inline-flex min-h-8 shrink-0 items-center justify-center gap-1.5 rounded-md bg-[var(--dcc-ink-btn)] px-3 py-1.5 text-[11.5px] font-semibold text-[var(--dcc-ink-btn-fg)] hover:opacity-90 focus-visible:outline-offset-2">
-    <Download aria-hidden size={13} />{t('desktopUpdate.install')}
+    <DownloadsIcon decorative size={13} />{t('desktopUpdate.install')}
   </button>;
 }

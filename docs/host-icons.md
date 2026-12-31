@@ -35,6 +35,11 @@ The Agent UI equivalents are `@auroraview/agent-ui/icon-pack` and
 `@auroraview/agent-ui/icons`. Desktop imports the catalog from
 `@auroraview/agent-ui/icons-catalog` so the workspace and viewport load it once.
 Clients without Agent UI can use `@auroraview/icons/catalog`.
+Import toolbar glyphs by name from `@auroraview/icons/ui`. Pass `decorative`
+when a label already names the action. `choiceIcons.tsx` does this for slots
+that accept a component type. Keep previous offline aliases in
+`scripts/workspace-tool-icons.mjs` when replacing a Lucide glyph.
+
 After building the SDK, run
 `node scripts/check-host-icon-pack.mjs <pack-directory>` from its root.
 This checks the digests and aliases through both resolver implementations.
@@ -55,6 +60,12 @@ Chat, project and update controls import `@auroraview/agent-ui/surface-controls`
 The file adapter keeps line ranges and host permission checks local. Complete
 explicit A2UI fences use the SDK's bounded renderer. Actions populate a draft
 for review. The renderer receives no image authorization from a Markdown fence.
+
+The composer uses the SDK slash palette, status tray and usage ring. The ring,
+`/status` and `/compact` share the active session's usage snapshot. Desktop
+owns IME handling, DCC setup commands and permissions. Document cards, source
+badges and streaming text come from the pinned assistant conversation sources.
+Update those files through `scripts/vendor-conversation.mjs`.
 
 The viewport uses shared geometry, zoom, region mapping and capture budgets.
 Desktop keeps its uniform capture grid for five to seven live sources because

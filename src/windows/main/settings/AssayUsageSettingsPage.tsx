@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { DownloadsIcon } from '@auroraview/icons/ui';
 import {
   ArrowUpRight,
   CheckCircle2,
   Clapperboard,
   Clock,
-  Download,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -466,7 +466,7 @@ export function AssayUsageSettingsPage() {
             onClick={handleExportCsv}
             className="inline-flex h-[28px] items-center gap-1.5 rounded-[7px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 text-[11px] text-[var(--dcc-secondary)] hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]"
           >
-            <Download size={12} />
+            <DownloadsIcon decorative size={12} />
             <span>导出 CSV</span>
           </button>
           <button

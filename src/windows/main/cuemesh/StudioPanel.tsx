@@ -1,4 +1,5 @@
-import { Box, Camera, Check, ChevronDown, Files, Globe2, Plug, RefreshCw } from 'lucide-react';
+import { SnapshotCameraIcon } from '@auroraview/icons/ui';
+import { Box, Check, ChevronDown, Files, Globe2, Plug, RefreshCw } from 'lucide-react';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { errorMessage, read, type Connection, type DccInstance, type DccSkill, type Message } from './client';
@@ -353,7 +354,7 @@ export default function StudioPanel({ connection, agentId, sessionId, messageId,
                             : <SceneMap objects={sceneState === 'ready' ? objects : []} />}
                           {viewportAvailable && <button type="button" className="cm-icon cm-capture cmp-studio__capture"
                             aria-label="获取 DCC 视口画面" title="获取 DCC 视口画面"
-                            disabled={!!working || running || sceneState !== 'ready'} onClick={() => void capture()}><Camera size={15} /></button>}
+                            disabled={!!working || running || sceneState !== 'ready'} onClick={() => void capture()}><SnapshotCameraIcon decorative size={15} /></button>}
                         </div>
                         <div className="cmp-studio__scene-meta">
                           <span>{previewTarget.display_id}</span>

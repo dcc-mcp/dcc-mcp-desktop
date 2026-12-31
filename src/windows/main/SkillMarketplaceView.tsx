@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { Boxes, Download, RefreshCw, WandSparkles } from 'lucide-react';
+import { DownloadsIcon } from '@auroraview/icons/ui';
+import { Boxes, RefreshCw, WandSparkles } from 'lucide-react';
 import { installMarketplaceSkill, listInstalledMarketplaceSkills, searchMarketplaceSkills } from '../../api/tauriCommands';
 import type { InstalledMarketplaceSkill, MarketplaceSkillHit } from '../../types/marketplace';
 import { errorMessage } from './cuemesh/client';
@@ -104,7 +105,7 @@ export default function SkillMarketplaceView({ search, onGenerate }: { search: s
         {active.entry.policy?.installation === 'available' && !existing.length && <button
           type="button" onClick={() => void install(active)} disabled={!installed || !!installing || loading}
           className="inline-flex items-center gap-2 rounded-md border border-[var(--dcc-divider)] px-3 py-2 text-xs text-[var(--dcc-text)] disabled:opacity-45">
-          <Download size={14} />{installing === packageKey(active) ? '正在安装…' : '安装到本机 DCC'}
+          <DownloadsIcon decorative size={14} />{installing === packageKey(active) ? '正在安装…' : '安装到本机 DCC'}
         </button>}
         {active.entry.policy?.installation !== 'available' && !existing.length && <p className="text-xs text-[var(--dcc-muted)]">该条目需按来源要求配置。</p>}
       </article>}

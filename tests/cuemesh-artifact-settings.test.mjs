@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import test from 'node:test';
 import vm from 'node:vm';
+import { LayersIcon } from '@auroraview/icons/ui';
 
 const require = createRequire(import.meta.url);
 const React = require('react');
@@ -39,6 +40,7 @@ async function mount(t, location, { desktop = false, saved = null, denied = fals
   const { MagpieMcpCard } = load('src/windows/main/settings/MagpieMcpCard.tsx', { window, navigator }, {
     react: React, 'react/jsx-runtime': require('react/jsx-runtime'),
     'lucide-react': require('lucide-react'),
+    '@auroraview/icons/ui': { LayersIcon },
     '../../../platform/platformAdapter': platform,
     'react-i18next': { useTranslation: () => ({ t: key => labels[key.split('.')[1]] }) },
   });

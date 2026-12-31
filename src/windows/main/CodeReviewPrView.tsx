@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ChatIcon, TimelineBranchIcon } from '@auroraview/icons/ui';
 import {
   ArrowUp,
   Check,
@@ -9,12 +10,10 @@ import {
   Copy,
   ExternalLink,
   FileCode2,
-  GitBranch,
   GitMerge,
   GitPullRequest,
   Link2,
   Loader2,
-  MessageSquare,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -949,7 +948,7 @@ export function CodeReviewPrView() {
                       </span>
                       <span>{formatRelativeIso(selectedPr.merged_at || selectedPr.updated_at)}</span>
                       <span className="inline-flex items-center gap-1 rounded bg-[var(--dcc-card)] px-1.5 py-[1px] font-mono-tabular text-[11px] text-[var(--dcc-secondary)]">
-                        <GitBranch size={11} className="text-[var(--dcc-muted)]" />
+                        <TimelineBranchIcon decorative size={11} className="text-[var(--dcc-muted)]" />
                         <span>{selectedPr.head_ref}</span>
                         <span className="text-[var(--dcc-muted)]">→</span>
                         <span>{selectedPr.base_ref || 'main'}</span>
@@ -1221,7 +1220,7 @@ export function CodeReviewPrView() {
                 <div className="flex items-center justify-between text-[12px]">
                   <span className="font-semibold text-[var(--dcc-text)]">评注线程</span>
                   <span className="inline-flex items-center gap-1 font-mono-tabular text-[11px] text-[var(--dcc-muted)]">
-                    <MessageSquare size={11} />
+                    <ChatIcon decorative size={11} />
                     <span>{selectedPr.unresolved_threads} 未解决</span>
                   </span>
                 </div>
@@ -1297,7 +1296,7 @@ export function CodeReviewPrView() {
                 onClick={() => setGithubSetupOpen(true)}
                 className="inline-flex h-11 max-w-full shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-3 text-[12px] text-[var(--dcc-text)] hover:border-[var(--dcc-border-strong)] md:h-[30px]"
               >
-                <GitBranch size={12.5} />
+                <TimelineBranchIcon decorative size={12.5} />
                 <span className="min-w-0 truncate">调整 GitHub 关注组织 / 仓库范围</span>
               </button>
             </div>

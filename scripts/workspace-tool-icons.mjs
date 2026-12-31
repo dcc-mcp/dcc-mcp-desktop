@@ -7,7 +7,13 @@ import ts from 'typescript';
 // Keep existing clients working even after Desktop removes its last Lucide import.
 export const surfaceAliases = new Map([
   ['dock-left', ['PanelLeft']], ['dock-right', ['PanelRight']], ['document', ['FileText']],
-  ['more', ['Ellipsis', 'MoreHorizontal']], ['chat', ['MessageSquare']],
+  ['more', ['Ellipsis', 'MoreHorizontal']], ['chat', ['MessageSquare', 'MessageCircle']],
+  ['downloads', ['Download']], ['timeline-branch', ['GitBranch']],
+  ['diff-code', ['FileDiff']], ['plan-steps', ['ListChecks']],
+  ['approval-check', ['ClipboardCheck']], ['profile-lock', ['LockKeyhole']],
+  ['question-spark', ['CircleHelp', 'HelpCircle', 'CircleQuestionMark']], ['brush', ['Paintbrush']],
+  ['quota-ring', ['Gauge']],
+  ['eraser', ['Eraser']],
   ['split-grid', ['SquareSplitHorizontal', 'SplitSquareHorizontal', 'Columns2']],
   ['fit-view', ['Expand', 'Maximize2']], ['remote-display', ['Monitor']],
   ['live-stream', ['Radio']], ['pause-stream', ['Pause']], ['play-stream', ['Play']],
@@ -19,7 +25,10 @@ export const surfaceAliases = new Map([
 
 /** Collect production value imports only. The application itself remains tree-shakable. */
 export function workspaceToolIcons(root) {
-  const names = new Map();
+  // Previous consumers can address the spreadsheet glyph independently of file cards.
+  const names = new Map([
+    ['FileSpreadsheet', { id: 'FileSpreadsheet', Icon: lucide.FileSpreadsheet, aliases: new Set(['FileSpreadsheet']) }],
+  ]);
   const source = path.join(root, 'src');
   for (const file of readdirSync(source, { recursive: true }).sort()) {
     if (!/\.tsx?$/.test(file) || /\.(?:test|spec|d)\.tsx?$/.test(file)) continue;

@@ -4,9 +4,11 @@ import {
 } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useShallow } from 'zustand/react/shallow';
+import { DownloadsIcon, MoreIcon, TimelineBranchIcon } from '@auroraview/icons/ui';
+import { RemoteDisplayGlyph } from '../../components/ui/choiceIcons';
 import {
-  ArrowRight, Check, ChevronDown, Cloud, Download, Ellipsis, FolderOpen,
-  GitBranch, Laptop, Monitor, Search, Server, Settings2, X,
+  ArrowRight, Check, ChevronDown, Cloud, FolderOpen,
+  Laptop, Search, Server, Settings2, X,
 } from 'lucide-react';
 import { cuemeshClient } from '../../api/cuemeshClient';
 import {
@@ -178,7 +180,7 @@ function useProjectGit(context: Context, compact: boolean, open: boolean) {
 }
 
 function LocationIcon({ kind, compact }: { kind: WorkLocationTarget['kind']; compact: boolean }) {
-  const Icon = kind === 'cloud' ? Cloud : kind === 'remote' ? Server : compact ? Monitor : Laptop;
+  const Icon = kind === 'cloud' ? Cloud : kind === 'remote' ? Server : compact ? RemoteDisplayGlyph : Laptop;
   return <Icon size={compact ? 16 : 13} aria-hidden />;
 }
 
@@ -321,7 +323,7 @@ function BranchChoices({ context, info, onSelect }: {
         onClick={() => onSelect({
           projectDir: dir, gitBranch: name, ...(worktree && name !== branch ? { worktreePath: '' } : {}),
         })}>
-        <GitBranch size={15} aria-hidden />
+        <TimelineBranchIcon decorative size={15} />
         <span className="min-w-0 flex-1 truncate">{name}</span>
         {name === branch && <Check size={14} aria-hidden />}
       </button>
@@ -398,7 +400,7 @@ function ProjectControls({
       aria-label={labels[kind] + ' · ' + title} title={title} disabled={locked}>
       {content}
       {(compactRow || kind !== 'location') && <ChevronDown className="dcc-context-chevron" size={12} aria-hidden />}
-      {compactRow && kind === 'branch' && <Ellipsis className="dcc-context-overflow" size={16} aria-hidden />}
+      {compactRow && kind === 'branch' && <MoreIcon decorative className="dcc-context-overflow" size={16} />}
     </button>;
   }
 
@@ -409,7 +411,7 @@ function ProjectControls({
         className="inline-flex h-[24px] min-w-0 max-w-[260px] items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]">
         <FolderOpen size={12} className="shrink-0" aria-hidden />
         <span className="min-w-0 truncate font-medium">{projectName}</span>
-        {branch && <><GitBranch size={11} className="shrink-0" aria-hidden />
+        {branch && <><TimelineBranchIcon decorative size={11} className="shrink-0" />
           <span className="min-w-0 truncate font-mono-tabular">{branch}</span></>}
       </button>
       <button type="button" disabled={locked} onClick={() => void select('')}
@@ -461,7 +463,7 @@ function ProjectControls({
         </>,
       }} />
     {showBranch && trigger('branch', branchTitle || branchLabel, <>
-      <GitBranch size={compactRow ? 16 : 13} aria-hidden />
+      <TimelineBranchIcon decorative size={compactRow ? 16 : 13} />
       <span className="dcc-context-name">{branchName || (worktree ? shortFolderName(worktree) : branchLabel)}</span>
       {worktree && <span className="dcc-context-worktree">
         <span>· {compactRow ? worktreeLabel : 'wt'}</span>
@@ -471,7 +473,7 @@ function ProjectControls({
     {!compactRow && <>
       <button type="button" className="dcc-context-import" onClick={() => useWorkbenchStore.getState().setImportModalOpen(true)}
         title={t('importer.openTooltip', 'Import sessions & memories from Codex, Claude Code, or Antigravity')}>
-        <Download size={12} aria-hidden />
+        <DownloadsIcon decorative size={12} />
         <span>{t('importer.buttonLabel', 'Import')}</span>
       </button>
       {onDismiss && <button type="button" onClick={onDismiss} aria-label={t('projectBar.collapseWorkspace', 'Hide workspace details')}>

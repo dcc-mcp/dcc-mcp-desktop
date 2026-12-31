@@ -6,9 +6,11 @@
  * Do not populate it with process guesses, legacy discovery, paths or secrets.
  */
 import { useLayoutEffect, useRef, useState, type MouseEvent } from 'react';
+import { ProfileLockIcon } from '@auroraview/icons/ui';
+import { BrushGlyph, QuestionSparkGlyph } from '../../../../components/ui/choiceIcons';
 import {
-  AppWindow, Box, Check, ChevronRight, CircleAlert, CircleHelp, Clapperboard,
-  FolderOpen, LockKeyhole, Minus, Paintbrush, Plus, RefreshCw, Search,
+  AppWindow, Box, Check, ChevronRight, CircleAlert, Clapperboard,
+  FolderOpen, Minus, Plus, RefreshCw, Search,
   ShieldX, Terminal, Workflow, X,
 } from 'lucide-react';
 import { AgentHostIcon, AgentIconProvider } from '@auroraview/agent-ui/icons';
@@ -52,7 +54,7 @@ const evidenceLabels: Readonly<Record<EvidenceDomain, string>> = {
 };
 const evidenceAppearance = {
   confirmed: { icon: Check, label: 'Confirmed' },
-  unconfirmed: { icon: CircleHelp, label: 'Not confirmed' },
+  unconfirmed: { icon: QuestionSparkGlyph, label: 'Not confirmed' },
   denied: { icon: ShieldX, label: 'Denied' },
   unavailable: { icon: CircleAlert, label: 'Unavailable' },
   'not-required': { icon: Minus, label: 'Not required' },
@@ -64,7 +66,7 @@ const notices = {
   error: 'The registry could not be checked. Refresh status before taking action.',
 };
 const glyphs = {
-  editor: Paintbrush, scene: Box, media: Clapperboard,
+  editor: BrushGlyph, scene: Box, media: Clapperboard,
   job: Terminal, service: Workflow, assets: FolderOpen,
 };
 const kindLabels = { interactive: 'Interactive', job: 'Job', service: 'Service' };
@@ -157,7 +159,7 @@ function AppInspector({ app, onClose }: {
         </div>
       )}
       <p className="apps-registry-inspector-note">
-        <LockKeyhole aria-hidden="true" size={14} strokeWidth={1.8} />
+        <ProfileLockIcon decorative size={14} strokeWidth={1.8} />
         <span>Declarations alone do not authorize or verify an action.</span>
       </p>
     </section>
@@ -335,7 +337,7 @@ export function AppsRegistryPanel({
         </button>
       </header>
       <p className="apps-registry-readonly">
-        <LockKeyhole aria-hidden="true" size={14} strokeWidth={1.8} />
+        <ProfileLockIcon decorative size={14} strokeWidth={1.8} />
         <span><strong>Read-only.</strong> Registration and execution are unavailable until the scoped registry contract is connected.</span>
       </p>
       {state.kind !== 'ready' ? (

@@ -1,5 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
-import { Download } from 'lucide-react';
+import { DownloadsIcon } from '@auroraview/icons/ui';
 import { useState, type FormEvent } from 'react';
 import { errorMessage, field, primary, secondary } from './client';
 import { validSkillDraft, type SkillDraft } from './chatRequests';
@@ -41,7 +41,7 @@ export default function SkillReview({ draft, onBack }: { draft: SkillDraft; onBa
     {error && <p className="cm-error" role="alert">{error}</p>}
     {output && <p className="cm-export-result" role="status">已导出 <code>{output}</code></p>}
     <button type="submit" className={`${primary} cm-export-button`} disabled={saving || !!output || !validSkillDraft(fields)}>
-      <Download size={15} />{saving ? '正在导出…' : '导出 SKILL.md'}
+      <DownloadsIcon decorative size={15} />{saving ? '正在导出…' : '导出 SKILL.md'}
     </button>
   </form>;
 }

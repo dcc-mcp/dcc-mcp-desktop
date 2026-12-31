@@ -1,5 +1,6 @@
 import { memo, useLayoutEffect, useRef, useState, type FormEvent, type PointerEvent, type RefObject } from 'react';
-import { Pause, Play, Volume2, VolumeX } from 'lucide-react';
+import { PauseStreamIcon, PlayStreamIcon } from '@auroraview/icons/ui';
+import { Volume2, VolumeX } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 function clock(seconds: number) {
@@ -62,7 +63,7 @@ export const VideoControls = memo(function VideoControls({ player, toggle, verti
   return (
     <div className="dcc-video-controls">
       <button type="button" aria-label={playback} title={playback} onClick={toggle}>
-        {playing ? <Pause size={16} /> : <Play size={16} />}
+        {playing ? <PauseStreamIcon decorative size={16} /> : <PlayStreamIcon decorative size={16} />}
       </button>
       <div className="dcc-video-timeline" title={position}>
         <span aria-hidden="true">{elapsed}<span> / {total}</span></span>

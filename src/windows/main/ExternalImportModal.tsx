@@ -1,14 +1,12 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { ChatIcon, DownloadsIcon, TimelineBranchIcon } from '@auroraview/icons/ui';
 import {
   BookOpen,
   Check,
   CheckCircle2,
-  Download,
   Folder,
-  GitBranch,
   Loader2,
-  MessageSquare,
   RefreshCw,
   X,
 } from 'lucide-react';
@@ -232,7 +230,7 @@ export function ExternalImportModal() {
               <div>
                 <div className="mb-2 flex items-center justify-between">
                   <span className="inline-flex items-center gap-1.5 text-[11.5px] font-semibold text-[var(--dcc-secondary)]">
-                    <MessageSquare size={12} />
+                    <ChatIcon decorative size={12} />
                     <span>
                       {t('importer.sessionsHeading', 'Conversations')} ({currentSource.sessions.length})
                     </span>
@@ -295,7 +293,7 @@ export function ExternalImportModal() {
                               )}
                               {sess.git_branch && (
                                 <span className="inline-flex items-center gap-1 font-mono-tabular">
-                                  <GitBranch size={10} />
+                                  <TimelineBranchIcon decorative size={10} />
                                   {sess.git_branch}
                                 </span>
                               )}
@@ -381,7 +379,7 @@ export function ExternalImportModal() {
             onClick={() => void handleImport()}
             className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--dcc-border-strong)] bg-[var(--dcc-text)] px-3.5 py-1.5 text-[11.5px] font-medium text-[var(--dcc-canvas)] transition-opacity hover:opacity-90 disabled:opacity-40"
           >
-            {importing ? <Loader2 size={12} className="animate-spin" /> : <Download size={12} />}
+            {importing ? <Loader2 size={12} className="animate-spin" /> : <DownloadsIcon decorative size={12} />}
             <span>
               {t('importer.importSelected', `Import Selected (${totalSelected})`, {
                 count: totalSelected,

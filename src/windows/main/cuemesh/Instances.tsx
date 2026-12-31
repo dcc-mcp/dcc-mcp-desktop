@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from 'react';
+import { CuemeshMark } from '@auroraview/icons/brand/cuemesh-mark';
 import { Laptop, Plus, Server } from 'lucide-react';
 import { errorMessage, field, primary, secondary } from './client';
 import { instanceAddress, localDefaultAddress, localInstanceId, type RemoteInstance } from './instanceProfiles';
@@ -61,7 +62,7 @@ export default function CueMeshInstances({
 
   return <section className="cm-instance-settings" aria-label="CueMesh 实例设置">
     <div className="cm-gateway-attribution" aria-label="CueMesh 网关服务">
-      <img src="/branding/cuemesh-mark-transparent.svg" alt="" width={30} height={30} />
+      <CuemeshMark size={30} decorative />
       <div>
         <strong>CueMesh 网关服务</strong>
         <p>Agent 对话、工作区与 DCC 连接由你选择的 CueMesh 实例提供。</p>

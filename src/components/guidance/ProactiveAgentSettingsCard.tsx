@@ -1,3 +1,4 @@
+import { AgentSwitch } from '@auroraview/agent-ui/ui-primitives';
 import { Sparkles } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useProactiveAgentStore } from '../../stores/useProactiveAgentStore';
@@ -66,25 +67,10 @@ export function ProactiveAgentSettingsCard() {
                   {row.desc}
                 </p>
               </div>
-              <button
-                type="button"
-                role="switch"
-                data-testid={row.testId}
-                aria-checked={checked}
-                aria-label={row.title}
-                onClick={() => updatePreferences({ [row.key]: !checked })}
-                className={`relative mt-0.5 inline-flex h-[22px] w-[40px] shrink-0 cursor-pointer items-center rounded-full border transition-colors ${
-                  checked
-                    ? 'border-[var(--dcc-link)] bg-[var(--dcc-link)]'
-                    : 'border-[var(--dcc-card-border)] bg-[var(--dcc-card)]'
-                }`}
-              >
-                <span
-                  className={`inline-block h-[16px] w-[16px] transform rounded-full bg-[var(--dcc-canvas)] transition-transform ${
-                    checked ? 'translate-x-[20px]' : 'translate-x-[2px]'
-                  }`}
-                />
-              </button>
+              <div data-testid={row.testId} className="mt-0.5 shrink-0">
+                <AgentSwitch ariaLabel={row.title} checked={checked}
+                  onChange={next => updatePreferences({ [row.key]: next })} />
+              </div>
             </div>
           );
         })}

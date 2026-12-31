@@ -1,11 +1,10 @@
 import { isVoxySkin, nextVoxySkin } from '../../types/workbench';
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { ChatIcon, PinIcon } from '@auroraview/icons/ui';
 import {
   ArrowRight,
   ExternalLink,
-  MessageSquare,
-  Pin,
   RefreshCw,
   X,
 } from 'lucide-react';
@@ -296,7 +295,7 @@ export default function PetApp() {
               title={t('pet.miniChatTitle')}
               className="rounded p-1 hover:bg-white/10 hover:text-white"
             >
-              <MessageSquare size={10.5} />
+              <ChatIcon decorative size={10.5} />
             </button>
             <button
               type="button"
@@ -306,7 +305,7 @@ export default function PetApp() {
                 pinned ? 'text-[#60a5fa]' : 'text-[#9ca3af]'
               }`}
             >
-              <Pin size={10.5} />
+              <PinIcon decorative size={10.5} />
             </button>
             <button
               type="button"

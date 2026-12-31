@@ -1,6 +1,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import './personalMemory.css';
+import { DocumentIcon, DownloadsIcon, SaveIcon } from '@auroraview/icons/ui';
+import { LayersGlyph } from '../../components/ui/choiceIcons';
 import {
   Archive,
   ArrowLeft,
@@ -8,12 +10,8 @@ import {
   BookOpen,
   Check,
   Clock,
-  Download,
-  FileText,
-  Layers,
   Plus,
   RefreshCw,
-  Save,
   Search,
   Trash2,
 } from 'lucide-react';
@@ -317,11 +315,11 @@ function MemoryWorkspace({ onBack }: { onBack?: () => void }) {
             <ArrowLeft size={15} />
           </button>
         )}
-        <FileText size={14} className="shrink-0" />
+        <DocumentIcon decorative size={14} className="shrink-0" />
         <span className="min-w-0 flex-1 truncate font-mono-tabular" title={selectedFilePath}>{selectedFilePath}</span>
         <button type="button" disabled={!draft || saving} onClick={() => void handleSaveEditor()}
           className="inline-flex min-h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-[var(--dcc-ink-btn)] px-3 text-[var(--dcc-ink-btn-fg)] disabled:opacity-50">
-          <Save size={13} />
+          <SaveIcon decorative size={13} />
           {saving ? t('memoryPage.saving') : t('memoryPage.save')}
         </button>
       </div>
@@ -466,7 +464,7 @@ function MemoryWorkspace({ onBack }: { onBack?: () => void }) {
                 {
                   id: 'topics',
                   label: `专题节点 (${personalMemory?.topics?.length ?? 0})`,
-                  icon: Layers,
+                  icon: LayersGlyph,
                 },
                 {
                   id: 'rollouts',
@@ -851,7 +849,7 @@ function MemoryWorkspace({ onBack }: { onBack?: () => void }) {
                         onClick={() => void refreshDocuments(() => importExternalMemory(item))}
                         className="inline-flex items-center gap-1 rounded-full border border-[var(--dcc-border-strong)] bg-[var(--dcc-canvas)] px-2.5 py-1 font-medium text-[var(--dcc-text)] hover:bg-[var(--dcc-active)]"
                       >
-                        {alreadySynced ? <Check size={12} /> : <Download size={12} />}
+                        {alreadySynced ? <Check size={12} /> : <DownloadsIcon decorative size={12} />}
                         <span>{alreadySynced ? '已同步 (点击更新)' : '同步到互通记忆'}</span>
                       </button>
                     </div>

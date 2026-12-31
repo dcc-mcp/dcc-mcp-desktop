@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { ChatIcon, PinIcon, ThemeMoonIcon } from '@auroraview/icons/ui';
 import {
   AlertTriangle,
   Archive,
@@ -7,10 +8,7 @@ import {
   CheckCircle2,
   Clock,
   Inbox,
-  MessageSquare,
-  Moon,
   PauseCircle,
-  Pin,
   Radio,
   RotateCcw,
   Zap,
@@ -149,7 +147,7 @@ export function CueOutboxPanel() {
                 : 'border-[#25252b] bg-[#151518] text-[#71717a]'
             }`}
           >
-            {outboxPolicy.quiet_hours_enabled ? <Moon size={12} /> : <BellOff size={12} />}
+            {outboxPolicy.quiet_hours_enabled ? <ThemeMoonIcon decorative size={12} /> : <BellOff size={12} />}
             <span>{outboxPolicy.quiet_hours_enabled ? '免打扰 22:30–08:30' : '全时段直推'}</span>
           </button>
 
@@ -273,7 +271,7 @@ export function CueOutboxPanel() {
                             item.pinned ? 'text-[#fbbf24]' : ' opacity-0 group-hover:opacity-100'
                           } hover:text-white`}
                         >
-                          <Pin size={11} />
+                          <PinIcon decorative size={11} />
                         </button>
                         <button
                           type="button"
@@ -357,7 +355,7 @@ export function CueOutboxPanel() {
                       }}
                       className="inline-flex items-center gap-1 rounded-[6px] border border-[#303038] bg-[#1c1c21] px-2.5 py-1.5 text-[11px] text-[#d4d4d8] hover:border-[#494954] hover:text-white"
                     >
-                      <MessageSquare size={12} /> 打开关联会话 <ArrowUpRight size={12} />
+                      <ChatIcon decorative size={12} /> 打开关联会话 <ArrowUpRight size={12} />
                     </button>
                   )}
                   {archetype === 'agent-team' && activeItem.target.work_item_id && (

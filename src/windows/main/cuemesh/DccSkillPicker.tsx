@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronDown, Layers } from 'lucide-react';
+import { LayersIcon } from '@auroraview/icons/ui';
+import { ChevronDown } from 'lucide-react';
 import { useOverlayOcclusion } from '../../../lib/useOverlayOcclusion';
 import type { Connection, DccInstance } from './client';
 import {
@@ -71,7 +72,7 @@ export function DccSkillPicker({ connection, instances, current, choice, disable
       setFilter('');
     }}>
     <summary aria-label="选择本轮 DCC 技能">
-      <Layers size={14} aria-hidden="true" />
+      <LayersIcon decorative size={14} />
       <span className="cm-turn-skill-trigger-label">DCC 技能</span>
       <span className="cm-turn-skill-summary" aria-live="polite">{stale ? '目标已变化' : choice?.name ?? '自动'}</span>
       <ChevronDown className="cm-turn-skill-chevron" size={13} aria-hidden="true" />

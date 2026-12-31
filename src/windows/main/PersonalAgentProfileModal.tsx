@@ -6,6 +6,8 @@ import { nextVoxySkin, type VoxySkin } from '../../types/workbench';
 import { AssistantAvatar } from '../../components/AssistantAvatar';
 import type { PersonaState } from '../../vendor/conversation/Persona';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { DocumentIcon } from '@auroraview/icons/ui';
+import { PlanStepsGlyph } from '../../components/ui/choiceIcons';
 import {
   Activity,
   ArrowLeft,
@@ -20,10 +22,8 @@ import {
   Copy,
   Cpu,
   ExternalLink,
-  FileText,
   Heart,
   Link2,
-  ListChecks,
   Pause,
   Pencil,
   Play,
@@ -698,7 +698,7 @@ export function PersonalAgentProfileModal() {
       <div className="shrink-0 px-4 pb-3">
         <div className="dcc-profile-tabs grid w-full grid-cols-4 gap-1 rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] p-1">
           {[
-            { id: 'activity' as const, icon: ListChecks, title: t('agentProfile.activity') },
+            { id: 'activity' as const, icon: PlanStepsGlyph, title: t('agentProfile.activity') },
             { id: 'backend' as const, icon: Cpu, title: t('agentProfile.models') },
             { id: 'identity' as const, icon: Brain, title: t('conversationNav.memory') },
             { id: 'logs' as const, icon: Terminal, title: t('agentProfile.logs') },
@@ -1443,7 +1443,7 @@ export function PersonalAgentProfileModal() {
                     className="flex w-full items-center justify-between rounded-[8px] px-2 py-1.5 text-left text-[12px] text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
                   >
                     <span className="flex min-w-0 items-center gap-2 font-mono-tabular">
-                      <FileText size={12.5} className="shrink-0" />
+                      <DocumentIcon decorative size={12.5} className="shrink-0" />
                       <span className="truncate">{topic.path}</span>
                     </span>
                     <span className="shrink-0 font-mono-tabular text-[10.5px] text-[var(--dcc-muted)]">

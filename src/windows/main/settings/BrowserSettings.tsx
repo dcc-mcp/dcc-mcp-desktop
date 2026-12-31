@@ -1,6 +1,7 @@
 import { useCallback, useState } from 'react';
-import { Eraser, FolderOpen, Link2 } from 'lucide-react';
-import { SettingsSwitch } from '../../../components/settings/SettingsSwitch';
+import { EraserIcon } from '@auroraview/icons/ui';
+import { FolderOpen, Link2 } from 'lucide-react';
+import { AgentSwitch } from '@auroraview/agent-ui/ui-primitives';
 import {
   clearEmbeddedBrowserData,
   BROWSER_PROFILE_DISPLAY_PATH,
@@ -68,7 +69,7 @@ export function BrowserSettingsPage() {
                 关闭时地址栏隐藏 https:// 与结尾斜杠;聚焦输入时始终显示完整地址。
               </p>
             </div>
-            <SettingsSwitch label="显示完整 URL" checked={showFullUrl} onChange={setShowFullUrl} />
+            <AgentSwitch size="sm" ariaLabel="显示完整 URL" checked={showFullUrl} onChange={setShowFullUrl} />
           </div>
 
           <div className={ROW}>
@@ -82,7 +83,7 @@ export function BrowserSettingsPage() {
           </div>
 
           <div className={ROW}>
-            <Eraser size={18} className="shrink-0 text-[var(--dcc-secondary)]" />
+            <EraserIcon decorative size={18} className="shrink-0 text-[var(--dcc-secondary)]" />
             <div className="min-w-0 flex-1">
               <div className="truncate text-[13px] font-medium">清除浏览数据</div>
               <p className="text-[11.5px] text-[var(--dcc-muted)]">

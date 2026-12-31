@@ -1,4 +1,5 @@
 import { memo } from 'react';
+import { CuemeshMark } from '@auroraview/icons/brand/cuemesh-mark';
 import { Sparkles } from 'lucide-react';
 import { agentBrandMark } from './agentBrandMarks';
 
@@ -50,7 +51,7 @@ export const ExternalSourceIcon = memo(function ExternalSourceIcon({
       style={{ width: size, minWidth: size, height: size, flexShrink: 0 }}
     >
       {id === 'cuemesh'
-        ? <img src="/branding/cuemesh-mark-transparent.svg" alt="" width={size} height={size} className="object-contain" />
+        ? <CuemeshMark size={size} decorative />
         : Glyph ? <Glyph size={size} aria-hidden="true" />
         : <Sparkles size={Math.max(12, size - 2)} aria-hidden className="text-[var(--dcc-muted)]" />}
     </span>

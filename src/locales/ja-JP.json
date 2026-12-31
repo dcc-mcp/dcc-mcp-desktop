@@ -1564,14 +1564,7 @@
   "contextBudget": {
     "title": "コンテキスト使用率",
     "memoryFallback": "共有メモリ",
-    "cacheHit": "キャッシュ率",
-    "sessionTotal": "合計トークン",
-    "compactedCount": "{{count}} 回圧縮済み",
-    "compactNow": "今すぐ圧縮",
-    "memoryBtn": "メモリ",
-    "autoCompact": "{{pct}}% 到達時に自動圧縮",
-    "compactedToast": "圧縮完了 · {{saved}} トークン削減",
-    "rateLimits": "レート上限"
+    "compactedToast": "圧縮完了 · {{saved}} トークン削減"
   },
   "threadMenu": {
     "rename": "スレッド名を変更",
@@ -2079,6 +2072,7 @@
       "quickShowcaseDesc": "このバージョンの新機能ガイドや初期設定ウィザードをいつでも再表示できます。"
     },
     "slash": {
+      "menuLabel": "スラッシュコマンド",
       "statusCardTitle": "ステータス",
       "sessionLabel": "セッション:",
       "draftSession": "下書きスレッド（初回送信時に ID を発行）",

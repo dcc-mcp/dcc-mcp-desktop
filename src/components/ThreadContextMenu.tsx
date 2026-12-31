@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { PinIcon } from '@auroraview/icons/ui';
 import {
   Archive,
   Check,
   GitFork,
   History,
   Pencil,
-  Pin,
   PinOff,
   RotateCcw,
   Trash2,
@@ -164,7 +164,7 @@ export function ThreadContextMenu({
             }}
             className="flex w-full items-center gap-2 whitespace-nowrap rounded-[8px] px-2.5 py-1.5 text-left transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
           >
-            {thread.pinned ? <PinOff size={13} className="shrink-0" /> : <Pin size={13} className="shrink-0" />}
+            {thread.pinned ? <PinOff size={13} className="shrink-0" /> : <PinIcon decorative size={13} className="shrink-0" />}
             <span className="truncate">
               {thread.pinned
                 ? t('threadMenu.unpin', 'Unpin')

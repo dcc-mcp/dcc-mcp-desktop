@@ -8,6 +8,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { QuestionSparkGlyph } from '../ui/choiceIcons';
 import {
   AlertTriangle,
   ArrowRight,
@@ -17,7 +18,6 @@ import {
   ChevronRight,
   Clock,
   ExternalLink,
-  HelpCircle,
   Inbox,
   Loader2,
   Lock,
@@ -68,7 +68,7 @@ function statusMeta(
       return {
         label: t('handoffs.status.waitingForInput', 'Waiting for input'),
         colorClass: 'text-[var(--dcc-deferred)]',
-        Icon: HelpCircle,
+        Icon: QuestionSparkGlyph,
       };
     case 'completed':
       return {

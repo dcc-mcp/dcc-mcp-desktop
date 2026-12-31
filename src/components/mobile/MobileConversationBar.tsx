@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import { PanelLeft, PanelRightOpen, Plus, X } from 'lucide-react';
+import { DockLeftIcon } from '@auroraview/icons/ui';
+import { PanelRightOpen, Plus, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useShallow } from 'zustand/react/shallow';
 import { resolveAgentDisplayName, useWorkbenchStore } from '../../stores/useWorkbenchStore';
@@ -103,7 +104,7 @@ export function MobileConversationBar({ open, setOpen, onPreview }: {
   return (
     <header className="flex shrink-0 items-center gap-1 border-b border-[var(--dcc-divider)] bg-[var(--dcc-sidebar)] px-1 pt-[env(safe-area-inset-top)]">
       <button type="button" className={target} aria-label={t('conversationNav.open')} aria-expanded={open} aria-controls={open ? drawerId : undefined}
-        onClick={() => { setProfile(false); setOpen(true); }}><PanelLeft size={18} /></button>
+        onClick={() => { setProfile(false); setOpen(true); }}><DockLeftIcon decorative size={18} /></button>
       <button type="button" className="flex min-h-12 min-w-0 flex-1 items-center gap-2 text-left"
         aria-expanded={profileOpen} onClick={() => setProfile(!profileOpen)}>
         <AssistantAvatar {...appearance} animate={agent === lead && !open} size={36} />

@@ -12,7 +12,12 @@
  * 3. Multimodal VLM aesthetic critics consuming the exported JSON + annotated PNGs
  */
 
+import {
+  blendOverBackground, computeContrastRatio, parseCssColor, type RgbaColor,
+} from '@auroraview/agent-ui/testing';
 import { getTelemetrySummary, type TelemetrySummary } from './telemetryLogger';
+
+export { computeContrastRatio, parseCssColor };
 
 export type AuditSeverity = 'error' | 'warn' | 'info';
 
@@ -64,55 +69,9 @@ export interface UiAuditReport {
   telemetry: TelemetrySummary;
 }
 
-interface RgbColor {
-  r: number;
-  g: number;
-  b: number;
-  a: number;
-}
-
-export function parseCssColor(raw: string): RgbColor | null {
-  const m = raw
-    .trim()
-    .match(/^rgba?\(\s*([\d.]+)\s*[,\s]\s*([\d.]+)\s*[,\s]\s*([\d.]+)(?:\s*[,/]\s*([\d.]+))?\s*\)$/i);
-  if (!m) return null;
-  return {
-    r: Number(m[1]),
-    g: Number(m[2]),
-    b: Number(m[3]),
-    a: m[4] === undefined ? 1 : Number(m[4]),
-  };
-}
-
-function relativeLuminance(c: RgbColor): number {
-  const toLinear = (v: number) => {
-    const s = v / 255;
-    return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
-  };
-  return 0.2126 * toLinear(c.r) + 0.7152 * toLinear(c.g) + 0.0722 * toLinear(c.b);
-}
-
-export function computeContrastRatio(fg: RgbColor, bg: RgbColor): number {
-  const l1 = relativeLuminance(fg);
-  const l2 = relativeLuminance(bg);
-  const lighter = Math.max(l1, l2);
-  const darker = Math.min(l1, l2);
-  return Math.round(((lighter + 0.05) / (darker + 0.05)) * 100) / 100;
-}
-
-function blendOver(fg: RgbColor, bg: RgbColor): RgbColor {
-  const a = Math.max(0, Math.min(1, fg.a));
-  return {
-    r: fg.r * a + bg.r * (1 - a),
-    g: fg.g * a + bg.g * (1 - a),
-    b: fg.b * a + bg.b * (1 - a),
-    a: 1,
-  };
-}
-
-function resolveEffectiveBg(el: Element): RgbColor {
-  const fallback: RgbColor = { r: 27, g: 27, b: 30, a: 1 };
-  const layers: RgbColor[] = [];
+function resolveEffectiveBg(el: Element): RgbaColor {
+  const fallback: RgbaColor = { r: 27, g: 27, b: 30, a: 1 };
+  const layers: RgbaColor[] = [];
   let cur: Element | null = el;
   while (cur && cur.nodeType === 1) {
     const style = window.getComputedStyle(cur);
@@ -125,7 +84,7 @@ function resolveEffectiveBg(el: Element): RgbColor {
   }
   let acc = fallback;
   for (let i = layers.length - 1; i >= 0; i -= 1) {
-    acc = blendOver(layers[i], acc);
+    acc = blendOverBackground(layers[i], acc);
   }
   return acc;
 }
@@ -314,8 +273,7 @@ export function runDomUiAudit(root: ParentNode = document): UiAuditReport {
       const fg = parseCssColor(style.color);
       if (fg && fg.a > 0.2) {
         const bg = resolveEffectiveBg(el);
-        const effectiveFg = fg.a < 0.99 ? blendOver(fg, bg) : fg;
-        const ratio = computeContrastRatio(effectiveFg, bg);
+        const ratio = computeContrastRatio(fg, bg);
         const isLarge = fontSizePx >= 18 || (fontSizePx >= 14 && Number(style.fontWeight) >= 600);
         const minRatio = isLarge ? 3.0 : 3.5;
         if (ratio < minRatio && !el.closest('[disabled], [aria-disabled="true"]')) {

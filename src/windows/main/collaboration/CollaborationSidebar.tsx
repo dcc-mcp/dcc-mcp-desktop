@@ -1,7 +1,8 @@
 import { useEffect, useId, useRef, useState } from 'react';
+import { DockLeftIcon } from '@auroraview/icons/ui';
 import {
   ArrowLeft, Bell, ChevronDown, Columns3, Folder, FolderKanban, GitPullRequest,
-  List, PanelLeft, PanelLeftClose, PanelLeftOpen, Plug, Settings, X,
+  List, PanelLeftClose, PanelLeftOpen, Plug, Settings, X,
 } from 'lucide-react';
 import type { WorkProjectSummary, WorkTrackerSource, WorkTrackerTab } from '@auroraview/agent-ui/work-tracker';
 import { AnchoredPopover } from '../../../components/ui/AnchoredPopover';
@@ -117,7 +118,7 @@ export function CollaborationSidebar(props: Props) {
           data-testid="collaboration-return" onClick={props.onReturn}><ArrowLeft size={17} /></button>
         <button ref={trigger} type="button" aria-expanded={compactOpen} aria-haspopup="dialog" aria-label={nav.openWork}
           onClick={() => setCompactOpen(!compactOpen)} className={row + ' !w-auto !shrink lg:hidden'}>
-          <PanelLeft size={16} className="shrink-0" />
+          <DockLeftIcon decorative size={16} className="shrink-0" />
           <span className="min-w-0 truncate">{nav[tab]}{project !== 'all' && ' · ' + project}</span>
           <ChevronDown size={13} className="shrink-0" />
         </button>

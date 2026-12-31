@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { LayersIcon } from '@auroraview/icons/ui';
 import {
   Activity,
   Check,
@@ -6,7 +7,6 @@ import {
   ChevronUp,
   Cpu,
   ExternalLink,
-  Layers,
   Play,
   Plus,
   RefreshCw,
@@ -427,7 +427,7 @@ export function GatewayCenterPluginPanel({ compact = false }: { compact?: boolea
       <section className="space-y-3.5 rounded-[15px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] p-4 sm:p-5">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
-            <Layers size={15} className="text-[var(--dcc-secondary)]" />
+            <LayersIcon decorative size={15} className="text-[var(--dcc-secondary)]" />
             <h3 className="text-[14px] font-semibold text-[var(--dcc-text)]">
               创作软件实例与 DCC 桥接状态
             </h3>

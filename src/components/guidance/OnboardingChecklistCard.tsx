@@ -1,3 +1,4 @@
+import { AgentUsageRing } from '@auroraview/agent-ui/usage-meter';
 import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Check, RotateCcw } from 'lucide-react';
@@ -130,32 +131,12 @@ export function ChecklistProgressRing({
   total: number;
   size?: number;
 }) {
-  const circumference = 47.12;
-  const ratio = total > 0 ? Math.min(1, completed / total) : 0;
-  const offset = circumference * (1 - ratio);
+  const percent = total > 0 ? (100 * completed) / total : 0;
   return (
-    <svg width={size} height={size} viewBox="0 0 20 20" aria-hidden="true" className="shrink-0">
-      <circle
-        cx="10"
-        cy="10"
-        r="7.5"
-        fill="none"
-        stroke="var(--dcc-divider)"
-        strokeWidth="2.2"
-      />
-      <circle
-        cx="10"
-        cy="10"
-        r="7.5"
-        fill="none"
-        stroke="var(--dcc-connected)"
-        strokeWidth="2.2"
-        strokeDasharray={circumference}
-        strokeDashoffset={offset}
-        strokeLinecap="round"
-        transform="rotate(-90 10 10)"
-      />
-    </svg>
+    <span className="inline-flex shrink-0" aria-hidden="true">
+      <AgentUsageRing size={size} strokeWidth={size * 0.11}
+        items={[{ id: 'checklist', label: `${completed}/${total}`, percent, color: 'var(--dcc-connected)' }]} />
+    </span>
   );
 }
 

@@ -211,7 +211,11 @@ test('attributes CueMesh services in gateway instance settings', async () => {
     const attribution = renderer.root.findByProps({ 'aria-label': 'CueMesh 网关服务' });
     assert.match(textContent(attribution), /CueMesh 网关服务/);
     assert.match(textContent(attribution), /Agent 对话、工作区与 DCC 连接/);
-    assert.equal(renderer.root.findByType('img').props.src, '/branding/cuemesh-mark-transparent.svg');
+    const mark = attribution.findByType('svg');
+    assert.equal(mark.props.viewBox, '0 0 16 16');
+    assert.equal(mark.props['aria-hidden'], true);
+    assert.equal(mark.props.width, 30);
+    assert.equal(attribution.findAllByType('img').length, 0);
   } finally {
     if (renderer) await act(async () => renderer.unmount());
     globalThis.IS_REACT_ACT_ENVIRONMENT = previous;

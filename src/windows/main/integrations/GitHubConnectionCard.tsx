@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { TimelineBranchIcon } from '@auroraview/icons/ui';
 import {
   Bell,
   Check,
   Copy,
   ExternalLink,
-  GitBranch,
   KeyRound,
   Loader2,
   RefreshCw,
@@ -307,7 +307,7 @@ export function GitHubConnectionCard({
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="space-y-1">
           <div className="flex flex-wrap items-center gap-2">
-            <GitBranch size={15} className="text-[var(--dcc-text)]" />
+            <TimelineBranchIcon decorative size={15} className="text-[var(--dcc-text)]" />
             <h3 className="text-[14px] font-semibold text-[var(--dcc-text)]">
               GitHub 账号连接与代码审查自动化
             </h3>

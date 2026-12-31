@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { CheckCircle2, Download, RefreshCw } from 'lucide-react';
+import { DownloadsIcon } from '@auroraview/icons/ui';
+import { CheckCircle2, RefreshCw } from 'lucide-react';
 import { checkDccCuaUpdate, RuntimeUpdateStatus, updateDccCua } from '../../api/tauriCommands';
 
 export default function RuntimeUpdateCard() {
@@ -47,7 +48,7 @@ export default function RuntimeUpdateCard() {
           {status?.latest_version ? ` · latest v${status.latest_version}` : ''}
           {` · ${status?.status ?? 'unknown'}`}
         </span>
-        <button type="button" disabled={busy || !status?.update_supported} onClick={() => void update()} className="flex items-center gap-1 whitespace-nowrap shrink-0 rounded border border-[#35506b] px-2 py-1 text-[#93c5fd] hover:bg-[#172231] disabled:cursor-not-allowed disabled:opacity-40"><Download size={12} />{busy ? '更新中…' : status?.update_available ? '立即升级' : '检查并更新'}</button>
+        <button type="button" disabled={busy || !status?.update_supported} onClick={() => void update()} className="flex items-center gap-1 whitespace-nowrap shrink-0 rounded border border-[#35506b] px-2 py-1 text-[#93c5fd] hover:bg-[#172231] disabled:cursor-not-allowed disabled:opacity-40"><DownloadsIcon decorative size={12} />{busy ? '更新中…' : status?.update_available ? '立即升级' : '检查并更新'}</button>
       </div>
       {(error || status?.message) && <div className={`mt-2 text-[10px] ${error ? 'text-[#fca5a5]' : 'text-[#71717a]'}`}>{error ?? status?.message}</div>}
     </section>

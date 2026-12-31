@@ -1,12 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { RemoteDisplayGlyph, ThemeMoonGlyph, ThemeSunGlyph } from '../ui/choiceIcons';
 import {
   Check,
   ChevronLeft,
   Globe,
-  Monitor,
-  Moon,
-  Sun,
 } from 'lucide-react';
 import { DCC_ECOSYSTEM_CATALOG, DccBrandLogo } from '../DccBrandLogo';
 import DccMcpBrand from '../DccMcpBrand';
@@ -415,9 +413,9 @@ export function OnboardingWizardModal() {
                 <div className="inline-flex rounded-[10px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] p-0.5">
                   {(
                     [
-                      { id: 'system', label: t('guidance.wizard.themeSystem'), icon: Monitor },
-                      { id: 'dark', label: t('guidance.wizard.themeDark'), icon: Moon },
-                      { id: 'light', label: t('guidance.wizard.themeLight'), icon: Sun },
+                      { id: 'system', label: t('guidance.wizard.themeSystem'), icon: RemoteDisplayGlyph },
+                      { id: 'dark', label: t('guidance.wizard.themeDark'), icon: ThemeMoonGlyph },
+                      { id: 'light', label: t('guidance.wizard.themeLight'), icon: ThemeSunGlyph },
                     ] as const
                   ).map(({ id, label, icon: Icon }) => (
                     <button

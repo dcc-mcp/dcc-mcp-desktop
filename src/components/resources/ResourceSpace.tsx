@@ -1,5 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { ArrowLeft, Download, File, FileUp, Presentation, RefreshCw } from 'lucide-react';
+import { DownloadsIcon } from '@auroraview/icons/ui';
+import { ArrowLeft, File, FileUp, Presentation, RefreshCw } from 'lucide-react';
 import type { AgentDeliverableItem } from '@auroraview/agent-ui/deliverables';
 import { cuemeshClient } from '../../api/cuemeshClient';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
@@ -257,7 +258,7 @@ function ResourcePreview({ entry, connectionRevision, onBack, draft, onDraftChan
       <header className="flex shrink-0 items-center gap-2 border-b border-[var(--dcc-divider)] px-2 py-1">
         <button className={tool} type="button" aria-label={labels.back} title={labels.back} onClick={onBack}><ArrowLeft size={16} /></button>
         <span className="min-w-0 flex-1 truncate text-sm" title={entry.name}>{entry.name}</span>
-        {file && <button className={tool} type="button" disabled={downloading} aria-label={labels.download} title={labels.download} onClick={() => void download()}><Download size={16} /></button>}
+        {file && <button className={tool} type="button" disabled={downloading} aria-label={labels.download} title={labels.download} onClick={() => void download()}><DownloadsIcon decorative size={16} /></button>}
       </header>
       {failed && <p role="alert" className="p-3 text-xs">{labels.readFailed}
         {!file && <button className={tool} type="button" onClick={() => setRetry(retry + 1)}>{labels.retry}</button>}
@@ -274,7 +275,7 @@ function ResourcePreview({ entry, connectionRevision, onBack, draft, onDraftChan
             <div className={unavailable}>
               <div className="space-y-2">
                 <p>{labels.unsupported}</p>
-                <button type="button" className={tool} disabled={downloading} onClick={() => void download()}><Download size={15} />{labels.download}</button>
+                <button type="button" className={tool} disabled={downloading} onClick={() => void download()}><DownloadsIcon decorative size={15} />{labels.download}</button>
                 {source.kind === 'workspace' && <button type="button" className={tool} onClick={() => {
                   const state = useWorkbenchStore.getState();
                   if (cuemeshClient.getConnectionRevision() !== connectionRevision || state.liveRosterRevision !== connectionRevision) return;

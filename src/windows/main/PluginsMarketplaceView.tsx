@@ -1,5 +1,6 @@
 import { BUDDY_NAME } from '../../lib/buddyIdentity';
 import { useEffect, useMemo, useState } from 'react';
+import { MoreIcon } from '@auroraview/icons/ui';
 import {
   ArrowLeft,
   ArrowRight,
@@ -7,7 +8,6 @@ import {
   ChevronRight,
   Code2,
   ExternalLink,
-  MoreHorizontal,
   Plus,
   RefreshCw,
   Search,
@@ -1202,7 +1202,7 @@ export function PluginsMarketplaceView() {
                             title="查看插件详情与设置"
                             className="grid h-[28px] w-[28px] place-items-center rounded-full text-[var(--dcc-muted)] hover:bg-[var(--dcc-active)] hover:text-[var(--dcc-text)]"
                           >
-                            <MoreHorizontal size={15} />
+                            <MoreIcon decorative size={15} />
                           </button>
                         ) : (
                           <button

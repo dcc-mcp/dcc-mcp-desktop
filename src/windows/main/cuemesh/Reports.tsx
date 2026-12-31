@@ -1,4 +1,5 @@
-import { ArrowUpRight, CircleCheck, CircleHelp, RefreshCw, TriangleAlert } from 'lucide-react';
+import { QuestionSparkIcon } from '@auroraview/icons/ui';
+import { ArrowUpRight, CircleCheck, RefreshCw, TriangleAlert } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { errorMessage, read, type Connection, type InboxItem, type InboxPage, type TeamRun } from './client';
 
@@ -95,7 +96,7 @@ export default function CueMeshReports({ connection, onOpen }: {
     </header>
     {error && <p className="cm-error" role="alert">{error}</p>}
     {!!needsAttention.length && <section className="cm-report-attention">
-      <h3><CircleHelp size={15} aria-hidden />需要你关注</h3>
+      <h3><QuestionSparkIcon decorative size={15} />需要你关注</h3>
       {entries(needsAttention, true)}
     </section>}
     {!!results.length && <section><h3>近期交付</h3>{entries(results, false)}</section>}

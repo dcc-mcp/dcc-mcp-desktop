@@ -1,4 +1,4 @@
-import { DockLeftIcon, DockRightIcon, MoreIcon, PinIcon } from '@auroraview/icons/ui';
+import { DiffCodeIcon, DockLeftIcon, DockRightIcon, LayersIcon, MoreIcon, PinIcon } from '@auroraview/icons/ui';
 import { cuemeshClient } from '../../api/cuemeshClient';
 import { approvalKey, isDeciding } from '../../lib/approvalDecision';
 import { requestDetails } from '../../lib/turnReceipt';
@@ -34,9 +34,7 @@ import {
   CornerUpLeft,
   Eye,
   FileCode2,
-  FileDiff,
   GitFork,
-  Layers,
   Link2,
   PanelRightOpen,
   Phone,
@@ -66,8 +64,6 @@ import { resolveAssistantTurnPresentation } from '../../lib/assistantTurnPresent
 import { GeneratedImageCard } from '../../components/chat/GeneratedImageCard';
 import { InlineApprovalCard } from '../../components/chat/InlineApprovalCard';
 import {
-  DCC_ECOSYSTEM_CATALOG,
-  DCC_OFFICIAL_LOGO_MAP,
   DccBrandLogo,
   normalizeDccKey,
   resolveDccReferenceMeta,
@@ -107,6 +103,7 @@ import { observeChatSize } from './chatScale';
 import { HomeActions } from './HomeActions';
 import { ComposerSnow } from './ComposerSnow';
 import type { ChatLayout } from './useChatLayout';
+import { formatSourceBadge } from '../../vendor/conversation/sourceBadge';
 import { HybridComposer } from './HybridComposer';
 import { ProactiveAgentCardStrip } from '../../components/guidance/ProactiveAgentCardStrip';
 import { DurableHandoffList } from '../../components/handoffs/DurableHandoffList';
@@ -121,37 +118,6 @@ import { modelChangesByTurn } from '../../stores/modelChanges';
 import { ModelChangeAnnouncer, ModelChangeDivider } from '../../components/chat/ModelChangeDivider';
 import { classifyTurnFailure } from '../../lib/threadLifecycle';
 import { panelSendFailure } from '../../stores/panelSendFailure';
-
-function formatSourceBadge(
-  source?: string,
-  currentSurface = 'desktop',
-): { label: string; dccApp?: string } | null {
-  if (!source) return null;
-  const low = source.trim().toLowerCase();
-  if (!low) return null;
-  if (low === 'desktop') {
-    return currentSurface !== 'desktop' ? { label: '桌面主控台同步' } : null;
-  }
-  if (low === 'feishu') return { label: '飞书同步' };
-  if (low === 'dingtalk') return { label: '钉钉同步' };
-  if (low === 'wecom') return { label: '企微同步' };
-  if (low === 'schedule') return { label: '定时触发' };
-  if (low === 'proactive') return { label: '主动巡检' };
-  if (low === 'autonomy') return { label: '自主推进' };
-
-  const dccKey = normalizeDccKey(low);
-  const catalog = DCC_ECOSYSTEM_CATALOG.find((p) => p.id === dccKey);
-  if (catalog || Object.hasOwn(DCC_OFFICIAL_LOGO_MAP, dccKey)) {
-    const shortName = catalog
-      ? catalog.name.replace(/^(?:Autodesk|Adobe|SideFX|Foundry|Maxon)\s+/i, '')
-      : dccKey.toUpperCase();
-    return {
-      label: dccKey === currentSurface ? `${shortName} 当前面板` : `${shortName} 面板同步`,
-      dccApp: dccKey,
-    };
-  }
-  return { label: source };
-}
 
 /**
  * Resolve a generated-image URL into the attachment shape consumed by `sendPrompt`.
@@ -980,7 +946,7 @@ const TurnItem = memo(function TurnItem({
                 onClick={() => openCodeReviewDiffTab()}
                 className="inline-flex h-[26px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[7px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 text-[11px] font-medium text-[var(--dcc-secondary)] transition-all hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)] active:scale-[0.97]"
               >
-                <FileDiff size={12} strokeWidth={1.65} className="shrink-0" />
+                <DiffCodeIcon decorative size={12} strokeWidth={1.65} className="shrink-0" />
                 <span>查看变更</span>
               </button>
             </div>
@@ -1949,7 +1915,7 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
                   }}
                   className="flex w-full items-center gap-2 rounded-[7px] px-2.5 py-1.5 text-left hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
                 >
-                  <Layers size={12.5} className="shrink-0" />
+                  <LayersIcon decorative size={12.5} className="shrink-0" />
                   <span className="truncate">打开 DCC 实时场景与文件</span>
                 </button>
             </AnchoredPopover>

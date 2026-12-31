@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
+import { LayersIcon } from '@auroraview/icons/ui';
 import {
   History,
-  Layers,
   MessageSquarePlus,
   RefreshCw,
   Search,
@@ -200,7 +200,7 @@ export function ExternalSessionsSettingsPage() {
                   : 'text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
               }`}
             >
-              <Layers size={13} />
+              <LayersIcon decorative size={13} />
             </button>
 
             {providerIds.map((src) => {

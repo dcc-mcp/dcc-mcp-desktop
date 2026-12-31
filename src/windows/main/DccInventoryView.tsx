@@ -1,5 +1,6 @@
 import { memo, useCallback, useEffect, useState } from 'react';
-import { CheckCircle2, Download, RefreshCw, Waypoints, Wrench } from 'lucide-react';
+import { DownloadsIcon } from '@auroraview/icons/ui';
+import { CheckCircle2, RefreshCw, Waypoints, Wrench } from 'lucide-react';
 import { scanDccInstallations, uninstallDccSoftware } from '../../api/tauriCommands';
 import IntegrationIcon from '../../components/IntegrationIcon';
 import { useGatewayStore } from '../../stores/useGatewayStore';
@@ -134,7 +135,7 @@ export default memo(function DccInventoryView({ visible, onOpenInCueMesh, onAskA
             : item.bridge_supported && item.installed && <button type="button" className={button} disabled={!!busyId}
               onClick={() => onAskAgent(dccSetupPrompt('bridge', item))}><Wrench size={13} />用 Agent 安装 Bridge</button>}
           {!item.installed && <button type="button" className={button} disabled={!!busyId}
-            onClick={() => onAskAgent(dccSetupPrompt('software', item))}><Download size={13} />用 Agent 安装软件</button>}
+            onClick={() => onAskAgent(dccSetupPrompt('software', item))}><DownloadsIcon decorative size={13} />用 Agent 安装软件</button>}
           {item.installed && item.bridge_supported && <button type="button" className={button} disabled={!!busyId}
             onClick={() => onAskAgent(dccSetupPrompt('instance', item))}><Waypoints size={13} />用 Agent 启动实例</button>}
           {item.software_uninstall_supported && item.installed && <button type="button" className={button} disabled={!!busyId}

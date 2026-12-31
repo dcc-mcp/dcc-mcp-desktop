@@ -49,6 +49,11 @@ test('the private handoff carries Desktop marks and checksums without connection
     ['SplitSquareHorizontal', 'split-grid'], ['square-split-horizontal', 'split-grid'],
     ['Monitor', 'remote-display'], ['Crop', 'snip-region'], ['Hand', 'handover-control'],
     ['Radio', 'live-stream'], ['Rotate3D', 'orbit-3d'], ['Pause', 'pause-stream'], ['Play', 'play-stream'],
+    ['Download', 'downloads'], ['GitBranch', 'timeline-branch'], ['MessageCircle', 'chat'],
+    ['FileDiff', 'diff-code'], ['ListChecks', 'plan-steps'], ['ClipboardCheck', 'approval-check'],
+    ['LockKeyhole', 'profile-lock'], ['CircleHelp', 'question-spark'], ['HelpCircle', 'question-spark'],
+    ['Paintbrush', 'brush'], ['Eraser', 'eraser'],
+    ['CircleQuestionMark', 'question-spark'], ['Gauge', 'quota-ring'], ['FileSpreadsheet', 'file-spreadsheet'],
   ]) assert.equal(resolve('ui', legacy).src, resolve('ui', current).src);
   assert.equal(new Set(pack.icons.map(item => item.file)).size, new Set(pack.icons.map(item => item.sha256)).size);
   assert.equal(resolve('agent', 'dsh').src, resolve('provider', 'deepseek').src);

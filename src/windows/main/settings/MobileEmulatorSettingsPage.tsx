@@ -1,9 +1,10 @@
+import { AgentSwitch } from '@auroraview/agent-ui/ui-primitives';
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { DownloadsIcon } from '@auroraview/icons/ui';
 import {
   Check,
   Copy,
-  Download,
   ExternalLink,
   FolderOpen,
   Play,
@@ -100,25 +101,8 @@ export function MobileEmulatorSettingsPage() {
               {t('guidance.emulator.enableDesc')}
             </p>
           </div>
-          <button
-            type="button"
-            role="switch"
-            aria-checked={prefs.enabled}
-            onClick={() => updatePrefs({ enabled: !prefs.enabled })}
-            className={`relative mt-0.5 inline-flex h-[20px] w-[36px] shrink-0 items-center rounded-full border transition-colors ${
-              prefs.enabled
-                ? 'border-[var(--dcc-text)] bg-[var(--dcc-ink-btn)]'
-                : 'border-[var(--dcc-border-strong)] bg-[var(--dcc-canvas)]'
-            }`}
-          >
-            <span
-              className={`inline-block h-[14px] w-[14px] rounded-full transition-transform ${
-                prefs.enabled
-                  ? 'translate-x-[18px] bg-[var(--dcc-ink-btn-fg)]'
-                  : 'translate-x-[2px] bg-[var(--dcc-muted)]'
-              }`}
-            />
-          </button>
+          <AgentSwitch size="sm" ariaLabel={t('guidance.emulator.enableTitle')}
+            checked={prefs.enabled} onChange={enabled => updatePrefs({ enabled })} />
         </div>
 
         {/* Availability / Android SDK */}
@@ -250,7 +234,7 @@ export function MobileEmulatorSettingsPage() {
               onClick={() => void handleInstallSkill()}
               className="inline-flex h-[30px] items-center gap-1.5 whitespace-nowrap rounded-[8px] bg-[var(--dcc-ink-btn)] px-3 text-[12px] font-semibold text-[var(--dcc-ink-btn-fg)] transition-opacity hover:opacity-90"
             >
-              {prefs.cliSkillInstalled ? <Check size={12.5} /> : <Download size={12.5} />}
+              {prefs.cliSkillInstalled ? <Check size={12.5} /> : <DownloadsIcon decorative size={12.5} />}
               <span>
                 {prefs.cliSkillInstalled
                   ? t('guidance.orchestration.reinstallBtn')

@@ -2,7 +2,8 @@ import { invoke } from '@tauri-apps/api/core';
 import { emitTo, listen } from '@tauri-apps/api/event';
 import { MessageNotSentError } from '@assistant-ui/react';
 import { AgentWorkspace } from '@auroraview/agent-ui';
-import { Blocks, Bot, ChevronDown, Circle, ListChecks, Settings2, UsersRound, Waypoints } from 'lucide-react';
+import { PlanStepsIcon } from '@auroraview/icons/ui';
+import { Blocks, Bot, ChevronDown, Circle, Settings2, UsersRound, Waypoints } from 'lucide-react';
 import { DockRightIcon } from '@auroraview/icons/ui/dock-right';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import CueMeshReports from './cuemesh/Reports';
@@ -2775,7 +2776,7 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
         </button>
         <button type="button" aria-label="汇报" title="汇报" onClick={() => navigate('reports')}
           aria-current={tab === 'reports' ? 'page' : undefined} disabled={!connection}>
-          <ListChecks size={16} aria-hidden /><span className="cm-action-label">汇报</span>
+          <PlanStepsIcon decorative size={16} /><span className="cm-action-label">汇报</span>
         </button>
         <button type="button" aria-label="设置" title="设置" onClick={() => connection ? openSettings('agents') : openInstanceSettings()}
           aria-current={tab === 'settings' && settingsSection !== 'extensions' ? 'page' : undefined}>

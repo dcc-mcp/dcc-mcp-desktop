@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { Blocks, FileText, Link2, RefreshCw, Search, ShieldAlert, WandSparkles } from 'lucide-react';
+import { DocumentIcon } from '@auroraview/icons/ui';
+import { Blocks, Link2, RefreshCw, Search, ShieldAlert, WandSparkles } from 'lucide-react';
 import { supportsRuntimeProviderFeature } from './chatRequests';
 import {
   errorMessage,
@@ -283,7 +284,7 @@ export default function AgentExtensions({ connection, agent, runtime, locked, on
     {(error || !!resources?.errors.length) && <p role="alert" className="cm-error">{[error, ...(resources?.errors ?? [])].filter(Boolean).join(' · ')}</p>}
     {resources && <>
       <section className="cm-resource-group">
-        <h3><FileText size={16} />Agent Skills</h3>
+        <h3><DocumentIcon decorative size={16} />Agent Skills</h3>
         {resources.skills && <ResourceState list={resources.skills} empty="该 Agent 尚未声明 Skill。" />}
         <ul>{resources.skills?.items?.map((skill) => <li key={skill.id}>
           <div><strong>{skill.name}</strong><small>{[skill.version, skill.description].filter(Boolean).join(' · ') || skill.id}</small></div>
