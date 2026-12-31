@@ -33,7 +33,9 @@ export default i18n;`,
     builder.onResolve({ filter: /^@assistant-ui\/react$/ }, (args) => ({
       path: pathToFileURL(require.resolve(args.path)).href, external: true,
     }));
-    builder.onResolve({ filter: /^@auroraview\/agent-ui$/ }, () => ({ path: 'workspace', namespace: 'mock' }));
+    builder.onResolve({ filter: /^@auroraview\/agent-ui$/ }, ({ path }) => ({
+      path: import.meta.resolve(path), external: true,
+    }));
     installViewFixtures(builder);
     builder.onResolve({ filter: /^\.\/cuemesh\// }, (args) => {
       const name = args.path.split('/').at(-1);
@@ -56,8 +58,6 @@ export default i18n;`,
               revoked: false, proven_callable: false, capabilities: { provider: 'generic-acp' } },
           } });
         };`,
-        workspace: `import React from 'react';
-          export function AgentWorkspace({history, children, preview}) { return React.createElement('test-workspace', null, history, children, preview); }`,
         Thread: `import React, {useState} from 'react';
           export default function Thread({controls, activity, messages, pending, onSend, onCancel, canCancel, enabled, inputEnabled, targets, skills, draft, onDraftApplied}) {
             const [value, setValue] = useState('');
@@ -645,7 +645,7 @@ test('switching sessions during a model write does not lock navigation or apply 
 
 const flushTasks = () => new Promise((resolve) => setImmediate(resolve));
 
-test('a confirmed web address becomes a draft scoped to its session without creating a run', async () => {
+async function openStudioSession(t) {
   const previousWindow = globalThis.window;
   const previousStorage = globalThis.localStorage;
   const previousInvoke = globalThis.__desktopTestInvoke;
@@ -670,24 +670,70 @@ test('a confirmed web address becomes a draft scoped to its session without crea
     return { data, revision: null };
   };
   let renderer;
-  try {
-    const Component = await loadCueMeshComponent();
-    await act(async () => { renderer = create(React.createElement(Component, { visible: true, onManageLocal() {} })); });
-    await act(async () => { renderer.root.findByType('test-sidebar').props.onSession('one'); await flushTasks(); });
-    const ask = renderer.root.findByType('test-studio').props.onAskAgent;
-    assert.equal(typeof ask, 'function');
-    await act(async () => ask({ address: 'https://example.test/reference' }, { signal: new AbortController().signal }));
-    assert.match(renderer.root.findByType('test-thread').props.draft.prompt, /https:\/\/example\.test\/reference/);
-    assert.equal(operations.some(({ kind }) => kind === 'create_run'), false);
-    await act(async () => { renderer.root.findByType('test-sidebar').props.onSession('two'); await flushTasks(); });
-    assert.equal(renderer.root.findByType('test-thread').props.draft, undefined);
-  } finally {
+  t.after(async () => {
     if (renderer) await act(async () => renderer.unmount());
     globalThis.window = previousWindow;
     globalThis.localStorage = previousStorage;
     globalThis.__desktopTestInvoke = previousInvoke;
     globalThis.IS_REACT_ACT_ENVIRONMENT = previousAct;
-  }
+  });
+  const Component = await loadCueMeshComponent();
+  await act(async () => { renderer = create(React.createElement(Component, { visible: true, onManageLocal() {} })); });
+  const selectSession = id => act(async () => {
+    renderer.root.findByType('test-sidebar').props.onSession(id);
+    await flushTasks();
+  });
+  await selectSession('one');
+  return { root: renderer.root, operations, selectSession };
+}
+
+async function pressWorkspaceButton(root, label) {
+  const button = root.findAllByType('button').find(item => (item.props['aria-label'] || textContent(item)) === label);
+  assert.ok(button, label);
+  assert.notEqual(button.props.disabled, true);
+  await act(async () => { button.props.onClick(); await flushTasks(); });
+}
+
+test('a confirmed web address becomes a draft scoped to its session without creating a run', async t => {
+  const { root, operations, selectSession } = await openStudioSession(t);
+  await pressWorkspaceButton(root, '切换 DCC 预览');
+  const ask = root.findByType('test-studio').props.onAskAgent;
+  assert.equal(typeof ask, 'function');
+  await act(async () => ask({ address: 'https://example.test/reference' }, { signal: new AbortController().signal }));
+  assert.match(root.findByType('test-thread').props.draft.prompt, /https:\/\/example\.test\/reference/);
+  assert.equal(operations.some(({ kind }) => kind === 'create_run'), false);
+  await selectSession('two');
+  assert.equal(root.findByType('test-thread').props.draft, undefined);
+});
+
+test('the released workspace keeps the inspector and draft mounted and resets layout on session change', async t => {
+  const { root, operations, selectSession } = await openStudioSession(t);
+  const press = label => pressWorkspaceButton(root, label);
+  const layout = () => root.find(node => typeof node.type === 'string' && node.props['data-live-mode'] != null).props;
+  const input = root.findByType('test-input');
+  await act(async () => { input.props.onChange('artist draft'); });
+  assert.equal(root.findAllByType('test-studio').length, 0);
+  await press('切换 DCC 预览');
+  const studio = root.findByType('test-studio');
+  assert.equal(studio.props.sessionId, 'one');
+  await press('放大预览');
+  assert.notEqual(layout()['data-live-mode'], 'chat-first');
+  await press('固定布局');
+  assert.equal(layout()['data-pinned'], 'true');
+  const dock = layout()['data-dock-side'];
+  await press(dock === 'left' ? '对话靠右' : '对话靠左');
+  assert.notEqual(layout()['data-dock-side'], dock);
+  await press('恢复对话布局');
+  assert.equal(layout()['data-live-mode'], 'chat-first');
+  assert.equal(root.findByType('test-input'), input);
+  assert.equal(root.findByType('test-studio'), studio);
+  assert.equal(input.props.value, 'artist draft');
+  await press('放大预览');
+  assert.equal(layout()['data-pinned'], 'true');
+  await selectSession('two');
+  assert.equal(layout()['data-live-mode'], 'chat-first');
+  assert.equal(layout()['data-pinned'], 'false');
+  assert.equal(operations.some(({ kind }) => kind === 'create_run'), false);
 });
 
 test('opens the main Agent overview with scoped live data and loads its Skills from CueMesh', async () => {
@@ -972,6 +1018,7 @@ test('preserves drafts and refreshes confirmed model options after local or exte
     const afterRun = renderer.root.findAllByType('select').find((item) => item.props['aria-label'] === '模型');
     assert.equal(afterRun.props.value, 'three', 'model must reflect the upstream value after the run');
     const beforeExternalRun = optionReads;
+    await pressWorkspaceButton(renderer.root, '切换 DCC 预览');
     currentRuns = [{ id: 'external', session_id: 'new', kind: 'prompt', status: 'running' }];
     await pollRuns();
     assert.equal(optionReads, beforeExternalRun, 'do not open options while the external run is active');
@@ -1181,6 +1228,7 @@ test('WorkBuddy Enterprise sends text only and hides unsupported local controls'
     assert.equal(thread.props.targets, undefined);
     assert.equal(renderer.root.findAllByType('test-reference-picker').length, 0);
     assert.equal(renderer.root.findAllByType('test-studio').length, 0);
+    assert.equal(renderer.root.findAllByProps({ 'aria-label': '切换 DCC 预览' }).length, 0);
     assert.equal(renderer.root.findAllByType('button').filter((item) => item.children.includes('选择模型和思考强度')).length, 0);
     await act(async () => { await thread.props.onSend('hello'); });
     const run = operations.find((item) => item.kind === 'create_run');
@@ -1292,6 +1340,7 @@ test('provider option switches require explicit flags and avoid unadvertised ACP
     await act(async () => { catalogModel.props.onChange({ target: { value: 'catalog-model' } }); });
     assert.equal(renderer.root.findAllByType('test-reference-picker').length, 1,
       'reference_images=true restores image input');
+    await pressWorkspaceButton(renderer.root, '切换 DCC 预览');
     assert.equal(renderer.root.findAllByType('test-studio').length, 1,
       'dcc_context=true restores DCC controls');
     const optionButton = renderer.root.findAllByType('button')
@@ -1414,6 +1463,7 @@ test('an unknown third-party remote provider allows configured text submission w
     assert.doesNotMatch(controls, /WorkBuddy/);
     assert.equal(renderer.root.findAllByType('test-reference-picker').length, 0);
     assert.equal(renderer.root.findAllByType('test-studio').length, 0);
+    assert.equal(renderer.root.findAllByProps({ 'aria-label': '切换 DCC 预览' }).length, 0);
     assert.equal(renderer.root.findAllByProps({ 'aria-label': '模型' }).length, 0);
     assert.equal(renderer.root.findAllByProps({ 'aria-label': '思考强度' }).length, 0);
     assert.ok(!operations.some((operation) => ['options', 'session_acp_options'].includes(operation.kind)));
@@ -1608,6 +1658,7 @@ test('opens an active subagent and returns to its parent without cancelling its 
     const subagentToggle = renderer.root.findByProps({ 'aria-label': '切换子智能体列表' });
     await act(async () => subagentToggle.props.onClick());
     const rail = renderer.root.findByProps({ 'aria-label': '子智能体' });
+    assert.equal(renderer.root.findAllByProps({ className: 'av-live-launch' }).length, 0);
     let activity = rail.findByType('test-subagents');
     assert.equal(activity.props.state.children[0].session_id, 'child');
     assert.equal(activity.props.resultSessionIds.has('child'), true, 'the parent replays the child result notification');
