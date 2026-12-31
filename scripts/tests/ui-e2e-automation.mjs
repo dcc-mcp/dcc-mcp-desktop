@@ -877,9 +877,9 @@ async function runUiSuite(argv) {
       );
       await cdp.eval(`document.querySelector('[data-testid="reasoning-mode-hidden"]').click()`);
       await cdp.waitFor(
-        `document.body.innerText.includes('已读')`,
+        `document.querySelector('[data-testid="reasoning-mode-hidden"]')?.getAttribute('aria-pressed') === 'true' && /正在输入|Typing/i.test(document.querySelector('[data-testid="activity-style-preview"]')?.textContent || '')`,
         3000,
-        'Muse IM read-receipt preview rendered',
+        'Hidden execution preview rendered',
       );
       if (opts.outDir) await cdp.screenshot(path.join(opts.outDir, '04-codex-settings.png'));
 

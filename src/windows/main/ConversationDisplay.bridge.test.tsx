@@ -6,13 +6,16 @@ import { flushSync } from 'react-dom';
 import { createRoot } from 'react-dom/client';
 import { describe, expect, it, vi } from 'vitest';
 import { cuemeshClient } from '../../api/cuemeshClient';
+import * as sessionPolicyApi from '../../api/sessionPolicy';
+import { SessionPolicyError, type SessionPolicy } from '../../api/sessionPolicy';
 import { pushClientSurfaceActionResult, pushClientSurfaceState, subscribeClientSurfaceActions,
   type ClientSurfaceActionEvent } from '../../api/surfaceBridgeClient';
 import { conversationActions, conversationDisplayRequest, isConversationAction } from '../../lib/conversationDisplay';
 import { INTERFACE_ACTION_CATALOG_VERSION, resolveInterfaceActionCatalog } from '../../lib/interfaceActionCatalog';
+import { useSessionPolicyStore } from '../../stores/sessionPolicy';
 import { parsePersistedMessagesToTurns, readSavedConversationDisplay, useWorkbenchStore as store } from '../../stores/useWorkbenchStore';
 import { CenterChatPane } from './CenterChatPane';
-import { boundConversation } from './assistant/conversationActions';
+import { boundConversation, conversationAction } from './assistant/conversationActions';
 import { dispatchScopedAction } from './assistant/scopedActions';
 
 const id = 'session';
@@ -59,6 +62,159 @@ describe('conversation action boundary', () => {
       store.setState({ threads: [row, { ...row, id: 'second' }] });
       expect(boundConversation(store.getState())).toBeNull();
     } finally { store.setState(initial, true); }
+  });
+
+  it('handles conversation read, write, conflicts, persistence failures, and access review errors', async () => {
+    const initial = store.getState();
+    const policyInitial = useSessionPolicyStore.getState().state;
+    const saved = cuemeshClient.getBaseUrl();
+    const origin = 'http://127.0.0.1:18789';
+    const root = createRoot(document.body.appendChild(document.createElement('div')));
+    const samplePolicy: SessionPolicy = {
+      session_id: id,
+      account_id: 'acct-1',
+      provider: 'codex-app-server',
+      revision: 3,
+      sync_state: 'effective',
+      desired: null,
+      configured: null,
+      effective: null,
+      revoked: false,
+      proven_callable: true,
+      can_write: true,
+      capabilities: {
+        provider: 'codex-app-server',
+        can_readback_native: true,
+        can_apply_permission_mode: true,
+        can_apply_sandbox: true,
+        can_apply_approval_policy: true,
+        supported_permission_modes: [],
+        supported_permission_aliases: [],
+        supported_sandboxes: [],
+        supported_approval_policies: [],
+      },
+    };
+
+    const makeEvent = (
+      action: ClientSurfaceActionEvent['action'],
+      params: Record<string, unknown>,
+      createdAt = new Date().toISOString(),
+    ): ClientSurfaceActionEvent => ({
+      seq: 1, id: 'action', agentId, sessionId: id, runId: 'call', targetClientId: clientId,
+      createdAt, action, params,
+    });
+
+    const seedState = (display: 'hidden' | 'expanded' = 'hidden') => {
+      store.setState({
+        cuemeshOnline: true, bootstrapPhase: 'ready', railView: 'home', activeThreadId: id,
+        activeAgentId: agentId, leadAgentId: agentId, liveRosterRevision: cuemeshClient.getConnectionRevision(),
+        reasoningDisplayMode: display, reasoningDisplayModeExplicit: true, persistentMode: false,
+        threads: [{ id, agentId, cuemeshSessionId: id, title: '', updatedAt: '', turns: [], eventCursor: 0, running: false }],
+      });
+    };
+
+    try {
+      localStorage.clear();
+      localStorage.setItem('cuemesh_base_url', origin);
+      cuemeshClient.setEndpoint(origin, '', origin);
+      const rev = cuemeshClient.getConnectionRevision();
+      seedState('hidden');
+
+      // Invalid params & expired event
+      expect(await conversationAction(makeEvent('inspect_conversation', { extra: true }), clientId, () => true))
+        .toEqual({ ok: false, error: 'invalid_params' });
+      expect(await conversationAction(
+        makeEvent('inspect_conversation', {}, new Date(Date.now() - 10_000).toISOString()), clientId, () => true,
+      )).toEqual({ ok: false, error: 'stale' });
+
+      const acctSpy = vi.spyOn(cuemeshClient, 'getDisplayAccountScope')
+        .mockResolvedValue({ account: 'acct-1', revision: rev });
+      const metaSpy = vi.spyOn(cuemeshClient, 'getSessionMeta')
+        .mockResolvedValue({ id, agent_id: agentId, status: 'open', archived: false } as never);
+      const policySpy = vi.spyOn(cuemeshClient, 'getSessionPolicy')
+        .mockResolvedValue(samplePolicy);
+
+      // Happy-path read without selected policy (no native host in jsdom)
+      const readRes = await conversationAction(makeEvent('inspect_conversation', {}), clientId, () => true);
+      expect(readRes.ok).toBe(true);
+      expect(readRes.result?.display).toBe('hidden');
+      expect((readRes.result?.fullAccess as { reason?: string } | undefined)?.reason).toBe('hostRequired');
+
+      // Selected policy with stale revision reports stale review when host inspection passes
+      const reviewSpy = vi.spyOn(sessionPolicyApi, 'inspectSessionReview').mockResolvedValue(null);
+      useSessionPolicyStore.setState({
+        state: {
+          ...policyInitial,
+          scope: { connectionRevision: rev, agentId, sessionId: id },
+          policy: { ...samplePolicy, revision: 2 },
+        },
+      });
+      const stalePolicyRes = await conversationAction(makeEvent('inspect_conversation', {}), clientId, () => true);
+      expect(stalePolicyRes.ok).toBe(true);
+      expect((stalePolicyRes.result?.fullAccess as { reason?: string } | undefined)?.reason).toBe('stale');
+
+      // Unselected scope reports continuous or null based on persistentMode
+      useSessionPolicyStore.setState({ state: policyInitial });
+      store.setState({ persistentMode: true });
+      const contRes = await conversationAction(makeEvent('inspect_conversation', {}), clientId, () => true);
+      expect((contRes.result?.fullAccess as { reason?: string } | undefined)?.reason).toBe('continuous');
+      store.setState({ persistentMode: false });
+      reviewSpy.mockRestore();
+
+      // Error mappings in inspectAccess
+      for (const [err, expectedReason] of [
+        [new SessionPolicyError('forbidden'), 'readOnly'],
+        [new SessionPolicyError('legacy'), 'provider'],
+        [new SessionPolicyError('conflict'), 'stale'],
+        [new Error('boom'), 'readFailed'],
+      ] as const) {
+        policySpy.mockRejectedValueOnce(err);
+        const res = await conversationAction(makeEvent('inspect_conversation', {}), clientId, () => true);
+        expect(res.ok).toBe(true);
+        expect((res.result?.fullAccess as { reason?: string } | undefined)?.reason).toBe(expectedReason);
+      }
+
+      // Denied on archived session
+      metaSpy.mockResolvedValueOnce({ id, agent_id: agentId, status: 'open', archived: true } as never);
+      expect(await conversationAction(makeEvent('inspect_conversation', {}), clientId, () => true))
+        .toEqual({ ok: false, error: 'denied' });
+
+      // Write conflict and not_rendered
+      expect(await conversationAction(
+        makeEvent('set_conversation_display', { display: 'expanded', expected_display: 'minimal' }),
+        clientId, () => true,
+      )).toEqual({ ok: false, error: 'display_conflict' });
+      expect(await conversationAction(
+        makeEvent('set_conversation_display', { display: 'expanded', expected_display: 'hidden' }),
+        clientId, () => true,
+      )).toEqual({ ok: false, error: 'not_rendered' });
+
+      // Mounted write happy path
+      flushSync(() => root.render(<CenterChatPane mobile />));
+      const writeRes = await conversationAction(
+        makeEvent('set_conversation_display', { display: 'expanded', expected_display: 'hidden' }),
+        clientId, () => true,
+      );
+      expect(writeRes.ok).toBe(true);
+      expect(writeRes.result?.display).toBe('expanded');
+      expect(readSavedConversationDisplay()).toBe('expanded');
+
+      // Transport error maps to unavailable
+      acctSpy.mockRejectedValueOnce(new Error('network down'));
+      expect(await conversationAction(makeEvent('inspect_conversation', {}), clientId, () => true))
+        .toEqual({ ok: false, error: 'unavailable' });
+
+      acctSpy.mockRestore();
+      metaSpy.mockRestore();
+      policySpy.mockRestore();
+    } finally {
+      root.unmount();
+      localStorage.clear();
+      cuemeshClient.setEndpoint(saved, '', saved);
+      useSessionPolicyStore.setState({ state: policyInitial });
+      store.setState(initial, true);
+      vi.restoreAllMocks();
+    }
   });
 });
 
