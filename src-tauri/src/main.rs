@@ -1817,7 +1817,7 @@ mod startup_lifecycle_tests {
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc::{self, Receiver};
-    use std::sync::Mutex;
+    use std::sync::{Mutex, MutexGuard};
     use std::thread::{self, JoinHandle};
     use std::time::Duration;
 
@@ -2162,8 +2162,9 @@ mod startup_lifecycle_tests {
         }
     }
 
-    struct LifecycleFixture {
-        _env_lock: std::sync::MutexGuard<'static, ()>,
+    struct LifecycleFixture<'scope> {
+        // Borrow the caller's lock so both environment guards are restored before unlock.
+        _env_lock: &'scope MutexGuard<'static, ()>,
         _port: EnvVarGuard,
         _registry: EnvVarGuard,
         registry_dir: PathBuf,
@@ -2171,9 +2172,8 @@ mod startup_lifecycle_tests {
         app: tauri::App<tauri::test::MockRuntime>,
     }
 
-    impl LifecycleFixture {
-        fn new(response_delay: Duration) -> Self {
-            let env_lock = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    impl<'scope> LifecycleFixture<'scope> {
+        fn new(env_lock: &'scope MutexGuard<'static, ()>, response_delay: Duration) -> Self {
             let gateway = FakeGateway::start(response_delay);
             let registry_dir = std::env::temp_dir().join(format!(
                 "dcc-desktop-startup-lifecycle-{}-{}",
@@ -2210,7 +2210,7 @@ mod startup_lifecycle_tests {
         }
     }
 
-    impl Drop for LifecycleFixture {
+    impl Drop for LifecycleFixture<'_> {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.registry_dir);
         }
@@ -2218,7 +2218,8 @@ mod startup_lifecycle_tests {
 
     #[test]
     fn repeated_background_start_reuses_the_active_gateway() {
-        let fixture = LifecycleFixture::new(Duration::ZERO);
+        let env_lock = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let fixture = LifecycleFixture::new(&env_lock, Duration::ZERO);
         let manager = fixture.manager();
 
         let first =
@@ -2238,7 +2239,8 @@ mod startup_lifecycle_tests {
 
     #[test]
     fn shutdown_wins_while_start_is_observing_and_blocks_later_starts() {
-        let fixture = LifecycleFixture::new(Duration::from_millis(500));
+        let env_lock = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let fixture = LifecycleFixture::new(&env_lock, Duration::from_millis(500));
         let manager = fixture.manager();
         let first_start = start_gateway_in_background(Arc::clone(&manager));
         fixture.gateway.wait_until_requested();
@@ -2293,18 +2295,28 @@ mod startup_lifecycle_tests {
         assert_eq!(started.binary, sidecar::INPROC_GATEWAY_BINARY);
         assert_eq!(started.pid, Some(std::process::id()));
 
-        let inspection = manager.inspect();
-        assert!(
-            inspection.health.verified,
-            "in-process gateway identity and FileRegistry sentinel must agree: {:?}",
-            inspection
-        );
+        let assert_gateway_identity = || {
+            let inspection = manager.inspect();
+            assert_eq!(inspection.status.port, port);
+            assert_eq!(
+                inspection.status.registry.configured_dir.as_deref(),
+                Some(registry_dir.to_string_lossy().as_ref())
+            );
+            assert!(
+                inspection.health.verified,
+                "in-process gateway identity and FileRegistry sentinel must agree: {:?}",
+                inspection
+            );
+            assert_eq!(inspection.health.pid, Some(std::process::id()));
+        };
+        assert_gateway_identity();
 
         let restarted = manager
             .restart()
             .expect("in-process gateway restart failed");
         assert_eq!(restarted.state, sidecar::SidecarState::Running);
         assert_eq!(restarted.mode, "inproc");
+        assert_gateway_identity();
 
         let stopped = manager.shutdown();
         assert_eq!(stopped.state, sidecar::SidecarState::Stopped);
