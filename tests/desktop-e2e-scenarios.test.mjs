@@ -723,6 +723,91 @@ test('extractBoundedTurnMarker avoids runtime preamble and filesystem paths acro
   assert.equal(turn2Text.includes('C:\\synthetic\\workspace'), false);
 });
 
+test('createAcpFixtureHandler routes directives from the current turn only, ignoring replayed history', () => {
+  let startedTimers = 0;
+  const frames = [];
+  const handle = createAcpFixtureHandler({
+    send: (msg) => frames.push(msg),
+    setIntervalFn: () => {
+      startedTimers += 1;
+      return startedTimers;
+    },
+    clearIntervalFn: () => {},
+  });
+  handle({ jsonrpc: '2.0', id: 1, method: 'session/new' });
+  const sessionId = frames.at(-1).result.sessionId;
+
+  // Multi-part replayed prompt: earlier part has LONG_STREAM, latest part has TRIGGER_APPROVAL.
+  handle({
+    jsonrpc: '2.0',
+    id: 2,
+    method: 'session/prompt',
+    params: {
+      sessionId,
+      prompt: [
+        { type: 'text', text: 'History:\nUser: LONG_STREAM inspect every bone weight\nAssistant: [cancelled]' },
+        { type: 'text', text: 'TRIGGER_APPROVAL run Maya export check' },
+      ],
+    },
+  });
+  assert.equal(startedTimers, 0, 'Replayed LONG_STREAM in history must not start a stream timer');
+  const perm1 = frames.at(-1);
+  assert.equal(perm1.method, 'session/request_permission');
+  handle({ jsonrpc: '2.0', id: perm1.id, result: { outcome: { outcome: 'selected', optionId: 'allow_once' } } });
+
+  // Single-string replayed transcript: earlier lines have LONG_STREAM, final line has TRIGGER_APPROVAL.
+  handle({
+    jsonrpc: '2.0',
+    id: 3,
+    method: 'session/prompt',
+    params: {
+      sessionId,
+      prompt: [
+        {
+          type: 'text',
+          text: [
+            '<conversation_history>',
+            'User: LONG_STREAM inspect every bone weight',
+            'Assistant: chunk-1 chunk-2',
+            '</conversation_history>',
+            'User: TRIGGER_APPROVAL second destructive action',
+          ].join('\n'),
+        },
+      ],
+    },
+  });
+  assert.equal(startedTimers, 0, 'Single-string history with LONG_STREAM must not hijack TRIGGER_APPROVAL');
+  const perm2 = frames.at(-1);
+  assert.equal(perm2.method, 'session/request_permission');
+  handle({ jsonrpc: '2.0', id: perm2.id, result: { outcome: { outcome: 'selected', optionId: 'reject_once' } } });
+
+  // Normal follow-up after replayed history containing both directives must return a normal reply.
+  const beforeFollowUp = frames.length;
+  handle({
+    jsonrpc: '2.0',
+    id: 4,
+    method: 'session/prompt',
+    params: {
+      sessionId,
+      prompt: [
+        {
+          type: 'text',
+          text: 'User: LONG_STREAM old\nUser: TRIGGER_APPROVAL old\nFollow up on export check',
+        },
+      ],
+    },
+  });
+  assert.equal(startedTimers, 0);
+  const followUpFrames = frames.slice(beforeFollowUp);
+  assert.equal(followUpFrames.some((f) => f.method === 'session/request_permission'), false);
+  const followUpText = followUpFrames
+    .filter((f) => f.method === 'session/update')
+    .map((f) => f.params.update.content.text)
+    .join('');
+  assert.match(followUpText, /Deterministic fixture reply/);
+  assert.equal(followUpFrames.at(-1).result.stopReason, 'end_turn');
+});
+
 test('Surface Bridge helpers read native event.id and unwrap inner body.result receipts strictly', () => {
   assert.equal(extractDispatchedActionId({ event: { id: 'evt_123', seq: 7 } }), 'evt_123');
   assert.equal(extractDispatchedActionId({ action: { id: 'act_456' } }), 'act_456');

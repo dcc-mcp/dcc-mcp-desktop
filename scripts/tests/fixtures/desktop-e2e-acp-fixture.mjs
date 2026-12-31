@@ -35,13 +35,8 @@ export function extractPromptText(prompt) {
     .join(' ');
 }
 
-export function extractBoundedTurnMarker(prompt) {
+export function extractCurrentPromptLine(prompt) {
   const fullText = extractPromptText(prompt);
-  const explicitMatch = fullText.match(SYNTHETIC_MARKER_RE);
-  if (explicitMatch) {
-    return explicitMatch[0].slice(0, MAX_TURN_MARKER_LENGTH);
-  }
-
   const candidateText =
     Array.isArray(prompt) && prompt.length > 0
       ? (() => {
@@ -62,10 +57,20 @@ export function extractBoundedTurnMarker(prompt) {
     .filter(Boolean)
     .filter((line) => !/^(?:<\/?[A-Za-z][\w-]*|\[(?:system|runtime|context|instructions)\b|(?:cwd|workspace|workdir|project_dir)\s*:)/i.test(line));
 
-  const selected = (lines.length > 0 ? lines[lines.length - 1] : '')
+  return (lines.length > 0 ? lines[lines.length - 1] : '').trim();
+}
+
+export function extractBoundedTurnMarker(prompt) {
+  const fullText = extractPromptText(prompt);
+  const explicitMatch = fullText.match(SYNTHETIC_MARKER_RE);
+  if (explicitMatch) {
+    return explicitMatch[0].slice(0, MAX_TURN_MARKER_LENGTH);
+  }
+
+  return extractCurrentPromptLine(prompt)
     .replace(PATH_LIKE_RE, '[path]')
-    .trim();
-  return selected.slice(0, MAX_TURN_MARKER_LENGTH);
+    .trim()
+    .slice(0, MAX_TURN_MARKER_LENGTH);
 }
 
 export function createAcpFixtureHandler({
@@ -181,7 +186,9 @@ export function createAcpFixtureHandler({
         state = { turns: [] };
         sessions.set(sessionId, state);
       }
-      const text = extractPromptText(params?.prompt);
+      // Inspect only the current turn's line so replayed session history containing
+      // an earlier LONG_STREAM or TRIGGER_APPROVAL prompt cannot hijack the new turn.
+      const text = extractCurrentPromptLine(params?.prompt);
       const turnNumber = state.turns.length + 1;
       const previousPrompt = state.turns.length > 0 ? state.turns[state.turns.length - 1] : null;
       state.turns.push(extractBoundedTurnMarker(params?.prompt));
