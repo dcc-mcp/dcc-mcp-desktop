@@ -11,6 +11,7 @@ import {
   extractDispatchedActionId,
   filterSessionRunIds,
   finalizeScenarioReportOnError,
+  ISOLATED_ACP_FIXTURE_MODEL_LABEL,
   isRunAdmissionStatus,
   isTransientNavigationError,
   matchPendingApprovalEvent,
@@ -25,6 +26,7 @@ import {
   unwrapSurfaceActionReceipt,
   verifySelectedSessionInSidebar,
   verifyStableSessionHistory,
+  waitForComposerModelReady,
 } from '../scripts/tests/desktop-e2e-scenarios.mjs';
 import {
   buildRealWindowSummary,
@@ -1424,4 +1426,107 @@ test('executeScenario attaches error diagnostics and failure screenshot path', a
   assert.equal(recorded.length, 1);
   assert.deepEqual(recorded[0].diagnostics, { newRunCount: 0, submit: { method: 'button' } });
   assert.equal(recorded[0].failureScreenshot, 'failure-1-send-message.png');
+});
+
+test('waitForComposerModelReady waits until session model is confirmed and fails closed on unready states', async () => {
+  // Positive path: syncing -> pending/unverified -> confirmed expected model label.
+  const states = [
+    {
+      ready: false,
+      reason: 'model_syncing',
+      expectedSessionId: 'ses-1',
+      activeThreadId: 'ses-1',
+      composerFound: true,
+      buttonFound: true,
+      ariaBusy: true,
+      syncingIcon: true,
+      pendingDot: false,
+      modelStatus: null,
+      modelLabel: 'Default model',
+      expectedModelLabel: ISOLATED_ACP_FIXTURE_MODEL_LABEL,
+      modelTriggerLabel: 'Model syncing',
+    },
+    {
+      ready: false,
+      reason: 'model_pending_or_unverified',
+      expectedSessionId: 'ses-1',
+      activeThreadId: 'ses-1',
+      composerFound: true,
+      buttonFound: true,
+      ariaBusy: false,
+      syncingIcon: false,
+      pendingDot: true,
+      modelStatus: 'unverified',
+      modelLabel: 'Needs verification',
+      expectedModelLabel: ISOLATED_ACP_FIXTURE_MODEL_LABEL,
+      modelTriggerLabel: 'Model unverified',
+    },
+    {
+      ready: true,
+      reason: null,
+      expectedSessionId: 'ses-1',
+      activeThreadId: 'ses-1',
+      composerFound: true,
+      buttonFound: true,
+      ariaBusy: false,
+      syncingIcon: false,
+      pendingDot: false,
+      modelStatus: null,
+      modelLabel: ISOLATED_ACP_FIXTURE_MODEL_LABEL,
+      expectedModelLabel: ISOLATED_ACP_FIXTURE_MODEL_LABEL,
+      modelTriggerLabel: `Open model picker: ${ISOLATED_ACP_FIXTURE_MODEL_LABEL}`,
+    },
+  ];
+  let idx = 0;
+  const readyResult = await waitForComposerModelReady({
+    evalJs: async () => states[Math.min(idx++, states.length - 1)],
+    expectedSessionId: 'ses-1',
+    timeoutMs: 200,
+    pollIntervalMs: 5,
+  });
+  assert.equal(readyResult.ready, true);
+  assert.equal(readyResult.modelLabel, ISOLATED_ACP_FIXTURE_MODEL_LABEL);
+  assert.equal(readyResult.attempts, 3);
+
+  // Negative/boundary cases fail closed with structured diagnostics.
+  for (const [reason, extra] of [
+    ['session_mismatch', { activeThreadId: 'ses-other', composerFound: false, buttonFound: false }],
+    ['model_pending_or_unverified', { modelStatus: 'admitted', pendingDot: false }],
+    ['model_label_mismatch', { modelLabel: 'Wrong Model' }],
+    ['model_trigger_missing', { buttonFound: false }],
+  ]) {
+    await assert.rejects(
+      () =>
+        waitForComposerModelReady({
+          evalJs: async () => ({
+            ready: false,
+            reason,
+            expectedSessionId: 'ses-1',
+            activeThreadId: 'ses-1',
+            composerFound: true,
+            buttonFound: true,
+            ariaBusy: false,
+            syncingIcon: false,
+            pendingDot: false,
+            modelStatus: null,
+            modelLabel: ISOLATED_ACP_FIXTURE_MODEL_LABEL,
+            expectedModelLabel: ISOLATED_ACP_FIXTURE_MODEL_LABEL,
+            modelTriggerLabel: 'Token mat_secret123 at C:\\Users\\bob\\model.json',
+            ...extra,
+          }),
+          expectedSessionId: 'ses-1',
+          timeoutMs: 30,
+          pollIntervalMs: 10,
+        }),
+      (err) => {
+        assert.match(err.message, new RegExp(reason));
+        assert.equal(err.diagnostics?.reason, reason);
+        assert.equal(
+          err.diagnostics?.modelTriggerLabel,
+          'Token [redacted-token] at [path]',
+        );
+        return true;
+      },
+    );
+  }
 });

@@ -804,14 +804,125 @@ export async function verifySelectedSessionInSidebar({
   return { reopened, opener: reopenOpener };
 }
 
-async function focusIsolatedSessionInWindow(evalJs, sessionId, sessionTitle) {
+export const ISOLATED_ACP_FIXTURE_MODEL_LABEL = 'E2E Local Fixture Model';
+
+/**
+ * Wait until the composer's model trigger for the target session finishes async
+ * catalog discovery/syncing and displays the confirmed expected model label.
+ */
+export async function waitForComposerModelReady({
+  evalJs,
+  expectedSessionId = null,
+  expectedModelLabel = ISOLATED_ACP_FIXTURE_MODEL_LABEL,
+  timeoutMs = 15000,
+  pollIntervalMs = 100,
+} = {}) {
+  const probeExpr = `(() => {
+    const expectedSid = ${JSON.stringify(expectedSessionId)};
+    const expectedLabel = ${JSON.stringify(expectedModelLabel)};
+    const isVisible = (el) => {
+      if (!el || !el.isConnected) return false;
+      const style = window.getComputedStyle(el);
+      if (style.display === 'none' || style.visibility === 'hidden') return false;
+      const rect = el.getBoundingClientRect();
+      return rect.width > 0 && rect.height > 0;
+    };
+    const activeThreadId = window.__DCC_CONTRACT__?.snapshot?.()?.activeThreadId ?? null;
+    const sessionMatched = expectedSid ? activeThreadId === expectedSid : true;
+    const boxes = [...document.querySelectorAll('textarea[data-testid="composer-input"]')].filter(isVisible);
+    const box = expectedSid
+      ? boxes.find((el) => el.getAttribute('data-session-id') === expectedSid)
+      : (boxes[0] || null);
+    const composerRoot = box?.closest('.dcc-composer') || null;
+    const modelBtn = composerRoot?.querySelector('button[data-tour-anchor="model"]') || null;
+    const ariaBusy = modelBtn ? modelBtn.getAttribute('aria-busy') === 'true' : false;
+    const syncingIcon = modelBtn ? Boolean(modelBtn.querySelector('[data-model-syncing]')) : false;
+    const pendingDot = modelBtn ? Boolean(modelBtn.querySelector('.dcc-model-pending')) : false;
+    const modelStatus = modelBtn ? (modelBtn.getAttribute('data-model-status') || null) : null;
+    const modelLabelEl = modelBtn ? modelBtn.querySelector('.dcc-toolbar-model-label') : null;
+    const modelLabel = modelLabelEl ? (modelLabelEl.textContent || '').trim() || null : null;
+    const modelTriggerLabel = modelBtn ? (modelBtn.getAttribute('aria-label') || '').trim() || null : null;
+    const statusReady = !modelStatus || modelStatus === 'confirmed';
+    const labelReady = expectedLabel ? modelLabel === expectedLabel : Boolean(modelLabel);
+
+    let reason = null;
+    if (!sessionMatched) reason = 'session_mismatch';
+    else if (!box || !composerRoot) reason = 'composer_missing';
+    else if (!modelBtn || !isVisible(modelBtn)) reason = 'model_trigger_missing';
+    else if (ariaBusy || syncingIcon) reason = 'model_syncing';
+    else if (pendingDot || !statusReady) reason = 'model_pending_or_unverified';
+    else if (!labelReady) reason = 'model_label_mismatch';
+
+    return {
+      ready: reason === null,
+      reason,
+      expectedSessionId: expectedSid,
+      activeThreadId,
+      composerFound: Boolean(box && composerRoot),
+      buttonFound: Boolean(modelBtn && isVisible(modelBtn)),
+      ariaBusy,
+      syncingIcon,
+      pendingDot,
+      modelStatus,
+      modelLabel,
+      expectedModelLabel: expectedLabel,
+      modelTriggerLabel,
+    };
+  })()`;
+
+  const deadline = Date.now() + timeoutMs;
+  let attempts = 0;
+  let lastProbe = null;
+  while (Date.now() <= deadline) {
+    attempts += 1;
+    lastProbe = await evalJs(probeExpr);
+    if (lastProbe?.ready === true) {
+      return {
+        ...lastProbe,
+        attempts,
+      };
+    }
+    if (Date.now() + pollIntervalMs > deadline) break;
+    await new Promise((r) => setTimeout(r, pollIntervalMs));
+  }
+
+  const sanitized = lastProbe && typeof lastProbe === 'object'
+    ? {
+        ...lastProbe,
+        modelTriggerLabel:
+          typeof lastProbe.modelTriggerLabel === 'string'
+            ? redactDiagnosticText(lastProbe.modelTriggerLabel)
+            : null,
+        attempts,
+      }
+    : { ready: false, reason: 'probe_empty', expectedSessionId, expectedModelLabel, attempts };
+  const err = new Error(
+    `Timed out after ${timeoutMs}ms waiting for composer model readiness (${sanitized.reason || 'unknown'}): ${JSON.stringify(sanitized)}`,
+  );
+  err.diagnostics = sanitized;
+  throw err;
+}
+
+async function focusIsolatedSessionInWindow(evalJs, sessionId, sessionTitle, options = {}) {
+  const {
+    expectedModelLabel = ISOLATED_ACP_FIXTURE_MODEL_LABEL,
+    modelReadyTimeoutMs = 15000,
+  } = options;
   const candidatesExpr = buildSidebarSessionCandidatesExpr(sessionId);
   const alreadyFocused = await evalJs(`(() => {
     if (window.__DCC_CONTRACT__?.snapshot?.()?.activeThreadId !== ${JSON.stringify(sessionId)}) return false;
     const rows = ${candidatesExpr}.filter((r) => r.visible);
     return rows.length === 1 && rows[0].active === true;
   })()`);
-  if (alreadyFocused) return;
+  if (alreadyFocused) {
+    await waitForComposerModelReady({
+      evalJs,
+      expectedSessionId: sessionId,
+      expectedModelLabel,
+      timeoutMs: modelReadyTimeoutMs,
+    });
+    return;
+  }
 
   const drawerResult = await ensureHistoryDrawerOpen(evalJs, sessionId);
 
@@ -871,6 +982,12 @@ async function focusIsolatedSessionInWindow(evalJs, sessionId, sessionTitle) {
     candidatesExpr,
     initialOpener: drawerResult?.opener ?? null,
     timeoutMs: 8000,
+  });
+  await waitForComposerModelReady({
+    evalJs,
+    expectedSessionId: sessionId,
+    expectedModelLabel,
+    timeoutMs: modelReadyTimeoutMs,
   });
 }
 
