@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { LayersIcon } from '@auroraview/icons/ui';
+import { LayersIcon, PlayStreamIcon } from '@auroraview/icons/ui';
 import {
   Activity,
   Check,
@@ -7,7 +7,6 @@ import {
   ChevronUp,
   Cpu,
   ExternalLink,
-  Play,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -252,7 +251,7 @@ export function GatewayCenterPluginPanel({ compact = false }: { compact?: boolea
                     onClick={() => void handleLifecycle('start')}
                     className="inline-flex h-[30px] items-center gap-1.5 rounded-full bg-[var(--dcc-ink-btn)] px-3.5 text-[12px] font-medium text-[var(--dcc-ink-btn-fg)] hover:opacity-90 disabled:opacity-45"
                   >
-                    <Play size={12} />
+                    <PlayStreamIcon decorative size={12} />
                     <span>启动网关</span>
                   </button>
                 ) : (

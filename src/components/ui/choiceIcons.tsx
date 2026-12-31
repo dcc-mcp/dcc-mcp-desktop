@@ -1,7 +1,7 @@
 import { forwardRef, type ComponentType } from 'react';
 import {
   ApprovalCheckIcon, BrushIcon, ChatIcon, DocumentIcon, DownloadsIcon, LayersIcon,
-  LiveStreamIcon, PinIcon, PlanStepsIcon, ProfileLockIcon, QuestionSparkIcon, RemoteDisplayIcon,
+  LiveStreamIcon, PauseStreamIcon, PinIcon, PlanStepsIcon, ProfileLockIcon, QuestionSparkIcon, RemoteDisplayIcon,
   ThemeMoonIcon, ThemeSunIcon, TimelineBranchIcon, type IconProps,
 } from '@auroraview/icons/ui';
 
@@ -19,6 +19,7 @@ export const DocumentGlyph = /*#__PURE__*/ decorative(DocumentIcon);
 export const DownloadsGlyph = /*#__PURE__*/ decorative(DownloadsIcon);
 export const LayersGlyph = /*#__PURE__*/ decorative(LayersIcon);
 export const LiveStreamGlyph = /*#__PURE__*/ decorative(LiveStreamIcon);
+export const PauseStreamGlyph = /*#__PURE__*/ decorative(PauseStreamIcon);
 export const PinGlyph = /*#__PURE__*/ decorative(PinIcon);
 export const PlanStepsGlyph = /*#__PURE__*/ decorative(PlanStepsIcon);
 export const ProfileLockGlyph = /*#__PURE__*/ decorative(ProfileLockIcon);

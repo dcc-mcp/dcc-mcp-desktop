@@ -27,7 +27,6 @@ import {
   Network,
   Package,
   PanelBottom,
-  Play,
   Plus,
   Puzzle,
   RefreshCw,

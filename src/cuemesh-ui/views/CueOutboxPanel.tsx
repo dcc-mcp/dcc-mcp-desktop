@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { ChatIcon, PinIcon, ThemeMoonIcon } from '@auroraview/icons/ui';
+import { ChatIcon, LiveStreamIcon, PinIcon, ThemeMoonIcon } from '@auroraview/icons/ui';
 import {
   AlertTriangle,
   Archive,
@@ -9,7 +9,6 @@ import {
   Clock,
   Inbox,
   PauseCircle,
-  Radio,
   RotateCcw,
   Zap,
 } from 'lucide-react';
@@ -160,7 +159,7 @@ export function CueOutboxPanel() {
                 : 'border-[#28282f] bg-[#17171a] text-[#a1a1aa] hover:border-[#3c3c45] hover:text-[#ececef]'
             }`}
           >
-            <Radio size={12} />
+            <LiveStreamIcon decorative size={12} />
             <span>机器唤醒队列 ({wakeLog.length})</span>
           </button>
         </div>

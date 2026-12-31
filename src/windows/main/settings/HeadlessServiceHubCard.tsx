@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
-import { LiveStreamIcon } from '@auroraview/icons/ui';
+import { LiveStreamIcon, PlayStreamIcon } from '@auroraview/icons/ui';
 import { LayersGlyph, LiveStreamGlyph } from '../../../components/ui/choiceIcons';
-import { Check, Copy, Cpu, FileCode2, Play, RefreshCw } from 'lucide-react';
+import { Check, Copy, Cpu, FileCode2, RefreshCw } from 'lucide-react';
 import { cuemeshClient } from '../../../api/cuemeshClient';
 import { useWorkbenchStore } from '../../../stores/useWorkbenchStore';
 import type { HeadlessExternalCallRecord, HeadlessServiceStatus } from '../../../types/workbench';
@@ -209,7 +209,7 @@ export function HeadlessServiceHubCard() {
             onClick={() => void runLiveWorkBuddyProbe()}
             className="inline-flex h-[26px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[7px] bg-[var(--dcc-send-bg)] px-2.5 text-[11px] font-medium text-[var(--dcc-send-fg)] hover:opacity-90 disabled:opacity-60"
           >
-            <Play size={10.5} />
+            <PlayStreamIcon decorative size={10.5} />
             <span>{probing ? '调用中…' : '实机模拟 WorkBuddy 调用'}</span>
           </button>
         </div>

@@ -1,13 +1,12 @@
 import { AgentSwitch } from '@auroraview/agent-ui/ui-primitives';
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { DownloadsIcon } from '@auroraview/icons/ui';
+import { DownloadsIcon, PlayStreamIcon } from '@auroraview/icons/ui';
 import {
   Check,
   Copy,
   ExternalLink,
   FolderOpen,
-  Play,
   RefreshCw,
   Smartphone,
   Terminal,
@@ -191,7 +190,7 @@ export function MobileEmulatorSettingsPage() {
               }
               className="inline-flex h-[32px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[8px] bg-[var(--dcc-ink-btn)] px-3 text-[12px] font-semibold text-[var(--dcc-ink-btn-fg)] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-45"
             >
-              <Play size={11.5} />
+              <PlayStreamIcon decorative size={11.5} />
               <span>
                 {prefs.defaultDevice === 'webview_mobile'
                   ? '打开移动预览'

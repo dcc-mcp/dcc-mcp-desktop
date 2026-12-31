@@ -9,7 +9,7 @@ import { CompositionBoundary } from '@auroraview/agent-ui';
 import { referenceImageDelivery } from './cuemesh/chatRequests';
 import type { AgentRuntime } from './cuemesh/client';
 import { AgentSlashCommandPalette, type AgentMatchedSlashCommand } from '@auroraview/agent-ui/composer-slash';
-import { ChatIcon, MoreIcon, QuotaRingIcon, SpotlightTourIcon } from '@auroraview/icons/ui';
+import { ChatIcon, MoreIcon, PlayStreamIcon, QuotaRingIcon, SpotlightTourIcon } from '@auroraview/icons/ui';
 import { AgentVoiceModalityPill } from '@auroraview/agent-ui/composer-controls';
 import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -34,7 +34,6 @@ import {
   Mic,
   Minimize2,
   Pencil,
-  Play,
   Plus,
   RotateCcw,
   Search,
@@ -1503,7 +1502,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
                 title="立即推进该目标"
                 className="grid h-6 w-6 place-items-center rounded-md hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
               >
-                <Play size={11.5} />
+                <PlayStreamIcon decorative size={11.5} />
               </button>
               <button
                 type="button"

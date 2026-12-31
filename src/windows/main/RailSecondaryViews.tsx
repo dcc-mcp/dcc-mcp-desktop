@@ -1,3 +1,4 @@
+import { PlayStreamIcon } from '@auroraview/icons/ui';
 import { BUDDY_NAME } from '../../lib/buddyIdentity';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -5,7 +6,6 @@ import {
   Bot,
   CalendarClock,
   Clock,
-  Play,
   Plus,
   Send,
   Trash2,
@@ -271,7 +271,7 @@ export function RailSecondaryView({ onReturnToChat }: { onReturnToChat?: () => v
                           onClick={() => void runAutomationJobNow(job.id)}
                           className="inline-flex items-center gap-1.5 rounded-full bg-[var(--dcc-ink-btn)] px-3.5 py-1.5 text-[12px] font-medium text-[var(--dcc-ink-btn-fg)] hover:opacity-90"
                         >
-                          <Play size={12} />
+                          <PlayStreamIcon decorative size={12} />
                           <span>立即运行</span>
                         </button>
                         <button

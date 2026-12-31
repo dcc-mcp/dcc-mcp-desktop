@@ -1,3 +1,4 @@
+import { LiveStreamIcon } from '@auroraview/icons/ui';
 import React, { useState } from 'react';
 import {
   Activity,
@@ -6,7 +7,6 @@ import {
   CheckCircle2,
   Database,
   HardDriveDownload,
-  Radio,
   RefreshCw,
   RotateCcw,
   Server,
@@ -144,7 +144,7 @@ export function CueRuntimeSettingsPanel({
                 >
                   <div>
                     <div className="flex items-center gap-2 text-[13px] font-semibold text-[#ececef]">
-                      <Radio
+                      <LiveStreamIcon decorative
                         size={13}
                         className={ch.connected ? 'text-[#22c55e]' : 'text-[#71717a]'}
                       />

@@ -4,9 +4,18 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { surfaceAliases, workspaceToolIcons } from '../scripts/workspace-tool-icons.mjs';
 import { packHostIcons } from '../scripts/pack-host-icons.mjs';
 import studio from '@auroraview/icons/manifest.json' with { type: 'json' };
 import { createAgentHostIconResolver } from '@auroraview/icons/host';
+
+test('production controls import shared Studio glyphs directly', () => {
+  const aliases = new Set([...surfaceAliases.values()].flat());
+  const repeated = workspaceToolIcons(process.cwd())
+    .flatMap(item => [...item.aliases])
+    .filter(name => aliases.has(name));
+  assert.deepEqual(repeated, [], 'Use the matching @auroraview/icons/ui export for these Lucide aliases');
+});
 
 test('the private handoff carries Desktop marks and checksums without connection metadata', async t => {
   const parent = mkdtempSync(path.join(tmpdir(), 'buddy-icon-test-'));

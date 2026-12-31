@@ -1,10 +1,10 @@
+import { PlayStreamIcon } from '@auroraview/icons/ui';
 import { BUDDY_NAME } from '../../lib/buddyIdentity';
 import { useState } from 'react';
 import {
   CalendarClock,
   CheckCircle2,
   CircleDot,
-  Play,
   Plus,
   Sparkles,
   Trash2,
@@ -198,7 +198,7 @@ export function MuseGoalsDrawer() {
                           onClick={() => void runAutonomyTask(task.id)}
                           className="inline-flex items-center gap-1 rounded-full bg-[var(--dcc-ink-btn)] px-2.5 py-1 text-[11px] font-medium text-[var(--dcc-ink-btn-fg)] hover:opacity-90"
                         >
-                          <Play size={10.5} />
+                          <PlayStreamIcon decorative size={10.5} />
                           <span>立即推进</span>
                         </button>
                         <button

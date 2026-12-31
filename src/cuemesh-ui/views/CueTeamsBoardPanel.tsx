@@ -1,3 +1,4 @@
+import { PlayStreamIcon } from '@auroraview/icons/ui';
 import { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
@@ -12,7 +13,6 @@ import {
   Kanban,
   KeyRound,
   Lock,
-  Play,
   Plus,
   Square,
   Trash2,
@@ -626,7 +626,7 @@ export function CueTeamsBoardPanel() {
                       }
                       className="inline-flex items-center gap-1.5 rounded-[6px] bg-[#ececef] px-3 py-1.5 text-[11px] font-semibold text-[#111112] hover:bg-white"
                     >
-                      <Play size={12} /> 启动接力运行
+                      <PlayStreamIcon decorative size={12} /> 启动接力运行
                     </button>
                   </div>
                 </div>

@@ -1,3 +1,4 @@
+import { PauseStreamIcon, PlayStreamIcon } from '@auroraview/icons/ui';
 import { AgentSwitch } from '@auroraview/agent-ui/ui-primitives';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
@@ -6,8 +7,6 @@ import {
   Bell,
   ChevronDown,
   LoaderCircle,
-  Pause,
-  Play,
   Plus,
   RefreshCw,
   ScrollText,
@@ -548,7 +547,7 @@ export function ScriptAutomationSettings() {
                   onClick={() => void runNow(task)}
                   title="Run now"
                 >
-                  {busy === task.id ? <LoaderCircle size={13} className="animate-spin" /> : <Play size={13} />}
+                  {busy === task.id ? <LoaderCircle size={13} className="animate-spin" /> : <PlayStreamIcon decorative size={13} />}
                   Run
                 </button>
                 <button className={BTN} onClick={() => void loadLogs(task.id)} title="Logs">
@@ -589,7 +588,7 @@ export function ScriptAutomationSettings() {
                     <div key={`${log.startedAt}-${idx}`} className="text-[11px]">
                       <div className="flex items-center gap-2">
                         <span className={log.status === 'ok' ? 'text-[var(--dcc-text)]' : 'text-[var(--dcc-failed)]'}>
-                          {log.status === 'ok' ? <Play size={11} /> : <Pause size={11} />}
+                          {log.status === 'ok' ? <PlayStreamIcon decorative size={11} /> : <PauseStreamIcon decorative size={11} />}
                         </span>
                         <span>{formatTime(log.startedAt)}</span>
                         <span className={MUTED}>{durationLabel(log.durationMs)}</span>

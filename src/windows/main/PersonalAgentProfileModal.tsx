@@ -6,7 +6,7 @@ import { nextVoxySkin, type VoxySkin } from '../../types/workbench';
 import { AssistantAvatar } from '../../components/AssistantAvatar';
 import type { PersonaState } from '../../vendor/conversation/Persona';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { DocumentIcon } from '@auroraview/icons/ui';
+import { DocumentIcon, PauseStreamIcon, PlayStreamIcon } from '@auroraview/icons/ui';
 import { PlanStepsGlyph } from '../../components/ui/choiceIcons';
 import {
   Activity,
@@ -24,9 +24,7 @@ import {
   ExternalLink,
   Heart,
   Link2,
-  Pause,
   Pencil,
-  Play,
   Plus,
   RefreshCw,
   Search,
@@ -748,7 +746,7 @@ export function PersonalAgentProfileModal() {
                   title="立即触发执行"
                   className="inline-flex h-[26px] items-center gap-1 rounded-full border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] px-2.5 text-[11px] font-medium text-[var(--dcc-text)] hover:bg-[var(--dcc-active)]"
                 >
-                  <Play size={11} />
+                  <PlayStreamIcon decorative size={11} />
                   <span>运行</span>
                 </button>
                 <button
@@ -762,7 +760,7 @@ export function PersonalAgentProfileModal() {
                   title={selectedAutomation.enabled ? '暂停任务' : '恢复启用'}
                   className="grid h-[26px] w-[26px] place-items-center rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]"
                 >
-                  {selectedAutomation.enabled ? <Pause size={11.5} /> : <Play size={11.5} />}
+                  {selectedAutomation.enabled ? <PauseStreamIcon decorative size={11.5} /> : <PlayStreamIcon decorative size={11.5} />}
                 </button>
               </div>
             </div>
@@ -1101,7 +1099,7 @@ export function PersonalAgentProfileModal() {
                             onClick={() => void runAutonomyTask(task.id)}
                             className="grid h-6 w-6 place-items-center rounded-md border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]"
                           >
-                            <Play size={10.5} />
+                            <PlayStreamIcon decorative size={10.5} />
                           </button>
                         )}
                         <button
