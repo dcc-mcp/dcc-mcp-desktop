@@ -392,6 +392,311 @@ function buildSidebarSessionCandidatesExpr(sessionId) {
   })()`;
 }
 
+const HISTORY_DRAWER_OPENER_PRIORITY = [
+  'chat-pane-toggle',
+  'sidebar-restore',
+  'chat-rail-toggle',
+  'layout-more',
+];
+
+export function resolveHistoryDrawerOpener(controls) {
+  const items = Array.isArray(controls) ? controls : [];
+  for (const kind of HISTORY_DRAWER_OPENER_PRIORITY) {
+    const visible = items.filter((item) => item && item.kind === kind && item.visible === true);
+    if (visible.length === 0) continue;
+    if (visible.length > 1) {
+      return {
+        ok: false,
+        mode: null,
+        count: visible.length,
+        match: null,
+        reason: `Ambiguous visible history drawer opener "${kind}": expected 1, found ${visible.length}`,
+      };
+    }
+    return {
+      ok: true,
+      mode: kind === 'layout-more' ? 'menu' : 'direct',
+      count: 1,
+      match: visible[0],
+      reason: null,
+    };
+  }
+  return {
+    ok: false,
+    mode: null,
+    count: 0,
+    match: null,
+    reason: 'No visible history drawer opener control found',
+  };
+}
+
+export function classifySidebarSessionLookupFailure(diag = {}) {
+  const navPresent = Boolean(diag.navPresent);
+  const navExpanded = typeof diag.navExpanded === 'boolean' ? diag.navExpanded : null;
+  const navStacked = Boolean(diag.navStacked);
+  const drawerMounted = Boolean(diag.drawerMounted);
+  const drawerInert = typeof diag.drawerInert === 'boolean' ? diag.drawerInert : null;
+  const drawerAriaHidden =
+    diag.drawerAriaHidden === 'true' || diag.drawerAriaHidden === 'false'
+      ? diag.drawerAriaHidden
+      : null;
+  const drawerVisible = Boolean(diag.drawerVisible);
+  const openerAttempted = typeof diag.openerAttempted === 'string' ? diag.openerAttempted : null;
+  const museHistorySectionPresent = Boolean(diag.museHistorySectionPresent);
+  const museHistoryRowCount = Number.isFinite(diag.museHistoryRowCount) ? diag.museHistoryRowCount : 0;
+  const studioThreadRowCount = Number.isFinite(diag.studioThreadRowCount) ? diag.studioThreadRowCount : 0;
+  const projectGroupCount = Number.isFinite(diag.projectGroupCount) ? diag.projectGroupCount : 0;
+  const collapsedProjectGroupCount = Number.isFinite(diag.collapsedProjectGroupCount)
+    ? diag.collapsedProjectGroupCount
+    : 0;
+  const searchQueryActive = Boolean(diag.searchQueryActive);
+  const targetCandidateCount = Number.isFinite(diag.targetCandidateCount) ? diag.targetCandidateCount : 0;
+  const targetVisibleCount = Number.isFinite(diag.targetVisibleCount) ? diag.targetVisibleCount : 0;
+  const targetHiddenCount = Number.isFinite(diag.targetHiddenCount) ? diag.targetHiddenCount : 0;
+
+  let category = 'row_missing_with_populated_list';
+  if (navPresent && !drawerMounted) {
+    category = 'drawer_not_mounted';
+  } else if (
+    drawerMounted &&
+    (drawerInert === true || drawerAriaHidden === 'true' || !drawerVisible || navExpanded === false)
+  ) {
+    category = 'drawer_not_interactive';
+  } else if (targetVisibleCount > 1) {
+    category = 'ambiguous_visible_rows';
+  } else if (targetHiddenCount > 0 && targetVisibleCount === 0) {
+    category = 'target_present_but_hidden';
+  } else if (searchQueryActive) {
+    category = 'search_filter_active';
+  } else if (
+    collapsedProjectGroupCount > 0 &&
+    museHistoryRowCount === 0 &&
+    studioThreadRowCount === 0
+  ) {
+    category = 'project_group_collapsed';
+  } else if (museHistoryRowCount === 0 && studioThreadRowCount === 0) {
+    category = 'row_missing_with_empty_list';
+  }
+
+  const sanitized = {
+    category,
+    openerAttempted,
+    navPresent,
+    navExpanded,
+    navStacked,
+    drawerMounted,
+    drawerInert,
+    drawerAriaHidden,
+    drawerVisible,
+    museHistorySectionPresent,
+    museHistoryRowCount,
+    studioThreadRowCount,
+    projectGroupCount,
+    collapsedProjectGroupCount,
+    searchQueryActive,
+    targetCandidateCount,
+    targetVisibleCount,
+    targetHiddenCount,
+  };
+  return {
+    category,
+    state: sanitized,
+    summary: JSON.stringify(sanitized),
+  };
+}
+
+function buildSidebarDrawerStateExpr(sessionId) {
+  return `(() => {
+    const sid = ${JSON.stringify(sessionId)};
+    const escaped = CSS.escape(sid);
+    const isVisible = (el) => {
+      if (!el || !el.isConnected) return false;
+      const style = window.getComputedStyle(el);
+      if (style.display === 'none' || style.visibility === 'hidden') return false;
+      const rect = el.getBoundingClientRect();
+      return rect.width > 0 && rect.height > 0;
+    };
+    const nav = document.querySelector('.dcc-chat-navigation');
+    const drawer = document.querySelector('[data-chat-drawer]');
+    const navExpandedAttr = nav ? nav.getAttribute('data-expanded') : null;
+    const navExpanded = navExpandedAttr === 'true' ? true : navExpandedAttr === 'false' ? false : null;
+    const drawerMounted = Boolean(drawer && drawer.isConnected);
+    const drawerInert = drawerMounted ? drawer.hasAttribute('inert') : null;
+    const drawerAriaHidden = drawerMounted ? drawer.getAttribute('aria-hidden') : null;
+    const drawerVisible = drawerMounted ? isVisible(drawer) : false;
+    const drawerInteractive = Boolean(
+      drawerMounted &&
+      !drawerInert &&
+      drawerAriaHidden !== 'true' &&
+      drawerVisible
+    );
+    const museHistorySection = document.querySelector('[data-testid="muse-history"]');
+    const museHistoryRowCount = document.querySelectorAll('button[data-testid="muse-history-thread"]').length;
+    const studioThreadRowCount = document.querySelectorAll('[data-testid^="thread-row-"] > button').length;
+    const groupContainer = drawerMounted ? drawer : document;
+    const projectSections = groupContainer.querySelectorAll('section[aria-label]');
+    const collapsedProjectGroupCount = groupContainer.querySelectorAll('button[aria-expanded="false"]').length;
+    const searchQueryActive = Boolean(document.querySelector('[data-testid="sidebar-chat-query"]'));
+    const museTargets = [...document.querySelectorAll(\`button[data-testid="muse-history-thread"][data-session-id="\${escaped}"]\`)];
+    const studioTargets = [...document.querySelectorAll(\`[data-testid="thread-row-\${escaped}"] > button\`)];
+    const seen = new Set();
+    let targetCandidateCount = 0;
+    let targetVisibleCount = 0;
+    for (const el of [...museTargets, ...studioTargets]) {
+      if (!el || seen.has(el)) continue;
+      seen.add(el);
+      targetCandidateCount += 1;
+      if (isVisible(el)) targetVisibleCount += 1;
+    }
+    return {
+      navPresent: Boolean(nav && nav.isConnected),
+      navExpanded,
+      navStacked: Boolean(nav && nav.hasAttribute('data-stacked')),
+      drawerMounted,
+      drawerInert,
+      drawerAriaHidden,
+      drawerVisible,
+      drawerInteractive,
+      museHistorySectionPresent: Boolean(museHistorySection && museHistorySection.isConnected),
+      museHistoryRowCount,
+      studioThreadRowCount,
+      projectGroupCount: projectSections.length,
+      collapsedProjectGroupCount,
+      searchQueryActive,
+      targetCandidateCount,
+      targetVisibleCount,
+      targetHiddenCount: Math.max(0, targetCandidateCount - targetVisibleCount),
+    };
+  })()`;
+}
+
+function buildHistoryDrawerOpenersExpr() {
+  return `(() => {
+    const isVisible = (el) => {
+      if (!el || !el.isConnected) return false;
+      const style = window.getComputedStyle(el);
+      if (style.display === 'none' || style.visibility === 'hidden') return false;
+      const rect = el.getBoundingClientRect();
+      return rect.width > 0 && rect.height > 0;
+    };
+    const items = [];
+    const groups = [
+      ['chat-pane-toggle', 'main.dcc-chat-pane button[data-sidebar-toggle]'],
+      ['sidebar-restore', 'button[data-sidebar-restore]'],
+      ['chat-rail-toggle', '[data-chat-rail] button[data-sidebar-toggle]:not([data-sidebar-toggle="avatar"])'],
+      ['layout-more', 'button[data-layout-more]'],
+    ];
+    for (const [kind, selector] of groups) {
+      const list = [...document.querySelectorAll(selector)];
+      list.forEach((el, index) => {
+        items.push({ kind, index, visible: isVisible(el) });
+      });
+    }
+    return items;
+  })()`;
+}
+
+async function ensureHistoryDrawerOpen(evalJs, sessionId) {
+  const stateExpr = buildSidebarDrawerStateExpr(sessionId);
+  const initial = await evalJs(stateExpr);
+  if (initial?.targetVisibleCount > 0 && (!initial.navPresent || initial.drawerInteractive)) {
+    return { opened: false, opener: 'already-open' };
+  }
+  if (!initial?.navPresent) {
+    return { opened: false, opener: 'no-drawer-container' };
+  }
+  if (initial.navExpanded === true && initial.drawerInteractive === true) {
+    return { opened: false, opener: 'already-open' };
+  }
+
+  const controls = await evalJs(buildHistoryDrawerOpenersExpr());
+  const resolved = resolveHistoryDrawerOpener(controls);
+  if (!resolved.ok) {
+    const classified = classifySidebarSessionLookupFailure({
+      ...initial,
+      openerAttempted: 'none',
+    });
+    throw new Error(
+      `${resolved.reason} while opening history drawer [${classified.category}] ${classified.summary}`,
+    );
+  }
+
+  const openerKind = resolved.match.kind;
+  const openerIndex = resolved.match.index;
+  const selectorMap = {
+    'chat-pane-toggle': 'main.dcc-chat-pane button[data-sidebar-toggle]',
+    'sidebar-restore': 'button[data-sidebar-restore]',
+    'chat-rail-toggle': '[data-chat-rail] button[data-sidebar-toggle]:not([data-sidebar-toggle="avatar"])',
+    'layout-more': 'button[data-layout-more]',
+  };
+  const clicked = await evalJs(`(() => {
+    const list = document.querySelectorAll(${JSON.stringify(selectorMap[openerKind])});
+    const target = list[${JSON.stringify(openerIndex)}];
+    if (!target) return false;
+    target.click();
+    return true;
+  })()`);
+  if (!clicked) {
+    const classified = classifySidebarSessionLookupFailure({
+      ...initial,
+      openerAttempted: openerKind,
+    });
+    throw new Error(
+      `Failed to click history drawer opener "${openerKind}" [${classified.category}] ${classified.summary}`,
+    );
+  }
+
+  if (resolved.mode === 'menu') {
+    const menuSelector = 'button[role="menuitem"][aria-keyshortcuts="Control+B"]';
+    await waitUntil(
+      evalJs,
+      `(() => {
+        const items = [...document.querySelectorAll(${JSON.stringify(menuSelector)})].filter((el) => {
+          const style = window.getComputedStyle(el);
+          const rect = el.getBoundingClientRect();
+          return style.display !== 'none' && style.visibility !== 'hidden' && rect.width > 0 && rect.height > 0;
+        });
+        return items.length === 1;
+      })()`,
+      4000,
+      'unique history drawer toggle item visible in layout-more menu',
+    );
+    const menuClicked = await evalJs(`(() => {
+      const items = [...document.querySelectorAll(${JSON.stringify(menuSelector)})].filter((el) => {
+        const style = window.getComputedStyle(el);
+        const rect = el.getBoundingClientRect();
+        return style.display !== 'none' && style.visibility !== 'hidden' && rect.width > 0 && rect.height > 0;
+      });
+      if (items.length !== 1) return false;
+      items[0].click();
+      return true;
+    })()`);
+    assert.equal(menuClicked, true, 'History drawer menu item must be clickable');
+  }
+
+  try {
+    await waitUntil(
+      evalJs,
+      `(() => {
+        const state = ${stateExpr};
+        return state.navExpanded === true && state.drawerInteractive === true;
+      })()`,
+      5000,
+      'history drawer expanded and interactive',
+    );
+  } catch (err) {
+    const afterState = await evalJs(stateExpr).catch(() => initial);
+    const classified = classifySidebarSessionLookupFailure({
+      ...afterState,
+      openerAttempted: openerKind,
+    });
+    throw new Error(
+      `${err instanceof Error ? err.message : String(err)} [${classified.category}] ${classified.summary}`,
+    );
+  }
+  return { opened: true, opener: openerKind };
+}
+
 async function focusIsolatedSessionInWindow(evalJs, sessionId, sessionTitle) {
   const candidatesExpr = buildSidebarSessionCandidatesExpr(sessionId);
   const alreadyFocused = await evalJs(`(() => {
@@ -401,21 +706,40 @@ async function focusIsolatedSessionInWindow(evalJs, sessionId, sessionTitle) {
   })()`);
   if (alreadyFocused) return;
 
-  await waitUntil(
-    evalJs,
-    `(${candidatesExpr}).some((r) => r.visible)`,
-    12000,
-    `isolated ACP session "${sessionTitle}" (${sessionId}) visible in sidebar`,
-  );
+  const drawerResult = await ensureHistoryDrawerOpen(evalJs, sessionId);
+
+  try {
+    await waitUntil(
+      evalJs,
+      `(${candidatesExpr}).some((r) => r.visible)`,
+      12000,
+      `isolated ACP session "${sessionTitle}" (${sessionId}) visible in sidebar`,
+    );
+  } catch (err) {
+    const diag = await evalJs(buildSidebarDrawerStateExpr(sessionId)).catch(() => ({}));
+    const classified = classifySidebarSessionLookupFailure({
+      ...diag,
+      openerAttempted: drawerResult?.opener ?? null,
+    });
+    throw new Error(
+      `${err instanceof Error ? err.message : String(err)} [${classified.category}] ${classified.summary}`,
+    );
+  }
 
   const candidates = await evalJs(candidatesExpr);
   const resolved = resolveIsolatedSessionRowMatch(candidates, sessionId);
-  assert.equal(
-    resolved.ok,
-    true,
-    resolved.reason ||
-      `Isolated ACP session "${sessionTitle}" (${sessionId}) must resolve to a single visible sidebar row`,
-  );
+  if (!resolved.ok) {
+    const diag = await evalJs(buildSidebarDrawerStateExpr(sessionId)).catch(() => ({}));
+    const classified = classifySidebarSessionLookupFailure({
+      ...diag,
+      openerAttempted: drawerResult?.opener ?? null,
+    });
+    assert.equal(
+      resolved.ok,
+      true,
+      `${resolved.reason || `Isolated ACP session "${sessionTitle}" (${sessionId}) must resolve to a single visible sidebar row`} [${classified.category}] ${classified.summary}`,
+    );
+  }
 
   const clicked = await evalJs(`(() => {
     const sid = ${JSON.stringify(sessionId)};

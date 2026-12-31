@@ -6,6 +6,7 @@ import test from 'node:test';
 import {
   assertRunAdmissionResponse,
   classifyScenarioOutcome,
+  classifySidebarSessionLookupFailure,
   executeScenario,
   extractDispatchedActionId,
   filterSessionRunIds,
@@ -14,6 +15,7 @@ import {
   isTransientNavigationError,
   matchPendingApprovalEvent,
   reloadAndWaitForReady,
+  resolveHistoryDrawerOpener,
   resolveIsolatedSessionRowMatch,
   resolveUniqueApprovalOption,
   summarizeScenarioReport,
@@ -890,4 +892,102 @@ test('reloadAndWaitForReady fences old document, retries transient navigation er
       }),
     /Timed out after 300ms waiting for new document ready after Page\.reload/,
   );
+});
+
+test('resolveHistoryDrawerOpener enforces priority, uniqueness, and menu fallback', () => {
+  const pane = { kind: 'chat-pane-toggle', index: 0, visible: true };
+  const restore = { kind: 'sidebar-restore', index: 0, visible: true };
+  const rail = { kind: 'chat-rail-toggle', index: 0, visible: true };
+  const hiddenRail = { kind: 'chat-rail-toggle', index: 1, visible: false };
+  const more = { kind: 'layout-more', index: 0, visible: true };
+
+  // Direct chat-pane toggle wins over lower-priority rail/menu openers.
+  assert.deepEqual(resolveHistoryDrawerOpener([rail, pane, more]), {
+    ok: true,
+    mode: 'direct',
+    count: 1,
+    match: pane,
+    reason: null,
+  });
+
+  // Fallback to sidebar-restore, then chat-rail-toggle (ignoring hidden duplicates), then layout-more menu.
+  assert.deepEqual(resolveHistoryDrawerOpener([rail, restore, more]), {
+    ok: true,
+    mode: 'direct',
+    count: 1,
+    match: restore,
+    reason: null,
+  });
+  assert.deepEqual(resolveHistoryDrawerOpener([hiddenRail, rail, more]), {
+    ok: true,
+    mode: 'direct',
+    count: 1,
+    match: rail,
+    reason: null,
+  });
+  assert.deepEqual(resolveHistoryDrawerOpener([hiddenRail, more]), {
+    ok: true,
+    mode: 'menu',
+    count: 1,
+    match: more,
+    reason: null,
+  });
+
+  // No visible opener fails closed.
+  const none = resolveHistoryDrawerOpener([hiddenRail]);
+  assert.equal(none.ok, false);
+  assert.equal(none.count, 0);
+  assert.equal(none.match, null);
+  assert.match(none.reason, /No visible history drawer opener/);
+
+  // Ambiguous visible openers of the same priority kind fail closed.
+  const dup = resolveHistoryDrawerOpener([pane, { kind: 'chat-pane-toggle', index: 1, visible: true }]);
+  assert.equal(dup.ok, false);
+  assert.equal(dup.count, 2);
+  assert.equal(dup.match, null);
+  assert.match(dup.reason, /Ambiguous visible history drawer opener "chat-pane-toggle"/);
+});
+
+test('classifySidebarSessionLookupFailure categorizes drawer, filter, group, and row states without leaking text', () => {
+  const base = {
+    navPresent: true,
+    navExpanded: true,
+    navStacked: false,
+    drawerMounted: true,
+    drawerInert: false,
+    drawerAriaHidden: 'false',
+    drawerVisible: true,
+    openerAttempted: 'chat-pane-toggle',
+    museHistorySectionPresent: true,
+    museHistoryRowCount: 0,
+    studioThreadRowCount: 0,
+    projectGroupCount: 0,
+    collapsedProjectGroupCount: 0,
+    searchQueryActive: false,
+    targetCandidateCount: 0,
+    targetVisibleCount: 0,
+    targetHiddenCount: 0,
+    secretTitle: 'MUST_NOT_LEAK_SESSION_TITLE',
+    localPath: '/example/private/secret.ma',
+  };
+
+  const cases = [
+    [{ ...base, navExpanded: false, drawerMounted: false, drawerVisible: false }, 'drawer_not_mounted'],
+    [{ ...base, drawerInert: true }, 'drawer_not_interactive'],
+    [{ ...base, drawerAriaHidden: 'true' }, 'drawer_not_interactive'],
+    [{ ...base, targetCandidateCount: 2, targetVisibleCount: 2 }, 'ambiguous_visible_rows'],
+    [{ ...base, targetCandidateCount: 1, targetVisibleCount: 0, targetHiddenCount: 1 }, 'target_present_but_hidden'],
+    [{ ...base, searchQueryActive: true }, 'search_filter_active'],
+    [{ ...base, projectGroupCount: 2, collapsedProjectGroupCount: 1 }, 'project_group_collapsed'],
+    [{ ...base }, 'row_missing_with_empty_list'],
+    [{ ...base, museHistoryRowCount: 3 }, 'row_missing_with_populated_list'],
+  ];
+
+  for (const [input, expectedCategory] of cases) {
+    const out = classifySidebarSessionLookupFailure(input);
+    assert.equal(out.category, expectedCategory);
+    assert.equal(out.summary.includes('MUST_NOT_LEAK_SESSION_TITLE'), false);
+    assert.equal(out.summary.includes('secret.ma'), false);
+    assert.deepEqual(JSON.parse(out.summary).category, expectedCategory);
+  }
 });
