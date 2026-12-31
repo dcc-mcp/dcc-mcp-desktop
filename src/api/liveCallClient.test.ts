@@ -881,6 +881,38 @@ describe('Live voice config and inline approval API clients', () => {
     });
   });
 
+  it.each([
+    [true, true],
+    [false, false],
+    [undefined, undefined],
+    ['true', false],
+  ])('preserves strict boolean voiceModelVerified=%j from start receipt as %j', async (raw, expected) => {
+    mockFetch.mockResolvedValueOnce(
+      jsonResponse({
+        callId: 'call_v',
+        sessionId: 'ses_v',
+        agentId: 'voxy-lead',
+        provider: 'openai',
+        voice: 'coral',
+        voiceModel: 'gpt-realtime-mini',
+        ...(raw !== undefined && { voiceModelVerified: raw }),
+        sdp: 'v=0\r\nanswer',
+        eventsUrl: '/api/v1/live/sessions/call_v/events',
+      }),
+    );
+
+    const started = await startCueMeshLiveSession({
+      sdp: 'v=0\r\noffer',
+      sessionId: 'ses_v',
+      agentId: 'voxy-lead',
+      voice: 'coral',
+      voiceModel: 'gpt-realtime-mini',
+      permissionMode: 'read-only',
+    });
+
+    expect(started.voiceModelVerified).toBe(expected);
+  });
+
   it('forwards an explicit liveVideo binding without inferring capability', async () => {
     mockFetch.mockResolvedValueOnce(jsonResponse({
       callId: 'call_video',

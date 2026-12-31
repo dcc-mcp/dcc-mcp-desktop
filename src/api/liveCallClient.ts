@@ -505,7 +505,7 @@ export async function startCueMeshLiveSession(params: {
       throw new CueMeshLiveError('dcc_target_unconfirmed', 'The DCC call target was not confirmed.', response.status);
     }
   }
-  const { sessionId: admitted, provider, voiceModel, sdp, eventsUrl, voice, liveVideo } = receipt;
+  const { sessionId: admitted, provider, voiceModel, voiceModelVerified, sdp, eventsUrl, voice, liveVideo } = receipt;
   const options = liveOptions(receipt);
   if (pending && recovery && pendingStarts.get(recovery) === pending) recovery.discard();
   return {
@@ -513,6 +513,7 @@ export async function startCueMeshLiveSession(params: {
     sessionId: admitted,
     provider,
     voiceModel,
+    ...(voiceModelVerified !== undefined && { voiceModelVerified: voiceModelVerified === true }),
     sdp,
     eventsUrl,
     voice,

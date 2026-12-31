@@ -154,6 +154,101 @@ describe('models used for a new voice connection', () => {
       voice: clear ? null : 'coral', effort: clear ? 'medium' : 'high',
     }));
   });
+
+  it('uses provider default speech service with an explicit execution model and preserves verified voice receipts', async () => {
+    const f = fixture();
+    configureLiveCallTransportForTest({
+      ...f.hooks,
+      getLiveConfig: async () => ({
+        approval: config.approval,
+        voice_model: null,
+        voice: 'coral',
+        execution_model: 'speech-brain',
+        execution_effort: 'high',
+      }),
+    });
+    f.start.mockResolvedValueOnce({
+      ...receipt('call_default_audio', 'speech-brain'),
+      voiceModel: 'provider-audio-id',
+      voiceModelVerified: true,
+    });
+    await state().toggleCall(options);
+    expect(f.start).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      model: 'speech-brain', effort: 'high', voice: 'coral', voiceModel: null,
+    }));
+    expect(state()).toMatchObject({
+      activeModel: 'speech-brain',
+      activeEffort: 'high',
+      voiceModel: 'provider-audio-id',
+      voiceModelVerified: true,
+      modelFeedback: null,
+    });
+  });
+
+  it('refuses to omit model on dial when an unlisted default exists and no composer fallback is available', async () => {
+    const f = fixture();
+    configureLiveCallTransportForTest({
+      ...f.hooks,
+      getLiveConfig: async () => ({
+        approval: config.approval,
+        execution_model: 'foreign-default',
+      }),
+    });
+    await state().toggleCall({ ...options, callModels: [], model: null, effort: null });
+    expect(f.start).not.toHaveBeenCalled();
+    expect(state()).toMatchObject({ phase: 'error', retrySessionId: sessionId });
+  });
+
+  it.each([
+    ['server_error', new CueMeshLiveError('http_500', 'Config read failed', 500), 'error'],
+    ['auth_denied', new CueMeshLiveError('forbidden', 'Denied', 403), 'error'],
+    ['network_error', new Error('offline'), 'error'],
+    ['legacy_404', new CueMeshLiveError('http_404', 'Not found', 404), 'live'],
+    ['legacy_405', new CueMeshLiveError('http_405', 'Method not allowed', 405), 'live'],
+    ['legacy_501', new CueMeshLiveError('http_501', 'Not implemented', 501), 'live'],
+  ] as const)('handles initial config read %s without silently substituting defaults', async (_name, error, expectedPhase) => {
+    const f = fixture();
+    configureLiveCallTransportForTest({
+      ...f.hooks,
+      getLiveConfig: async () => { throw error; },
+    });
+    await state().toggleCall(options);
+    expect(state().phase).toBe(expectedPhase);
+    if (expectedPhase === 'error') {
+      expect(f.start).not.toHaveBeenCalled();
+    } else {
+      expect(f.start).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        model: 'chat', effort: 'medium', voice: null, voiceModel: null,
+      }));
+    }
+  });
+
+  it.each([
+    ['model_mismatch', { ...receipt('call_m', 'substituted-model'), modelRevision: 0 }, 'unconfirmed'],
+    ['receipt_mismatch', {
+      ...receipt('call_r', 'speech-brain'),
+      modelRevision: 0,
+      lastModelReceipt: {
+        callId: 'call_r', sourceCallId: 'call_r', sessionId, runId: 'run_1',
+        model: 'speech-brain', modelRevision: 0, reportedModel: 'other', status: 'mismatch' as const,
+      },
+    }, 'unconfirmed'],
+    ['receipt_rejected', {
+      ...receipt('call_x', 'speech-brain'),
+      modelRevision: 0,
+      lastModelReceipt: {
+        callId: 'call_x', sourceCallId: 'call_x', sessionId, runId: 'run_2',
+        model: 'speech-brain', modelRevision: 0, reportedModel: 'other', status: 'rejected' as const,
+      },
+    }, 'rejected'],
+  ])('surfaces %s on dial receipt instead of reporting the requested model as confirmed', async (_name, reply, expectedFeedback) => {
+    const f = fixture();
+    configureLiveCallTransportForTest({ ...f.hooks, getLiveConfig: async () => config });
+    f.start.mockResolvedValueOnce(reply);
+    await state().toggleCall(options);
+    expect(state().modelFeedback).toBe(expectedFeedback);
+    expect(state().activeModel).toBe(reply.model);
+  });
 });
 
 describe('recovering an interrupted voice conversation', () => {
