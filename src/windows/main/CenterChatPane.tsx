@@ -217,6 +217,11 @@ function resolveUserBubbleClass(chatSkin: ChatSkinId): string {
   }
 }
 
+// Tracks the single turn that currently owns browser speechSynthesis so a
+// superseded turn unmounting before its async cancellation callback cannot
+// stop the replacement turn's read-aloud.
+let activeReadAloud: { utterance: SpeechSynthesisUtterance; release: () => void } | null = null;
+
 const TurnItem = memo(function TurnItem({
   turn,
   portrait,
@@ -368,10 +373,14 @@ const TurnItem = memo(function TurnItem({
   // must not flip `speakingReply` after a replacement has started speaking.
   const activeUtteranceRef = useRef<SpeechSynthesisUtterance | null>(null);
   useEffect(() => () => {
-    if (!activeUtteranceRef.current) return;
+    const utter = activeUtteranceRef.current;
+    if (!utter) return;
     activeUtteranceRef.current = null;
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      window.speechSynthesis.cancel();
+    if (activeReadAloud?.utterance === utter) {
+      activeReadAloud = null;
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+      }
     }
   }, []);
   const [speechRate, setSpeechRate] = useState<number>(() => {
@@ -406,18 +415,26 @@ const TurnItem = memo(function TurnItem({
       .replace(/\s+/g, ' ')
       .trim();
     if (!clean) return;
-    // Cancel any in-flight utterance first; its late onend/onerror callbacks
-    // will be ignored once `activeUtteranceRef` points at the replacement.
+    // Release any superseded turn's ownership synchronously before cancelling,
+    // so its unmount cleanup cannot cancel this replacement utterance.
+    const previous = activeReadAloud;
+    activeReadAloud = null;
+    previous?.release();
     window.speechSynthesis.cancel();
     const utter = new SpeechSynthesisUtterance(clean.slice(0, 2400));
     utter.lang = /[\u4e00-\u9fff]/.test(clean) ? 'zh-CN' : 'en-US';
     utter.rate = rate;
-    activeUtteranceRef.current = utter;
-    const clearIfCurrent = () => {
+    const release = () => {
       if (activeUtteranceRef.current === utter) {
         activeUtteranceRef.current = null;
         setSpeakingReply(false);
       }
+    };
+    activeUtteranceRef.current = utter;
+    activeReadAloud = { utterance: utter, release };
+    const clearIfCurrent = () => {
+      if (activeReadAloud?.utterance === utter) activeReadAloud = null;
+      release();
     };
     utter.onend = clearIfCurrent;
     utter.onerror = clearIfCurrent;
@@ -431,8 +448,12 @@ const TurnItem = memo(function TurnItem({
       return;
     }
     if (speakingReply) {
-      window.speechSynthesis.cancel();
+      const utter = activeUtteranceRef.current;
       activeUtteranceRef.current = null;
+      if (utter && activeReadAloud?.utterance === utter) {
+        activeReadAloud = null;
+        window.speechSynthesis.cancel();
+      }
       setSpeakingReply(false);
       playUiSound('speaker-off');
       return;

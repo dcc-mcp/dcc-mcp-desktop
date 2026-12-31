@@ -11,6 +11,7 @@ import { accessReviewStatus, workbenchAccessBlock } from '../../../stores/foregr
 import { sessionPolicyScope, sameSessionPolicyScope, useSessionPolicyStore } from '../../../stores/sessionPolicy';
 import { logTelemetry } from '../../../lib/telemetryLogger';
 import { readSavedConversationDisplay, useWorkbenchStore, type WorkbenchState } from '../../../stores/useWorkbenchStore';
+import { retryActivityHistory } from '../useThreadActivity';
 import { sameCredentials } from './scope';
 import type { ScopedResult } from './scopedActions';
 
@@ -69,8 +70,11 @@ function fail(error: string): ScopedResult {
 }
 
 async function settleHistory(scope: SessionPolicyScope, current: () => boolean) {
-  const pending = () => current() &&
-    renderedConversation(scope.sessionId, useWorkbenchStore.getState().reasoningDisplayMode).state === 'pending';
+  const renderState = () => renderedConversation(scope.sessionId, useWorkbenchStore.getState().reasoningDisplayMode).state;
+  if (renderState() === 'unavailable' && current()) {
+    flushSync(() => retryActivityHistory());
+  }
+  const pending = () => current() && renderState() === 'pending';
   if (!pending() || typeof MutationObserver === 'undefined') return;
   // A hidden transcript does not fetch history until it becomes visible.
   await new Promise<void>(resolve => {

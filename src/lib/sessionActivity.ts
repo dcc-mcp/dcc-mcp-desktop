@@ -106,7 +106,7 @@ function projectTool(previous: ExecutionStep[], event: CueMeshPromptEvent) {
   const cancelled = type === 'prompt.tool.cancelled' || data.status === 'cancelled' || outcome?.outcome === 'cancelled';
   const failed = type === 'prompt.tool.failed' || data.status === 'failed' || outcome?.isFailure;
   const terminal = type === 'prompt.tool.completed' || data.status === 'completed' || data.status === 'done' || outcome?.isTerminal;
-  const unknown = !failed && !cancelled && outcome?.outcome === 'unknown';
+  const unknown = !failed && !cancelled && (outcome?.outcome === 'unknown' || outcome?.outcome === 'unsupported');
   if (prior && prior.status !== 'running' && !(terminal || failed || cancelled)) return;
   const toolName = prior?.toolName ?? publicToolName(eventToolName(event));
   const label = typeof data.title === 'string' ? data.title : '';

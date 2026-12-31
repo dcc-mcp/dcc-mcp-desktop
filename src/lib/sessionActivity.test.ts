@@ -95,6 +95,40 @@ describe('activity history ownership and display', () => {
     expect(trace.steps('r')?.[0]?.status).toBe('done');
   });
 
+  it('marks unsupported command receipts as resultUnknown instead of confirmed completion', () => {
+    const unsupportedReceipt = { schema: 'cuemesh.command_receipt.v1', state: 'unsupported',
+      attempt: 1, command_id: 'unsup', run_id: 'r' };
+    const exitZeroReceipt = { schema: 'cuemesh.command_receipt.v1', state: 'exited', termination_reason: 'exit',
+      attempt: 1, command_id: 'ok', run_id: 'r', exit_code: 0 };
+    trace.append([
+      event(1, 'prompt.tool.updated', { tool_id: 'unsup', kind: 'commandExecution', title: 'git status', command_receipt: unsupportedReceipt }),
+      event(2, 'prompt.tool.updated', { tool_id: 'ok', kind: 'commandExecution', title: 'git status', command_receipt: exitZeroReceipt }),
+    ], include);
+    expect(trace.steps('r')).toMatchObject([
+      { id: 'tool_unsup', status: 'done', resultUnknown: true },
+      { id: 'tool_ok', status: 'done' },
+    ]);
+    expect(trace.steps('r')?.[1]?.resultUnknown).toBeUndefined();
+  });
+
+  it('retries short replay-only pages and rejects history when replays exhaust the budget', async () => {
+    const replayPage = { events: [{ ...event(188, 'prompt.tool.completed', { tool_id: 'old', tool_name: 'read' }), id: 'evt-188' }], next_after: 188 };
+    const get = vi.spyOn(cuemeshClient, 'getSessionEvents')
+      .mockResolvedValueOnce(replayPage)
+      .mockResolvedValueOnce({
+        events: [event(189, 'prompt.tool.completed', { tool_id: 'fresh', tool_name: 'read' })],
+        next_after: 189,
+      });
+    const recovered = await readRecentActivity('s', 700, new Set(['r']), new AbortController().signal);
+    expect(get).toHaveBeenCalledTimes(2);
+    expect(recovered.steps('r')).toMatchObject([{ id: 'tool_fresh', status: 'done' }]);
+
+    get.mockReset().mockResolvedValue(replayPage);
+    await expect(readRecentActivity('s', 700, new Set(['r']), new AbortController().signal))
+      .rejects.toThrow('replay did not drain');
+    expect(get).toHaveBeenCalledTimes(4);
+  });
+
   it('keeps only recognized command tokens', () => {
     expect(publicCommandLabel('vx cargo test -- ignored-argument')).toBe('vx cargo test …');
     expect(publicCommandLabel('git status --short --branch')).toBe('git status --short --branch');

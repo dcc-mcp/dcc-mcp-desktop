@@ -4,6 +4,14 @@ import { eventPageLimit, readEventPage } from '../../lib/cueMeshCursor';
 import { SessionActivity } from '../../lib/sessionActivity';
 import type { ChatTurn, WorkbenchThread } from '../../types/workbench';
 import { logTelemetry } from '../../lib/telemetryLogger';
+import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
+
+const activityRetryListeners = new Set<() => void>();
+
+/** Triggers a fresh history read for active hooks currently in the unavailable state. */
+export function retryActivityHistory() {
+  for (const listener of activityRetryListeners) listener();
+}
 
 interface History {
   owner: string;
@@ -21,13 +29,24 @@ export async function readRecentActivity(
 ) {
   const trace = new SessionActivity(sessionId);
   let after = Math.max(-1, cursor - 4 * eventPageLimit);
+  let consecutiveReplays = 0;
   for (let page = 0; page < 4 && !signal.aborted && after < cursor; page++) {
     const raw = await cuemeshClient.getSessionEvents(sessionId, after, signal);
-    const result = readEventPage(after, raw, sessionId);
-    if (!result.events.length || signal.aborted) break;
+    const result = readEventPage(after, raw, sessionId, consecutiveReplays);
+    if (signal.aborted) break;
+    if (result.replay) {
+      consecutiveReplays += 1;
+      after = result.next_after;
+      continue;
+    }
+    consecutiveReplays = 0;
+    if (!result.events.length) break;
     trace.append(result.events.filter(event => event.seq <= cursor), id => runs.has(id));
     after = result.next_after;
     if (raw.events.length < eventPageLimit) break;
+  }
+  if (consecutiveReplays > 0 && !signal.aborted) {
+    throw new Error('Activity history replay did not drain');
   }
   return trace;
 }
@@ -36,6 +55,7 @@ export function useThreadActivity(
   thread: WorkbenchThread | null, turns: ChatTurn[], revision: number | undefined, enabled: boolean,
 ) {
   const [history, setHistory] = useState<History>();
+  const [retryNonce, setRetryNonce] = useState(0);
   const sessionId = thread?.cuemeshSessionId;
   const cursor = thread?.eventCursor ?? -1;
   const baseEligible = Boolean(sessionId) && !thread?.isDraft &&
@@ -54,6 +74,12 @@ export function useThreadActivity(
   const owner = source && (retained ? history.owner : JSON.stringify([source, position]));
   const loadedOwner = history?.trace ? history.owner : undefined;
   const failed = !!owner && history?.owner === owner && !history.trace;
+  useEffect(() => {
+    if (!failed) return;
+    const retry = () => setRetryNonce(count => count + 1);
+    activityRetryListeners.add(retry);
+    return () => { activityRetryListeners.delete(retry); };
+  }, [failed]);
   const latestCursor = useRef(cursor);
   useEffect(() => { latestCursor.current = cursor; }, [cursor]);
   useEffect(() => {
@@ -79,7 +105,42 @@ export function useThreadActivity(
       if (!controller.signal.aborted) unavailable();
     }).finally(() => clearTimeout(timer));
     return () => { current = false; controller.abort(); clearTimeout(timer); };
-  }, [owner, source, sessionId, revision, runKeys, loadedOwner]);
+  }, [owner, source, sessionId, revision, runKeys, loadedOwner, retryNonce]);
+
+  useEffect(() => {
+    const trace = history?.trace;
+    if (!trace || !baseEligible || !thread?.id || !sessionId || revision === undefined ||
+        history.sessionId !== sessionId || history.revision !== revision ||
+        revision !== cuemeshClient.getConnectionRevision()) return;
+    const missingFailureTurnIds = turns
+      .filter(turn => !turn.streaming && !turn.errorText && !turn.runReviewResolved && turn.runId &&
+        turn.agentId === thread.agentId &&
+        (!turn.inputOwner || (turn.inputOwner.sessionId === sessionId && turn.inputOwner.connection === revision)) &&
+        trace.failed(turn.runId))
+      .map(turn => ({ id: turn.id, runId: turn.runId! }));
+    if (!missingFailureTurnIds.length) return;
+    const state = useWorkbenchStore.getState();
+    const live = state.threads.find(item => item.id === thread.id);
+    if (!live || live.cuemeshSessionId !== sessionId || live.agentId !== thread.agentId ||
+        revision !== cuemeshClient.getConnectionRevision()) return;
+    const recoveredById = new Map(missingFailureTurnIds.map(item => [item.id, item.runId]));
+    let changed = false;
+    const nextThreads = state.threads.map(item => {
+      if (item.id !== thread.id) return item;
+      const nextTurns = item.turns.map(turn => {
+        const expectedRunId = recoveredById.get(turn.id);
+        if (!expectedRunId || turn.runId !== expectedRunId || turn.errorText || turn.streaming ||
+            turn.runReviewResolved || turn.agentId !== item.agentId ||
+            (turn.inputOwner && (turn.inputOwner.sessionId !== sessionId || turn.inputOwner.connection !== revision))) {
+          return turn;
+        }
+        changed = true;
+        return { ...turn, errorText: 'Run failed' };
+      });
+      return changed ? { ...item, turns: nextTurns } : item;
+    });
+    if (changed) useWorkbenchStore.setState({ threads: nextThreads });
+  }, [history, baseEligible, thread?.id, thread?.agentId, turns, sessionId, revision]);
 
   const hydrated = useMemo(() => {
     const trace = history?.trace;
