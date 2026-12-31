@@ -2004,6 +2004,7 @@ name = "dcc-voice-bridge"
 version = "0.1.20"
 dependencies = [
  "axum",
+ "personal-agent-core",
  "reqwest 0.13.5",
  "serde",
  "serde_json",
@@ -5236,6 +5237,11 @@ name = "percent-encoding"
 version = "2.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
+
+[[package]]
+name = "personal-agent-core"
+version = "0.1.0"
+source = "git+https://github.com/dcc-mcp/personal-agent.git?rev=7c1e2d4181be4139f2e1b6c78b5182dbac7633ec#7c1e2d4181be4139f2e1b6c78b5182dbac7633ec"
 
 [[package]]
 name = "pest"

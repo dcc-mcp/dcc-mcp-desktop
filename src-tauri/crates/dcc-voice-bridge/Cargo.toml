@@ -7,6 +7,7 @@ edition = "2021"
 
 [dependencies]
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
+personal-agent-core = { git = "https://github.com/dcc-mcp/personal-agent.git", rev = "7c1e2d4181be4139f2e1b6c78b5182dbac7633ec", default-features = false, features = ["voice"] }
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "json"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

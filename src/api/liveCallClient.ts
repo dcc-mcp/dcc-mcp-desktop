@@ -314,6 +314,34 @@ export async function prepareCueMeshLiveOrigin(pinListener = false): Promise<str
   return liveStartOrigin(pinListener);
 }
 
+/**
+ * Best-effort prewarm of CueMesh's live voice lane and Codex model catalog so
+ * subsequent dials validate models and connect faster. Safe on older CueMesh
+ * servers that do not expose `/api/v1/live/prewarm`.
+ */
+export async function prewarmCueMeshLiveSession(params: {
+  agentId?: string | null;
+  provider?: 'auto' | 'codex' | 'gemini' | 'openai' | 'local-webrtc';
+  signal?: AbortSignal;
+} = {}): Promise<boolean> {
+  try {
+    const origin = resolveCueMeshOrigin();
+    const response = await fetch(`${origin}/api/v1/live/prewarm`, {
+      method: 'POST',
+      redirect: 'error',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({
+        agentId: params.agentId ?? undefined,
+        provider: params.provider ?? 'auto',
+      }),
+      signal: params.signal,
+    });
+    return response.ok;
+  } catch {
+    return false;
+  }
+}
+
 interface PendingStart {
   connection: LiveCallConnection;
   sessionId: string;
@@ -441,48 +469,73 @@ export async function startCueMeshLiveSession(params: {
     candidates: [startProof, ...(prior?.candidates ?? [])].slice(0, maxUnresolvedStarts),
   } : undefined;
   if (pending && recovery) pendingStarts.set(recovery, pending);
-  const response = await fetch(`${origin}/api/v1/live/${route}`, {
+  const cleanEffort = params.effort?.trim() || undefined;
+  const buildOfferBody = (effort?: string) => JSON.stringify({
+    sdp: params.sdp,
+    sessionId: sessionId ?? undefined,
+    startProof,
+    previousStartProof,
+    dccTarget,
+    agentId: agentId ?? undefined,
+    voice: params.voice ?? undefined,
+    voiceModel: cleanVoiceModel,
+    provider: params.provider ?? 'auto',
+    source: params.source ?? 'desktop',
+    context: dccTarget ? undefined : params.context ?? undefined,
+    replaceExisting: false,
+    model: cleanModel,
+    effort,
+    permissionMode,
+    liveVideo: params.liveVideo ?? undefined,
+  });
+  let response = await fetch(`${origin}/api/v1/live/${route}`, {
     method: 'POST',
     redirect: 'error',
     headers: authHeaders({ 'Content-Type': 'application/json' }),
-    body: JSON.stringify({
-      sdp: params.sdp,
-      sessionId: sessionId ?? undefined,
-      startProof,
-      previousStartProof,
-      dccTarget,
-      agentId: agentId ?? undefined,
-      voice: params.voice ?? undefined,
-      voiceModel: cleanVoiceModel,
-      provider: params.provider ?? 'auto',
-      source: params.source ?? 'desktop',
-      context: dccTarget ? undefined : params.context ?? undefined,
-      replaceExisting: false,
-      model: cleanModel,
-      effort: params.effort?.trim() || undefined,
-      permissionMode,
-      liveVideo: params.liveVideo ?? undefined,
-    }),
+    body: buildOfferBody(cleanEffort),
   }).catch(() => {
     throw runtimeUnavailable();
   });
   if (!response.ok) {
-    if (pending && recovery && pendingStarts.get(recovery) === pending &&
-        ![408, 502, 504].includes(response.status)) {
-      // A rejected offer cannot own the slot. After a conflict try another
-      // ambiguous candidate only on the next explicit dial, never automatically.
-      if (!prior) recovery.discard();
-      else {
-        const [first, ...rest] = prior.candidates;
-        pendingStarts.set(recovery, response.status === 409 ? { ...prior, candidates: [...rest, first] } : prior);
+    let error = await parseError(response);
+    // A 422 unsupported_effort rejects before creating any call/WebRTC session
+    // (e.g. saved reasoning effort not advertised by the newly chosen model).
+    // Retry once without `effort` so CueMesh picks the model's fast live effort.
+    if (response.status === 422 && error.code === 'unsupported_effort' && cleanEffort) {
+      if (params.stillCurrent?.() === false) {
+        throw new CueMeshLiveError('dcc_target_changed', 'The original voice target has changed.', 0);
+      }
+      params.signal?.throwIfAborted();
+      callOrigin(connection);
+      response = await fetch(`${origin}/api/v1/live/${route}`, {
+        method: 'POST',
+        redirect: 'error',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: buildOfferBody(undefined),
+      }).catch(() => {
+        throw runtimeUnavailable();
+      });
+      if (!response.ok) {
+        error = await parseError(response);
       }
     }
-    const error = await parseError(response);
-    if (dccTarget && ((response.status === 404 && error.code === 'http_404')
-      || response.status === 405 || response.status === 501)) {
-      throw new CueMeshLiveError('dcc_live_unsupported', 'This service does not support DCC calls.', response.status);
+    if (!response.ok) {
+      if (pending && recovery && pendingStarts.get(recovery) === pending &&
+          ![408, 502, 504].includes(response.status)) {
+        // A rejected offer cannot own the slot. After a conflict try another
+        // ambiguous candidate only on the next explicit dial, never automatically.
+        if (!prior) recovery.discard();
+        else {
+          const [first, ...rest] = prior.candidates;
+          pendingStarts.set(recovery, response.status === 409 ? { ...prior, candidates: [...rest, first] } : prior);
+        }
+      }
+      if (dccTarget && ((response.status === 404 && error.code === 'http_404')
+        || response.status === 405 || response.status === 501)) {
+        throw new CueMeshLiveError('dcc_live_unsupported', 'This service does not support DCC calls.', response.status);
+      }
+      throw error;
     }
-    throw error;
   }
   const receipt = await response.json().catch(() => {
     if (!dccTarget) throw new CueMeshLiveError('session_unconfirmed', 'The voice response was lost.', response.status);
@@ -653,14 +706,33 @@ export async function updateCueMeshLiveSession(
   if (params.context !== undefined && params.context?.trim()) {
     payload.context = params.context.trim();
   }
-  const response = await fetch(`${origin}/api/v1/live/sessions/${encodeURIComponent(callId)}`, {
+  let response = await fetch(`${origin}/api/v1/live/sessions/${encodeURIComponent(callId)}`, {
     method: 'PATCH',
     redirect: 'error',
     headers: authHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify(payload),
   });
   if (!response.ok) {
-    throw await parseError(response);
+    const error = await parseError(response);
+    // When switching models together with a carried-over effort that the new
+    // model does not advertise, retry once without `effort` so CueMesh applies
+    // the model's fast live effort instead of aborting the model switch.
+    if (response.status === 422 && error.code === 'unsupported_effort'
+        && params.model !== undefined && payload.effort !== undefined) {
+      callOrigin(connection);
+      const retryPayload = { ...payload, effort: undefined };
+      response = await fetch(`${origin}/api/v1/live/sessions/${encodeURIComponent(callId)}`, {
+        method: 'PATCH',
+        redirect: 'error',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify(retryPayload),
+      });
+      if (!response.ok) {
+        throw await parseError(response);
+      }
+    } else {
+      throw error;
+    }
   }
   const result: CueMeshLiveOptionsReceipt | null = await response.json();
   callOrigin(connection);

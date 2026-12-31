@@ -1412,6 +1412,9 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
           fail('target');
           return;
         }
+        if (ev.event === 'live.transcript.ignored') {
+          return;
+        }
         if (ev.event === 'live.transcript.rejected') {
           if (ev.data.code === 'dcc_target_changed' || ev.data.code === 'instance_unavailable') fail('target');
           else if (ev.data.code === 'not_found') fail('expired', true);
@@ -1419,7 +1422,33 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
             // A denied spoken model switch also produces a transcript rejection.
             if (!rejectedModelUtterance || rejectedModelUtterance !== ev.data.utteranceId) fail('denied');
             rejectedModelUtterance = undefined;
-          } else set({ phase: 'live', caption: i18n.t('liveCall.utteranceFailed'), progressLabel: '' });
+          } else {
+            const code = typeof ev.data.code === 'string' ? ev.data.code.trim() : '';
+            const serverMsg = typeof ev.data.message === 'string' ? ev.data.message.trim() : '';
+            const rejectionCaption = (() => {
+              switch (code) {
+                case 'unsupported_model':
+                case 'invalid_model':
+                  return i18n.t('liveCall.rejection.unsupportedModel');
+                case 'unsupported_effort':
+                case 'invalid_effort':
+                  return i18n.t('liveCall.rejection.unsupportedEffort');
+                case 'model_revision_conflict':
+                  return i18n.t('liveCall.rejection.modelRevisionConflict');
+                case 'model_unavailable':
+                case 'model_catalog_unavailable':
+                  return i18n.t('liveCall.rejection.modelUnavailable');
+                case 'task_conflict':
+                case 'call_in_progress':
+                  return i18n.t('liveCall.rejection.taskConflict');
+                case 'rate_limited':
+                  return i18n.t('liveCall.rejection.rateLimited');
+                default:
+                  return serverMsg ? serverMsg.slice(0, 200) : i18n.t('liveCall.utteranceFailed');
+              }
+            })();
+            set({ phase: 'live', caption: rejectionCaption, progressLabel: '' });
+          }
           return;
         }
         if (ev.event === 'live.approval.audit' || ev.event === 'live.approval.resolved') {

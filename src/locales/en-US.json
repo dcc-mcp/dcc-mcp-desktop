@@ -1381,6 +1381,14 @@
     "youSaid": "You",
     "channelNotOpen": "Audio is connected but the text channel never opened",
     "utteranceFailed": "Could not hand your request to the agent",
+    "rejection": {
+      "unsupportedModel": "The selected model is not supported by this runtime. Choose another model and retry.",
+      "unsupportedEffort": "The selected model does not support this reasoning effort. Choose the default effort and try again.",
+      "modelRevisionConflict": "Call model options changed. Retry your last request.",
+      "modelUnavailable": "The model catalog is temporarily unavailable. Please try again shortly.",
+      "taskConflict": "The previous task is still wrapping up. Please try again in a moment.",
+      "rateLimited": "Too many requests. Please wait a moment and try again."
+    },
     "chooseApproval": "Multiple requests are waiting. Choose a card to approve or decline.",
     "sendFailed": "Could not send your request to the agent",
     "listeningPrompt": "Listening. Ask anything.",

@@ -314,11 +314,26 @@ pub fn segment_speech_wav(wav_bytes: &[u8]) -> Result<Option<Vec<u8>>, String> {
     if trimmed_ms < MIN_SPEECH_DURATION_MS {
         return Ok(None);
     }
-    Ok(Some(encode_pcm16_wav(decoded.sample_rate, trimmed)))
+    // Apply the shared personal-agent-core voice conditioner (noise gate + smooth AGC + soft limiter)
+    // across 20 ms frames so quiet remote/headset speech is lifted cleanly while low-level hum stays gated.
+    let mut conditioned = trimmed.to_vec();
+    let cond_frame = ((decoded.sample_rate as usize * 20) / 1000).max(1);
+    let mut conditioner = personal_agent_core::voice::VoiceAudioConditioner::default();
+    for frame in conditioned.chunks_mut(cond_frame) {
+        conditioner.condition_frame(frame);
+    }
+    Ok(Some(encode_pcm16_wav(decoded.sample_rate, &conditioned)))
 }
 
 /// Remove Whisper silence hallucinations and repeated stock phrases from raw transcript output.
 pub fn filter_no_speech_artifacts(raw: &str) -> String {
+    filter_no_speech_artifacts_for_language(raw, None)
+}
+
+/// Language-aware variant of [`filter_no_speech_artifacts`]: preserves valid
+/// transcripts in explicitly requested non-Latin/non-CJK languages (e.g. `ru`,
+/// `ar`, `hi`, `el`) while filtering unexpected script-drift hallucinations.
+pub fn filter_no_speech_artifacts_for_language(raw: &str, language: Option<&str>) -> String {
     let collapsed = raw
         .lines()
         .map(str::trim)
@@ -370,7 +385,19 @@ pub fn filter_no_speech_artifacts(raw: &str) -> String {
         }
     }
 
-    trimmed.to_owned()
+    // Shared personal-agent-core voice hygiene: reject pure foreign-script hallucinations
+    // relative to the requested language and standalone breath fillers, then normalize
+    // recurring DCC/developer ASR drift.
+    if personal_agent_core::voice::classify_script(trimmed)
+        .is_unexpected_script_for_language(language)
+    {
+        return String::new();
+    }
+    if personal_agent_core::voice::is_breath_filler(trimmed) {
+        return String::new();
+    }
+
+    personal_agent_core::voice::normalize_asr_transcript(trimmed)
 }
 
 /// Execution result of a single inference backend invocation.
@@ -665,7 +692,7 @@ impl BridgeEngine {
             .map_err(|e| format!("failed to write utterance wav: {e}"))?;
 
         let raw = self.run_inference_with_avx2_fallback(&wav_path, language)?;
-        let cleaned = filter_no_speech_artifacts(&raw);
+        let cleaned = filter_no_speech_artifacts_for_language(&raw, language);
         let variant_after = self
             .active_variant
             .lock()
@@ -1526,6 +1553,26 @@ mod tests {
         assert_eq!(
             filter_no_speech_artifacts("  Check Maya poleVectorConstraint on hero rig  "),
             "Check Maya poleVectorConstraint on hero rig"
+        );
+        // Shared personal-agent-core voice kernel: language-aware foreign-script drift,
+        // breath fillers, and DCC terms.
+        assert_eq!(filter_no_speech_artifacts("मैं ब्रन्दर"), "");
+        assert_eq!(
+            filter_no_speech_artifacts_for_language("मैं ब्रन्दर", Some("zh-CN")),
+            ""
+        );
+        assert_eq!(
+            filter_no_speech_artifacts_for_language("Открой сцену", Some("ru-RU")),
+            "Открой сцену"
+        );
+        assert_eq!(
+            filter_no_speech_artifacts_for_language("Открой сцену", Some("en-US")),
+            ""
+        );
+        assert_eq!(filter_no_speech_artifacts("嗯"), "");
+        assert_eq!(
+            filter_no_speech_artifacts("打开 bl ender 和 ggg mcp"),
+            "打开 Blender 和 DCC-MCP"
         );
     }
 
