@@ -54,7 +54,9 @@ export function buildRealWindowSummary({
   cuemeshOrigin,
   runtimeStatus = null,
   cdpEndpoint,
+  bootChecksPassed = false,
   scenariosReport = null,
+  runError = null,
   finishedAt = new Date().toISOString(),
 }) {
   const summary =
@@ -73,10 +75,37 @@ export function buildRealWindowSummary({
           releaseQualified: false,
           executedPassed: false,
         };
+  const reportError =
+    typeof scenariosReport?.error === 'string' && scenariosReport.error.trim().length > 0
+      ? scenariosReport.error.trim()
+      : null;
+  const runnerError =
+    runError instanceof Error
+      ? runError.message
+      : typeof runError === 'string' && runError.trim().length > 0
+        ? runError.trim()
+        : null;
+  const hasError =
+    Boolean(reportError) ||
+    Boolean(runnerError) ||
+    scenariosReport?.passed === false ||
+    scenariosReport?.releaseQualified === false;
   const releaseQualified =
+    bootChecksPassed === true &&
+    !hasError &&
     summary.releaseQualified === true &&
+    summary.passed > 0 &&
     summary.failed === 0 &&
     summary.requiredSkipped === 0;
+  const qualificationStatus = releaseQualified
+    ? 'qualified'
+    : summary.failed > 0 || summary.requiredFailed > 0
+      ? 'fail'
+      : summary.requiredSkipped > 0
+        ? 'incomplete'
+        : hasError
+          ? 'fail'
+          : summary.qualificationStatus || 'incomplete';
   const skippedScenarios = Array.isArray(scenariosReport?.scenarios)
     ? scenariosReport.scenarios
         .filter((entry) => entry?.status === 'skipped')
@@ -88,9 +117,10 @@ export function buildRealWindowSummary({
     : [];
   return {
     passed: releaseQualified,
-    bootChecksPassed: true,
-    qualificationStatus: releaseQualified ? 'qualified' : summary.qualificationStatus || 'incomplete',
+    bootChecksPassed: bootChecksPassed === true,
+    qualificationStatus,
     releaseQualified,
+    error: reportError ?? runnerError ?? null,
     desktopBin,
     cuemeshOrigin: cuemeshOrigin || 'embedded-desktop-cuemesh',
     runtimeVersion: typeof runtimeStatus?.version === 'string' ? runtimeStatus.version : null,
@@ -280,7 +310,24 @@ async function main() {
   let desktopProc = null;
   let cuemeshOrigin = null;
   let runtimeStatus = null;
+  let bootChecksPassed = false;
+  let summaryWritten = false;
   const stderrChunks = [];
+
+  const writeSummary = (scenariosReport, runError = null) => {
+    const summary = buildRealWindowSummary({
+      desktopBin,
+      cuemeshOrigin,
+      runtimeStatus,
+      cdpEndpoint,
+      bootChecksPassed,
+      scenariosReport,
+      runError,
+    });
+    fs.writeFileSync(path.join(opts.outDir, 'real-window-summary.json'), JSON.stringify(summary, null, 2));
+    summaryWritten = true;
+    return summary;
+  };
 
   try {
     const gatewayPort = await getFreePort();
@@ -385,25 +432,30 @@ async function main() {
     const uiE2eArgs = ['--cdp', cdpEndpoint, '--out', path.join(opts.outDir, 'ui-e2e')];
     if (cuemeshOrigin) uiE2eArgs.push('--cuemesh-origin', cuemeshOrigin);
     await runNodeScript(path.join(REPO_ROOT, 'scripts', 'tests', 'ui-e2e-automation.mjs'), uiE2eArgs);
+    bootChecksPassed = true;
 
     const scenariosOutDir = path.join(opts.outDir, 'scenarios');
     const scenarioArgs = ['--cdp', cdpEndpoint, '--out', scenariosOutDir];
     if (opts.requireExecuted) scenarioArgs.push('--require-executed');
-    await runNodeScript(path.join(REPO_ROOT, 'scripts', 'tests', 'desktop-e2e-scenarios.mjs'), scenarioArgs);
+    let scenariosRunError = null;
+    try {
+      await runNodeScript(path.join(REPO_ROOT, 'scripts', 'tests', 'desktop-e2e-scenarios.mjs'), scenarioArgs);
+    } catch (err) {
+      scenariosRunError = err;
+    }
 
     const scenariosReportPath = path.join(scenariosOutDir, 'scenarios-report.json');
     const scenariosReport = fs.existsSync(scenariosReportPath)
       ? JSON.parse(fs.readFileSync(scenariosReportPath, 'utf8'))
       : null;
-    const summary = buildRealWindowSummary({
-      desktopBin,
-      cuemeshOrigin,
-      runtimeStatus,
-      cdpEndpoint,
-      scenariosReport,
-    });
+    const summary = writeSummary(scenariosReport, scenariosRunError);
+    if (scenariosRunError) {
+      console.error(
+        `\nREAL DESKTOP WINDOW E2E FAILED OR INCOMPLETE (bootChecksPassed=${summary.bootChecksPassed}, qualification=${summary.qualificationStatus}, runtimeVersion=${summary.runtimeVersion ?? 'unknown'}, artifacts: ${opts.outDir}).`,
+      );
+      throw scenariosRunError;
+    }
 
-    fs.writeFileSync(path.join(opts.outDir, 'real-window-summary.json'), JSON.stringify(summary, null, 2));
     if (summary.releaseQualified) {
       console.log(`\nREAL DESKTOP WINDOW E2E TIER PASSED (qualified: all required scenarios executed, artifacts: ${opts.outDir}).`);
     } else {
@@ -411,6 +463,15 @@ async function main() {
         `\nREAL DESKTOP WINDOW E2E BOOT CHECKS PASSED, QUALIFICATION ${summary.qualificationStatus.toUpperCase()} (${summary.scenariosSummary.passed} passed, ${summary.scenariosSummary.skipped} skipped, ${summary.scenariosSummary.failed} failed; artifacts: ${opts.outDir}).`,
       );
     }
+  } catch (err) {
+    if (!summaryWritten) {
+      try {
+        writeSummary(null, err);
+      } catch (summaryErr) {
+        console.error('Failed to write real-window-summary.json:', summaryErr);
+      }
+    }
+    throw err;
   } finally {
     killProcessTree(desktopProc);
     killProcessTree(cuemeshProc);

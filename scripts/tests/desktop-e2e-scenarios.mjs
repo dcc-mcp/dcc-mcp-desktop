@@ -107,7 +107,7 @@ export function summarizeScenarioReport(scenarios, { requireExecuted = false } =
       ? 'fail'
       : requiredSkipped > 0
         ? 'incomplete'
-        : total > 0
+        : passed > 0
           ? 'qualified'
           : 'incomplete';
   return {
@@ -128,6 +128,31 @@ export function summarizeScenarioReport(scenarios, { requireExecuted = false } =
     executedPassed: failed === 0 && passed > 0,
     requireExecuted: Boolean(requireExecuted),
   };
+}
+
+export function finalizeScenarioReportOnError(report, error, { requireExecuted = false } = {}) {
+  const baseSummary = summarizeScenarioReport(report?.scenarios, { requireExecuted });
+  const message = error instanceof Error ? error.message : String(error);
+  const isIncompleteQualificationError =
+    baseSummary.failed === 0 &&
+    baseSummary.requiredSkipped > 0 &&
+    message.startsWith('Incomplete E2E qualification:');
+  const qualificationStatus = isIncompleteQualificationError ? 'incomplete' : 'fail';
+  const summary = {
+    ...baseSummary,
+    qualificationStatus,
+    releaseQualified: false,
+    executedPassed: isIncompleteQualificationError ? baseSummary.executedPassed : false,
+  };
+  if (report && typeof report === 'object') {
+    report.summary = summary;
+    report.qualificationStatus = qualificationStatus;
+    report.releaseQualified = false;
+    report.executedPassed = summary.executedPassed;
+    report.passed = false;
+    report.error = message;
+  }
+  return summary;
 }
 
 export async function executeScenario({
@@ -1098,12 +1123,7 @@ async function runScenarios(argv) {
     }
   } catch (error) {
     failure = error;
-    report.summary = summarizeScenarioReport(report.scenarios, { requireExecuted });
-    report.qualificationStatus = report.summary.qualificationStatus;
-    report.releaseQualified = report.summary.releaseQualified;
-    report.executedPassed = report.summary.executedPassed;
-    report.passed = false;
-    report.error = error instanceof Error ? error.message : String(error);
+    finalizeScenarioReportOnError(report, error, { requireExecuted });
     throw error;
   } finally {
     // Browser profile removal can briefly race Chrome exit on Windows. Cleanup
