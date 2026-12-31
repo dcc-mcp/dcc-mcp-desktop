@@ -135,11 +135,15 @@ export async function packHostIcons(out) {
     add('ui', item.id, item.title, 'ui/' + item.id + '.svg', studioSvg(item), [...aliases]);
   }
 
-  for (const file of readdirSync(path.join(root, 'public/branding')).sort()) {
+  // A released mark needs no local copy just to be discoverable in the offline pack.
+  const studioMarks = new Map(studio.brand.map(item => [item.id, item]));
+  const brandFiles = new Set(readdirSync(path.join(root, 'public/branding')));
+  for (const id of studioMarks.keys()) brandFiles.add(id + '.svg');
+  for (const file of [...brandFiles].sort()) {
     if (!/^(?:dcc-buddy|dcc-mcp-desktop|cuemesh)-[a-z0-9-]+\.svg$/.test(file)) continue;
     const original = path.basename(file, '.svg');
     const id = original.replace(/^dcc-mcp-desktop-/, 'dcc-buddy-desktop-');
-    const shared = studio.brand.find(item => item.id === id);
+    const shared = studioMarks.get(id);
     const bytes = shared ? studioSvg(shared) : read('public/branding/' + file);
     const svg = bytes.toString();
     const [, width, height] = svg.match(/viewBox="0 0 ([\d.]+) ([\d.]+)"/) ?? [];

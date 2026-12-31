@@ -27,6 +27,11 @@ test('the private handoff carries Desktop marks and checksums without connection
   assert.deepEqual(dcc.filter(x => x.fallback).map(x => x.id), source.products.filter(x => !x.logo).map(x => x.id));
   assert.equal(dcc.find(x => x.id === 'speedtree').sha256, studio.dcc.find(x => x.id === 'speedtree').sha256);
   assert.equal(pack.sources.studioArtwork, studio.artwork.revision);
+  for (const mark of studio.brand.filter(({ id }) => /^(?:dcc-buddy|cuemesh)-/.test(id))) {
+    const exported = pack.icons.find(icon => icon.kind === 'brand' && icon.id === mark.id);
+    assert.equal(exported?.sha256, mark.sha256, mark.id);
+  }
+  assert.ok(pack.icons.some(icon => icon.kind === 'brand' && icon.id === 'cuemesh-mark-transparent'));
   assert.match(read('dcc/modo.svg').toString(), />Mo<\/text>/);
   assert.equal(pack.icons.find(x => x.id === 'dcc-buddy-lockup-light').aspectRatio, 421 / 96);
   assert.ok(pack.icons.find(x => x.id === 'dcc-buddy-desktop-mark').aliases.includes('dcc-mcp-desktop-mark'));

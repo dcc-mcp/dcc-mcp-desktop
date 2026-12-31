@@ -1,11 +1,8 @@
+import { formatMediaTimestamp } from '@auroraview/agent-ui/media-preview';
 import { memo, useLayoutEffect, useRef, useState, type FormEvent, type PointerEvent, type RefObject } from 'react';
 import { PauseStreamIcon, PlayStreamIcon } from '@auroraview/icons/ui';
 import { Volume2, VolumeX } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-
-function clock(seconds: number) {
-  return Math.floor(seconds / 60) + ':' + String(Math.floor(seconds % 60)).padStart(2, '0');
-}
 
 interface VideoControlsProps {
   player: RefObject<HTMLVideoElement | null>;
@@ -33,7 +30,7 @@ export const VideoControls = memo(function VideoControls({ player, toggle, verti
       setPlaying(!video.paused && !video.ended);
       setMuted(video.muted);
       setDuration(Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0);
-      setTime(video.currentTime);
+      setTime(Number.isFinite(video.currentTime) ? Math.max(0, video.currentTime) : 0);
     };
     const events = ['play', 'pause', 'ended', 'volumechange', 'durationchange', 'timeupdate', 'seeked'];
     events.forEach(name => video.addEventListener(name, sync));
@@ -56,8 +53,8 @@ export const VideoControls = memo(function VideoControls({ player, toggle, verti
   const playback = playing ? t('chat.attachments.pauseVideo', '暂停') : t('chat.attachments.playVideo', '播放');
   const sound = muted ? t('chat.attachments.unmuteVideo', '取消静音') : t('chat.attachments.muteVideo', '静音');
   const progress = duration ? Math.min(100, 100 * time / duration) + '%' : '0%';
-  const elapsed = clock(time);
-  const total = duration ? clock(duration) : '–:––';
+  const elapsed = formatMediaTimestamp(time);
+  const total = duration ? formatMediaTimestamp(duration) : '–:––';
   const position = elapsed + ' / ' + total;
 
   return (

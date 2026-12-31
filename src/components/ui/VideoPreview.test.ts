@@ -212,6 +212,21 @@ describe('focus and playback', () => {
 });
 
 describe('compact timeline', () => {
+  it('uses the shared hour-aware timecode for long clips and safely labels invalid time', () => {
+    const { range, video } = mount();
+    act(() => {
+      video.currentTime = 3662.75;
+      video.duration = 7200.5;
+      video.dispatchEvent(new Event('durationchange'));
+    });
+    expect(range()['aria-valuetext']).toBe('1:01:02 / 2:00:00');
+    for (const invalid of [-1, Number.NaN]) {
+      act(() => { video.currentTime = invalid; video.dispatchEvent(new Event('seeked')); });
+      expect(range().value).toBe(0);
+      expect(range()['aria-valuetext']).toBe('0:00 / 2:00:00');
+    }
+  });
+
   it('tracks native seek events, edits and unavailable durations', () => {
     const { range, video } = mount();
     act(() => range().onInput({ currentTarget: { valueAsNumber: 3 } }));

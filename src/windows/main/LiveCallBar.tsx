@@ -1,3 +1,4 @@
+import { formatMediaTimestamp } from '@auroraview/agent-ui/media-preview';
 import { memo, useEffect, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -99,7 +100,7 @@ export function LiveCallSummaryCard({ summary, onDismiss }: { summary: LiveCallH
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5 font-medium text-[var(--dcc-text)]">
             <span>{heading}</span>
-            <span className="font-mono-tabular text-[10px] text-[var(--dcc-muted)]">{Math.floor(summary.elapsedSec / 60)}:{String(summary.elapsedSec % 60).padStart(2, '0')} · {summary.userTurns} 轮指令</span>
+            <span className="font-mono-tabular text-[10px] text-[var(--dcc-muted)]">{formatMediaTimestamp(summary.elapsedSec)} · {summary.userTurns} 轮指令</span>
           </div>
           {summary.lastAssistantText && <p className="mt-1 line-clamp-2 text-[var(--dcc-secondary)]">{summary.lastAssistantText}</p>}
           {summary.lastUserText && <p className="mt-1 line-clamp-1 text-[10.5px] text-[var(--dcc-muted)]">最后请求：{summary.lastUserText}</p>}
@@ -131,12 +132,6 @@ export function interruptButtonProps({ interruptStatus, onInterrupt }: Pick<Live
       await onInterrupt().catch(() => undefined);
     },
   };
-}
-
-function formatDuration(seconds: number): string {
-  const mins = Math.floor(seconds / 60);
-  const secs = seconds % 60;
-  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 }
 
 /**
@@ -370,7 +365,7 @@ export const LiveCallBar = memo(function LiveCallBar({
           </span>
           {connected && (
             <span className="shrink-0 font-mono-tabular text-[10.5px] text-[var(--dcc-muted)]">
-              {formatDuration(elapsedSec)}
+              {formatMediaTimestamp(elapsedSec).padStart(5, '0')}
             </span>
           )}
         </div>
