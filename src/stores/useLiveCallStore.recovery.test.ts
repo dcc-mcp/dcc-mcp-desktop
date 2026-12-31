@@ -5,6 +5,7 @@ import {
   type CueMeshLiveSessionResponse, type subscribeCueMeshLiveEvents,
 } from '../api/liveCallClient';
 import { clearTelemetryLogs, getTelemetryLogs } from '../lib/telemetryLogger';
+import { resolveCueMeshOrigin } from '../platform/platformAdapter';
 import { configureLiveCallTransportForTest, useLiveCallStore } from './useLiveCallStore';
 
 vi.mock('../lib/uiSounds', () => ({ playUiSound: vi.fn() }));
@@ -250,6 +251,47 @@ describe('models used for a new voice connection', () => {
     expect(prepareLiveOrigin).toHaveBeenCalledOnce();
     expect(events).toEqual(['prepare:start', 'prepare:done', 'config:online']);
     expect(state().phase).toBe('live');
+    expect(f.start).toHaveBeenCalledOnce();
+  });
+
+  it('pins the listener only when a retry holds a captured connection', async () => {
+    const f = fixture();
+    const prepareLiveOrigin = vi.fn(async (pinListener = false) => {
+      if (prepareLiveOrigin.mock.calls.length === 1) {
+        throw new CueMeshLiveError('runtime_unreachable', 'offline', 0);
+      }
+      if (pinListener) {
+        throw new CueMeshLiveError('runtime_changed', 'port changed', 0);
+      }
+      return 'http://127.0.0.1:19787';
+    });
+    configureLiveCallTransportForTest({
+      ...f.hooks,
+      prepareLiveOrigin,
+    });
+    // First dial fails during listener preparation before any offer/connection.
+    await state().toggleCall(options);
+    expect(state().phase).toBe('error');
+    expect(prepareLiveOrigin).toHaveBeenNthCalledWith(1, false);
+
+    // Retry with preflight-only context must not pin, so it can adopt the new port.
+    f.start.mockResolvedValueOnce({
+      ...receipt('call_pin', 'speech-brain'),
+      origin: resolveCueMeshOrigin(),
+    });
+    await state().toggleCall(options);
+    expect(state().phase).toBe('live');
+    expect(prepareLiveOrigin).toHaveBeenNthCalledWith(2, false);
+    expect(f.start).toHaveBeenCalledOnce();
+
+    // Fail the live connection so the retry context holds a captured connection.
+    f.change('failed');
+    expect(state().phase).toBe('error');
+
+    // Retry with a captured connection must pin the listener.
+    await state().toggleCall(options);
+    expect(state().phase).toBe('error');
+    expect(prepareLiveOrigin).toHaveBeenNthCalledWith(3, true);
     expect(f.start).toHaveBeenCalledOnce();
   });
 

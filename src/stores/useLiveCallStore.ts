@@ -1193,7 +1193,9 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
       if (client.prepareOrigin) {
         // Prepare the managed listener outside the 3000 ms config deadline so
         // fresh dials without a server session start an offline listener first.
-        await withLiveDeadline(client.prepareOrigin(!!previous), 30_000, signal);
+        // Pin only when the retry context holds a captured connection.
+        const pinListener = !!(previous?.connection ?? previous?.recovery.connection);
+        await withLiveDeadline(client.prepareOrigin(pinListener), 30_000, signal);
         if (cancelled()) return;
       }
       const liveCfg = await withLiveDeadline(client.getConfig(), 3000, signal).catch(cause => {
