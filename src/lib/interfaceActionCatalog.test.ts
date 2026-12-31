@@ -10,6 +10,7 @@ import {
   INTERFACE_ACTION_CATALOG,
   INTERFACE_ACTION_CATALOG_VERSION,
   resolveInterfaceActionCatalog,
+  summarizeInterfaceActionCoverage,
 } from './interfaceActionCatalog';
 
 function extractMainWorkbenchActionCases(): string[] {
@@ -163,5 +164,59 @@ describe('interfaceActionCatalog', () => {
     expect(openReport?.unavailableReason).toBe('right_pane_not_supported_in_view');
     const toggleRight = settingsView.find((item) => item.id === 'toggle_right_pane');
     expect(toggleRight?.currentlyAvailable).toBe(true);
+  });
+
+  it('derives complete coverage summary and enforces unavailable/excluded invariants for every action', () => {
+    const summary = summarizeInterfaceActionCoverage();
+    expect(summary.catalogVersion).toBe(INTERFACE_ACTION_CATALOG_VERSION);
+    expect(summary.totalActions).toBe(INTERFACE_ACTION_CATALOG.length);
+    expect(summary.callableCount + summary.excludedCount).toBe(summary.totalActions);
+    expect(summary.bridgeAdvertisedCount + summary.targetedOnlyCount).toBe(summary.callableCount);
+    expect(summary.excludedIds).toEqual(
+      INTERFACE_ACTION_CATALOG.filter((entry) => !entry.callable).map((entry) => entry.id),
+    );
+
+    const fullContext = resolveInterfaceActionCatalog({
+      cuemeshOnline: true,
+      isMobile: false,
+      supportsRightPane: true,
+      scopedSession: true,
+      sidebarAvailable: true,
+      targetedDispatch: true,
+    });
+    for (const entry of fullContext) {
+      if (entry.callable) {
+        expect(entry.currentlyAvailable, `callable action ${entry.id} must be reachable`).toBe(true);
+      } else {
+        expect(entry.currentlyAvailable, `excluded action ${entry.id} must never be callable`).toBe(false);
+        expect(entry.unavailableReason).toBe(entry.exclusionReason);
+      }
+    }
+
+    const offline = resolveInterfaceActionCatalog({
+      cuemeshOnline: false,
+      isMobile: false,
+      supportsRightPane: true,
+      scopedSession: true,
+      sidebarAvailable: true,
+      targetedDispatch: true,
+    });
+    for (const entry of offline) {
+      expect(entry.currentlyAvailable).toBe(false);
+      expect(entry.unavailableReason).toBe(entry.callable ? 'client_disconnected' : entry.exclusionReason);
+    }
+
+    const mobile = resolveInterfaceActionCatalog({
+      cuemeshOnline: true,
+      isMobile: true,
+      supportsRightPane: false,
+      scopedSession: true,
+      sidebarAvailable: true,
+      targetedDispatch: true,
+    });
+    for (const entry of mobile.filter((item) => item.callable && item.availability === 'desktop_only')) {
+      expect(entry.currentlyAvailable).toBe(false);
+      expect(entry.unavailableReason).toBe('mobile_layout');
+    }
   });
 });

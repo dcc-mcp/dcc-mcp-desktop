@@ -725,6 +725,155 @@ async function runScenarios(argv) {
       return { verifiedLiveViewportToggle: true };
     });
 
+    // Scenario 6: Agent-first automation contract (Surface Bridge appearance, disposable chat reopen, refusals)
+    await runScenario('6. Agent-first automation contract (appearance, disposable chat, refusals)', async () => {
+      if (opts.cdp) {
+        return { skippedReason: 'Requires deterministic fixture Surface Bridge SSE & isolated session endpoints.' };
+      }
+
+      const waitForSurfaceStream = async (timeoutMs = 8000) => {
+        const start = Date.now();
+        while (Date.now() - start < timeoutMs) {
+          if (fixture.state.surfaceStreams.size > 0) return;
+          await new Promise((r) => setTimeout(r, 80));
+        }
+        throw new Error('Workbench did not connect to Surface Bridge SSE stream');
+      };
+
+      const waitForReceipt = async (actionId, timeoutMs = 6000) => {
+        const start = Date.now();
+        while (Date.now() - start < timeoutMs) {
+          const found = fixture.state.surfaceActionResults.find((item) => item.actionId === actionId);
+          if (found) return found;
+          await new Promise((r) => setTimeout(r, 60));
+        }
+        throw new Error(`Timed out waiting for Surface Bridge receipt for ${actionId}`);
+      };
+
+      await waitForSurfaceStream();
+
+      // 6a. Appearance readback and harmless round-trip over Surface Bridge
+      const initialGet = fixture.dispatchSurfaceAction('get_appearance', {});
+      const initialReceipt = await waitForReceipt(initialGet.id);
+      assert.equal(initialReceipt.ok, true, `get_appearance failed: ${JSON.stringify(initialReceipt)}`);
+      const initialTheme = initialReceipt.result?.effectiveTheme || 'dark';
+      const initialDomTheme = await evalJs(`document.documentElement.getAttribute('data-theme')`);
+      assert.equal(initialDomTheme, initialTheme, 'get_appearance receipt must match real DOM data-theme');
+
+      const setLight = fixture.dispatchSurfaceAction('set_appearance', { theme: 'light' });
+      const lightReceipt = await waitForReceipt(setLight.id);
+      assert.equal(lightReceipt.ok, true, `set_appearance(light) failed: ${JSON.stringify(lightReceipt)}`);
+      assert.equal(lightReceipt.result?.preference, 'light');
+      assert.equal(lightReceipt.result?.effectiveTheme, 'light');
+      assert.equal(lightReceipt.result?.saved, true);
+      await waitUntil(
+        evalJs,
+        `document.documentElement.getAttribute('data-theme') === 'light'`,
+        5000,
+        'DOM data-theme updated to light',
+      );
+
+      const restoreTheme = fixture.dispatchSurfaceAction('set_appearance', { theme: initialTheme });
+      const restoreReceipt = await waitForReceipt(restoreTheme.id);
+      assert.equal(restoreReceipt.ok, true, `set_appearance(${initialTheme}) restore failed`);
+      assert.equal(restoreReceipt.result?.effectiveTheme, initialTheme);
+      await waitUntil(
+        evalJs,
+        `document.documentElement.getAttribute('data-theme') === ${JSON.stringify(initialTheme)}`,
+        5000,
+        `DOM data-theme restored to ${initialTheme}`,
+      );
+
+      // 6b. Refused invalid input & excluded action check
+      const badTheme = fixture.dispatchSurfaceAction('set_appearance', { theme: 'invalid-neon' });
+      const badReceipt = await waitForReceipt(badTheme.id);
+      assert.equal(badReceipt.ok, false, 'Invalid theme preference must be refused');
+      assert.equal(badReceipt.error, 'invalid_theme_preference');
+      assert.equal(
+        await evalJs(`document.documentElement.getAttribute('data-theme')`),
+        initialTheme,
+        'Refused set_appearance must leave DOM theme unchanged',
+      );
+
+      // 6c. Disposable chat creation, isolated history reopen without a second run, and wrong-session 404
+      const createResp = await fetch(`${fixture.origin}/api/v1/sessions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ agent_id: 'voxy-lead', title: 'Automation Contract Disposable Chat' }),
+      });
+      assert.equal(createResp.status, 201, 'Disposable chat creation must return 201');
+      const created = await createResp.json();
+      assert.ok(created.id, 'Created session must have an id');
+
+      const marker = 'Verify disposable session receipt';
+      const runResp = await fetch(`${fixture.origin}/api/v1/sessions/${encodeURIComponent(created.id)}/runs`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ content: marker }),
+      });
+      assert.equal(runResp.status, 201, 'Disposable session run must be admitted');
+      const runData = await runResp.json();
+      const startPoll = Date.now();
+      while (Date.now() - startPoll < 6000) {
+        const live = fixture.state.runs.get(runData.id);
+        if (live?.status === 'completed') break;
+        await new Promise((r) => setTimeout(r, 80));
+      }
+      assert.equal(fixture.state.runs.get(runData.id)?.status, 'completed', 'Disposable run must complete');
+      const runsBeforeReopen = fixture.state.runs.size;
+
+      // Reopen same chat history twice and assert receipts/messages persist without creating a second run
+      const msgResp1 = await fetch(`${fixture.origin}/api/v1/sessions/${encodeURIComponent(created.id)}/messages`);
+      assert.equal(msgResp1.status, 200);
+      const msgs1 = await msgResp1.json();
+      assert.ok(msgs1.messages.some((m) => m.role === 'user' && m.content === marker));
+      assert.ok(msgs1.messages.some((m) => m.role === 'assistant' && m.run_id === runData.id));
+
+      const msgResp2 = await fetch(`${fixture.origin}/api/v1/sessions/${encodeURIComponent(created.id)}/messages`);
+      assert.equal(msgResp2.status, 200);
+      const msgs2 = await msgResp2.json();
+      assert.equal(msgs2.messages.length, msgs1.messages.length, 'Reopening chat must return stable history');
+      assert.equal(fixture.state.runs.size, runsBeforeReopen, 'Reopening chat must not trigger a second run');
+
+      // Wrong-session isolation & absent session 404
+      const personalMsgsResp = await fetch(`${fixture.origin}/api/v1/sessions/personal_voxy-lead/messages`);
+      const personalMsgs = await personalMsgsResp.json();
+      assert.equal(
+        personalMsgs.messages.some((m) => m.content === marker),
+        false,
+        'Disposable chat messages must never leak into personal_voxy-lead',
+      );
+      const missingResp = await fetch(`${fixture.origin}/api/v1/sessions/does-not-exist-wrong-session/messages`);
+      assert.equal(missingResp.status, 404, 'Unknown session must return 404');
+      const missingBody = await missingResp.json();
+      assert.equal(missingBody.error, 'session_not_found');
+
+      // Capture live catalog coverage from the workbench's own published Surface Bridge snapshot
+      const publishedCatalog = fixture.state.surfaceState?.actionCatalog ?? null;
+      if (Array.isArray(publishedCatalog)) {
+        const callable = publishedCatalog.filter((entry) => entry.callable);
+        const excluded = publishedCatalog.filter((entry) => !entry.callable);
+        report.catalogCoverage = {
+          catalogVersion: fixture.state.surfaceState?.actionCatalogVersion ?? null,
+          totalActions: publishedCatalog.length,
+          callableCount: callable.length,
+          excludedCount: excluded.length,
+          availableCount: publishedCatalog.filter((entry) => entry.currentlyAvailable).length,
+          excludedIds: excluded.map((entry) => entry.id),
+        };
+      } else {
+        report.catalogCoverage = { unavailableReason: 'surface_state_not_yet_published' };
+      }
+
+      return {
+        appearanceRoundTrip: { initialTheme, appliedTheme: 'light', restoredTheme: initialTheme },
+        refusedInvalidTheme: badReceipt.error,
+        disposableSessionId: created.id,
+        reopenMessageCount: msgs2.messages.length,
+        wrongSessionStatus: missingResp.status,
+      };
+    });
+
     // Visual Screenshot Baselines (fixed sizes + dark/light themes)
     if (!opts.cdp && (opts.visualCheck || opts.updateBaselines)) {
       fs.mkdirSync(BASELINES_DIR, { recursive: true });

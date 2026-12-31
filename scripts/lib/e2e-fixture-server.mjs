@@ -66,6 +66,34 @@ export async function startDeterministicE2eFixture(distDir = path.resolve(proces
     cancelledRunIds: [],
     longStreamRunId: null,
     timers: new Set(),
+    surfaceState: null,
+    surfaceActionSeq: 0,
+    surfaceActionResults: [],
+    surfaceStreams: new Set(),
+  };
+
+  const dispatchSurfaceAction = (action, params = {}, extra = {}) => {
+    const seq = ++state.surfaceActionSeq;
+    const id = extra.id || `act_e2e_${seq}`;
+    const frame = {
+      seq,
+      id,
+      action,
+      params,
+      createdAt: new Date().toISOString(),
+      ...(extra.targetClientId ? { targetClientId: extra.targetClientId } : {}),
+      ...(extra.sessionId ? { sessionId: extra.sessionId } : {}),
+      ...(extra.agentId ? { agentId: extra.agentId } : {}),
+    };
+    const encoded = `data: ${JSON.stringify(frame)}\n\n`;
+    for (const stream of state.surfaceStreams) {
+      try {
+        stream.write(encoded);
+      } catch {
+        state.surfaceStreams.delete(stream);
+      }
+    }
+    return frame;
   };
 
   const pushEvent = (sessionId, eventType, data) => {
@@ -237,6 +265,26 @@ export async function startDeterministicE2eFixture(distDir = path.resolve(proces
       if (p === '/api/v1/runtime') {
         return sendJson(req, res, { product: 'cuemesh', status: 'ok', api_version: '1', version: '0.12.0-e2e' });
       }
+      if (p === '/api/v1/daemon/status') {
+        return sendJson(req, res, {
+          status: 'running',
+          product: 'CueMesh',
+          instance_id: 'fixture-e2e-1',
+          version: '0.12.0-e2e',
+          pid: process.pid,
+        });
+      }
+      if (p === '/api/v1/client/state') {
+        if (method === 'POST') {
+          state.surfaceState = body;
+          return sendJson(req, res, { ok: true, state: state.surfaceState });
+        }
+        return sendJson(req, res, { state: state.surfaceState });
+      }
+      if (p === '/api/v1/client/actions/result' && method === 'POST') {
+        state.surfaceActionResults.push(body);
+        return sendJson(req, res, { ok: true, actionId: body.actionId, seq: body.seq });
+      }
       if (p === '/api/v1/gateway') {
         return sendJson(req, res, { status: 'ok', version: '0.22.5', online: true });
       }
@@ -375,6 +423,9 @@ export async function startDeterministicE2eFixture(distDir = path.resolve(proces
       const sessionMsgsMatch = p.match(/^\/api\/v1\/sessions\/([^/]+)\/messages$/);
       if (sessionMsgsMatch) {
         const sid = decodeURIComponent(sessionMsgsMatch[1]);
+        if (!state.messagesBySession.has(sid)) {
+          return sendJson(req, res, { error: 'session_not_found' }, 404);
+        }
         return sendJson(req, res, {
           messages: state.messagesBySession.get(sid) ?? [],
           event_cursor: state.seq - 1,
@@ -471,7 +522,14 @@ export async function startDeterministicE2eFixture(distDir = path.resolve(proces
           'Access-Control-Allow-Origin': req.headers.origin || '*',
         });
         res.write(': ok\n\n');
-        req.on('close', () => res.end());
+        if (p === '/api/v1/client/actions/stream') {
+          state.surfaceStreams.add(res);
+          res.on('close', () => {
+            state.surfaceStreams.delete(res);
+          });
+          return;
+        }
+        res.on('close', () => res.end());
         return;
       }
 
@@ -511,6 +569,7 @@ export async function startDeterministicE2eFixture(distDir = path.resolve(proces
     origin,
     url: `${origin}/?cuemesh=${encodeURIComponent(origin)}`,
     state,
+    dispatchSurfaceAction,
     close: () =>
       new Promise((resolve) => {
         for (const t of state.timers) clearTimeout(t);

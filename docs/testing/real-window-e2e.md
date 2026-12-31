@@ -23,6 +23,8 @@ just test-ui-scenarios-update-baselines
 just test-ui-e2e .ui-e2e-output
 ```
 
+See [Desktop Automation & Verification Contract](./desktop-automation-contract.md) for the shared offline/CI contract, expected structured receipts, refusal codes, and the CI vs. native-host/operator boundary.
+
 ---
 
 ## Tier 2 — Real Desktop Window Tier (`#94`)

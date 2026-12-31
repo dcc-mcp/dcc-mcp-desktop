@@ -1,0 +1,108 @@
+# Desktop Automation & Verification Contract
+
+This guide documents the shared local and CI automation contract for `dcc-mcp-desktop`, reusing the existing `interfaceActionCatalog.ts`, `surfaceBridgeClient.ts`, `scripts/agent-session.ts`, `window.__DCC_CONTRACT__`, and `scripts/tests/desktop-e2e-scenarios.mjs` without introducing a second automation framework.
+
+Coordination boundaries:
+- Product action provider extraction stays in `#348`.
+- CueMesh capability conformance stays in `dcc-mcp/cuemesh#350`.
+- Approval, voice, and existing `#407` / `#411` fixtures remain independent.
+
+## Offline & CI Commands
+
+```bash
+# 1. Verify catalog coverage, drift against MainWorkbench, and refused/excluded invariants
+vx node node_modules/vitest/vitest.mjs run src/lib/interfaceActionCatalog.test.ts src/api/surfaceBridgeClient.scope.test.ts
+
+# 2. Run offline agent-session CLI contracts (zero model traffic)
+vx just test-agent-session
+
+# 3. Inspect supported agent-session commands without connecting to a daemon
+echo '{"operation":"describe"}' | vx just agent-session
+
+# 4. Run shared deterministic Desktop E2E scenarios (includes automation contract scenario 6)
+vx just test-ui-scenarios .e2e-scenarios-output
+```
+
+## Expected Structured Responses
+
+### Agent session discovery (`{"operation":"describe"}`)
+
+```json
+{
+  "ok": true,
+  "result": {
+    "version": 1,
+    "connection": ["origin", "instanceId", "token"],
+    "session": ["agentId", "sessionId"],
+    "commands": {
+      "targets": { "scope": "connection" },
+      "inspect": { "scope": "session" },
+      "select": { "scope": "session", "kinds": ["model", "effort"] },
+      "preflight": { "scope": "session", "mayConsumeQuota": false, "readOnly": true },
+      "submit": { "scope": "session", "mayConsumeQuota": true },
+      "observe": { "scope": "session", "required": ["runId"] },
+      "diagnostics": { "scope": "process", "singleOnly": true }
+    }
+  }
+}
+```
+
+### Surface Bridge appearance readback (`get_appearance` / `set_appearance`)
+
+Normal `set_appearance` receipt (sent to `POST /api/v1/client/actions/result`):
+
+```json
+{
+  "actionId": "act_e2e_2",
+  "seq": 2,
+  "action": "set_appearance",
+  "ok": true,
+  "result": {
+    "preference": "light",
+    "effectiveTheme": "light",
+    "source": "user",
+    "savedPreference": "light",
+    "saved": true
+  }
+}
+```
+
+Invalid theme refusal receipt:
+
+```json
+{
+  "actionId": "act_e2e_4",
+  "seq": 4,
+  "action": "set_appearance",
+  "ok": false,
+  "error": "invalid_theme_preference"
+}
+```
+
+### Common refusal & absent-capability codes
+
+| Code | Source | Meaning |
+| --- | --- | --- |
+| `invalid_theme_preference` | `MainWorkbench` `set_appearance` | Theme value is not `light`, `dark`, or `system`. |
+| `client_disconnected` | `resolveInterfaceActionCatalog` | CueMesh bridge is offline. |
+| `mobile_layout` | `resolveInterfaceActionCatalog` | `desktop_only` action requested on mobile layout. |
+| `no_active_session` | `resolveInterfaceActionCatalog` | Scoped action requested without an active session. |
+| `profile_unavailable` | `resolveInterfaceActionCatalog` | `manage_sidebar` requested when sidebar profile is unavailable. |
+| `targeted_dispatch_unavailable` | `resolveInterfaceActionCatalog` | Scoped action requires targeted dispatch transport. |
+| `bridge_action_unavailable` | `resolveInterfaceActionCatalog` | Action is not advertised in `cueMeshSurface.json`. |
+| `session_not_found` (HTTP 404) | Fixture `GET /api/v1/sessions/:id/messages` | Unknown or wrong session identifier. |
+| `stale` / `invalid_input` | `scripts/agent-session.ts` | Mismatched session binding or malformed command payload. |
+
+## What CI Covers vs. What Requires a Native Host or Operator
+
+| Area | Headless / Offline CI | Native Host / Operator Required |
+| --- | --- | --- |
+| Action catalog inventory, exclusions & drift | Covered (`interfaceActionCatalog.test.ts`, `summarizeInterfaceActionCoverage`) | None |
+| Surface Bridge SSE scoping, invalid/refused actions, oversized receipts | Covered (`surfaceBridgeClient.scope.test.ts`, E2E scenario 6) | None |
+| Appearance round-trip & DOM/storage readback | Covered (E2E scenario 6) | Visual check on signed native candidate |
+| Disposable chat creation, history isolation, wrong-session 404, reopen without rerun | Covered (E2E scenario 6) | Multi-provider live persistence check |
+| Agent-session model/effort selection & preflight contracts | Covered (`test-agent-session`) | Live provider auth & billable echo turns (`test-agent-session-echo`) |
+| Tool approval & destructive confirmation | Covered by deterministic fixture (E2E scenario 3) | Explicit human decision on live runs |
+| Live voice microphone & audio output | Component synthesis fixtures only | Real microphone / speaker / OS permissions |
+| Ticketed `cua_settings_navigation` | Verified excluded from remote Surface Bridge | Local Windows native pipe ticket bound to PID/HWND |
+| macOS `WKWebView` / Linux `webkit2gtk` native UI | Tier 1 Chromium scenarios + native build smoke | Signed macOS/Linux host with `dcc-cua` or opt-in `tauri-driver` |

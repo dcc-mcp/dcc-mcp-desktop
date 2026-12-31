@@ -445,6 +445,62 @@ export function getInterfaceActionById(id: string): InterfaceActionDefinition | 
   return INTERFACE_ACTION_CATALOG.find((entry) => entry.id === id);
 }
 
+export interface InterfaceActionCoverageSummary {
+  catalogVersion: string;
+  totalActions: number;
+  callableCount: number;
+  excludedCount: number;
+  bySurface: Record<string, { callable: number; excluded: number }>;
+  byPermission: Record<string, number>;
+  bridgeAdvertisedCount: number;
+  targetedOnlyCount: number;
+  excludedIds: string[];
+}
+
+/**
+ * Derive a structured coverage summary directly from the live catalog
+ * so tests and CI reports never drift against a hardcoded action list.
+ */
+export function summarizeInterfaceActionCoverage(): InterfaceActionCoverageSummary {
+  const bySurface: Record<string, { callable: number; excluded: number }> = {};
+  const byPermission: Record<string, number> = {};
+  let callableCount = 0;
+  let excludedCount = 0;
+  let bridgeAdvertisedCount = 0;
+  let targetedOnlyCount = 0;
+  const excludedIds: string[] = [];
+
+  for (const entry of INTERFACE_ACTION_CATALOG) {
+    bySurface[entry.surface] ??= { callable: 0, excluded: 0 };
+    byPermission[entry.permission] = (byPermission[entry.permission] ?? 0) + 1;
+    if (entry.callable) {
+      callableCount += 1;
+      bySurface[entry.surface].callable += 1;
+      if (bridge.actions.includes(entry.id)) {
+        bridgeAdvertisedCount += 1;
+      } else {
+        targetedOnlyCount += 1;
+      }
+    } else {
+      excludedCount += 1;
+      bySurface[entry.surface].excluded += 1;
+      excludedIds.push(entry.id);
+    }
+  }
+
+  return {
+    catalogVersion: INTERFACE_ACTION_CATALOG_VERSION,
+    totalActions: INTERFACE_ACTION_CATALOG.length,
+    callableCount,
+    excludedCount,
+    bySurface,
+    byPermission,
+    bridgeAdvertisedCount,
+    targetedOnlyCount,
+    excludedIds,
+  };
+}
+
 export function resolveInterfaceActionCatalog(
   context: InterfaceActionRuntimeContext,
 ): ResolvedInterfaceActionEntry[] {
