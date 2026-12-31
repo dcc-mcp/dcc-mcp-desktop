@@ -1625,6 +1625,9 @@ export async function submitComposerPrompt(evalFn, promptText, options = {}) {
     const box = expectedSid
       ? boxes.find((el) => el.getAttribute('data-session-id') === expectedSid)
       : (boxes[0] || document.querySelector('textarea'));
+    if (expectedSid && !box) {
+      return { ready: false, found: false, reason: 'composer_missing', disabled: null, slot: null, count: 0 };
+    }
     const root = box?.closest('.dcc-composer-box') || box?.parentElement?.parentElement || document;
     const slotBtns = [...root.querySelectorAll('button[data-dcc-slot="send"]')].filter(isVisible);
     const exactSend = slotBtns[0] || null;
@@ -1864,33 +1867,35 @@ export async function observeTurnStartAndRun({
     }
   };
 
-  while (Date.now() <= deadline) {
-    await Promise.all([sampleRuns(), sampleEvents(), sampleDom()]);
-
-    if (observedRunIds.length === 1) {
-      const targetRunId = observedRunIds[0];
-      if (!firstStreamEvent) {
-        const matchedStream = candidateStreamEvents.find(
-          (evt) => evt.sessionId === sessionId && evt.runId === targetRunId && evt.seq > eventCursorAfter,
-        );
-        if (matchedStream) {
-          firstStreamEvent = { type: matchedStream.type, seq: matchedStream.seq };
-        }
-      }
-      if (!errorEvent) {
-        const matchedError = candidateErrorEvents.find(
-          (evt) => evt.sessionId === sessionId && evt.runId === targetRunId && evt.seq > eventCursorAfter,
-        );
-        if (matchedError) {
-          errorEvent = {
-            kind: matchedError.kind,
-            type: matchedError.type,
-            seq: matchedError.seq,
-            reason: matchedError.reason,
-          };
-        }
+  const matchObservedEvents = () => {
+    if (observedRunIds.length !== 1) return;
+    const targetRunId = observedRunIds[0];
+    if (!firstStreamEvent) {
+      const matchedStream = candidateStreamEvents.find(
+        (evt) => evt.sessionId === sessionId && evt.runId === targetRunId && evt.seq > eventCursorAfter,
+      );
+      if (matchedStream) {
+        firstStreamEvent = { type: matchedStream.type, seq: matchedStream.seq };
       }
     }
+    if (!errorEvent) {
+      const matchedError = candidateErrorEvents.find(
+        (evt) => evt.sessionId === sessionId && evt.runId === targetRunId && evt.seq > eventCursorAfter,
+      );
+      if (matchedError) {
+        errorEvent = {
+          kind: matchedError.kind,
+          type: matchedError.type,
+          seq: matchedError.seq,
+          reason: matchedError.reason,
+        };
+      }
+    }
+  };
+
+  while (Date.now() <= deadline) {
+    await Promise.all([sampleRuns(), sampleEvents(), sampleDom()]);
+    matchObservedEvents();
 
     if (observedRunIds.length > 1) {
       const diagnostics = {
@@ -1913,12 +1918,18 @@ export async function observeTurnStartAndRun({
       throw err;
     }
 
-    const streamingObserved = domRunningObserved || domTypingObserved || Boolean(firstStreamEvent);
+    let streamingObserved = domRunningObserved || domTypingObserved || Boolean(firstStreamEvent);
     const terminalObserved =
       runStatus === 'completed' ||
       runStatus === 'failed' ||
       runStatus === 'cancelled' ||
       runStatus === 'canceled';
+
+    if (observedRunIds.length === 1 && terminalObserved && !streamingObserved) {
+      await sampleEvents();
+      matchObservedEvents();
+      streamingObserved = domRunningObserved || domTypingObserved || Boolean(firstStreamEvent);
+    }
 
     if (observedRunIds.length === 1 && (streamingObserved || terminalObserved)) {
       return {

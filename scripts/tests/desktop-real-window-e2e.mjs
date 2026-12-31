@@ -123,9 +123,16 @@ export function buildRealWindowSummary({
         : null;
   const isIncompleteOnlyError = (msg) =>
     typeof msg === 'string' && msg.startsWith('Incomplete E2E qualification:');
+  const isIncompleteChildExit = (msg) =>
+    msg === 'desktop-e2e-scenarios.mjs exited with code 1' &&
+    Boolean(scenariosReport) &&
+    isIncompleteOnlyError(reportError) &&
+    summary.failed === 0 &&
+    summary.requiredFailed === 0 &&
+    summary.requiredSkipped > 0;
   const hasFatalError =
     Boolean(reportError && !isIncompleteOnlyError(reportError)) ||
-    Boolean(runnerError && !isIncompleteOnlyError(runnerError));
+    Boolean(runnerError && !isIncompleteOnlyError(runnerError) && !isIncompleteChildExit(runnerError));
   const scenarioList = Array.isArray(scenariosReport?.scenarios) ? scenariosReport.scenarios : [];
   const missingRequiredScenarios = REQUIRED_E2E_SCENARIO_NAMES.filter(
     (name) => !scenarioList.some((entry) => entry?.name === name && entry?.status === 'pass'),

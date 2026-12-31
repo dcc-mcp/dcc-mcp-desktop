@@ -256,6 +256,75 @@ test('buildRealWindowSummary refuses false pass when required scenarios are skip
     { name: '1. Send', required: true, skippedReason: 'No synthetic provider' },
   ]);
 
+  // Wrapped child process exit code 1 from runNodeScript stays incomplete when report is incomplete-only.
+  const wrappedIncomplete = buildRealWindowSummary({
+    desktopBin: 'dcc-mcp-desktop.exe',
+    cuemeshOrigin: 'http://127.0.0.1:12345',
+    runtimeStatus: { version: '0.1.7' },
+    cdpEndpoint: 'http://127.0.0.1:9333',
+    bootChecksPassed: true,
+    runError: new Error('desktop-e2e-scenarios.mjs exited with code 1'),
+    scenariosReport: {
+      passed: false,
+      error: 'Incomplete E2E qualification: 1 required scenario(s) skipped (1. Send)',
+      summary: summarizeScenarioReport([
+        { name: '1. Send', required: true, status: 'skipped' },
+        { name: '4. Modes', required: true, status: 'pass' },
+      ]),
+      scenarios: [
+        { name: '1. Send', required: true, status: 'skipped', skippedReason: 'No synthetic provider' },
+        { name: '4. Modes', required: true, status: 'pass' },
+      ],
+    },
+  });
+  assert.equal(wrappedIncomplete.passed, false);
+  assert.equal(wrappedIncomplete.releaseQualified, false);
+  assert.equal(wrappedIncomplete.qualificationStatus, 'incomplete');
+  assert.match(wrappedIncomplete.error, /Incomplete E2E qualification/);
+
+  // Wrapped child exit with missing report, non-1 exit code, or fatal report error must remain fail.
+  for (const [label, runError, scenariosReport] of [
+    ['missing-report', new Error('desktop-e2e-scenarios.mjs exited with code 1'), null],
+    [
+      'exit-code-2',
+      new Error('desktop-e2e-scenarios.mjs exited with code 2'),
+      {
+        passed: false,
+        error: 'Incomplete E2E qualification: 1 required scenario(s) skipped (1. Send)',
+        summary: summarizeScenarioReport([{ name: '1. Send', required: true, status: 'skipped' }]),
+        scenarios: [{ name: '1. Send', required: true, status: 'skipped' }],
+      },
+    ],
+    [
+      'fatal-report-with-skip',
+      new Error('desktop-e2e-scenarios.mjs exited with code 1'),
+      {
+        passed: false,
+        error: 'Incomplete E2E qualification: 1 required scenario(s) skipped (1. Send)',
+        summary: summarizeScenarioReport([
+          { name: '1. Send', required: true, status: 'skipped' },
+          { name: '2. Stop', required: true, status: 'fail' },
+        ]),
+        scenarios: [
+          { name: '1. Send', required: true, status: 'skipped' },
+          { name: '2. Stop', required: true, status: 'fail' },
+        ],
+      },
+    ],
+  ]) {
+    const res = buildRealWindowSummary({
+      desktopBin: 'dcc-mcp-desktop.exe',
+      cuemeshOrigin: 'http://127.0.0.1:12345',
+      runtimeStatus: { version: '0.1.7' },
+      cdpEndpoint: 'http://127.0.0.1:9333',
+      bootChecksPassed: true,
+      runError,
+      scenariosReport,
+    });
+    assert.equal(res.qualificationStatus, 'fail', `Case ${label} must stay fail`);
+    assert.equal(res.releaseQualified, false, `Case ${label} must not qualify`);
+  }
+
   const missingReport = buildRealWindowSummary({
     desktopBin: 'dcc-mcp-desktop.exe',
     cuemeshOrigin: null,
@@ -1390,6 +1459,57 @@ test('submitComposerPrompt locks exact session composer and fails closed without
       return true;
     },
   );
+
+  // When expectedSessionId composer disappears before click, probeSendExpr must fail closed
+  // with composer_missing and never fall back to document or click another session's send button.
+  let otherSessionClicked = false;
+  const fakeSendBtn = {
+    disabled: false,
+    isConnected: true,
+    getBoundingClientRect: () => ({ width: 24, height: 24 }),
+    getAttribute: (name) => (name === 'data-dcc-slot' ? 'send' : null),
+    click: () => {
+      otherSessionClicked = true;
+    },
+  };
+  const fakeOtherBox = {
+    isConnected: true,
+    getBoundingClientRect: () => ({ width: 200, height: 40 }),
+    getAttribute: (name) => (name === 'data-session-id' ? 'ses-other' : null),
+    closest: () => null,
+    parentElement: null,
+  };
+  const fakeDocument = {
+    querySelectorAll: (selector) => {
+      if (selector === 'textarea[data-testid="composer-input"]') return [fakeOtherBox];
+      if (selector === 'button[data-dcc-slot="send"]') return [fakeSendBtn];
+      return [];
+    },
+    querySelector: () => null,
+  };
+  const fakeWindow = {
+    getComputedStyle: () => ({ display: 'block', visibility: 'visible' }),
+  };
+  await assert.rejects(
+    () =>
+      submitComposerPrompt(
+        async (expr) => {
+          if (expr.includes('promptVal')) {
+            return { ok: true, testId: 'composer-input', sessionId: 'ses-target', promptLength: 5 };
+          }
+          return new Function('document', 'window', `return ${expr}`)(fakeDocument, fakeWindow);
+        },
+        'hello',
+        { expectedSessionId: 'ses-target', readyTimeoutMs: 20, pollIntervalMs: 5 },
+      ),
+    (err) => {
+      assert.equal(otherSessionClicked, false);
+      assert.equal(err.diagnostics?.sendProbe?.ready, false);
+      assert.equal(err.diagnostics?.sendProbe?.found, false);
+      assert.equal(err.diagnostics?.sendProbe?.reason, 'composer_missing');
+      return true;
+    },
+  );
 });
 
 test('observeTurnStartAndRun handles fast completion, duplicate runs, and redacted timeout diagnostics', async () => {
@@ -1601,6 +1721,65 @@ test('observeTurnStartAndRun rejects unbound streaming evidence from wrong run, 
     assert.equal(result.firstStreamEvent, null, `Case ${tc.name} must not record firstStreamEvent`);
     assert.equal(result.domTypingObserved, false, `Case ${tc.name} must not record domTypingObserved`);
     assert.equal(result.domRunningObserved, false, `Case ${tc.name} must not record domRunningObserved`);
+  }
+});
+
+test('observeTurnStartAndRun performs one catch-up event read when run completes before first event poll', async () => {
+  for (const catchUpHasEvent of [true, false]) {
+    let eventsCalls = 0;
+    const result = await observeTurnStartAndRun({
+      origin: 'http://127.0.0.1:12345',
+      sessionId: 'ses-1',
+      knownRunIds: new Set(['run-0']),
+      eventCursorAfter: 4,
+      label: `catchup-${catchUpHasEvent}`,
+      timeoutMs: 100,
+      pollIntervalMs: 5,
+      evalJs: async () => ({
+        typing: false,
+        running: false,
+        activeThreadId: 'ses-1',
+        queuedPromptsCount: 0,
+        composerValueLength: 0,
+        alertText: null,
+      }),
+      requestFn: async (_origin, route) => {
+        if (route === '/api/v1/runs') {
+          return {
+            ok: true,
+            body: {
+              runs: [
+                { id: 'run-0', session_id: 'ses-1' },
+                { id: 'run-1', session_id: 'ses-1' },
+              ],
+            },
+          };
+        }
+        if (route === '/api/v1/runs/run-1') {
+          return { ok: true, body: { id: 'run-1', status: 'completed' } };
+        }
+        eventsCalls += 1;
+        if (eventsCalls === 1) {
+          return { ok: true, body: { next_after: 4, events: [] } };
+        }
+        return {
+          ok: true,
+          body: {
+            next_after: catchUpHasEvent ? 5 : 4,
+            events: catchUpHasEvent
+              ? [{ seq: 5, type: 'agent_message_chunk', session_id: 'ses-1', run_id: 'run-1' }]
+              : [],
+          },
+        };
+      },
+    });
+    assert.equal(eventsCalls, 2);
+    assert.equal(result.runStatus, 'completed');
+    assert.equal(result.streamingObserved, catchUpHasEvent);
+    assert.deepEqual(
+      result.firstStreamEvent,
+      catchUpHasEvent ? { type: 'agent_message_chunk', seq: 5 } : null,
+    );
   }
 });
 
