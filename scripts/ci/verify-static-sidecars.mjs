@@ -17,15 +17,44 @@ const canExecute = targetFamily === hostFamily;
 const config = JSON.parse(await readFile(path.join(root, 'config', 'sidecars.json'), 'utf8'));
 
 function platformMagic(bytes) {
-  if (isWindows) return bytes[0] === 0x4d && bytes[1] === 0x5a;
-  if (target.includes('linux')) return bytes[0] === 0x7f && bytes[1] === 0x45 && bytes[2] === 0x4c && bytes[3] === 0x46;
+  if (isWindows) {
+    if (bytes.length < 64 || bytes[0] !== 0x4d || bytes[1] !== 0x5a) return false;
+    const peOffset = bytes.readUInt32LE(0x3c);
+    if (peOffset + 24 > bytes.length) return false;
+    if (
+      bytes[peOffset] !== 0x50 ||
+      bytes[peOffset + 1] !== 0x45 ||
+      bytes[peOffset + 2] !== 0x00 ||
+      bytes[peOffset + 3] !== 0x00
+    ) {
+      return false;
+    }
+    const characteristics = bytes.readUInt16LE(peOffset + 22);
+    return (characteristics & 0x2000) === 0;
+  }
+  if (target.includes('linux')) {
+    if (
+      bytes.length < 5 ||
+      bytes[0] !== 0x7f ||
+      bytes[1] !== 0x45 ||
+      bytes[2] !== 0x4c ||
+      bytes[3] !== 0x46
+    ) {
+      return false;
+    }
+    if (bytes[4] === 1) return bytes.length >= 52;
+    if (bytes[4] === 2) return bytes.length >= 64;
+    return false;
+  }
   if (target.includes('apple')) {
-    return (
+    const isMachO64 =
       (bytes[0] === 0xcf && bytes[1] === 0xfa && bytes[2] === 0xed && bytes[3] === 0xfe) ||
-      (bytes[0] === 0xfe && bytes[1] === 0xed && bytes[2] === 0xfa && bytes[3] === 0xcf) ||
+      (bytes[0] === 0xfe && bytes[1] === 0xed && bytes[2] === 0xfa && bytes[3] === 0xcf);
+    if (isMachO64) return bytes.length >= 32;
+    const isFat =
       (bytes[0] === 0xca && bytes[1] === 0xfe && bytes[2] === 0xba && bytes[3] === 0xbe) ||
-      (bytes[0] === 0xbe && bytes[1] === 0xba && bytes[2] === 0xfe && bytes[3] === 0xca)
-    );
+      (bytes[0] === 0xbe && bytes[1] === 0xba && bytes[2] === 0xfe && bytes[3] === 0xca);
+    return isFat && bytes.length >= 8;
   }
   return false;
 }

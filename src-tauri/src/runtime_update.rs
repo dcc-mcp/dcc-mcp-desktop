@@ -1085,20 +1085,15 @@ fn install_verified_binary_to_path(target_path: &Path, binary_bytes: &[u8]) -> R
 }
 
 /// Every managed runtime component is shipped as one native executable per
-/// target. Reject a DLL, script, or archive before the atomic replacement.
+/// target. Reject a DLL, script, archive, or truncated header before the atomic
+/// replacement.
 fn validate_static_sidecar_bytes(component_id: &str, bytes: &[u8]) -> Result<(), String> {
     let native = if cfg!(windows) {
-        bytes.starts_with(b"MZ")
+        is_valid_pe_executable(bytes)
     } else if cfg!(target_os = "linux") {
-        bytes.starts_with(b"\x7fELF")
+        is_valid_elf_header(bytes)
     } else if cfg!(target_os = "macos") {
-        matches!(
-            bytes.get(..4),
-            Some([0xcf, 0xfa, 0xed, 0xfe])
-                | Some([0xfe, 0xed, 0xfa, 0xcf])
-                | Some([0xca, 0xfe, 0xba, 0xbe])
-                | Some([0xbe, 0xba, 0xfe, 0xca])
-        )
+        is_valid_macho_header(bytes)
     } else {
         false
     };
@@ -1108,6 +1103,52 @@ fn validate_static_sidecar_bytes(component_id: &str, bytes: &[u8]) -> Result<(),
         Err(format!(
             "{component_id} update is not a native static sidecar for this platform"
         ))
+    }
+}
+
+fn is_valid_pe_executable(bytes: &[u8]) -> bool {
+    const IMAGE_FILE_DLL: u16 = 0x2000;
+    if bytes.len() < 64 || &bytes[..2] != b"MZ" {
+        return false;
+    }
+    let Some(pe_offset_bytes) = bytes.get(0x3c..0x40) else {
+        return false;
+    };
+    let pe_offset = u32::from_le_bytes([
+        pe_offset_bytes[0],
+        pe_offset_bytes[1],
+        pe_offset_bytes[2],
+        pe_offset_bytes[3],
+    ]) as usize;
+    let Some(header_end) = pe_offset.checked_add(24) else {
+        return false;
+    };
+    if header_end > bytes.len() {
+        return false;
+    }
+    if bytes.get(pe_offset..pe_offset + 4) != Some(b"PE\0\0") {
+        return false;
+    }
+    let characteristics = u16::from_le_bytes([bytes[pe_offset + 22], bytes[pe_offset + 23]]);
+    (characteristics & IMAGE_FILE_DLL) == 0
+}
+
+fn is_valid_elf_header(bytes: &[u8]) -> bool {
+    if bytes.get(..4) != Some(b"\x7fELF") {
+        return false;
+    }
+    match bytes.get(4) {
+        Some(1) => bytes.len() >= 52, // ELF32 header size
+        Some(2) => bytes.len() >= 64, // ELF64 header size
+        _ => false,
+    }
+}
+
+fn is_valid_macho_header(bytes: &[u8]) -> bool {
+    match bytes.get(..4) {
+        Some([0xcf, 0xfa, 0xed, 0xfe]) | Some([0xfe, 0xed, 0xfa, 0xcf]) => bytes.len() >= 32,
+        Some([0xca, 0xfe, 0xba, 0xbe]) | Some([0xbe, 0xba, 0xfe, 0xca]) => bytes.len() >= 8,
+        _ => false,
     }
 }
 
@@ -1603,122 +1644,129 @@ pub async fn upgrade_ecosystem_component<R: Runtime>(
                 match download_verified_asset(repo, &release, &asset_name).await {
                     Err(err) => Err(err),
                     Ok((binary_bytes, _)) => {
-                        let buddy_mgr = app.try_state::<Arc<BuddySidecarManager<R>>>();
-                        if let Some(mgr) = buddy_mgr.as_ref() {
-                            let mgr_ref = Arc::clone(mgr.inner());
-                            let _ = tauri::async_runtime::spawn_blocking(move || {
-                                let _ = mgr_ref.stop_for_upgrade();
-                            })
-                            .await;
-                        }
-
-                        // Best-effort reconcile paired skills via canonical `dccmcp components ensure dcc-buddy`.
-                        if release.pending.is_none()
-                            && matches!(
-                                try_dccmcp_ensure_component(app, "dcc-buddy").await,
-                                Ok((true, _))
-                            )
+                        if let Err(err) =
+                            validate_static_sidecar_bytes("agent-buddy", &binary_bytes)
                         {
-                            notes.push(
-                                "Reconciled dcc-buddy skills via dccmcp manifest".to_string(),
-                            );
-                        }
-
-                        let mut targets = vec![primary.clone()];
-                        if legacy_alias.is_file() {
-                            targets.push(legacy_alias);
-                        }
-                        if let Ok(exe) = std::env::current_exe() {
-                            if let Some(sibling) = exe
-                                .parent()
-                                .map(|d| d.join(exe_file_name("agent-buddy-daemon")))
-                            {
-                                if sibling.is_file() && !targets.contains(&sibling) {
-                                    targets.push(sibling);
-                                }
+                            Err(err)
+                        } else {
+                            let buddy_mgr = app.try_state::<Arc<BuddySidecarManager<R>>>();
+                            if let Some(mgr) = buddy_mgr.as_ref() {
+                                let mgr_ref = Arc::clone(mgr.inner());
+                                let _ = tauri::async_runtime::spawn_blocking(move || {
+                                    let _ = mgr_ref.stop_for_upgrade();
+                                })
+                                .await;
                             }
-                        }
 
-                        let swap_res = install_verified_targets(
-                            &sidecar_lease,
-                            targets,
-                            &release.version,
-                            binary_bytes,
-                        )
-                        .await;
-
-                        if let Some(mgr) = buddy_mgr.as_ref() {
-                            let mgr_ref = Arc::clone(mgr.inner());
-                            match tauri::async_runtime::spawn_blocking(move || {
-                                mgr_ref.restart_for_upgrade()
-                            })
-                            .await
+                            // Best-effort reconcile paired skills via canonical `dccmcp components ensure dcc-buddy`.
+                            if release.pending.is_none()
+                                && matches!(
+                                    try_dccmcp_ensure_component(app, "dcc-buddy").await,
+                                    Ok((true, _))
+                                )
                             {
-                                Ok(Ok(status))
-                                    if meets_target(
-                                        status.version.as_deref(),
-                                        &release.version,
-                                    ) =>
+                                notes.push(
+                                    "Reconciled dcc-buddy skills via dccmcp manifest".to_string(),
+                                );
+                            }
+
+                            let mut targets = vec![primary.clone()];
+                            if legacy_alias.is_file() {
+                                targets.push(legacy_alias);
+                            }
+                            if let Ok(exe) = std::env::current_exe() {
+                                if let Some(sibling) = exe
+                                    .parent()
+                                    .map(|d| d.join(exe_file_name("agent-buddy-daemon")))
                                 {
-                                    restarted = true;
-                                    notes.push(
-                                        "Restarted live agent-buddy-daemon automatically"
-                                            .to_string(),
-                                    );
-                                }
-                                Ok(Ok(status)) => {
-                                    return ComponentUpgradeReport {
-                                        ok: false, component_id: cid, executed: true, upgraded: false, previous_version,
-                                        installed_version: status.version, latest_version: Some(release.version),
-                                        installed_path: None, restart_required: true, restarted: false,
-                                        message: "The daemon did not confirm the requested version.".into(),
-                                        error: Some("The running daemon version could not be confirmed. Restart DCC Buddy and check again.".into()),
-                                    };
-                                }
-                                Ok(Err(restart_err)) => {
-                                    return ComponentUpgradeReport {
-                                        ok: false,
-                                        component_id: cid,
-                                        executed: true,
-                                        upgraded: false,
-                                        previous_version,
-                                        installed_version: swap_res
-                                            .as_ref()
-                                            .ok()
-                                            .and_then(|p| probe_binary_version_sync(p)),
-                                        latest_version: Some(release.version),
-                                        installed_path: swap_res
-                                            .as_ref()
-                                            .ok()
-                                            .map(|p| p.to_string_lossy().into_owned()),
-                                        restart_required: true,
-                                        restarted: false,
-                                        message: format!(
-                                            "Installed new agent-buddy-daemon but live daemon restart failed: {restart_err}"
-                                        ),
-                                        error: Some(restart_err),
-                                    };
-                                }
-                                Err(join_err) => {
-                                    let msg = format!("daemon restart task panicked: {join_err}");
-                                    return ComponentUpgradeReport {
-                                        ok: false,
-                                        component_id: cid,
-                                        executed: true,
-                                        upgraded: false,
-                                        previous_version,
-                                        installed_version: None,
-                                        latest_version: Some(release.version),
-                                        installed_path: None,
-                                        restart_required: true,
-                                        restarted: false,
-                                        message: msg.clone(),
-                                        error: Some(msg),
-                                    };
+                                    if sibling.is_file() && !targets.contains(&sibling) {
+                                        targets.push(sibling);
+                                    }
                                 }
                             }
+
+                            let swap_res = install_verified_targets(
+                                &sidecar_lease,
+                                targets,
+                                &release.version,
+                                binary_bytes,
+                            )
+                            .await;
+
+                            if let Some(mgr) = buddy_mgr.as_ref() {
+                                let mgr_ref = Arc::clone(mgr.inner());
+                                match tauri::async_runtime::spawn_blocking(move || {
+                                    mgr_ref.restart_for_upgrade()
+                                })
+                                .await
+                                {
+                                    Ok(Ok(status))
+                                        if meets_target(
+                                            status.version.as_deref(),
+                                            &release.version,
+                                        ) =>
+                                    {
+                                        restarted = true;
+                                        notes.push(
+                                            "Restarted live agent-buddy-daemon automatically"
+                                                .to_string(),
+                                        );
+                                    }
+                                    Ok(Ok(status)) => {
+                                        return ComponentUpgradeReport {
+                                            ok: false, component_id: cid, executed: true, upgraded: false, previous_version,
+                                            installed_version: status.version, latest_version: Some(release.version),
+                                            installed_path: None, restart_required: true, restarted: false,
+                                            message: "The daemon did not confirm the requested version.".into(),
+                                            error: Some("The running daemon version could not be confirmed. Restart DCC Buddy and check again.".into()),
+                                        };
+                                    }
+                                    Ok(Err(restart_err)) => {
+                                        return ComponentUpgradeReport {
+                                            ok: false,
+                                            component_id: cid,
+                                            executed: true,
+                                            upgraded: false,
+                                            previous_version,
+                                            installed_version: swap_res
+                                                .as_ref()
+                                                .ok()
+                                                .and_then(|p| probe_binary_version_sync(p)),
+                                            latest_version: Some(release.version),
+                                            installed_path: swap_res
+                                                .as_ref()
+                                                .ok()
+                                                .map(|p| p.to_string_lossy().into_owned()),
+                                            restart_required: true,
+                                            restarted: false,
+                                            message: format!(
+                                                "Installed new agent-buddy-daemon but live daemon restart failed: {restart_err}"
+                                            ),
+                                            error: Some(restart_err),
+                                        };
+                                    }
+                                    Err(join_err) => {
+                                        let msg =
+                                            format!("daemon restart task panicked: {join_err}");
+                                        return ComponentUpgradeReport {
+                                            ok: false,
+                                            component_id: cid,
+                                            executed: true,
+                                            upgraded: false,
+                                            previous_version,
+                                            installed_version: None,
+                                            latest_version: Some(release.version),
+                                            installed_path: None,
+                                            restart_required: true,
+                                            restarted: false,
+                                            message: msg.clone(),
+                                            error: Some(msg),
+                                        };
+                                    }
+                                }
+                            }
+                            swap_res
                         }
-                        swap_res
                     }
                 }
             }
@@ -2036,20 +2084,41 @@ pub async fn update_dcc_cua<R: Runtime>(app: &AppHandle<R>) -> Result<RuntimeUpd
 mod tests {
     use super::*;
 
+    fn pe_fixture(characteristics: u16) -> Vec<u8> {
+        let mut bytes = vec![0u8; 0x80 + 24];
+        bytes[0] = b'M';
+        bytes[1] = b'Z';
+        bytes[0x3c..0x40].copy_from_slice(&0x80u32.to_le_bytes());
+        bytes[0x80..0x84].copy_from_slice(b"PE\0\0");
+        bytes[0x80 + 22..0x80 + 24].copy_from_slice(&characteristics.to_le_bytes());
+        bytes
+    }
+
     #[test]
-    fn rejects_non_native_sidecar_payloads_before_install() {
+    fn rejects_non_native_and_truncated_sidecar_payloads_before_install() {
         assert!(validate_static_sidecar_bytes("dcc-cua", b"#!/bin/sh").is_err());
         assert!(validate_static_sidecar_bytes("dcc-cua", b"static executable").is_err());
+        assert!(!is_valid_pe_executable(b"MZ"));
+        assert!(!is_valid_pe_executable(&pe_fixture(0x2000)));
+        assert!(!is_valid_elf_header(b"\x7fELF"));
+        assert!(!is_valid_elf_header(b"\x7fELF\x02"));
+        assert!(!is_valid_macho_header(&[
+            0xcf, 0xfa, 0xed, 0xfe, 0, 0, 0, 0
+        ]));
     }
 
     #[test]
     fn accepts_the_current_platform_native_header() {
         let header = if cfg!(windows) {
-            b"MZ synthetic".to_vec()
+            pe_fixture(0x0002)
         } else if cfg!(target_os = "linux") {
-            b"\x7fELF synthetic".to_vec()
+            let mut elf = vec![0u8; 64];
+            elf[..5].copy_from_slice(b"\x7fELF\x02");
+            elf
         } else if cfg!(target_os = "macos") {
-            vec![0xcf, 0xfa, 0xed, 0xfe, 0, 0, 0, 0]
+            let mut macho = vec![0u8; 32];
+            macho[..4].copy_from_slice(&[0xcf, 0xfa, 0xed, 0xfe]);
+            macho
         } else {
             Vec::new()
         };

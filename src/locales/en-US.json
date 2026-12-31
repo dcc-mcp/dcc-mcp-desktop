@@ -1247,7 +1247,7 @@
     },
     "cuaBusy": "The static DCC-CUA sidecar for this installation is in use. Finish active DCC-CUA sessions, then select “Check now”.",
     "cuaAccess": "DCC Buddy couldn’t verify write access to the static DCC-CUA sidecar. Check the installation and file permissions, then select “Check now”.",
-    "cuaStale": "No DCC-CUA process is running, but the installation left a stale lock. It was cleared. Select “Check now” to reinstall the static sidecar.",
+    "cuaStale": "No DCC-CUA process is running, but the installation left a stale lock and clearing it failed. Close any app holding the file or check permissions, then select “Check now” to retry.",
     "unconfirmed": "DCC Buddy is still running v{{current}} after restart. The update to v{{target}} was not confirmed. Check for updates and retry.",
     "ecosystemVerified": "Installed version verified",
     "ecosystemScope": "Manage tool and runtime updates here. The desktop app uses its own update settings.",

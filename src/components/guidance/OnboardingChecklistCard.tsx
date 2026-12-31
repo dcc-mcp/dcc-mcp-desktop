@@ -167,6 +167,7 @@ export function SidebarOnboardingChecklistCard() {
   const { t } = useTranslation();
   const {
     checklistHiddenInSidebar,
+    checklistPinnedInSidebar,
     checklistExpandedInSidebar,
     setChecklistHiddenInSidebar,
     setChecklistExpandedInSidebar,
@@ -174,9 +175,15 @@ export function SidebarOnboardingChecklistCard() {
   } = useGuidanceStore();
   const { items, completedCount, totalCount } = useDerivedChecklistMilestones();
 
-  // Skipping the first-run wizard is a global choice. Keep the full checklist
-  // available from Settings, while removing its automatic sidebar re-entry.
-  if (checklistHiddenInSidebar || onboardingStatus === 'skipped' || completedCount >= totalCount) return null;
+  // Skipping the first-run wizard suppresses automatic sidebar re-entry, but
+  // an explicit "Show in Sidebar" restore still overrides that suppression.
+  if (
+    checklistHiddenInSidebar ||
+    (onboardingStatus === 'skipped' && !checklistPinnedInSidebar) ||
+    completedCount >= totalCount
+  ) {
+    return null;
+  }
 
   return (
     <section

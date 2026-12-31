@@ -34,6 +34,7 @@ function defaultPersistedState(): PersistedGuidanceState {
     preferredDccStack: [],
     microTourCompleted: false,
     checklistHiddenInSidebar: false,
+    checklistPinnedInSidebar: false,
     checklistFlags: { ...DEFAULT_CHECKLIST_FLAGS },
     botPromoDismissed: false,
     lastSeenShowcaseVersion: null,
@@ -201,6 +202,7 @@ function extractPersisted(s: GuidanceStoreState): PersistedGuidanceState {
     preferredDccStack: s.preferredDccStack,
     microTourCompleted: s.microTourCompleted,
     checklistHiddenInSidebar: s.checklistHiddenInSidebar,
+    checklistPinnedInSidebar: s.checklistPinnedInSidebar ?? false,
     checklistFlags: s.checklistFlags,
     botPromoDismissed: s.botPromoDismissed,
     lastSeenShowcaseVersion: s.lastSeenShowcaseVersion,
@@ -311,7 +313,11 @@ export const useGuidanceStore = create<GuidanceStoreState>((set, get) => {
         microTourCompleted: completed ? true : get().microTourCompleted,
       }),
 
-    setChecklistHiddenInSidebar: (hidden) => persistPatch({ checklistHiddenInSidebar: hidden }),
+    setChecklistHiddenInSidebar: (hidden) =>
+      persistPatch({
+        checklistHiddenInSidebar: hidden,
+        checklistPinnedInSidebar: !hidden,
+      }),
 
     setChecklistExpandedInSidebar: (expanded) => set({ checklistExpandedInSidebar: expanded }),
 

@@ -510,9 +510,9 @@ pub async fn install_desktop_app_update(
         ));
     }
     // Avoid downloading a full installer when a resident image is already busy.
-    // Do not keep a write handle open across network I/O.
+    // Preflight is read-only so a failed download never removes the sidecar.
     #[cfg(windows)]
-    drop(resident::reserve_bundled_cua()?);
+    resident::check_bundled_cua()?;
 
     let target_version = update.version.clone();
     let mut downloaded: u64 = 0;
@@ -564,10 +564,15 @@ pub async fn install_desktop_app_update(
     // Persist a post-update handoff marker so the relaunched client immediately
     // re-syncs Gateway, CueMesh, and already-running DCC instances.
     let current_version = app.package_info().version.to_string();
-    write_update_handoff_marker(&update_handoff_path(), &current_version, &target_version)
-        .map_err(|_| {
-            "Cannot save update progress. Check disk space and permissions, then retry.".to_owned()
-        })?;
+    if write_update_handoff_marker(&update_handoff_path(), &current_version, &target_version)
+        .is_err()
+    {
+        #[cfg(windows)]
+        cua_reservation_slot.restore();
+        return Err(
+            "Cannot save update progress. Check disk space and permissions, then retry.".to_owned(),
+        );
+    }
 
     let _ = app.emit(
         UPDATER_PROGRESS_EVENT,
@@ -598,7 +603,7 @@ pub async fn install_desktop_app_update(
 
     if let Err(err) = update.install(verified_bytes) {
         #[cfg(windows)]
-        cua_reservation_slot.release();
+        cua_reservation_slot.restore();
         return Err(format!("Failed to apply verified update: {err}"));
     }
 
@@ -637,7 +642,7 @@ pub async fn install_desktop_app_update(
 #[tauri::command]
 pub fn prepare_for_desktop_update(app: AppHandle<Wry>) -> Result<(), String> {
     #[cfg(windows)]
-    let _cua_reservation = resident::reserve_bundled_cua()?;
+    resident::check_bundled_cua()?;
     shutdown_managed_subsystems(&app);
     Ok(())
 }
