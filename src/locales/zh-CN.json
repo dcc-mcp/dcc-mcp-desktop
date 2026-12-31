@@ -1378,6 +1378,7 @@
     "youSaid": "你",
     "channelNotOpen": "已听到声音，但文字通道未打开",
     "utteranceFailed": "把请求交给 Agent 失败",
+    "chooseApproval": "有多项操作等待确认，请在对应的卡片上选择同意或拒绝。",
     "sendFailed": "把语音交给 Agent 失败",
     "listeningPrompt": "正在聆听，请随时提问。",
     "expandCard": "展开语音卡片",

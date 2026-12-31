@@ -1378,6 +1378,7 @@
     "youSaid": "You",
     "channelNotOpen": "Audio is connected but the text channel never opened",
     "utteranceFailed": "Could not hand your request to the agent",
+    "chooseApproval": "Multiple requests are waiting. Choose a card to approve or decline.",
     "sendFailed": "Could not send your request to the agent",
     "listeningPrompt": "Listening. Ask anything.",
     "expandCard": "Expand voice card",

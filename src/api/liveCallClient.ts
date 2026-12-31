@@ -170,7 +170,7 @@ export interface CueMeshLiveConfig {
 
 export interface CueMeshLiveUtteranceResponse {
   accepted: boolean;
-  control?: 'model';
+  control?: 'model' | 'approval' | 'status' | 'stop';
   model?: string | null;
   modelRevision?: number;
   runId?: string;
@@ -179,6 +179,9 @@ export interface CueMeshLiveUtteranceResponse {
   buffered?: boolean;
   approvalResolved?: boolean;
   requiresUi?: boolean;
+  callId?: string;
+  sessionId?: string;
+  reason?: string;
   decision?: string;
   approvalId?: string;
   risk?: string;

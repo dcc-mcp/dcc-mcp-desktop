@@ -1378,6 +1378,7 @@
     "youSaid": "あなた",
     "channelNotOpen": "音声は接続しましたがテキストチャネルが開いていません",
     "utteranceFailed": "Agent に依頼を渡せませんでした",
+    "chooseApproval": "複数の操作が承認待ちです。対象のカードで許可または拒否を選んでください。",
     "sendFailed": "音声を Agent に渡せませんでした",
     "listeningPrompt": "聞いています。何でもどうぞ。",
     "expandCard": "音声カードを展開",

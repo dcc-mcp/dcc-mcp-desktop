@@ -4,6 +4,7 @@
  */
 
 import { create } from 'zustand';
+import { liveApprovals } from './liveApprovals';
 import { liveStartPermission } from '../api/liveCallPolicy';
 import { SessionPolicyError } from '../api/sessionPolicy';
 import {
@@ -688,27 +689,37 @@ function createLiveTurns(callId: string, connection?: LiveCallConnection | strin
     return result;
   }
 
-  const turns = { connection, accept, beginUtterance, interrupt, spokenStop };
-  return turns;
-}
-
-function approvalIdFromLiveData(data: Record<string, unknown>): string {
-  for (const key of ['approvalId', 'approval_id', 'requestId', 'request_id', 'id']) {
-    const value = data[key];
-    if (typeof value === 'string' && value.trim()) return value.trim();
+  const readApproval = liveApprovals(callId);
+  function approval(source: Parameters<typeof readApproval>[0], data: Record<string, unknown>) {
+    if (activeTurns !== turns) return;
+    const notice = readApproval(source, data, useLiveCallStore.getState().activeSessionId);
+    if (!notice) return;
+    const { sessionId } = notice;
+    if (notice.kind === 'resolved') {
+      const { runId, approvalId, before, after } = notice;
+      if (before && useLiveCallStore.getState().progressLabel === before) {
+        useLiveCallStore.setState({ progressLabel: after ?? '' });
+      }
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('dcc:live-approval-resolved', { detail: { sessionId, runId, approvalId } }));
+      }
+    } else {
+      if (notice.kind === 'ambiguous') {
+        useLiveCallStore.setState({ caption: i18n.t('liveCall.chooseApproval') });
+      } else if (notice.kind === 'requested') {
+        useLiveCallStore.setState({ phase: 'thinking', progressLabel: notice.title });
+      }
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('dcc:live-approval-requested', { detail: {
+          sessionId, ...(notice.kind === 'requested' && { approval: data }),
+        } }));
+      }
+    }
+    return notice;
   }
-  return '';
-}
 
-function liveApprovalDecision(data: Record<string, unknown>): 'resolved' | 'blocked' | null {
-  const raw = typeof data.decision === 'string' ? data.decision :
-    typeof data.status === 'string' ? data.status : '';
-  const decision = raw.trim().toLowerCase().replace(/[ -]+/g, '_');
-  if (['approved', 'allowed', 'accepted', 'granted', 'allow_once', 'approved_once', 'voice_approved']
-    .includes(decision)) return 'resolved';
-  if (decision === 'blocked_ui_required') return 'blocked';
-  if (['denied', 'rejected', 'declined'].includes(decision)) return 'resolved';
-  return null;
+  const turns = { connection, accept, approval, beginUtterance, interrupt, spokenStop };
+  return turns;
 }
 
 // Each dial owns its preview and replay history. Silence cannot commit a caption.
@@ -787,6 +798,7 @@ function submitUtterance(text: string, utteranceId: string) {
     disconnect('target');
     return;
   }
+  const utteranceSession = useLiveCallStore.getState().activeSessionId;
   const isCurrent = turns.beginUtterance();
   const enteredThinking = useLiveCallStore.getState().phase === 'live';
   appendUserTranscriptTurn(text);
@@ -800,6 +812,14 @@ function submitUtterance(text: string, utteranceId: string) {
     utteranceId,
     final: true,
   }, turns.connection).then((ack) => {
+    if (activeTurns !== turns || activeCallId !== callId || useLiveCallStore.getState().activeSessionId !== utteranceSession) return;
+    if (typeof ack?.approvalResolved === 'boolean') {
+      turns.approval('receipt', { ...ack });
+      if (isCurrent() && enteredThinking && !useLiveCallStore.getState().progressLabel) {
+        useLiveCallStore.setState({ phase: 'live' });
+      }
+      return;
+    }
     if (!isCurrent()) return;
     // A model control does not create a task and will never send a terminal reply.
     if (ack.accepted && ack.control === 'model' && !ack.runId && enteredThinking) {
@@ -1378,6 +1398,18 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
           } else set({ phase: 'live', caption: i18n.t('liveCall.utteranceFailed'), progressLabel: '' });
           return;
         }
+        if (ev.event === 'live.approval.audit' || ev.event === 'live.approval.resolved') {
+          const approval = turns.approval(ev.event === 'live.approval.audit' ? 'audit' : 'resolved', ev.data);
+          if (approval?.kind === 'blocked') {
+            pushOpenAiRealtimeUpdate(
+              '[CueMesh Approval Policy] Ask the user to choose an option in the app. Voice approval is unavailable.',
+              true,
+            );
+          } else if (approval?.kind === 'ambiguous') {
+            pushOpenAiRealtimeUpdate('[CueMesh Approval Policy] Multiple actions are pending. Ask the user to choose a card.', true);
+          }
+          return;
+        }
         if (!turns.accept(ev)) return;
         if (ev.event === 'live.transcript.done') {
           input.receipt(ev.data);
@@ -1397,44 +1429,14 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
             pushOpenAiRealtimeUpdate(`[CueMesh Live Progress] ${milestone}`, false);
           }
         } else if (ev.event === 'live.approval.requested') {
-          const title = typeof ev.data.title === 'string' ? ev.data.title : 'Permission required';
+          const approval = turns.approval('requested', ev.data);
+          if (approval?.kind !== 'requested') return;
+          const title = approval.title;
           const detail = typeof ev.data.detail === 'string' ? ev.data.detail : '';
-          set({ phase: 'thinking', progressLabel: title });
           pushOpenAiRealtimeUpdate(
             `[CueMesh Approval Needed] ${title}${detail ? ` (${detail})` : ''}`,
             true,
           );
-          if (typeof window !== 'undefined') {
-            window.dispatchEvent(
-              new CustomEvent('dcc:live-approval-requested', {
-                detail: {
-                  sessionId: get().activeSessionId,
-                  approval: ev.data,
-                },
-              }),
-            );
-          }
-        } else if (ev.event === 'live.approval.audit') {
-          const decision = liveApprovalDecision(ev.data);
-          const approvalId = approvalIdFromLiveData(ev.data);
-          if (decision === 'resolved') {
-            if (typeof window !== 'undefined') {
-              window.dispatchEvent(
-                new CustomEvent('dcc:live-approval-resolved', {
-                  detail: {
-                    sessionId: get().activeSessionId,
-                    runId: ev.data.runId ?? ev.data.run_id,
-                    ...(approvalId && { approvalId }),
-                  },
-                }),
-              );
-            }
-          } else if (decision === 'blocked') {
-            pushOpenAiRealtimeUpdate(
-              '[CueMesh Approval Policy] This action requires clicking the confirmation card in the app UI rather than voice approval.',
-              true,
-            );
-          }
         } else if (ev.event === 'live.reply.delta') {
           const delta = typeof ev.data.delta === 'string' ? ev.data.delta : '';
           if (delta) {

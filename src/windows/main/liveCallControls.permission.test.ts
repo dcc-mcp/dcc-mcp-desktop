@@ -130,6 +130,21 @@ describe('live call permissions', () => {
     expect(call()).toMatchObject({ phase: 'live', activePermissionMode: mode });
   });
 
+  it('can follow a verified equivalent fallback only inside the original read-only policy', () => {
+    const saved = policy({
+      execution_class: 'interactive_bounded', sync_state: 'effective', last_source: 'native_readback',
+      readbackProvider: 'workbuddy-code', proven_callable: true, effective: { permission_mode: 'plan' },
+    });
+    expect(liveSessionPermission(saved)).toBe('read-only');
+    for (const patch of [
+      { proven_callable: false }, { configured: workspace }, { effective: { permission_mode: 'auto' } },
+      { effective: { permission_mode: 'acceptEdits' } }, { desired: { permission_mode: 'fullAccess' } },
+      { revision: 0 }, { last_source: 'http' },
+    ] as Partial<SessionPolicy>[]) {
+      expect(() => liveSessionPermission({ ...saved, ...patch })).toThrow();
+    }
+  });
+
   it.each(['workspace-write', 'read-only'] as const)('inherits only the verified %s sandbox from scoped execution', async sandbox => {
     const saved = policy({
       execution_class: 'scoped_non_interactive',
