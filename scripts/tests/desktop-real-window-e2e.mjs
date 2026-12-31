@@ -334,6 +334,8 @@ async function main() {
 
   const cdpEndpoint = `http://127.0.0.1:${opts.cdpPort}`;
   fs.mkdirSync(opts.outDir, { recursive: true });
+  const summaryPath = path.join(opts.outDir, 'real-window-summary.json');
+  fs.rmSync(summaryPath, { force: true });
   const tempHome = fs.mkdtempSync(path.join(os.tmpdir(), 'dcc-real-window-e2e-'));
   const startupLogPath = path.join(opts.outDir, 'desktop-startup.log');
   const restorePolicy = ensureWindowsCdpPolicy(desktopBin, opts.cdpPort);
@@ -473,6 +475,8 @@ async function main() {
     bootChecksPassed = true;
 
     const scenariosOutDir = path.join(opts.outDir, 'scenarios');
+    const scenariosReportPath = path.join(scenariosOutDir, 'scenarios-report.json');
+    fs.rmSync(scenariosReportPath, { force: true });
     const scenarioArgs = ['--cdp', cdpEndpoint, '--out', scenariosOutDir];
     if (cuemeshOrigin) {
       scenarioArgs.push('--cuemesh-origin', cuemeshOrigin, '--fixture-agent-id', DEFAULT_FIXTURE_AGENT_ID);
@@ -485,7 +489,6 @@ async function main() {
       scenariosRunError = err;
     }
 
-    const scenariosReportPath = path.join(scenariosOutDir, 'scenarios-report.json');
     const scenariosReport = fs.existsSync(scenariosReportPath)
       ? JSON.parse(fs.readFileSync(scenariosReportPath, 'utf8'))
       : null;

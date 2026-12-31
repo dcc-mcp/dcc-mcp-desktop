@@ -168,34 +168,58 @@ export function unwrapSurfaceActionReceipt(body, expected = {}) {
   return inner;
 }
 
+const PENDING_APPROVAL_EVENT_TYPES = new Set(['approval_requested', 'prompt.approval.requested']);
+
 export function matchPendingApprovalEvent(evt, { sessionId = null, runId, seenApprovalIds = new Set() } = {}) {
   if (!evt || typeof evt !== 'object') return null;
   const eventType = evt.type ?? evt.event_type;
-  if (eventType !== 'approval_requested') return null;
+  if (!PENDING_APPROVAL_EVENT_TYPES.has(eventType)) return null;
   const data = evt.data;
   if (!data || typeof data !== 'object') return null;
+  const rawState = data.status ?? data.state ?? evt.status ?? evt.state;
+  if (rawState !== undefined && rawState !== null) {
+    const state = String(rawState).trim().toLowerCase();
+    if (state !== 'pending' && state !== 'requested') return null;
+  }
   const approvalId = typeof data.approval_id === 'string' ? data.approval_id.trim() : '';
   if (!approvalId || seenApprovalIds.has(approvalId)) return null;
   const eventRunId = typeof data.run_id === 'string' ? data.run_id.trim() : '';
   if (!runId || !eventRunId || eventRunId !== runId) return null;
-  if (sessionId && data.session_id !== undefined && data.session_id !== null && data.session_id !== sessionId) {
+  const eventSessionId = typeof data.session_id === 'string' ? data.session_id.trim() : '';
+  if (sessionId && (!eventSessionId || eventSessionId !== sessionId)) {
     return null;
   }
-  const options = Array.isArray(data.options)
-    ? data.options.filter((opt) => {
-        if (!opt || typeof opt !== 'object') return false;
-        const optId = opt.optionId ?? opt.option_id;
-        return typeof optId === 'string' && optId.trim().length > 0;
-      })
-    : [];
+  const rawOptions = Array.isArray(data.options) ? data.options : [];
+  const options = [];
+  const seenOptionIds = new Set();
+  for (const opt of rawOptions) {
+    if (!opt || typeof opt !== 'object') continue;
+    const rawId = opt.id ?? opt.optionId ?? opt.option_id;
+    const optId = typeof rawId === 'string' ? rawId.trim() : '';
+    if (!optId || seenOptionIds.has(optId)) return null;
+    seenOptionIds.add(optId);
+    const optKind = typeof opt.kind === 'string' ? opt.kind.trim() : null;
+    options.push({ ...opt, id: optId, kind: optKind });
+  }
   if (options.length === 0) return null;
   return {
     approvalId,
     runId: eventRunId,
+    sessionId: eventSessionId || null,
     options,
-    optionIds: options.map((opt) => String(opt.optionId ?? opt.option_id).trim()),
+    optionIds: options.map((opt) => opt.id),
     event: evt,
   };
+}
+
+export function resolveUniqueApprovalOption(matched, { kind, optionId = null } = {}) {
+  if (!matched || !Array.isArray(matched.options)) return null;
+  const byKind = kind
+    ? matched.options.filter((opt) => typeof opt?.kind === 'string' && opt.kind.trim() === kind)
+    : matched.options;
+  const candidates = optionId ? byKind.filter((opt) => opt.id === optionId) : byKind;
+  if (candidates.length !== 1) return null;
+  return candidates[0];
 }
 
 export function verifyStableSessionHistory(firstMessages, secondMessages, runsBefore, runsAfter) {
@@ -220,17 +244,34 @@ export function verifyStableSessionHistory(firstMessages, secondMessages, runsBe
   return { messageIds: secondIds, runCount: runsAfter };
 }
 
-async function listSessionRunIds(origin, sessionId) {
-  const res = await cuemeshRequest(origin, `/api/v1/sessions/${encodeURIComponent(sessionId)}/runs`);
-  assert.equal(res.ok, true, `Failed to list runs for session ${sessionId}: HTTP ${res.status}`);
-  const runs = Array.isArray(res.body?.runs)
-    ? res.body.runs
-    : Array.isArray(res.body)
-      ? res.body
+export function filterSessionRunIds(body, sessionId) {
+  if (typeof sessionId !== 'string' || sessionId.trim().length === 0) {
+    throw new Error('filterSessionRunIds requires a non-empty sessionId');
+  }
+  const target = sessionId.trim();
+  const runs = Array.isArray(body?.runs)
+    ? body.runs
+    : Array.isArray(body)
+      ? body
       : [];
-  return runs
-    .map((r) => (typeof r?.id === 'string' ? r.id.trim() : ''))
-    .filter(Boolean);
+  const seen = new Set();
+  const ids = [];
+  for (const run of runs) {
+    if (!run || typeof run !== 'object') continue;
+    const runSessionId = typeof run.session_id === 'string' ? run.session_id.trim() : '';
+    if (runSessionId !== target) continue;
+    const runId = typeof run.id === 'string' ? run.id.trim() : '';
+    if (!runId || seen.has(runId)) continue;
+    seen.add(runId);
+    ids.push(runId);
+  }
+  return ids;
+}
+
+async function listSessionRunIds(origin, sessionId) {
+  const res = await cuemeshRequest(origin, '/api/v1/runs');
+  assert.equal(res.ok, true, `Failed to list runs for session ${sessionId}: HTTP ${res.status}`);
+  return filterSessionRunIds(res.body, sessionId);
 }
 
 async function waitForNewSessionRun(origin, sessionId, knownRunIds, timeoutMs = 10000, label = 'new-run') {
@@ -289,21 +330,33 @@ async function focusIsolatedSessionInWindow(evalJs, sessionId, sessionTitle) {
   );
   if (alreadyActive) return;
 
+  const selectorExpr = `(() => {
+    const sid = ${JSON.stringify(sessionId)};
+    const escaped = CSS.escape(sid);
+    return Boolean(
+      document.querySelector(\`button[data-testid="muse-history-thread"][data-session-id="\${escaped}"]\`) ||
+      document.querySelector(\`[data-session-id="\${escaped}"], [data-thread-id="\${escaped}"]\`),
+    );
+  })()`;
+  await waitUntil(
+    evalJs,
+    selectorExpr,
+    12000,
+    `isolated ACP session "${sessionTitle}" (${sessionId}) mounted in sidebar`,
+  );
+
   const clicked = await evalJs(`(() => {
     const sid = ${JSON.stringify(sessionId)};
-    const title = ${JSON.stringify(sessionTitle)};
-    const byAttr = document.querySelector(
-      \`[data-session-id="\${CSS.escape(sid)}"], [data-thread-id="\${CSS.escape(sid)}"]\`,
-    );
+    const escaped = CSS.escape(sid);
+    const exact = document.querySelector(\`button[data-testid="muse-history-thread"][data-session-id="\${escaped}"]\`);
+    if (exact) {
+      exact.click();
+      return 'muse-history-thread';
+    }
+    const byAttr = document.querySelector(\`[data-session-id="\${escaped}"], [data-thread-id="\${escaped}"]\`);
     if (byAttr) {
       byAttr.click();
       return 'attr';
-    }
-    const candidates = [...document.querySelectorAll('button, [role="button"], [role="listitem"], a')];
-    const byTitle = candidates.find((el) => title && (el.textContent || '').includes(title));
-    if (byTitle) {
-      byTitle.click();
-      return 'title';
     }
     return null;
   })()`);
@@ -1029,15 +1082,13 @@ async function runScenarios(argv) {
           {
             label: 'approve',
             prompt: 'TRIGGER_APPROVAL run Maya export check',
-            optionId: 'allow_once',
-            buttonPattern: '/allow|允许|批准/i',
+            optionKind: 'allow_once',
             expectedText: 'Tool call approved and completed in Maya 2025.',
           },
           {
             label: 'deny',
             prompt: 'TRIGGER_APPROVAL second destructive action',
-            optionId: 'reject_once',
-            buttonPattern: '/deny|reject|拒绝|取消/i',
+            optionKind: 'reject_once',
             expectedText: 'Tool call denied by user.',
           },
         ];
@@ -1047,35 +1098,52 @@ async function runScenarios(argv) {
           await submitComposerPrompt(evalJs, flow.prompt);
           const runId = await waitForNewSessionRun(opts.cuemeshOrigin, isolatedAcpSessionId, knownBefore, 10000, `acp-${flow.label}`);
           const req = await waitForPendingApproval(opts.cuemeshOrigin, isolatedAcpSessionId, runId, seen);
+          const targetOption = resolveUniqueApprovalOption(req, { kind: flow.optionKind });
           assert.ok(
-            req.optionIds.includes(flow.optionId),
-            `Pending approval ${req.approvalId} does not offer required option ${flow.optionId}: ${JSON.stringify(req.optionIds)}`,
+            targetOption,
+            `Pending approval ${req.approvalId} must offer exactly one option with kind=${flow.optionKind}: ${JSON.stringify(req.options)}`,
           );
           seen.add(req.approvalId);
 
           await waitUntil(
             evalJs,
-            `document.querySelector('[data-testid="inline-approval-card"]') !== null`,
+            `(() => {
+              const cards = document.querySelectorAll('[data-testid="inline-approval-card"]');
+              return cards.length === 1 && cards[0].getAttribute('data-approval-id') === ${JSON.stringify(req.approvalId)};
+            })()`,
             8000,
-            `inline-approval-card visible for ${flow.label} flow`,
+            `unique inline-approval-card bound to ${req.approvalId} for ${flow.label} flow`,
           );
-          const clicked = await evalJs(`(() => {
-            const card = document.querySelector('[data-testid="inline-approval-card"]');
-            const btn = [...(card?.querySelectorAll('button') || [])].find((b) => ${flow.buttonPattern}.test(b.textContent || b.getAttribute('aria-label') || ''));
-            if (!btn || btn.disabled) return false;
+          const clickResult = await evalJs(`(() => {
+            const aid = ${JSON.stringify(req.approvalId)};
+            const optId = ${JSON.stringify(targetOption.id)};
+            const cards = [...document.querySelectorAll('[data-testid="inline-approval-card"]')];
+            if (cards.length !== 1) return { ok: false, reason: 'expected_single_card', count: cards.length };
+            const card = cards[0];
+            if (card.getAttribute('data-approval-id') !== aid) {
+              return { ok: false, reason: 'approval_id_mismatch', actual: card.getAttribute('data-approval-id') };
+            }
+            const btns = [...card.querySelectorAll(\`button[data-testid="approval-option-\${CSS.escape(optId)}"]\`)];
+            if (btns.length !== 1) return { ok: false, reason: 'expected_single_option_button', count: btns.length };
+            const btn = btns[0];
+            if (btn.disabled) return { ok: false, reason: 'button_disabled' };
             btn.click();
-            return true;
+            return { ok: true, approvalId: aid, optionId: optId };
           })()`);
-          assert.ok(clicked, `${flow.label} button inside inline-approval-card must be clickable`);
+          assert.equal(
+            clickResult?.ok,
+            true,
+            `Failed to click bound ${flow.label} option (${targetOption.id}) for approval ${req.approvalId}: ${JSON.stringify(clickResult)}`,
+          );
           await waitUntil(
             evalJs,
-            `document.querySelector('[data-testid="inline-approval-card"]') === null && window.__DCC_CONTRACT__?.snapshot?.()?.activeThreadRunning === false`,
+            `document.querySelector(\`[data-testid="inline-approval-card"][data-approval-id="\${CSS.escape(${JSON.stringify(req.approvalId)})}"]\`) === null && window.__DCC_CONTRACT__?.snapshot?.()?.activeThreadRunning === false`,
             12000,
-            `approval card resolved after ${flow.label}`,
+            `approval card ${req.approvalId} resolved after ${flow.label}`,
           );
           const done = await waitForCuemeshRun(opts.cuemeshOrigin, runId, ['completed', 'failed', 'cancelled'], 15000, `acp-${flow.label}`);
           assert.equal(done.status, 'completed', `${flow.label} run failed: ${JSON.stringify(done)}`);
-          decisions.push({ runId, approvalId: req.approvalId, optionId: flow.optionId });
+          decisions.push({ runId, approvalId: req.approvalId, optionId: targetOption.id, optionKind: flow.optionKind });
         }
 
         const msgsRes = await cuemeshRequest(

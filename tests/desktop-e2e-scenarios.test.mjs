@@ -8,9 +8,11 @@ import {
   classifyScenarioOutcome,
   executeScenario,
   extractDispatchedActionId,
+  filterSessionRunIds,
   finalizeScenarioReportOnError,
   isRunAdmissionStatus,
   matchPendingApprovalEvent,
+  resolveUniqueApprovalOption,
   summarizeScenarioReport,
   unwrapSurfaceActionReceipt,
   verifyStableSessionHistory,
@@ -589,25 +591,95 @@ test('matchPendingApprovalEvent enforces strict approval_requested identity and 
   const matched = matchPendingApprovalEvent(validEvent, { sessionId: 'sess-1', runId: 'run-1' });
   assert.ok(matched);
   assert.equal(matched.approvalId, 'appr-1');
+  assert.equal(matched.sessionId, 'sess-1');
   assert.deepEqual(matched.optionIds, ['allow_once', 'reject_once']);
+
+  // Native CueMesh prompt.approval.requested event with options[].id and kind.
+  const nativeEvent = {
+    event_type: 'prompt.approval.requested',
+    data: {
+      approval_id: 'appr-native-1',
+      run_id: 'run-native-1',
+      session_id: 'sess-native-1',
+      status: 'pending',
+      options: [
+        { id: 'opt-allow', kind: 'allow_once', label: 'Allow' },
+        { id: 'opt-reject', kind: 'reject_once', label: 'Reject' },
+      ],
+    },
+  };
+  const matchedNative = matchPendingApprovalEvent(nativeEvent, {
+    sessionId: 'sess-native-1',
+    runId: 'run-native-1',
+  });
+  assert.ok(matchedNative);
+  assert.equal(matchedNative.approvalId, 'appr-native-1');
+  assert.deepEqual(matchedNative.optionIds, ['opt-allow', 'opt-reject']);
+  assert.equal(resolveUniqueApprovalOption(matchedNative, { kind: 'reject_once' })?.id, 'opt-reject');
+  assert.equal(resolveUniqueApprovalOption(matchedNative, { kind: 'allow_once' })?.id, 'opt-allow');
+  assert.equal(resolveUniqueApprovalOption(matchedNative, { kind: 'allow_always' }), null);
+
+  // Ambiguous duplicate kind must fail closed.
+  const ambiguous = {
+    ...matchedNative,
+    options: [
+      { id: 'opt-r1', kind: 'reject_once' },
+      { id: 'opt-r2', kind: 'reject_once' },
+    ],
+  };
+  assert.equal(resolveUniqueApprovalOption(ambiguous, { kind: 'reject_once' }), null);
 
   // Already seen approval rejected.
   assert.equal(
     matchPendingApprovalEvent(validEvent, { sessionId: 'sess-1', runId: 'run-1', seenApprovalIds: new Set(['appr-1']) }),
     null,
   );
-  // Missing run_id rejected.
+  // Missing run_id or missing session_id (when expected) rejected.
   assert.equal(
     matchPendingApprovalEvent(
-      { type: 'approval_requested', data: { approval_id: 'appr-2', options: [{ optionId: 'allow_once' }] } },
+      { type: 'approval_requested', data: { approval_id: 'appr-2', session_id: 'sess-1', options: [{ optionId: 'allow_once' }] } },
       { sessionId: 'sess-1', runId: 'run-1' },
+    ),
+    null,
+  );
+  assert.equal(
+    matchPendingApprovalEvent(
+      { event_type: 'prompt.approval.requested', data: { approval_id: 'appr-no-sess', run_id: 'run-1', options: [{ id: 'opt-reject', kind: 'reject_once' }] } },
+      { sessionId: 'sess-1', runId: 'run-1' },
+    ),
+    null,
+  );
+  // Non-pending status rejected.
+  assert.equal(
+    matchPendingApprovalEvent(
+      { ...nativeEvent, data: { ...nativeEvent.data, status: 'resolved' } },
+      { sessionId: 'sess-native-1', runId: 'run-native-1' },
     ),
     null,
   );
   // Generic event with options rejected.
   assert.equal(
     matchPendingApprovalEvent(
-      { type: 'approval', data: { approval_id: 'appr-3', run_id: 'run-1', options: [{ optionId: 'allow_once' }] } },
+      { type: 'approval', data: { approval_id: 'appr-3', run_id: 'run-1', session_id: 'sess-1', options: [{ optionId: 'allow_once' }] } },
+      { sessionId: 'sess-1', runId: 'run-1' },
+    ),
+    null,
+  );
+  // Duplicate option IDs or missing option IDs fail closed.
+  assert.equal(
+    matchPendingApprovalEvent(
+      {
+        event_type: 'prompt.approval.requested',
+        data: {
+          approval_id: 'appr-dup-opt',
+          run_id: 'run-1',
+          session_id: 'sess-1',
+          options: [
+            { id: 'same', kind: 'allow_once' },
+            { id: 'same', kind: 'reject_once' },
+          ],
+        },
+      },
       { sessionId: 'sess-1', runId: 'run-1' },
     ),
     null,
@@ -617,11 +689,28 @@ test('matchPendingApprovalEvent enforces strict approval_requested identity and 
   assert.equal(matchPendingApprovalEvent(validEvent, { sessionId: 'sess-other', runId: 'run-1' }), null);
   assert.equal(
     matchPendingApprovalEvent(
-      { type: 'approval_requested', data: { approval_id: 'appr-4', run_id: 'run-1', options: [] } },
+      { type: 'approval_requested', data: { approval_id: 'appr-4', run_id: 'run-1', session_id: 'sess-1', options: [] } },
       { sessionId: 'sess-1', runId: 'run-1' },
     ),
     null,
   );
+});
+
+test('filterSessionRunIds strictly filters GET /api/v1/runs payloads by session_id', () => {
+  const payload = {
+    runs: [
+      { id: 'run-a1', session_id: 'sess-a' },
+      { id: 'run-b1', session_id: 'sess-b' },
+      { id: 'run-no-sess' },
+      { id: 'run-a2', session_id: 'sess-a' },
+      { id: 'run-a1', session_id: 'sess-a' },
+      { id: '   ', session_id: 'sess-a' },
+    ],
+  };
+  assert.deepEqual(filterSessionRunIds(payload, 'sess-a'), ['run-a1', 'run-a2']);
+  assert.deepEqual(filterSessionRunIds(payload.runs, 'sess-b'), ['run-b1']);
+  assert.deepEqual(filterSessionRunIds(payload, 'sess-missing'), []);
+  assert.throws(() => filterSessionRunIds(payload, '  '), /non-empty sessionId/);
 });
 
 test('verifyStableSessionHistory requires identical ordered message IDs and unchanged run count', () => {

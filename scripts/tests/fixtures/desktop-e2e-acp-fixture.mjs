@@ -12,7 +12,9 @@
  * Zero external network calls, zero user accounts, zero paid models.
  */
 
+import path from 'node:path';
 import { createInterface } from 'node:readline';
+import { fileURLToPath } from 'node:url';
 
 const LONG_STREAM_INTERVAL_MS = 120;
 const LONG_STREAM_MAX_TICKS = 400;
@@ -234,6 +236,6 @@ function main() {
   });
 }
 
-if (process.argv[1] && import.meta.url === new URL(`file:///${process.argv[1].replace(/\\/g, '/')}`).href) {
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   main();
 }
