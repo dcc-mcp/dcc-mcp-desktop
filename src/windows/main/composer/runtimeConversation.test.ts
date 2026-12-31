@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { CueMeshAgentProfile, CueMeshRuntimeEntry } from '../../../types/workbench';
 import { useWorkbenchStore } from '../../../stores/useWorkbenchStore';
 import { engineOwner } from '../../../stores/engineSelection';
-import { conversationTarget, openRuntimeConversation, pairedAgentId, runtimePeer } from './runtimeConversation';
+import { beforeFirstTurn, conversationTarget, openRuntimeConversation, pairedAgentId, runtimePeer } from './runtimeConversation';
 
 const agent: CueMeshAgentProfile = {
   id: 'codex', name: 'Code', provider: 'openai', avatar: null, model: null, description: '', instructions: '',
@@ -15,6 +15,17 @@ const directory = { agents: [agent], runtimes: [runtime] };
 const eligible = conversationTarget('codex', 'voxy-lead', directory, true)!;
 
 describe('dedicated runtime conversations', () => {
+  it('requires an empty history read for listed sessions regardless of the event cursor', () => {
+    const thread = { id: 'chat', cuemeshSessionId: 'chat', agentId: 'codex', running: false, title: '',
+      turns: [], eventCursor: -1, updatedAt: '' };
+    expect(beforeFirstTurn(undefined)).toBe(true);
+    expect(beforeFirstTurn({ ...thread, isDraft: true })).toBe(true);
+    expect(beforeFirstTurn(thread)).toBe(false);
+    for (const eventCursor of [-1, 0, 4]) {
+      expect(beforeFirstTurn({ ...thread, eventCursor, historyLoaded: false })).toBe(false);
+    }
+    expect(beforeFirstTurn({ ...thread, historyLoaded: true })).toBe(true);
+  });
   it('requires the agent and configured runtime to agree', () => {
     expect(eligible).toMatchObject({ agentId: 'codex', engine: 'codex', bound: true });
     expect(conversationTarget('codex', 'codex', directory, true)).toBeUndefined();
@@ -100,7 +111,8 @@ describe('dedicated runtime conversations', () => {
       listAgents: async () => live.agents, getSessionMeta: vi.fn().mockResolvedValue(meta),
       getDisplayAccountScope: vi.fn(), listRuntimes: async () => live,
     };
-    expect(await openRuntimeConversation(target, client, read, () => true, { copyText: true })).toBe(true);
+    expect(await openRuntimeConversation(target, client, read, () => true, { copyText: true }))
+      .toEqual(engineOwner(next, agent.id, revision));
     expect(setText).toHaveBeenCalledExactlyOnceWith('draft');
     const owner = engineOwner(next, agent.id, revision);
     const peer = runtimePeer(owner, back);
@@ -118,7 +130,7 @@ describe('dedicated runtime conversations', () => {
     expect(await openRuntimeConversation(back, client, read, () => true, { resume: peer })).toBe(false);
     first.running = false;
     expect(select).not.toHaveBeenCalled();
-    expect(await openRuntimeConversation(back, client, read, () => true, { resume: peer })).toBe(true);
+    expect(await openRuntimeConversation(back, client, read, () => true, { resume: peer })).toEqual(peer);
     expect(select).toHaveBeenCalledExactlyOnceWith(first.id, { focusComposer: true });
     expect(create).toHaveBeenCalledOnce();
     expect(setText).toHaveBeenCalledOnce();
@@ -134,6 +146,7 @@ describe('dedicated runtime conversations', () => {
         snapshot.threads.push({ id: 'new', agentId: id!, cuemeshSessionId: 'new', isDraft: change === 'draft',
           running: false, title: '', eventCursor: -1, updatedAt: '', turns: [] });
         snapshot.activeThreadId = 'new';
+        snapshot.activeAgentId = id!;
         return 'new';
       });
       const client = {
@@ -148,7 +161,7 @@ describe('dedicated runtime conversations', () => {
         }),
       };
       const opened = await openRuntimeConversation(eligible, client, () => ({ ...snapshot, createRuntimeThread: create }), () => current);
-      expect(opened).toBe(change === 'success');
+      expect(Boolean(opened)).toBe(change === 'success');
       if (change === 'success' || change === 'draft') expect(create).toHaveBeenCalledWith('codex', 1, expect.any(Function));
       else expect(create).not.toHaveBeenCalled();
     },

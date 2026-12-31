@@ -207,6 +207,8 @@ pub enum Request {
         id: String,
     },
     DecideRunApproval {
+        #[serde(default)]
+        session_id: Option<String>,
         run_id: String,
         approval_id: String,
         option_id: String,
@@ -1134,6 +1136,46 @@ mod preview_tests {
         )
         .unwrap();
         reader.get_mut().write_all(body.as_bytes()).unwrap();
+    }
+
+    #[test]
+    fn accepted_approval_keeps_the_receipt_or_requires_event_readback() {
+        let receipt = json!({
+            "session_id":"session", "run_id":"run", "approval_id":"card",
+            "option_id":"allow_once", "status":"resolved"
+        });
+        for expected in [Value::Null, receipt] {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap();
+            let body = if expected.is_null() {
+                String::new()
+            } else {
+                expected.to_string()
+            };
+            let server = std::thread::spawn(move || {
+                let mut reader = BufReader::new(listener.accept().unwrap().0);
+                let (line, _, input) = read_loopback_request(&mut reader);
+                assert!(line.starts_with("POST /api/v1/runs/run/approvals/card "));
+                assert_eq!(
+                    serde_json::from_slice::<Value>(&input).unwrap(),
+                    json!({"session_id":"session","option_id":"allow_once"})
+                );
+                write_loopback_response(&mut reader, "202 Accepted", &body);
+            });
+            let reply = tauri::async_runtime::block_on(cuemesh_request(
+                format!("http://{address}"),
+                None,
+                Request::DecideRunApproval {
+                    session_id: Some("session".into()),
+                    run_id: "run".into(),
+                    approval_id: "card".into(),
+                    option_id: "allow_once".into(),
+                },
+            ))
+            .unwrap();
+            server.join().unwrap();
+            assert_eq!(reply.data, expected);
+        }
     }
 
     #[test]
@@ -3845,13 +3887,17 @@ pub async fn cuemesh_request(
         ),
         Request::Options { id } => (Method::GET, vec!["agents", id, "run-options"], None),
         Request::DecideRunApproval {
+            session_id,
             run_id,
             approval_id,
             option_id,
         } => (
             Method::POST,
             vec!["runs", run_id, "approvals", approval_id],
-            Some(json!({"option_id": option_id})),
+            Some(match session_id {
+                Some(session) => json!({"session_id":session, "option_id":option_id}),
+                None => json!({"option_id":option_id}),
+            }),
         ),
         Request::DccInstances => (Method::GET, vec!["dcc", "instances"], None),
         Request::DccContext { .. } => (Method::GET, vec!["dcc", "context"], None),
@@ -4106,10 +4152,16 @@ pub async fn cuemesh_request(
     if matches!(&request, Request::DecideRunApproval { .. })
         && status == reqwest::StatusCode::ACCEPTED
     {
-        return Ok(Reply {
-            data: Value::Null,
-            revision,
-        });
+        let bytes = response
+            .bytes()
+            .await
+            .map_err(|_| "Invalid approval response")?;
+        let data = if bytes.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(&bytes).map_err(|_| "Invalid approval response")?
+        };
+        return Ok(Reply { data, revision });
     }
     if matches!(&request, Request::DisconnectPlugin { .. })
         && status == reqwest::StatusCode::NO_CONTENT

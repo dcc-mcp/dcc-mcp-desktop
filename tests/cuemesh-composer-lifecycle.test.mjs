@@ -798,7 +798,14 @@ test('routes a structured CueMesh approval event through the view and existing d
           ui: structuredUi,
         },
       }], next_after: 1 } : { events: [], next_after: operation.after }; break;
-      case 'decide_run_approval': data = { status: 'accepted' }; break;
+      case 'decide_run_approval': {
+        const first = requested.filter(({ kind }) => kind === 'decide_run_approval').length === 1;
+        data = {
+          status: 'resolved', session_id: first ? 'another-chat' : 'approval-session',
+          approval_id: 'approval-a', run_id: 'approval-run', option_id: 'allow:one', control: { outcome: 'resolved' },
+        };
+        break;
+      }
       default: throw new Error(`Unexpected request: ${operation.kind}`);
     }
     return { data, revision: null };
@@ -828,10 +835,17 @@ test('routes a structured CueMesh approval event through the view and existing d
     const decisions = requested.filter(({ kind }) => kind === 'decide_run_approval');
     assert.deepEqual(decisions, [{
       kind: 'decide_run_approval',
+      session_id: 'approval-session',
       run_id: 'approval-run',
       approval_id: 'approval-a',
       option_id: 'allow:one',
     }]);
+    const retry = renderer.root.findByProps({ 'data-option-id': 'allow:one' });
+    assert.equal(retry.props.disabled, false, 'a foreign receipt must not confirm or lock the card');
+    await act(async () => { retry.props.onClick(); await flushTasks(); });
+    assert.deepEqual(requested.filter(({ kind }) => kind === 'decide_run_approval'), [decisions[0], decisions[0]]);
+    assert.equal(renderer.root.findAllByProps({ 'data-option-id': 'allow:one' }).length, 0,
+      'the matching receipt clears the card without waiting for another event');
   } finally {
     if (renderer) await act(async () => renderer.unmount());
     globalThis.window = previousWindow;

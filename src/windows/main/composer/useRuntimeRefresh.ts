@@ -44,5 +44,5 @@ export function useRuntimeRefresh(engine: string | undefined, connection: number
     });
     return () => { disposed = true; };
   }, [agents, connection, engine, pending, request, runtimes]);
-  return { checking, refresh: () => setRequest(value => value + 1) };
+  return { pending, checking, refresh: () => setRequest(value => value + 1) };
 }

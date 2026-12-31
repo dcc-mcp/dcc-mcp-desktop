@@ -160,11 +160,12 @@ describe('session policy controls', () => {
       if (url.endsWith('/accounts/me')) return Response.json({ account_id: 'qa', subject_id: 'qa-owner', roles: ['owner'] });
       if (url.endsWith('/sessions')) return Response.json({ sessions: [{ id: 'work', agent_id: 'agent', status: 'open' }] });
       if (!url.endsWith('/sessions/work/policy')) throw new Error('Unexpected route');
-      if (init.method === 'GET') return Response.json(policy);
+      const updated = { ...policy, revision: 3, desired: { permission_mode: 'workspace-write' },
+        configured: { permission_mode: 'acceptEdits' } };
+      if (init.method === 'GET') return Response.json(writes.length ? updated : policy);
       if (init.method !== 'PUT') throw new Error('Unexpected operation');
       writes.push(JSON.parse(String(init.body)));
-      return Response.json({ ...policy, revision: 3, desired: { permission_mode: 'workspace-write' },
-        configured: { permission_mode: 'acceptEdits' } });
+      return Response.json(updated);
     });
     vi.stubGlobal('fetch', transport);
     const scope = sessionPolicyScope('work', 'agent');

@@ -2,6 +2,7 @@ import { BUDDY_NAME } from '../../lib/buddyIdentity';
 import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import './conversationHistory.css';
 import './workspaceSidebar.css';
+import { isDeciding } from '../../lib/approvalDecision';
 import { useVirtualWindow } from '../../hooks/useVirtualWindow';
 import {
   AlertCircle,
@@ -1319,7 +1320,7 @@ const MuseHistory = memo(function MuseHistory({
       seen.add(session);
       return pending
         .filter((approval) => approval.session_id === session && approval.approval_id &&
-          !resolvingApprovalIds[approval.approval_id] &&
+          !isDeciding(resolvingApprovalIds, approval) &&
           !(approval.expires_at && Date.parse(approval.expires_at) <= time))
         .map((approval) => ({ thread, approval }));
     });

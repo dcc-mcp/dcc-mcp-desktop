@@ -112,9 +112,14 @@ async function checkPolicy(actor: Actor) {
   const saved = await permissions.getState().save(scope, 'plan', state.policy.revision);
   check(saved.policy?.sync_state === 'configured', 'not-configured');
   const proof = await client.getSessionPolicy(scope);
+  const bounded = actor === 'codex'
+    ? proof.provider === 'codex-app-server' && proof.configured?.sandbox === 'read-only' &&
+      proof.configured.approval_policy === 'on-request'
+    : proof.provider === 'workbuddy-code' && proof.configured?.permission_mode === 'plan' &&
+      !proof.configured.sandbox && !proof.configured.approval_policy;
   check(proof.revision === state.policy.revision + 1 && proof.desired?.permission_mode === 'plan' &&
-    proof.configured?.sandbox === 'read-only' && !nativePolicyIssue(proof), 'invalid-policy-readback');
-  report({ stage, state: proof.sync_state, effective: proof.effective?.sandbox ?? null });
+    bounded && !nativePolicyIssue(proof) && !proof.proven_callable && !proof.effective, 'invalid-policy-readback');
+  report({ stage, state: proof.sync_state, configured: proof.configured?.sandbox ?? proof.configured?.permission_mode });
 }
 
 type Selected = Awaited<ReturnType<typeof select>>;
@@ -132,6 +137,9 @@ async function preflight(side: Selected) {
   check(!snapshot.approvals.length && snapshot.activity === 'idle', 'unexpected-activity');
   if (side.actor === 'codex') {
     check(snapshot.policy.configured === 'read-only' && !snapshot.policy.effective, 'expected-read-only');
+  } else if (snapshot.policy.provider === 'workbuddy-code') {
+    check(snapshot.policy.state === 'configured' && snapshot.policy.configured === 'plan' &&
+      !snapshot.policy.verified && !snapshot.policy.effective && !snapshot.nativeMode, 'expected-native-plan');
   } else {
     check(snapshot.policy.state === 'unsupported' && !snapshot.policy.canRestrict &&
       snapshot.nativeMode && ['plan', 'read-only'].includes(snapshot.nativeMode.current), 'mode-not-restored');
@@ -183,6 +191,7 @@ async function echoOnce(side: Selected, prompt: string, marker: string, proof: A
       check(entry.markerMatched && entry.nativeReplyMatched, 'marker-mismatch');
       check(entry.modelRetained, 'model-drift');
       if (side.actor === 'codex') check(entry.verified && entry.effective === 'read-only', 'policy-unverified');
+      if (outcome.policy.provider === 'workbuddy-code') check(entry.verified && entry.effective === 'plan', 'plan-unverified');
       if (side.actor === 'codebuddy') {
         const turn = active()?.turns.find(row => row.runId === accepted.runId);
         check(!turn?.errorText && turn?.replyMarkdown?.trim() === marker, 'workbench-reply-mismatch');
@@ -220,9 +229,12 @@ function inspectFromAgent(input: { origin: string; instance: string; token: stri
   check(result.result.sessionId === side.session && result.result.agentId === side.actor &&
     result.result.model === side.model && result.result.scheduler === 'advancing' &&
     result.result.effort === (side.effort || null), 'inspect-mismatch');
-  check(result.result.activity === 'idle' && (side.actor !== 'codex'
-    ? ['plan', 'read-only'].includes(result.result.nativeMode?.current)
-    : result.result.policy?.configured === 'read-only'), 'permission-mismatch');
+  const saved = result.result.policy;
+  const bounded = side.actor === 'codex' ? saved?.provider === 'codex-app-server' && saved.configured === 'read-only'
+    : saved?.provider === 'workbuddy-code' ? saved.configured === 'plan' && !result.result.nativeMode
+    : saved?.provider === 'generic-acp' && saved.state === 'unsupported' &&
+      ['plan', 'read-only'].includes(result.result.nativeMode?.current);
+  check(result.result.activity === 'idle' && bounded, 'permission-mismatch');
   check(!conflict.ok && conflict.code === 'selection_changed', 'preflight-accepted-stale-model');
   check(checked.ok && checked.result.submitted === false && checked.result.model === side.model &&
     checked.result.effort === expected.expectedEffort && checked.result.policy.revision === proof.revision &&
@@ -333,7 +345,9 @@ async function codeBuddy(input: { origin: string; token: string; instance: strin
     check(next, 'control-alternative');
     await read().selectModelOption(next.value);
     const target = await sessionFor(side).inspect();
-    check(target.model === next.value && target.nativeMode?.current === proof.expectedMode, 'control-selection');
+    check(target.model === next.value && target.nativeMode?.current === proof.expectedMode &&
+      target.policy.revision === proof.revision &&
+      (proof.expectedMode !== undefined || target.policy.configured === 'plan'), 'control-selection');
     exerciseControl(input, [side], { expectedModel: target.model, expectedEffort: target.effort,
       expectedRevision: target.policy.revision, value: side.model });
     await read().reloadActiveModels();

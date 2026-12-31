@@ -18,7 +18,7 @@ import { WORKSPACE_MODE_LIST, type WorkspaceModeId } from '../../config/workspac
 import { getAvailableLocales } from '../../i18n';
 import { useOverlayOcclusion } from '../../lib/useOverlayOcclusion';
 import { useGuidanceStore } from '../../stores/useGuidanceStore';
-import { draftPermissionChoice, useWorkbenchStore } from '../../stores/useWorkbenchStore';
+import { canInheritEnginePermissions, draftPermissionChoice, useWorkbenchStore } from '../../stores/useWorkbenchStore';
 import { CHAT_SKIN_PRESETS, skinLabel } from '../../windows/main/HybridComposer';
 import type { ReasoningDisplayMode } from '../../types/ecosystem';
 
@@ -146,6 +146,7 @@ export function OnboardingWizardModal() {
   } = useGuidanceStore();
 
   const workbench = useWorkbenchStore();
+  const canInherit = wizardOpen && wizardStep === 4 && canInheritEnginePermissions();
   const {
     workspaceMode,
     setWorkspaceMode,
@@ -617,9 +618,15 @@ export function OnboardingWizardModal() {
                 </p>
               </div>
 
-              <div className="grid gap-3 sm:grid-cols-2">
+              <div className={canInherit ? 'grid gap-3 sm:grid-cols-3' : 'grid gap-3 sm:grid-cols-2'}>
                 {(
                   [
+                    {
+                      id: 'inherit' as const,
+                      title: t('executionPolicy.inherit'),
+                      badge: t('guidance.common.recommended'),
+                      desc: t('executionPolicy.inheritHint'),
+                    },
                     {
                       id: 'approval' as const,
                       title: t('guidance.wizard.permApprovalTitle'),
@@ -629,12 +636,13 @@ export function OnboardingWizardModal() {
                     {
                       id: 'auto' as const,
                       title: t('executionPolicy.workspaceDefault'),
-                      badge: t('guidance.common.recommended'),
+                      badge: '',
                       desc: t('executionPolicy.workspaceDefaultHint'),
                     },
                   ] as const
-                ).map((opt) => {
-                  const active = (draftPermissionChoice(workbench) === 'workspace-write' ? 'auto' : 'approval') === opt.id;
+                ).filter(opt => opt.id !== 'inherit' || canInherit).map((opt) => {
+                  const choice = draftPermissionChoice(workbench);
+                  const active = (choice === 'workspace-write' ? 'auto' : choice) === opt.id;
                   return (
                     <button
                       key={opt.id}

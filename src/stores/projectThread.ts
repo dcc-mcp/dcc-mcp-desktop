@@ -5,6 +5,7 @@ import { pushNavHistory } from '../lib/workbenchNavigation';
 import type { SessionModelCatalog, WorkbenchThread } from '../types/workbench';
 import { projectAgents } from '../windows/main/projects/projectGroups';
 import type { WorkbenchState } from './useWorkbenchStore';
+import { ownerKey, type PendingModel } from './engineSelection';
 
 type Session = CueMeshRawSession & { archived?: boolean; account_id?: string; session_id?: string };
 type Thread = WorkbenchThread & { archived?: boolean };
@@ -204,6 +205,7 @@ interface Operations {
   external(): unknown;
   closeExternal(): void;
   emptyCatalog(): SessionModelCatalog;
+  initializePermissions?(agent: string, session: string, revision: number): Promise<void>;
   models(agent: string, session: string): Promise<SessionModelCatalog>;
   newTitle(): string;
 }
@@ -256,7 +258,21 @@ function selection(state: WorkbenchState, session: Session, ops: Operations): Pa
   };
 }
 
-type Start = { project: string } | { runtimeCurrent: () => boolean };
+/** Preserve local user input before the first send. A target session must
+ * upload its own bytes. Session handles, DCC bindings and grants stay behind. */
+function unsentInput(state: WorkbenchState): Partial<WorkbenchState> {
+  return {
+    composerText: state.composerText,
+    composerVoiceMeta: state.composerVoiceMeta,
+    pendingFiles: state.pendingFiles.map(file => file.readState === 'reading' ? { ...file, readState: 'failed' } : file),
+    pendingImages: state.pendingImages.filter(image => image.kind === 'upload').map(image => ({
+      id: image.id, name: image.name, kind: image.kind, mimeType: image.mimeType,
+      dataUrl: image.dataUrl, base64Data: image.base64Data,
+    })),
+  };
+}
+
+type Start = { project: string } | { runtimeCurrent: () => boolean; keepDraft?: boolean; model?: PendingModel['model'] };
 
 /** Both entry points publish a conversation only after CueMesh confirms its
  * owner. A failed or late request must never replace the artist's composer. */
@@ -272,6 +288,9 @@ export function confirmedThreadActions(ops: Operations): Pick<WorkbenchState, 'c
     const owner = (state: WorkbenchState) => {
       if ('project' in destination) return projectOwner(state, agent, revision);
       const source = before.activeThreadId;
+      if (destination.keepDraft && (state.pendingFiles !== before.pendingFiles ||
+          state.pendingImages !== before.pendingImages ||
+          state.threads.some(t => t.id === source && (t.turns.length || t.running || t.activeRunId || t.runReview)))) return;
       if (state.composerText !== before.composerText ||
           (source && state.composerRevision[source] !== before.composerRevision[source])) return;
       return state.cuemeshOnline && state.bootstrapPhase === 'ready' && !state.runtimeChangePending &&
@@ -309,7 +328,11 @@ export function confirmedThreadActions(ops: Operations): Pick<WorkbenchState, 'c
         request = state.modelCatalogRequestId + 1;
         const next = selection(state, session, ops);
         return path !== null ? next : {
-          ...next, draftProjectDir: '', draftGitBranch: '', draftWorktreePath: '',
+          ...next, ...('keepDraft' in destination && destination.keepDraft && unsentInput(state)),
+          ...('model' in destination && destination.model && { pendingDestinationModel: {
+            model: destination.model, owner: ownerKey({ agentId: agent, sessionId: session.id, threadId: session.id, connection: revision }),
+          } }),
+          draftProjectDir: '', draftGitBranch: '', draftWorktreePath: '',
         };
       });
       if (request < 0) return null;
@@ -319,11 +342,15 @@ export function confirmedThreadActions(ops: Operations): Pick<WorkbenchState, 'c
           t.id === session.id && t.cuemeshSessionId === session.id && t.agentId === agent);
       if (!selected(read())) return session.id;
       if (external && ops.external() === external) ops.closeExternal();
+      // Activate the policy gate before any dispatch. Fetch the model catalog
+      // concurrently so a slow provider cannot delay permission initialization.
+      const permissions = ops.initializePermissions?.(agent, session.id, revision);
       // Navigation has succeeded. A failed model lookup cannot undo it or replay the POST.
       void ops.models(agent, session.id).then(catalog => {
         update(state => selected(state) && client.isCurrentModelCatalog(catalog, agent, session.id)
           ? { modelCatalog: catalog } : state);
       }).catch(() => {});
+      await permissions;
       return session.id;
     } catch {
       // The sidebar already owns a localized error. Transport details can contain private paths.
@@ -334,6 +361,7 @@ export function confirmedThreadActions(ops: Operations): Pick<WorkbenchState, 'c
   };
   return {
     createProjectThread: (agent, project, revision) => start(agent, { project }, revision),
-    createRuntimeThread: (agent, revision, runtimeCurrent) => start(agent, { runtimeCurrent }, revision),
+    createRuntimeThread: (agent, revision, runtimeCurrent, options) =>
+      start(agent, { runtimeCurrent, keepDraft: options?.keepDraft, model: options?.model }, revision),
   };
 }

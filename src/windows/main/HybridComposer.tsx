@@ -9,7 +9,7 @@ import { CompositionBoundary } from '@auroraview/agent-ui';
 import { referenceImageDelivery } from './cuemesh/chatRequests';
 import type { AgentRuntime } from './cuemesh/client';
 import { AgentVoiceModalityPill } from '@auroraview/agent-ui/composer-controls';
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   ArrowLeft,
@@ -86,7 +86,6 @@ import {
 } from '../../stores/useExternalSessionsStore';
 import type { PendingExternalSessionRef } from '../../types/externalSessions';
 import { resolveProjectContextBarMode } from '../../lib/workbenchNavigation';
-import { ModelProviderLogo } from '../../components/ModelProviderLogo';
 import { ContextBudgetPopover } from '../../components/ContextBudgetPopover';
 import { AnchoredPopover } from '../../components/ui/AnchoredPopover';
 import { ComposerStatusTray } from '../../components/ComposerStatusTray';
@@ -112,6 +111,8 @@ import { AudioLines, Crosshair, GitPullRequest, Globe, History, PhoneCall } from
 import { extractStandaloneComposerHyperlink } from '../../lib/markdownLinks';
 import { readNativeClipboardFiles } from '../../api/clipboardClient';
 import { currentRuntime } from './composer/modelChoices';
+import { getBuiltInRuntimeOption } from '../../lib/runtimeCatalog';
+import { useModelWarmup } from './composer/modelDirectory';
 import { effortLabel, effortScale, effortTone } from '../../lib/effortScale';
 import '../../components/chat/effortSlider.css';
 import { attachmentBatch, hasAttachmentFiles, type AttachmentBatch } from '../../vendor/conversation/attachment-files.js';
@@ -119,15 +120,18 @@ import { FocusComposer, FocusToolbar } from '../../vendor/conversation/FocusComp
 import '../../vendor/conversation/focus-composer.css';
 import { ComposerBuddy } from './composer/ComposerBuddy';
 import { usePermissionStatus } from './composer/PermissionStatus';
+import { useSessionPolicyStore } from '../../stores/sessionPolicy';
 import { sendForegroundPrompt } from '../../stores/foregroundPolicy';
 import { currentLinkedDcc, linkedDcc } from '../../platform/linkedDcc';
 import { cuemeshClient } from '../../api/cuemeshClient';
-import { engineOwner, ownerKey, useEngineSelections } from '../../stores/engineSelection';
+import { engineOwner, ownerKey, pendingFor, useEngineSelections } from '../../stores/engineSelection';
 
 const ExecutionPolicyMenu = lazy(() => import('./composer/ExecutionPolicyMenu')
   .then(module => ({ default: module.ExecutionPolicyMenu })));
-const ComposerModelPicker = lazy(() => import('./composer/ComposerModelPicker')
-  .then(module => ({ default: module.ComposerModelPicker })));
+const loadModelPicker = () => import('./composer/ComposerModelPicker');
+const warmModelPicker = () => { void loadModelPicker().catch(() => undefined); };
+const ComposerModelPicker = memo(lazy(() => loadModelPicker()
+  .then(module => ({ default: module.ComposerModelPicker }))));
 
 /**
  * Skin and font presets.
@@ -210,7 +214,6 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
     cuemeshRuntimes,
     leadAgentId,
     modelCatalog,
-    bootstrapPhase,
     skills,
     instances,
     workspaceFiles,
@@ -295,6 +298,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
   const restoreExternalRefs = useExternalSessionsStore((s) => s.restoreExternalRefs);
   const clearExternalRefs = useExternalSessionsStore((s) => s.clearExternalRefs);
   const [modelPopoverOpen, setModelPopoverOpen] = useState(false);
+  const closeModelPicker = useCallback(() => setModelPopoverOpen(false), []);
   const [policyOpen, setPolicyOpen] = useState(false);
   const policyBtnRef = useRef<HTMLButtonElement | null>(null);
   useEffect(() => {
@@ -390,6 +394,17 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
   }, pickerAgent);
   const dictation = useComposerDictation(agentDisplayName);
   const inputText = dictation.preview ?? composerText;
+  const reviewRequest = useSessionPolicyStore(state => state.reviewRequest);
+  useEffect(() => {
+    if (!reviewRequest || liveControls.ownsChat || activeThread?.cuemeshSessionId !== reviewRequest.sessionId ||
+        activeThread.agentId !== reviewRequest.agentId || activeThread.running ||
+        cuemeshClient.getConnectionRevision() !== reviewRequest.connectionRevision) return;
+    useSessionPolicyStore.getState().dismissReview(reviewRequest);
+    setModelPopoverOpen(false);
+    setPlusMenuOpen(false);
+    if (policyBtnRef.current?.closest?.('.dcc-composer-extra')) setMoreOpen(true);
+    setPolicyOpen(true);
+  }, [reviewRequest, liveControls.ownsChat, activeThread?.cuemeshSessionId, activeThread?.agentId, activeThread?.running]);
   const visibleQueuedPrompts = useMemo(
     () =>
       queuedPrompts.filter(qp => queuedForThread(qp, activeThread)),
@@ -398,6 +413,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
   const owner = engineOwner(threads.find(thread => thread.id === activeThreadId),
     activeAgentId || leadAgentId, cuemeshClient.getConnectionRevision());
   const selectedPlan = useEngineSelections(state => state.plans.get(ownerKey(owner)));
+  const pendingChoice = pendingFor(workbench.pendingDestinationModel, owner);
   const isRunning = Boolean(activeThread?.running);
   const linkedFollowUp = linkedDcc() !== undefined;
   const parallelFollowUp = activeThread?.cuemeshSessionId === 'personal_voxy-lead';
@@ -940,6 +956,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
   );
   const review = currentRunReview(activeThread);
   const canSend =
+    !pendingChoice &&
     !review && !pendingFiles.some(file => file.readState) && !pendingImages.some(image => image.uploadState === 'uploading') &&
     !chatUnsupported &&
     !externalRefsLoading &&
@@ -1211,9 +1228,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
     });
   };
 
-  const currentModelObj =
-    modelCatalog.models.find((m) => m.value === modelCatalog.currentModel) ??
-    modelCatalog.models[0];
+  const currentModelObj = modelCatalog.models.find(m => m.value === modelCatalog.currentModel);
 
   const liveCallBusyRef = useRef(false);
   const toggleLiveCall = useCallback(async () => {
@@ -1268,10 +1283,10 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
   ]);
 
   const chooseModel = liveControls.ownsChat ? liveControls.props.onSelectModel : selectModelOption;
-  const modelDisabled = (value: string) => liveControls.ownsChat && (
-    !!liveControls.props.modelUnavailable || !!liveCall.pendingModel ||
-    !!liveControls.props.choices.find(choice => choice.value === value)?.disabled
-  );
+  const liveModels = liveControls.ownsChat ? liveControls.props.choices : null;
+  const modelLocked = liveControls.ownsChat && (!!liveControls.props.modelUnavailable || !!liveCall.pendingModel);
+  const modelDisabled = useCallback((value: string) => modelLocked ||
+    !!liveModels?.find(choice => choice.value === value)?.disabled, [liveModels, modelLocked]);
 
   // Ctrl/⌘+Shift+M mutes, Ctrl/⌘+Shift+H hangs up — the same bindings
   // OpenMausBot uses, so the gesture carries over between tools.
@@ -1293,26 +1308,33 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
     modelCatalog.preferenceScope?.agentId === pickerAgent ? modelCatalog.preferenceScope.backend : undefined,
     runtimeConfig?.backend,
   );
-  const starting = bootstrapPhase !== 'ready';
+  const previewDefault = useModelWarmup(workbench, pickerAgent, activeBackend, liveControls.ownsChat);
+  const runtimeLabel = getBuiltInRuntimeOption(selectedPlan?.engine ?? activeBackend)?.shortLabel || agentDisplayName;
   const declaredModel = cuemeshAgents.find(agent => agent.id === pickerAgent)?.model?.trim();
-  const resolvedCurrentModelLabel = modelCatalog.unconfirmed ? t('chat.noModels') :
-    modelCatalog.source === 'default'
-      ? (declaredModel && declaredModel !== 'default' ? declaredModel : t(starting ? 'chat.loadingModels' : 'chat.noModels'))
-      : (currentModelObj?.label || modelCatalog.currentModel || t('chat.loadingModels')).replace(/\s*\(Default Alias\)/i, '');
+  const engineDefault = previewDefault || (declaredModel && declaredModel !== 'default' ? declaredModel : t('runtimePicker.defaultModel'));
+  const unverifiedChoice = modelCatalog.unconfirmed && !!modelCatalog.models.length;
+  const retainedChoice = unverifiedChoice && currentModelObj &&
+    cuemeshClient.isCurrentModelCatalog(modelCatalog, pickerAgent, owner.sessionId);
+  const resolvedCurrentModelLabel = unverifiedChoice && !retainedChoice
+    ? t('runtimePicker.needs_verification')
+    : modelCatalog.source === 'default' || (modelCatalog.unconfirmed && !retainedChoice)
+      ? engineDefault : (currentModelObj?.label || modelCatalog.currentModel || engineDefault).replace(/\s*\(Default Alias\)/i, '');
   const displayedModel = liveControls.ownsChat && liveControls.props.brainModelLabel ||
-    selectedPlan?.label || resolvedCurrentModelLabel;
-  const modelStatus = !liveControls.ownsChat && selectedPlan && selectedPlan.status !== 'confirmed'
+    pendingChoice?.label || selectedPlan?.label || resolvedCurrentModelLabel;
+  const synchronizingModel = liveControls.ownsChat ? !!liveCall.pendingModel :
+    !!pendingChoice || workbench.pendingModelWrite === pickerAgent || !!modelCatalog.refreshing;
+  const modelStatus = synchronizingModel
+    ? t(!liveControls.ownsChat && pendingChoice ? 'composer.modelPending' : 'runtimePicker.syncing') :
+    !liveControls.ownsChat && selectedPlan && selectedPlan.status !== 'confirmed'
     ? t('runtimePicker.' + (selectedPlan.status === 'admitted' ? 'waiting' :
       selectedPlan.status === 'selected' ? 'nextTurn' : 'unverified'))
-    : '';
-  const displayedEffort = !selectedPlan && !liveControls.ownsChat && !modelCatalog.unconfirmed && modelCatalog.source !== 'default'
+    : unverifiedChoice && !liveControls.ownsChat ? t('runtimePicker.unverified') : '';
+  const displayedEffort = !pendingChoice && !selectedPlan && !liveControls.ownsChat && !modelCatalog.unconfirmed && modelCatalog.source !== 'default'
     ? effortLabel(modelCatalog.efforts.find(item => item.value === modelCatalog.currentEffort))
     : undefined;
   const displayedTone = effortTone(effortScale(modelCatalog.efforts).levels, modelCatalog.currentEffort);
-  const synchronizingModel = liveControls.ownsChat ? !!liveCall.pendingModel :
-    workbench.pendingModelWrite === pickerAgent || !!modelCatalog.refreshing;
-  const modelTriggerName = t('runtimePicker.open', { model: [displayedModel, displayedEffort].filter(Boolean).join(' · ') })
-    + (synchronizingModel ? ' · ' + t('runtimePicker.syncing') : modelStatus ? ' · ' + modelStatus : '');
+  const modelTriggerName = t('runtimePicker.open', { model: [runtimeLabel, displayedModel, displayedEffort].filter(Boolean).join(' · ') })
+    + (modelStatus ? ' · ' + modelStatus : '');
   const sendTitle = submitMode
     ? `${t(isRunning ? 'composer.parallel' : 'composer.send')} (${submitShortcut(submitMode)})`
     : isRunning ? t('composer.parallel') : t('composer.sendTooltip');
@@ -2717,6 +2739,8 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
                   aria-label={modelTriggerName}
                   data-model-status={selectedPlan?.status}
                   ref={modelBtnRef}
+                  onPointerEnter={warmModelPicker}
+                  onFocus={warmModelPicker}
                   data-tour-anchor="model"
                   aria-expanded={modelPopoverOpen}
                   aria-haspopup="dialog"
@@ -2744,11 +2768,9 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
                       className="shrink-0 text-[var(--dcc-text)]"
                     />
                   )}
-                  <ModelProviderLogo
-                    modelId={liveControls.ownsChat ? liveControls.props.modelValue :
-                      selectedPlan?.model || currentModelObj?.value || modelCatalog.currentModel || activeBackend}
-                    size={16}
-                  />
+                  <ExternalSourceIcon source={selectedPlan?.engine ?? activeBackend} size={16} />
+                  <span className="dcc-toolbar-engine-label dcc-toolbar-secondary-label min-w-0 max-w-[100px] shrink-0 truncate"
+                    data-testid="composer-runtime-label">{runtimeLabel}</span>
                   <span className="dcc-toolbar-model-label min-w-0 max-w-[172px] flex-1 truncate font-medium">
                     {displayedModel}
                   </span>
@@ -2764,7 +2786,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
 
                 <AnchoredPopover
                   open={modelPopoverOpen}
-                  onClose={() => setModelPopoverOpen(false)}
+                  onClose={closeModelPicker}
                   anchorRef={modelBtnRef}
                   side={home ? 'bottom' : 'top'}
                   fitAvailable
@@ -2786,8 +2808,8 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
                       selected={liveControls.ownsChat ? liveControls.props.modelValue : modelCatalog.currentModel}
                       live={liveControls.ownsChat}
                       disabled={modelDisabled}
-                      onSelect={value => void chooseModel(value)}
-                      onClose={() => setModelPopoverOpen(false)}
+                      onSelect={chooseModel}
+                      onClose={closeModelPicker}
                     />
                   </Suspense>
                 </AnchoredPopover>

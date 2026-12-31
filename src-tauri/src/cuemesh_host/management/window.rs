@@ -101,7 +101,21 @@ pub(in crate::cuemesh_host) fn verified_lead(
     super::mark_lead(set)
 }
 
-pub(super) fn caller(webview: &Webview, bridge: &Bridge) -> Result<usize, &'static str> {
+pub(super) fn still_foreground(main: usize) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindowVisible};
+    let mut pid = 0;
+    // SAFETY: the live HWND is checked against the current process on every use.
+    unsafe {
+        main != 0
+            && GetForegroundWindow() as usize == main
+            && GetWindowThreadProcessId(main as _, &mut pid) != 0
+            && pid == std::process::id()
+            && IsWindowVisible(main as _) != 0
+            && IsIconic(main as _) == 0
+    }
+}
+
+pub(super) fn bound_caller(webview: &Webview, bridge: &Bridge) -> Result<usize, &'static str> {
     if webview.label() != "main" || webview.window().label() != "main" {
         return Err(DENIED);
     }
@@ -120,6 +134,11 @@ pub(super) fn caller(webview: &Webview, bridge: &Bridge) -> Result<usize, &'stat
         bridge.revoke();
         return Err(DENIED);
     }
+    Ok(hwnd)
+}
+
+pub(super) fn require_focus(webview: &Webview, hwnd: usize) -> Result<(), &'static str> {
+    let window = webview.window();
     // SAFETY: GetForegroundWindow takes no pointers and transfers no ownership.
     if unsafe { GetForegroundWindow() } as usize != hwnd
         || !window.is_focused().unwrap_or(false)
@@ -128,5 +147,5 @@ pub(super) fn caller(webview: &Webview, bridge: &Bridge) -> Result<usize, &'stat
     {
         return Err(DENIED);
     }
-    Ok(hwnd)
+    Ok(())
 }

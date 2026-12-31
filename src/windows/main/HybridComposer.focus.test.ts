@@ -2,6 +2,8 @@ import { act, createElement } from 'react';
 import { create } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useLiveCallStore } from '../../stores/useLiveCallStore';
+import { cuemeshClient } from '../../api/cuemeshClient';
+import { engineOwner, ownerKey } from '../../stores/engineSelection';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
 import { HybridComposer } from './HybridComposer';
 import * as clipboard from '../../api/clipboardClient';
@@ -303,6 +305,34 @@ describe('Muse draft composer focus', () => {
     expect(showToast).toHaveBeenCalledTimes(2);
     expect(JSON.stringify(showToast.mock.calls)).not.toContain('secret');
     expect(useWorkbenchStore.getState().composerText).toBe('Safe');
+  });
+
+  it('shows the selected preview as pending only in the draft that owns the choice', () => {
+    const draft = useWorkbenchStore.getState().threads[0];
+    const owner = ownerKey(engineOwner(draft, draft.agentId, cuemeshClient.getConnectionRevision()));
+    const model = { label: 'Pending model', value: 'pending-model' };
+    useWorkbenchStore.setState({ pendingDestinationModel: { owner, model } });
+    mountComposer(vi.fn());
+    const trigger = () => view!.root.findByProps({ 'data-tour-anchor': 'model' });
+    expect(trigger().props['aria-busy']).toBe(true);
+    expect(trigger().findAllByProps({ children: model.label })).toHaveLength(1);
+    expect(trigger().findAllByProps({ 'data-model-syncing': true }).length).toBeGreaterThan(0);
+    act(() => useWorkbenchStore.setState({ activeThreadId: 'draft-b', threads: [draft, makeThread('draft-b', true)] }));
+    expect(trigger().props['aria-busy']).toBe(false);
+    expect(trigger().findAllByProps({ children: model.label })).toHaveLength(0);
+  });
+
+  it('keeps the last session model after a failed refresh instead of displaying the agent default', () => {
+    useWorkbenchStore.setState({ modelCatalog: { ...initial.modelCatalog, currentModel: 'current',
+      models: [{ value: 'current', label: 'Last session choice' }], unconfirmed: true, source: 'run_options' } });
+    mountComposer(vi.fn());
+    const trigger = view!.root.findByProps({ 'data-tour-anchor': 'model' });
+    expect(trigger.props['aria-label']).toContain('Last session choice');
+    expect(trigger.findAllByProps({ children: 'Last session choice' })).toHaveLength(1);
+    expect(trigger.findAllByProps({ className: 'dcc-model-pending' })).toHaveLength(1);
+    act(() => useWorkbenchStore.setState(s => ({ modelCatalog: { ...s.modelCatalog, currentModel: 'missing' } })));
+    expect(trigger.props['aria-label']).not.toContain('Last session choice');
+    expect(trigger.props['aria-label']).not.toContain('missing');
   });
 
   it('keeps the confirmed model visible while waiting for its own selection receipt', () => {

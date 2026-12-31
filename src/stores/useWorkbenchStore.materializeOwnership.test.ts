@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cuemeshClient } from '../api/cuemeshClient';
+import { engineOwner, ownerKey } from './engineSelection';
 import { useExternalSessionsStore } from './useExternalSessionsStore';
 import { useWorkbenchStore } from './useWorkbenchStore';
 
@@ -44,6 +45,109 @@ afterEach(() => {
 });
 
 describe('materializeDraftThread concurrency ownership', () => {
+  it('moves unsent text to the new session before the engine advertises its options', async () => {
+    const draft = draftThread('draft:lead');
+    vi.spyOn(cuemeshClient, 'createSession').mockResolvedValue({
+      id: 'ses_created', agent_id: draft.agentId, status: 'open', updated_at: draft.updatedAt,
+    });
+    vi.spyOn(cuemeshClient, 'discoverModelCatalog').mockResolvedValue(blankCatalog());
+    useWorkbenchStore.setState({
+      activeThreadId: draft.id, activeAgentId: draft.agentId, threads: [draft], modelCatalog: blankCatalog(),
+      composerText: 'draft text', draftsByThreadId: { [draft.id]: 'draft text', other: 'keep' },
+    });
+    expect(await useWorkbenchStore.getState().materializeDraftThread(draft.id)).toBe('ses_created');
+    expect(useWorkbenchStore.getState().draftsByThreadId).toEqual({ ses_created: 'draft text', other: 'keep' });
+  });
+
+  it('preserves an unmanaged draft and a preview selection made during creation', async () => {
+    const draft = draftThread('draft:lead');
+    const model = { value: 'selected', label: 'Selected' };
+    const voice = { inputModality: 'voice_dictation' as const, possibleHomophones: true };
+    const receipt = { id: 'ses_waiting', agent_id: 'lead', status: 'open' as const, updated_at: draft.updatedAt };
+    let finish!: (session: typeof receipt) => void;
+    const create = vi.spyOn(cuemeshClient, 'createSession').mockImplementation(() =>
+      new Promise(resolve => { finish = resolve; }));
+    vi.spyOn(cuemeshClient, 'discoverModelCatalog').mockResolvedValue({ ...blankCatalog(), models: [model] });
+    useWorkbenchStore.setState({
+      leadAgentId: 'lead', activeAgentId: 'lead', activeThreadId: draft.id, threads: [draft],
+      modelCatalog: blankCatalog(), composerText: 'unsent', draftsByThreadId: { [draft.id]: 'unsent' },
+      voiceDraftsByThreadId: { [draft.id]: voice }, composerRevision: { [draft.id]: 7 },
+      navHistory: [{ railView: 'home', threadId: draft.id }], showToast: vi.fn(),
+    });
+    const { materializeDraftThread } = useWorkbenchStore.getState();
+    const opening = materializeDraftThread(draft.id);
+    const key = (thread: typeof initialState.threads[number]) =>
+      ownerKey(engineOwner(thread, 'lead', cuemeshClient.getConnectionRevision()));
+    useWorkbenchStore.setState({ pendingDestinationModel: { model, owner: key(draft) } });
+    const choosing = materializeDraftThread(draft.id, model);
+    finish(receipt);
+    expect(await Promise.all([opening, choosing])).toEqual([receipt.id, receipt.id]);
+    const state = useWorkbenchStore.getState();
+    expect(create).toHaveBeenCalledOnce();
+    expect(state.pendingDestinationModel).toEqual({ model, owner: key(state.threads[0]) });
+    expect(state.composerText).toBe('unsent');
+    expect(state.draftsByThreadId).toEqual({ [receipt.id]: 'unsent' });
+    expect(state.voiceDraftsByThreadId).toEqual({ [receipt.id]: voice });
+    expect(state.composerRevision).toEqual({ [receipt.id]: 7 });
+    expect(state.navHistory).toEqual([{ railView: 'home', threadId: receipt.id }]);
+  });
+
+  it.each([false, true])('ignores a preview response after navigation, including a return to the draft (%s)', async back => {
+    const draft = draftThread('draft:lead');
+    const next = draftThread('draft:other');
+    vi.spyOn(cuemeshClient, 'createSession').mockResolvedValue({
+      id: 'ses_late', agent_id: draft.agentId, status: 'open', updated_at: draft.updatedAt,
+    });
+    const discover = vi.spyOn(cuemeshClient, 'discoverModelCatalog').mockResolvedValue(blankCatalog());
+    const draftsByThreadId = { [draft.id]: 'first', [next.id]: 'second' };
+    useWorkbenchStore.setState({ activeThreadId: draft.id, activeAgentId: draft.agentId, threads: [draft, next],
+      modelCatalog: blankCatalog(), composerText: 'first', draftsByThreadId });
+    const model = { value: 'one', label: 'One' };
+    const owner = ownerKey(engineOwner(draft, draft.agentId, cuemeshClient.getConnectionRevision()));
+    useWorkbenchStore.setState({ pendingDestinationModel: { owner, model } });
+    const pending = useWorkbenchStore.getState().materializeDraftThread(draft.id, model);
+    useWorkbenchStore.setState({ activeThreadId: next.id, composerText: 'second' });
+    if (back) useWorkbenchStore.setState({ activeThreadId: draft.id, composerText: 'first' });
+    expect(await pending).toBeNull();
+    expect(cuemeshClient.createSession).toHaveBeenCalledOnce();
+    expect(discover).not.toHaveBeenCalled();
+    expect(useWorkbenchStore.getState()).toMatchObject({
+      activeThreadId: back ? draft.id : next.id, threads: [draft, next], draftsByThreadId, composerText: back ? 'first' : 'second',
+    });
+  });
+
+  it.each(['unsupported', 'existing', 'foreign', 'closed', 'missing status'] as const)(
+    'leaves the draft in place when a preview has no verified new session (%s)', async reason => {
+      const draft = draftThread('draft:lead');
+      const previous = { ...draftThread('personal_lead'), isDraft: false, title: 'Previous chat' };
+      const create = vi.spyOn(cuemeshClient, 'createSession');
+      if (reason === 'unsupported') create.mockRejectedValue(new Error('CueMesh HTTP 404 (/api/v1/sessions)'));
+      else create.mockResolvedValue({
+        id: reason === 'existing' ? previous.id : 'ses_other', agent_id: 'lead', updated_at: draft.updatedAt,
+        ...(reason !== 'missing status' && { status: reason === 'closed' ? 'closed' : 'open' }),
+        ...(reason === 'foreign' && { account_id: 'another' }),
+      });
+      vi.spyOn(cuemeshClient, 'getDisplayAccountScope').mockResolvedValue({
+        revision: cuemeshClient.getConnectionRevision(), account: 'local', userId: 'account-owner',
+      });
+      const discover = vi.spyOn(cuemeshClient, 'discoverModelCatalog').mockResolvedValue(blankCatalog());
+      useWorkbenchStore.setState({
+        leadAgentId: 'lead', activeAgentId: 'lead', activeThreadId: draft.id, threads: [draft, previous],
+        modelCatalog: blankCatalog(), composerText: 'unsent', draftsByThreadId: { [draft.id]: 'unsent' }, showToast: vi.fn(),
+      });
+      const model = { value: 'one', label: 'One' };
+      const owner = ownerKey(engineOwner(draft, draft.agentId, cuemeshClient.getConnectionRevision()));
+      useWorkbenchStore.setState({ pendingDestinationModel: { owner, model } });
+      const id = await useWorkbenchStore.getState().materializeDraftThread(draft.id, model);
+      expect(create).toHaveBeenCalledOnce();
+      expect(id).toBeNull();
+      expect(discover).not.toHaveBeenCalled();
+      expect(useWorkbenchStore.getState()).toMatchObject({
+        activeThreadId: draft.id, threads: [draft, previous], composerText: 'unsent', draftsByThreadId: { [draft.id]: 'unsent' },
+      });
+    },
+  );
+
   it.each(['unmanaged', 'pending'] as const)('moves an inactive %s draft when creation finishes', async source => {
     const draft = draftThread('draft:lead');
     const other = { ...draftThread('draft:other'), agentId: 'other' };
@@ -92,7 +196,7 @@ describe('materializeDraftThread concurrency ownership', () => {
 
   it('does not hijack a thread the user switched to while a 404 fallback was in flight', async () => {
     vi.spyOn(cuemeshClient, 'createSession').mockRejectedValue(
-      new Error('CueMesh HTTP 404 /api/v1/sessions not supported'),
+      new Error('CueMesh HTTP 404 (/api/v1/sessions)'),
     );
     vi.spyOn(cuemeshClient, 'discoverModelCatalog').mockResolvedValue(blankCatalog());
 

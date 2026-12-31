@@ -35,13 +35,13 @@ describe('native full-access dialog eligibility', () => {
   it.each([false, true])('distinguishes a new policy from an exact saved choice without relaxing ordinary admission (Claude %s)', claude => {
     const policy = native(claude);
     expect(fullAccessTransition({ ...policy, sync_state: 'declared', revision: 0,
-      last_source: undefined, desired: null, configured: null })).toBe(claude ? null : 'select');
-    expect(fullAccessTransition(policy)).toBe(claude ? null : 'reconfirm');
+      last_source: undefined, desired: null, configured: null })).toBe('select');
+    expect(fullAccessTransition(policy)).toBe('reconfirm');
     const effective: SessionPolicy = {
       ...policy, sync_state: 'effective', last_source: 'native_readback', proven_callable: true,
       effective: { ...policy.configured, model: 'fixture-model' },
     };
-    expect(fullAccessTransition(effective)).toBe(claude ? null : 'reconfirm');
+    expect(fullAccessTransition(effective)).toBe('reconfirm');
     expect(fullAccessTransition({ ...effective, configured: null, desired: null })).toBeNull();
     expect(nativePolicyIssue(effective)).toBe('unsafe');
     expect(policyChoices(effective)).toEqual(['plan', 'approval', 'workspace-write']);

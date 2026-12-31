@@ -258,20 +258,30 @@ describe('dictation while Muse assigns the new conversation ID', () => {
     expectCommitted('local-whisper');
   });
 
-  it.each(['missing', 'stale', 'wrong target', 'existing thread'])(
+  it.each(['missing', 'stale', 'wrong target', 'existing thread', 'occupied draft', 'changed text', 'changed revision', 'changed voice'])(
     'rejects a same-agent replacement with a %s draft mapping', async reason => {
       const from = state().activeThreadId!;
       const replacement = {
         ...state().threads[0], id: sessionId, cuemeshSessionId: sessionId, isDraft: false,
       };
       if (reason === 'existing thread') useWorkbenchStore.setState({ threads: [...state().threads, replacement] });
+      if (reason === 'occupied draft') {
+        useWorkbenchStore.setState({ draftsByThreadId: { ...state().draftsByThreadId, [sessionId]: 'Draft' } });
+      }
       if (reason === 'stale') useExternalSessionsStore.getState().migrateExternalRefDraftKey(from, sessionId);
       await listen();
       await act(async () => {
         emit('interim', 'provisional');
-        useWorkbenchStore.setState({ threads: [replacement], activeThreadId: sessionId });
-        if (reason === 'wrong target') useExternalSessionsStore.getState().migrateExternalRefDraftKey(from, 'other');
-        if (reason === 'existing thread') useExternalSessionsStore.getState().migrateExternalRefDraftKey(from, sessionId);
+        useWorkbenchStore.setState({
+          threads: [replacement], activeThreadId: sessionId,
+          draftsByThreadId: { [sessionId]: reason === 'changed text' ? 'Another draft' : 'Draft' },
+          composerRevision: { [sessionId]: reason === 'changed revision' ? 2 : 1 },
+          voiceDraftsByThreadId: reason === 'changed voice'
+            ? { [sessionId]: { inputModality: 'voice_dictation', possibleHomophones: true } } : {},
+        });
+        if (reason !== 'missing' && reason !== 'stale') {
+          useExternalSessionsStore.getState().migrateExternalRefDraftKey(from, reason === 'wrong target' ? 'other' : sessionId);
+        }
         emit('final', 'late'); emit('ended');
       });
       expect(state().voiceListening).toBe(false);
@@ -285,7 +295,8 @@ describe('dictation while Muse assigns the new conversation ID', () => {
     await listen();
     await act(async () => {
       const replacement = { ...state().threads[0], id: sessionId, cuemeshSessionId: sessionId, isDraft: false };
-      useWorkbenchStore.setState({ threads: [replacement], activeThreadId: sessionId });
+      useWorkbenchStore.setState({ threads: [replacement], activeThreadId: sessionId,
+        draftsByThreadId: { [sessionId]: 'Draft' }, composerRevision: { [sessionId]: 1 } });
     });
     expect(state().voiceListening).toBe(false);
     expect(native.invoke.mock.calls.map(([cmd]) => cmd)).toEqual(['start_native_voice', 'cancel_native_voice']);

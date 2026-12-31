@@ -48,7 +48,10 @@ function publicRoutes(policy: SessionPolicy, receipt?: SessionPolicy) {
     if (url === root + 'sessions' && init.method === 'GET') return Response.json({ sessions: [session] });
     if (url === root + 'sessions/ses_local/policy') {
       if (init.method === 'GET') return Response.json(policy);
-      if (init.method === 'PUT' && receipt) return Response.json(receipt);
+      if (init.method === 'PUT' && receipt) {
+        policy = receipt;
+        return Response.json(receipt);
+      }
     }
     throw new Error('Unexpected public operation');
   });

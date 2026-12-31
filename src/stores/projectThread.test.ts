@@ -92,6 +92,26 @@ describe('verified runtime conversation', () => {
     expect(client.createSession).not.toHaveBeenCalled();
   });
 
+  it('keeps unsent local attachments on a blank switch without reusing an upload or grant', async () => {
+    const [image] = read().pendingImages;
+    store.setState({ pendingImages: [
+      { ...image, base64Data: 'raw', uploadedSessionId: 'prior', uploadedImageId: 'remote', uploadState: 'ready' },
+      { ...image, id: 'v', kind: 'viewport' },
+    ] });
+    const before = read();
+    vi.mocked(client.createSession).mockResolvedValueOnce(fresh);
+    const model = { value: 'choice', label: 'Choice' };
+    expect(await read().createRuntimeThread('codex', revision, () => true, { keepDraft: true, model })).toBe(fresh.id);
+    expect(read().pendingDestinationModel).toEqual({ model, owner: JSON.stringify([revision, 'codex', fresh.id, fresh.id]) });
+    expect(read().composerText).toBe(before.composerText);
+    expect(read().pendingFiles).toEqual(before.pendingFiles);
+    expect(read().pendingImages).toEqual([{ ...image, base64Data: 'raw' }]);
+    expect(read().pendingDccRefs).toEqual([]);
+    expect(read().pendingSkillIds).toEqual([]);
+    expect(read().pendingThreadRefs).toEqual([]);
+    expect(read().attachmentDrafts[before.activeThreadId!].images[0].uploadedImageId).toBe('remote');
+  });
+
   it('switches only after confirmation and preserves the old draft without carrying the project or attachments', async () => {
     const before = read();
     vi.mocked(client.createSession).mockResolvedValueOnce(fresh);

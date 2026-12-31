@@ -19,6 +19,7 @@ export const APPROVAL_PERMISSION_MODE_CANDIDATES = Object.freeze([
   'read-only',
 ]);
 export const UNRESTRICTED_PERMISSION_MODES = Object.freeze([
+  'fullAccess',
   'bypassPermissions',
   'danger-full-access',
 ]);

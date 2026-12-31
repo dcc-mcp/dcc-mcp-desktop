@@ -274,6 +274,7 @@ export interface CueMeshApprovalOption {
 }
 
 export interface CueMeshPendingApproval {
+  requested_seq?: number;
   approval_id: string;
   session_id: string;
   run_id: string;
@@ -486,7 +487,8 @@ export class CueMeshClient {
     const local = ['127.0.0.1', 'localhost', '[::1]'].includes(endpoint.hostname);
     let userId: string | null = 'local';
     if (this.bearerToken || !local) {
-      this.preferenceAccount ??= this.requestJson<{account_id?: string}>('/api/v1/accounts/me', { signal: AbortSignal.timeout(8000) })
+      this.preferenceAccount ??= withModelDeadline(8000, signal =>
+        this.requestJson<{account_id?: string}>('/api/v1/accounts/me', { signal }))
         .then(({data}) => data?.account_id ? 'account-' + data.account_id : null)
         .catch(() => null);
       const account = this.preferenceAccount;
@@ -661,16 +663,30 @@ export class CueMeshClient {
     }
   }
 
-  async listAgents(signal?: AbortSignal): Promise<CueMeshAgentProfile[]> {
+  /** Preview only. Applying a choice still requires the selected session's own catalog. */
+  async browseModels(agentId: string, refresh: boolean): Promise<unknown> {
+    if (!agentId || agentId === '.' || agentId === '..') throw new Error('Missing model owner');
+    const revision = this.endpointGeneration;
+    const { data } = await withModelDeadline(20_000, signal => this.requestJson<unknown>(
+      '/api/v1/agents/' + encodeURIComponent(agentId) + '/model-catalog' + (refresh ? '?refresh=true' : ''),
+      { signal, redirect: 'error', cache: 'no-store' },
+    ));
+    if (this.endpointGeneration !== revision) throw new Error('CueMesh endpoint changed');
+    return data;
+  }
+
+  async listAgents(signal?: AbortSignal, onlyAgent?: string): Promise<CueMeshAgentProfile[]> {
     const generation = this.endpointGeneration;
     const order = ++this.modelOrder;
+    const path = onlyAgent ? '/api/v1/agents?agent_id=' + encodeURIComponent(onlyAgent) : '/api/v1/agents';
     const { data } = await this.requestJson<{
       agents?: Array<Record<string, unknown>>; templates?: unknown[];
-    }>('/api/v1/agents', { signal, redirect: 'error', cache: 'no-store' });
+    }>(path, { signal, redirect: 'error', cache: 'no-store' });
     const templates = new Set(Array.isArray(data?.templates) ? data.templates.filter(item => typeof item === 'string') : []);
-    const list = Array.isArray(data?.agents) ? data.agents : [];
+    const rows = Array.isArray(data?.agents) ? data.agents : [];
+    const list = onlyAgent ? rows.filter(row => row?.id === onlyAgent) : rows;
     const current = generation === this.endpointGeneration && !signal?.aborted;
-    if (current) {
+    if (current && !onlyAgent) {
       const present = new Set(list.map(row => row.id));
       for (const [id, known] of this.profileModels) {
         if (known.order < order && !present.has(id)) this.profileModels.delete(id);
@@ -722,7 +738,7 @@ export class CueMeshClient {
     return typeof data?.default_agent_id === 'string' ? data.default_agent_id : null;
   }
 
-  async listRuntimes(refresh = false, signal?: AbortSignal): Promise<{
+  async listRuntimes(refresh = false, signal?: AbortSignal, onlyAgent?: string): Promise<{
     inventory: AssistantInventory;
     runtimes: CueMeshRuntimeEntry[];
     installedCommands: Array<{ id: string; name: string; command: string }>;
@@ -730,20 +746,26 @@ export class CueMeshClient {
     discoveryPending?: boolean;
   }> {
     const revision = this.endpointGeneration;
-    const order = ++this.runtimeOrder;
+    // A single-agent availability check cannot replace the roster or cancel
+    // a concurrent full refresh. Older hosts may return the whole directory.
+    const order = onlyAgent ? undefined : ++this.runtimeOrder;
+    const query = new URLSearchParams();
+    if (refresh) query.set('refresh', 'true');
+    if (onlyAgent) query.set('agent_id', onlyAgent);
     const { data } = await this.requestJson<{
       runtimes?: CueMeshRuntimeEntry[];
       installed_commands?: Array<{ id: string; name: string; command: string }>;
       local_discovery?: Parameters<typeof readInventory>[0]['local_discovery'];
       discovery_pending?: boolean;
       default_agent_id?: string;
-    }>(refresh ? '/api/v1/runtimes?refresh=true' : '/api/v1/runtimes', {
+    }>(query.size ? '/api/v1/runtimes?' + query : '/api/v1/runtimes', {
       signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(5000)]) : AbortSignal.timeout(5000),
       cache: 'no-store', redirect: 'error',
     });
     signal?.throwIfAborted();
     if (revision !== this.endpointGeneration) throw new Error('CueMesh endpoint changed');
-    const runtimes = Array.isArray(data?.runtimes) ? data.runtimes : [];
+    const rows = Array.isArray(data?.runtimes) ? data.runtimes : [];
+    const runtimes = onlyAgent ? rows.filter(row => row?.agent_id === onlyAgent) : rows;
     if (order === this.runtimeOrder) {
       this.modelRuntimes.clear();
       for (const runtime of runtimes) {
@@ -774,7 +796,7 @@ export class CueMeshClient {
       model_labels?: Record<string, string>;
       efforts?: Array<string | { value?: string; label?: string }>;
       tiers?: string[];
-    }>(`/api/v1/agents/${encodeURIComponent(agentId)}/run-options`, { signal, redirect: 'error' });
+    }>(`/api/v1/agents/${encodeURIComponent(agentId)}/run-options`, { signal, redirect: 'error', cache: 'no-store' });
     const models: ModelOptionItem[] = [];
     const seen = new Set<string>();
     for (const entry of Array.isArray(data?.models) ? data.models : []) {
@@ -1244,18 +1266,19 @@ export class CueMeshClient {
     agentId: string,
     sessionId?: string,
     backendOverride?: PersonalAgentBackend,
+    refresh = false,
   ): Promise<SessionModelCatalog> {
     const runtime = this.modelRuntimes.get(agentId);
     if (!sessionId || !usesSessionModels(agentId, runtime)) {
-      return this.queryModelCatalog(agentId, sessionId, backendOverride);
+      return this.queryModelCatalog(agentId, sessionId, backendOverride, refresh);
     }
     // A warm-up may take seconds. Share only concurrent reads, never results
     // from a different account, runtime or an earlier point in a write.
-    const identity = JSON.stringify([agentId, backendOverride, runtime?.provider,
+    const identity = JSON.stringify([agentId, backendOverride, refresh, runtime?.provider,
       runtime?.access_mode, runtime?.type, runtime?.entrypoints?.acp]);
     const existing = this.catalogReads.get(sessionId);
     if (existing?.identity === identity) return existing.request;
-    const request = this.queryModelCatalog(agentId, sessionId, backendOverride);
+    const request = this.queryModelCatalog(agentId, sessionId, backendOverride, refresh);
     this.catalogReads.set(sessionId, { identity, request });
     try {
       return await request;
@@ -1266,6 +1289,7 @@ export class CueMeshClient {
 
   private async queryModelCatalog(
     agentId: string, sessionId?: string, backendOverride?: PersonalAgentBackend,
+    refresh = false,
   ): Promise<SessionModelCatalog> {
     const generation = this.endpointGeneration;
     const managed = usesSessionModels(agentId, this.modelRuntimes.get(agentId));
@@ -1282,7 +1306,7 @@ export class CueMeshClient {
     });
     try {
       const catalog = await Promise.race([
-        this.readModelCatalog(controller.signal, agentId, sessionId, backendOverride), deadline,
+        this.readModelCatalog(controller.signal, agentId, sessionId, backendOverride, refresh), deadline,
       ]);
       if (this.endpointGeneration !== generation) throw new Error('CueMesh endpoint changed');
       return catalog;
@@ -1296,6 +1320,7 @@ export class CueMeshClient {
     agentId: string,
     sessionId?: string,
     backendOverride?: PersonalAgentBackend,
+    refresh = false,
   ): Promise<SessionModelCatalog> {
     const generation = this.endpointGeneration;
     const runtime = this.modelRuntimes.get(agentId);
@@ -1391,7 +1416,7 @@ export class CueMeshClient {
       if (!sessionId || sessionId.startsWith('draft:')) return null;
       assertCurrent();
       const { data } = await this.requestJson<unknown>(
-        `/api/v1/sessions/${encodeURIComponent(sessionId)}/acp-options`,
+        `/api/v1/sessions/${encodeURIComponent(sessionId)}/acp-options${refresh ? '?refresh=true' : ''}`,
         { signal, redirect: 'error', cache: 'no-store' },
       );
       assertCurrent();
@@ -1825,10 +1850,14 @@ export class CueMeshClient {
     sessionId: string,
     toolContext?: Pick<ApprovalToolContext, 'snapshot'>,
   ): Promise<CueMeshPendingApproval[]> {
-    const { data } = await this.requestJson<{ approvals?: CueMeshPendingApproval[] }>(
+    const { data } = await this.requestJson<{ session_id?: string; approvals?: CueMeshPendingApproval[] }>(
       `/api/v1/sessions/${encodeURIComponent(sessionId)}/approvals`,
     );
-    const approvals = Array.isArray(data?.approvals) ? data.approvals : [];
+    if ((data?.session_id && data.session_id !== sessionId) || !Array.isArray(data?.approvals) ||
+        data.approvals.some(a => !a || a.session_id !== sessionId || !a.run_id || !a.approval_id || !Array.isArray(a.options))) {
+      throw new Error('Invalid session approval snapshot');
+    }
+    const approvals = data.approvals;
     return approvals.map((approval) => {
       const { native_command_identified: _untrustedNativeCommandIdentified, ...safeApproval } = approval;
       const commandExecution = parseCommandExecutionIdentity(safeApproval.command_execution);
@@ -1859,8 +1888,11 @@ export class CueMeshClient {
     runId: string,
     approvalId: string,
     optionId: string,
-  ): Promise<{ run_id: string; approval_id: string; option_id: string; status: string }> {
+    sessionId?: string,
+  ): Promise<{ session_id?: string; run_id: string; approval_id: string; option_id: string; status: string } | null> {
+    const revision = this.getConnectionRevision();
     const { data } = await this.requestJson<{
+      session_id?: string;
       run_id: string;
       approval_id: string;
       option_id: string;
@@ -1869,9 +1901,10 @@ export class CueMeshClient {
       `/api/v1/runs/${encodeURIComponent(runId)}/approvals/${encodeURIComponent(approvalId)}`,
       {
         method: 'POST',
-        jsonBody: { option_id: optionId },
+        jsonBody: { option_id: optionId, ...(sessionId && { session_id: sessionId }) },
       },
     );
+    if (revision !== this.getConnectionRevision()) throw new Error('Approval connection changed');
     return data;
   }
 

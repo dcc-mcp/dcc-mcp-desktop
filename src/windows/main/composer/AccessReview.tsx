@@ -54,6 +54,10 @@ export function AccessReview({ request, close }: {
     try {
       const result = await confirmFullAccess(request.scope, request.policy, current);
       if (!alive.current) return;
+      if (result.error === 'cancelled') {
+        close('cancelled');
+        return;
+      }
       close(result.status === 'ready' && !result.error && current() &&
         fullAccessConfirmed(request.scope, result.policy) ? 'confirmed' : 'unavailable');
     } catch {

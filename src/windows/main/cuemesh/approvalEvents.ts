@@ -25,7 +25,9 @@ export function applyApprovalEvents(
   const context = toolContext ?? createApprovalToolContext();
   for (let i = 0; i < events.length; i += 1) {
     const { event_type, data } = events[i];
-    if (expectedSessionId && data.session_id && data.session_id !== expectedSessionId) continue;
+    const envelope = events[i].session_id;
+    if ((envelope && data.session_id && envelope !== data.session_id) ||
+        (expectedSessionId && (envelope || data.session_id) && (envelope || data.session_id) !== expectedSessionId)) continue;
     context.remember(events[i]);
     if (data.run_id !== runId) continue;
     if (event_type === 'prompt.approval.resolved' && result?.approval_id === data.approval_id) result = undefined;
@@ -53,7 +55,7 @@ export function applyApprovalEvents(
       ...(commandExecution ? { command_execution: commandExecution } : {}),
     };
     const eventSessionId = typeof data.session_id === 'string' ? data.session_id : '';
-    const effectiveSessionId = expectedSessionId || eventSessionId;
+    const effectiveSessionId = expectedSessionId || envelope || eventSessionId;
     // Only trust a structured runtime_approval projection after full contract validation;
     // invalid or forged projections fall back to the raw event text and tool-call correlation.
     const validation = data.ui !== undefined && effectiveSessionId
@@ -96,7 +98,7 @@ export function applyApprovalEvents(
           t,
         }, choices)
         : matchToolCall;
-    result = { run_id: runId, approval_id: data.approval_id, title: description.title,
+    result = { run_id: runId, approval_id: data.approval_id, requested_seq: events[i].seq, title: description.title,
       detail: description.detail, expires_at: data.expires_at, options: choices,
       ui: data.ui, call_id: data.call_id ?? data.tool_call_id,
       ...(approvalKind ? { approval_kind: approvalKind } : {}),

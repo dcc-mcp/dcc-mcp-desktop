@@ -154,7 +154,7 @@ export function agentSession(client: CueMeshClient, binding: SessionPolicyScope,
     if (before.revision !== expectedRevision) throw new SessionPolicyError('conflict');
     const [catalog, pending, mode, agents] = await Promise.all([
       client.discoverModelCatalog(agentId, sessionId), client.listSessionApprovals(sessionId), native.read(before),
-      client.listAgents(AbortSignal.timeout(5000)),
+      client.listAgents(AbortSignal.timeout(5000), agentId),
     ]);
     if (!current()) throw new SessionPolicyError('stale');
     const matches = agents.filter(agent => agent.id === agentId);
@@ -179,6 +179,11 @@ export function agentSession(client: CueMeshClient, binding: SessionPolicyScope,
       if (!mode.allowsApprovalFlow) throw new SessionPolicyError('unsafe');
     } else if (checked.source !== 'session' || expectedMode !== undefined) {
       throw new SessionPolicyError('unsupported');
+    } else if (checked.policy?.provider === 'workbuddy-code' || checked.policy?.provider === 'antigravity-acp') {
+      // The managed ACP route must preserve the legacy client's approval
+      // boundary during both the read-only check and actual submission.
+      const permission = checked.policy.configured?.permission_mode;
+      if (permission !== 'plan' && permission !== 'default') throw new SessionPolicyError('unsafe');
     }
     if (!current() || !checked.policy) throw new SessionPolicyError('stale');
     return {

@@ -3,6 +3,9 @@ import {
   isNativeCommandApprovalContext,
   isPersistentGrantOption,
   isRejectApprovalOption,
+  approvalDirectoryLabel,
+  nativeSessionOption,
+  oneTimeApprovalLabel,
   resolveApprovalDescription,
 } from '../../../lib/approvalDescription';
 import { useTranslation } from 'react-i18next';
@@ -115,7 +118,7 @@ export default function StructuredApproval({
     ? structured.options
     : textual ? textualFallback.options : [];
   // Unidentified native command approvals only permit reject/decline actions;
-  // identified native command approvals omit persistent grants. Always cross-check
+  // only a reusable native thread can offer a scoped session decision. Cross-check
   // both the structured projection option and the original advertised option.
   const options = !description.identified && isNativeCommand
     ? advertisedOptions.filter((option) => {
@@ -126,13 +129,22 @@ export default function StructuredApproval({
     : description.identified && !isNativeCommand
       ? advertisedOptions
       : advertisedOptions.filter((option) => {
-        if (isPersistentGrantOption(option)) return false;
         const rawOption = rawOptionsById.get(option.id);
+        if (rawOption && nativeSessionOption(approval.command_execution, description.identified, rawOption)) return true;
+        if (isPersistentGrantOption(option)) return false;
         return !(rawOption && isPersistentGrantOption(rawOption));
       });
   const canDispatch = !!textualFallback.decisionScope && mode === 'live' && !expired && !pending
     && !submittedOptionId && !dispatchLocked.current;
   const busy = pending || !!submittedOptionId;
+  const offersSession = isNativeCommand && options.some(option =>
+    nativeSessionOption(approval.command_execution, description.identified, option));
+  const commandSession = offersSession && approval.command_execution?.session_scope === 'cuemesh_command';
+  const directory = commandSession ? approvalDirectoryLabel(approval.command_execution?.cwd) : undefined;
+  const sessionLabel = commandSession
+    ? t('approval.allowCommandSession', 'Allow this command for this session')
+    : t('approval.allowSession', 'Allow for session');
+  const isSessionChoice = (id: string) => offersSession && id === (commandSession ? 'allowCommandForSession' : 'acceptForSession');
 
   async function submit(option: { id: string }) {
     const decisionScope = scope
@@ -152,7 +164,7 @@ export default function StructuredApproval({
     } catch {
       dispatchLocked.current = false;
       setSubmittedOptionId(undefined);
-      setSubmitError('审批未能提交，请在原始审批中重试。');
+      setSubmitError(t('approval.unconfirmed', 'CueMesh did not confirm the decision. Check the current request.'));
     }
   }
 
@@ -164,7 +176,7 @@ export default function StructuredApproval({
         ? '等待确认'
         : textual
           ? '原始请求'
-          : '单次确认';
+          : offersSession ? t('approval.pendingBadge', 'Needs approval') : '单次确认';
   const title = structured
     ? description.identified ? description.title : unidentifiedTitle
     : validation.ok && validation.kind === 'text'
@@ -188,6 +200,15 @@ export default function StructuredApproval({
       <div className="cm-structured-approval__copy">
         <h3>{title}</h3>
         {detail && <p>{detail}</p>}
+        {directory && <p data-testid="approval-directory" className="break-words">
+          {t('approval.directory', 'Working directory')} · <bdi>{directory}</bdi>
+        </p>}
+        {offersSession && mode === 'live' && !expired && (
+          <p className="cm-structured-approval__notice">
+            {commandSession ? t('approval.commandSessionHint', 'Only this exact command in this directory is remembered until permissions change or the engine reconnects.')
+              : t('approval.sessionHint', 'Session approval expires when the engine reconnects or permissions change.')}
+          </p>
+        )}
         {!description.identified && (
           <p data-testid="approval-unidentified-hint" className="cm-structured-approval__notice">
             {t('approval.unidentifiedHint', 'The runtime did not identify the requested operation or arguments. Review the runtime trace before allowing.')}
@@ -207,10 +228,10 @@ export default function StructuredApproval({
               data-option-id={option.id}
               data-kind={option.kind}
               disabled={!canDispatch}
-              aria-label={`${option.label}：${optionStatus(option.kind)}`}
+              aria-label={isSessionChoice(option.id) ? sessionLabel : `${oneTimeApprovalLabel(option, t)}：${optionStatus(option.kind)}`}
               onClick={() => void submit(option)}
             >
-              {option.label}
+              {isSessionChoice(option.id) ? sessionLabel : oneTimeApprovalLabel(option, t)}
             </button>
           ))}
         </div>
@@ -226,7 +247,9 @@ export default function StructuredApproval({
           ? '这是一条历史审批记录，不能再次提交选择。'
           : expired
             ? '审批已经过期，请回到当前会话重新发起。'
-            : '选择只对当前会话生效，并会作为一次明确的单次授权提交。'}
+            : offersSession
+              ? t('approval.sessionFooter', 'Only an explicit session choice can apply to later requests.')
+              : t('approval.onceFooter', 'This decision applies only to the current request.')}
       </footer>
     </section>
   );

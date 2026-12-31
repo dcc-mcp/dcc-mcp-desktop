@@ -222,7 +222,7 @@ impl Bridge {
 pub(super) use window::{capture, main_window, verified_lead};
 
 #[cfg(windows)]
-fn current(
+fn registered(
     host: &super::CueMeshHostManager,
     webview: &tauri::Webview,
     status: &super::CueMeshHostStatus,
@@ -231,11 +231,55 @@ fn current(
     if !bridge.matches_status(status) {
         return Err(STALE);
     }
-    window::caller(webview, &bridge)?;
+    window::bound_caller(webview, &bridge)?;
     if !Arc::ptr_eq(&host.management_bridge()?, &bridge) {
         return Err(STALE);
     }
     Ok(bridge)
+}
+
+#[cfg(windows)]
+fn current(
+    host: &super::CueMeshHostManager,
+    webview: &tauri::Webview,
+    status: &super::CueMeshHostStatus,
+) -> Result<Arc<Bridge>, &'static str> {
+    let bridge = registered(host, webview, status)?;
+    window::require_focus(webview, bridge.main)?;
+    Ok(bridge)
+}
+
+/// A running turn already exists. Keep its ID available to its original
+/// window even if the operator has switched focus since dispatch.
+#[cfg(windows)]
+pub(super) fn verify_run_recipient(
+    host: &super::CueMeshHostManager,
+    webview: &tauri::Webview,
+    origin: &str,
+    main: usize,
+    instance: &str,
+) -> Result<(), &'static str> {
+    let bridge = registered(host, webview, &host.snapshot())?;
+    bridge.check(origin, main)?;
+    if bridge.instance != instance {
+        return Err(STALE);
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+pub(super) fn foreground_caller(
+    host: &super::CueMeshHostManager,
+    webview: &tauri::Webview,
+    origin: &str,
+) -> Result<(usize, String, impl Fn() -> bool + Send + Sync + 'static), &'static str> {
+    let bridge = current(host, webview, &host.snapshot())?;
+    bridge.check(origin, bridge.main)?;
+    let main = bridge.main;
+    let instance = bridge.instance.clone();
+    Ok((main, instance, move || {
+        !bridge.revoked.load(Ordering::Acquire) && window::still_foreground(main)
+    }))
 }
 
 #[cfg(windows)]

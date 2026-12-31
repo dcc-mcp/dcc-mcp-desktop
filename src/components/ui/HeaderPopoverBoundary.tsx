@@ -11,26 +11,50 @@ export function HeaderPopoverBoundary({ children }: { children: ReactNode }) {
   // may move that trigger closer to the window edge than the panel's width.
   useLayoutEffect(() => {
     if (!open) return;
-    const panel = container.current?.querySelector<HTMLElement>('[role="dialog"]');
-    if (!panel) return;
+    const host = container.current;
+    const panel = host?.querySelector<HTMLElement>('[role="dialog"]');
+    if (!host || !panel) return;
+    const trigger = host.querySelector<HTMLElement>('button[aria-expanded="true"]');
     let shift = 0;
+    let frame: number | undefined;
     const fit = () => {
       const { left, width } = panel.getBoundingClientRect();
+      if (!width || !Number.isFinite(left)) {
+        shift = 0;
+        panel.style.translate = '';
+        return;
+      }
       const origin = left - shift;
       const limit = Math.max(12, window.innerWidth - width - 12);
       shift = Math.max(12, Math.min(origin, limit)) - origin;
       panel.style.translate = shift ? `${shift}px 0` : '';
     };
+    // Docking can move an unchanged trigger a frame after window.resize.
+    // Recheck once the responsive toolbar has committed its new layout.
+    const reflow = () => {
+      fit();
+      if (frame !== undefined || !window.requestAnimationFrame) return;
+      frame = window.requestAnimationFrame(() => {
+        frame = undefined;
+        fit();
+      });
+    };
     panel.style.maxWidth = 'calc(100vw - 24px)';
-    fit();
-    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(fit) : null;
+    reflow();
+    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(reflow) : null;
     observer?.observe(panel);
+    if (trigger) observer?.observe(trigger);
     const header = panel.closest('header');
     if (header) observer?.observe(header);
-    window.addEventListener('resize', fit);
+    const layout = panel.closest('[data-chat-layout]');
+    layout?.addEventListener?.('transitionend', reflow);
+    window.addEventListener('resize', reflow);
     return () => {
+      if (frame !== undefined) window.cancelAnimationFrame(frame);
       observer?.disconnect();
-      window.removeEventListener('resize', fit);
+      layout?.removeEventListener?.('transitionend', reflow);
+      window.removeEventListener('resize', reflow);
+      panel.style.translate = '';
     };
   }, [open]);
 

@@ -169,6 +169,11 @@ fn original_name(path: &[u16]) -> Option<String> {
 }
 
 pub(crate) fn identity(path: &Path, file: &File) -> Option<(String, String)> {
+    let (publisher, original) = signed_file(path, file)?;
+    Some((publisher, original?))
+}
+
+pub(super) fn signed_file(path: &Path, file: &File) -> Option<(String, Option<String>)> {
     let path = path
         .as_os_str()
         .encode_wide()
@@ -210,7 +215,7 @@ pub(crate) fn identity(path: &Path, file: &File) -> Option<(String, String)> {
     data.action = 2;
     // SAFETY: close the same provider state, including on failed verification.
     unsafe { WinVerifyTrust(no_window, &action, &mut data) };
-    Some((signer?, original_name(&path)?))
+    Some((signer?, original_name(&path)))
 }
 
 #[cfg(test)]

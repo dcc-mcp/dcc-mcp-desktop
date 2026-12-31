@@ -160,6 +160,7 @@ export interface CueMeshRuntimeEntry {
       configured?: boolean;
       transport?: string;
       protocol?: string;
+      permission_provider?: string;
       controls?: {
         model?: string;
         effort?: string;
@@ -441,6 +442,8 @@ export interface ChatTurn {
   userText: string;
   /** True when userText is already free of generated metadata prefixes (live or parsed). */
   rawUserText?: boolean;
+  /** Admission stopped while the user was already editing a newer draft. */
+  localUnsent?: true;
   inputOwner?: ChatInputOwner;
   quotedText?: string;
   threadRefs?: AttachedThreadRef[];

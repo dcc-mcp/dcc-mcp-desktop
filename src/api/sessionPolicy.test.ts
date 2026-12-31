@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { resolveBoundSessionPolicy } from './sessionPolicy';
 import { CueMeshClient } from './cuemeshClient';
+import { nativePolicyIssue } from './sessionPolicy';
 
 const origin = 'https://cue.invalid';
 const scope = { sessionId: 'ses_1', agentId: 'qa', connectionRevision: 0 };
@@ -40,6 +41,26 @@ function fixture(reply: (init: RequestInit) => Response | Promise<Response>, acc
 afterEach(() => { vi.unstubAllGlobals(); });
 
 describe('session policy transport', () => {
+  it('accepts a matching read-only fallback receipt without replacing the session provider', async () => {
+    const effective = { permission_mode: 'plan' };
+    const receipt = { revision: 3, provider: 'workbuddy-code', run_id: 'retry', source: 'native_readback',
+      effective, sync_state: 'effective' };
+    const raw = { ...policy, last_receipt: receipt, effective, last_source: 'native_readback',
+      execution_class: 'interactive_bounded', sync_state: 'effective', proven_callable: true };
+    const { client } = fixture(() => Response.json(raw));
+    const read = await client.getSessionPolicy(scope);
+    expect(read.provider).toBe('codex-app-server');
+    expect(read.effective).toEqual(effective);
+    expect(read.readbackProvider).toBe('workbuddy-code');
+    expect(nativePolicyIssue(read)).toBeNull();
+    for (const change of [{ revision: 2 }, { run_id: '' }, { source: 'http' }, { effective: { permission_mode: 'auto' } }]) {
+      raw.last_receipt = { ...receipt, ...change };
+      expect(nativePolicyIssue(await client.getSessionPolicy(scope))).toBe('unverified');
+    }
+    expect(nativePolicyIssue({ ...read, effective: { permission_mode: 'acceptEdits' } })).toBe('unverified');
+    expect(nativePolicyIssue({ ...read, effective: { permission_mode: 'fullAccess' } })).toBe('unsafe');
+  });
+
   it('keeps non-approvers read-only and refuses a changed principal even within the same account', async () => {
     const principal = { subject_id: 'qa-reader', roles: ['viewer'], auth_method: 'local' };
     const { client, transport } = fixture(() => Response.json(policy), 'fixture', 'qa', principal);

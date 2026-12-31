@@ -11,7 +11,7 @@
 mod agent_contract;
 #[cfg(windows)]
 mod desktop_engines;
-mod foreground_review;
+pub(crate) mod foreground_review;
 mod listener;
 mod local_runtimes;
 #[cfg(any(windows, test))]
@@ -216,6 +216,8 @@ struct PersistedNetworkConfig {
 }
 
 struct OwnedCueMeshServer {
+    #[cfg(windows)]
+    foreground: Option<Arc<foreground_review::Host>>,
     #[cfg(windows)]
     management: Option<management::Owner>,
     bind: SocketAddr,
@@ -658,19 +660,19 @@ impl<R: Runtime> CueMeshHostManager<R> {
         );
 
         #[cfg(windows)]
-        let engine_pins = if let Some(scope) = engine_scope
+        let (engine_pins, policy_programs) = if let Some(scope) = engine_scope
             .filter(|_| !automatic_manifests && !lan_enabled && actual_addr.ip().is_loopback())
         {
             match tokio::task::spawn_blocking(move || scope.discover()).await {
                 Ok(Some(registration)) => {
                     app_state = app_state
                         .with_desktop_engine_defaults(registration.agents, registration.engines);
-                    registration.pins
+                    (registration.pins, registration.policy_programs)
                 }
-                _ => Vec::new(),
+                _ => (Vec::new(), Vec::new()),
             }
         } else {
-            Vec::new()
+            (Vec::new(), Vec::new())
         };
 
         if let Some(dir) = web_dir {
@@ -679,7 +681,10 @@ impl<R: Runtime> CueMeshHostManager<R> {
 
         // Seal the final directory before publishing the endpoint or sharing
         // this state with the listener, relay, and scheduler.
+        #[cfg(not(windows))]
         let app_state = foreground_review::protect(app_state)?;
+        #[cfg(windows)]
+        let (app_state, foreground) = foreground_review::attach(app_state, main, &policy_programs)?;
         #[cfg(windows)]
         let (app_state, management) = management::attach(
             app_state,
@@ -728,6 +733,8 @@ impl<R: Runtime> CueMeshHostManager<R> {
 
         crate::startup_milestone("CueMesh embedded service verified");
         let owned = OwnedCueMeshServer {
+            #[cfg(windows)]
+            foreground,
             #[cfg(windows)]
             management,
             bind: actual_addr,

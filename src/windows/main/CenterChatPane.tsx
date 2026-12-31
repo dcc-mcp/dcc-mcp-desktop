@@ -1,4 +1,5 @@
 import { cuemeshClient } from '../../api/cuemeshClient';
+import { approvalKey, isDeciding } from '../../lib/approvalDecision';
 import { requestDetails } from '../../lib/turnReceipt';
 import { copyTextToClipboard } from '../../lib/copyTextToClipboard';
 import { isBusyActivity } from '../../lib/assistantExecution';
@@ -480,6 +481,9 @@ const TurnItem = memo(function TurnItem({
       {/* 1. User Message Card (Skin-aware tail geometry + clean RichMarkdown + Antigravity side quick-actions) */}
       {(cleanUserText || turn.fileRefs.length > 0 || inlinePictures.length > 0 || referenceIds.length > 0) && (
         <div className="group/user flex flex-col items-end gap-1.5">
+          {turn.localUnsent && <span role="status" className="text-[11px] text-[var(--dcc-muted)]">
+            {t('accessReview.notSent')}
+          </span>}
           {(sourceBadge ||
             turn.inputModality === 'voice_dictation' ||
             turn.inputModality === 'voice_live_call') && (
@@ -678,6 +682,7 @@ const TurnItem = memo(function TurnItem({
 
       {/* 2. Assistant Turn — Guarded so interrupted/superseded empty turns never render ghost avatar rows */}
       {(() => {
+        if (turn.localUnsent) return null;
         if (!presentation.hasAssistantBody) {
           return null;
         }
@@ -1024,7 +1029,15 @@ const TurnItem = memo(function TurnItem({
             <button
               type="button"
               onMouseDown={event => event.preventDefault()}
-              onClick={() => copyText(turn.replyMarkdown || turn.errorText || '', 'reply')}
+              onClick={() => copyText(
+                turn.replyMarkdown ||
+                  (classifiedFailure
+                    ? [t(classifiedFailure.titleKey, classifiedFailure.defaultTitle), classifiedFailure.rawDetail]
+                        .filter(Boolean)
+                        .join(': ')
+                    : ''),
+                'reply',
+              )}
               aria-label={copiedKind === 'reply' ? t('chat.copied') : t('chat.copyReply')}
               title={copiedKind === 'reply' ? t('chat.copied') : t('chat.copyReply')}
             >
@@ -2211,9 +2224,9 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
             <div id="pending-approvals-anchor" className="space-y-2.5 pt-1">
               {pendingApprovals.map((approval) => (
                 <InlineApprovalCard
-                  key={approval.approval_id}
+                  key={approvalKey(approval)}
                   approval={approval}
-                  resolving={Boolean(resolvingApprovalIds[approval.approval_id])}
+                  resolving={isDeciding(resolvingApprovalIds, approval)}
                   onDecide={(runId, approvalId, optionId) => {
                     void resolvePendingApproval(activeSessionId, runId, approvalId, optionId);
                   }}

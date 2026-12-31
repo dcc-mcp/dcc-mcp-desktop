@@ -302,4 +302,39 @@ describe('threadLifecycle', () => {
       }),
     ).toBe(false);
   });
+
+  it('redacts raw paths, filenames, commands, and custom markers from technical details', () => {
+    const raw =
+      'HTTP 400 invalid_request_error: failed running pwsh Get-SynthSecret on C:\\synthetic\\dir\\payload.txt --custom-marker=LEAK_TOKEN_991';
+    const failure = classifyTurnFailure(raw);
+    expect(failure.kind).toBe('generic');
+    expect(failure.rawDetail).toBe('HTTP 400 (invalid_request_error)');
+    expect(failure.canRetry).toBe(true);
+    expect(failure.suggestFreshStart).toBe(true);
+    for (const marker of ['C:\\synthetic', 'synthetic', 'dir', 'payload.txt', 'pwsh', 'Get-SynthSecret', '--custom-marker', 'LEAK_TOKEN_991']) {
+      expect(JSON.stringify(failure)).not.toContain(marker);
+    }
+
+    const unknown = classifyTurnFailure(
+      'Unexpected failure in D:\\private\\work\\script.ps1 invoking Remove-Item -Marker SECRET_42',
+    );
+    expect(unknown.kind).toBe('generic');
+    expect(unknown.rawDetail).toBe('');
+    expect(unknown.canRetry).toBe(true);
+    expect(unknown.suggestFreshStart).toBe(true);
+
+    const rejected = classifyTurnFailure(
+      'CueMesh HTTP 422: C:\\synthetic\\dir\\payload.txt pwsh --custom-marker=LEAK_TOKEN_991',
+    );
+    expect(rejected.kind).toBe('input_rejected');
+    expect(rejected.rawDetail).toBe('CueMesh HTTP 422');
+    expect(JSON.stringify(rejected)).not.toContain('LEAK_TOKEN_991');
+  });
+
+  it('projects closed diagnostics for rate_limit, model_rejected, reconciliation, and dcc_cua failures', () => {
+    expect(classifyTurnFailure('CueMesh HTTP 500 (/api/v1/sessions/ses_42900401/runs): upstream panic').rawDetail).toBe('HTTP 500');
+    expect(classifyTurnFailure('window_already_held_on_connection: queue_unavailable /tmp/secret').rawDetail).toBe('window_already_held_on_connection, queue_unavailable');
+    expect(classifyTurnFailure('needs_reconciliation: C:\\secret\\file.txt').rawDetail).toBe('needs_reconciliation');
+    expect(classifyTurnFailure('You hit your usage limit (HTTP 429) rate_limit_exceeded token=abc').rawDetail).toBe('HTTP 429 (rate_limit_exceeded)');
+  });
 });

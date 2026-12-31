@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { homeSuggestions, inSnowSeason, withSuggestion } from './homeSuggestions';
+import { approvalKey } from '../../lib/approvalDecision';
 import type { WorkbenchThread } from '../../types/workbench';
 
 const now = Date.parse('2026-12-19T12:00:00Z');
@@ -40,6 +41,9 @@ describe('local home questions', () => {
       expect(homeSuggestions({...active,approvals:{a:[{...approval,...delta}]}}).actions[0].kind).toBe('continue');
     }
     expect(homeSuggestions({...active,resolving:{A:true}}).actions[0].kind).toBe('continue');
+    expect(homeSuggestions({ ...active, resolving: { [approvalKey(approval)]: true } }).actions[0].kind).toBe('continue');
+    const different = approvalKey({ ...approval, run_id: 'other' });
+    expect(homeSuggestions({ ...active, resolving: { [different]: true } }).actions[0].kind).toBe('approval');
   });
 
   it('preserves draft whitespace and adds a suggestion only once', () => {

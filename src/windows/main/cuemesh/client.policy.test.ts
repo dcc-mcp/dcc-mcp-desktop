@@ -82,6 +82,19 @@ describe('alternate connection policy', () => {
     expect(invoke).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['command', 'acp', 'workbuddy-code', 'workbuddy-code'],
+    ['stdio', 'codebuddy-acp', 'workbuddy-code', 'workbuddy-code'],
+    ['command', 'acp', 'antigravity-acp', 'antigravity-acp'],
+    ['endpoint', 'acp', 'workbuddy-code', undefined],
+    ['command', 'http', 'workbuddy-code', undefined],
+    ['command', 'acp', 'unknown', undefined],
+  ])('restricts %s %s permission dialect %s to local adapters', (transport, protocol, permission_provider, expected) => {
+    const runtime = { agent_id: 'local', entrypoints: { acp: { available: true, configured: true,
+      protocol, transport, permission_provider } } };
+    expect(policyProviderForRuntime(undefined, runtime)).toBe(expected);
+  });
+
   it('negotiates grouped edit alternatives without mutating the catalog or selecting raw Auto', () => {
     const model = { id: 'model', category: 'model', type: 'select', options: [{ value: 'default' }] };
     const mode = { id: 'mode', category: 'mode', type: 'select', currentValue: 'plan', options: [

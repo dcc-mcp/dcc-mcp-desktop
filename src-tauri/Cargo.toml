@@ -21,11 +21,11 @@ tauri-build = { version = "2.5.1", features = [] }
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
 base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
-cuemesh-core = { git = "https://github.com/dcc-mcp/cuemesh.git", rev = "3c95c068a526a5b6863dcd1c3fca426928e219c2" }
-cuemesh-lifecycle = { git = "https://github.com/dcc-mcp/cuemesh.git", rev = "3c95c068a526a5b6863dcd1c3fca426928e219c2" }
-cuemesh-manifest = { git = "https://github.com/dcc-mcp/cuemesh.git", rev = "3c95c068a526a5b6863dcd1c3fca426928e219c2" }
-cuemesh-persist = { git = "https://github.com/dcc-mcp/cuemesh.git", rev = "3c95c068a526a5b6863dcd1c3fca426928e219c2" }
-cuemesh-server = { git = "https://github.com/dcc-mcp/cuemesh.git", rev = "3c95c068a526a5b6863dcd1c3fca426928e219c2" }
+cuemesh-core = { git = "https://github.com/dcc-mcp/cuemesh.git", rev = "f29431dead473af0156352248b231c5570aea394" }
+cuemesh-lifecycle = { git = "https://github.com/dcc-mcp/cuemesh.git", rev = "f29431dead473af0156352248b231c5570aea394" }
+cuemesh-manifest = { git = "https://github.com/dcc-mcp/cuemesh.git", rev = "f29431dead473af0156352248b231c5570aea394" }
+cuemesh-persist = { git = "https://github.com/dcc-mcp/cuemesh.git", rev = "f29431dead473af0156352248b231c5570aea394" }
+cuemesh-server = { git = "https://github.com/dcc-mcp/cuemesh.git", rev = "f29431dead473af0156352248b231c5570aea394" }
 agent-buddy-client = { git = "https://github.com/dcc-mcp/agent-buddy.git", tag = "v0.3.7" }
 agent-buddy-protocol = { git = "https://github.com/dcc-mcp/agent-buddy.git", tag = "v0.3.7" }
 dcc-mcp-gateway = { git = "https://github.com/dcc-mcp/dcc-mcp-core.git", tag = "v0.22.6", default-features = false, features = ["admin-persist-sqlite"] }
@@ -51,12 +51,13 @@ tokio = { version = "1", features = ["net", "rt", "sync", "time"] }
 uuid = { version = "1", features = ["v4"] }
 
 [target.'cfg(windows)'.dependencies]
+tower = { version = "0.5", features = ["util"] }
 webview2-com = "0.39"
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Shell"] }
 windows-capture = "2.0.1"
 windows-core = "0.62"
 winreg = "0.56"
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock", "Win32_Security", "Win32_Storage_FileSystem", "Win32_Storage_Xps", "Win32_System_Console", "Win32_System_LibraryLoader", "Win32_System_Registry", "Win32_System_Threading", "Win32_System_WindowsProgramming", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Graphics_Gdi", "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock", "Win32_Security", "Win32_Storage_FileSystem", "Win32_Storage_Xps", "Win32_System_Console", "Win32_System_LibraryLoader", "Win32_System_Registry", "Win32_System_Threading", "Win32_System_WindowsProgramming", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 zip = { version = "2.6.1", default-features = false, features = ["deflate"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]

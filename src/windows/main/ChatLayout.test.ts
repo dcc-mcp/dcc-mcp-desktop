@@ -83,15 +83,26 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+it('does not offer a local engine preference on a manually selected connection', () => {
+  vi.spyOn(platform, 'usesManagedCueMeshOrigin').mockReturnValue(false);
+  useWorkbenchStore.setState({ implicitPermissionMode: true });
+  useGuidanceStore.setState({ wizardOpen: true, wizardStep: 4 });
+  act(() => { view = create(h(OnboardingWizardModal)); });
+  expect(view.root.findAllByProps({ 'data-permission-choice': 'inherit' })).toHaveLength(0);
+  expect(view.root.findByProps({ 'data-permission-choice': 'approval' }).props['aria-pressed']).toBe(true);
+});
+
 it('uses the same local default in setup and the composer and preserves an explicit Ask choice', () => {
   vi.spyOn(platform, 'usesManagedCueMeshOrigin').mockReturnValue(true);
   useWorkbenchStore.setState({ implicitPermissionMode: true });
   useGuidanceStore.setState({ wizardOpen: true, wizardStep: 4 });
   act(() => { view = create(h(OnboardingWizardModal)); });
   const choice = (mode: string) => view.root.findByProps({ 'data-permission-choice': mode });
-  expect(choice('auto').props['aria-pressed']).toBe(true);
+  expect(choice('inherit').props['aria-pressed']).toBe(true);
+  expect(choice('auto').props['aria-pressed']).toBe(false);
   expect(choice('approval').props['aria-pressed']).toBe(false);
   act(() => choice('approval').props.onClick());
+  expect(choice('inherit').props['aria-pressed']).toBe(false);
   expect(choice('auto').props['aria-pressed']).toBe(false);
   expect(choice('approval').props['aria-pressed']).toBe(true);
   expect(JSON.parse(saved.get(WORKBENCH_PREFS)!)).toMatchObject({ permissionMode: 'approval' });

@@ -111,10 +111,11 @@ export function installReviewHost(client: CueMeshClient, host: HostFixture) {
     return row;
   }
 
-  // The production API intentionally has no adapter. Route just the test store's
-  // inspection into the private double, retaining the original bounded read identity.
+  // Route the test store's inspection into the private double, retaining the owner identity.
   vi.spyOn(api, 'prepareSessionFullAccess').mockImplementation(async (source, selected, policy) =>
-    source === client ? bridge.prepare(selected, policy) : null);
+    source === client ? bridge.prepare(selected, policy, {
+      origin: host.endpoint, current: connected, read: () => client.getSessionPolicy(selected),
+    }) : null);
   vi.mocked(bridge.prepare).mockImplementation(async (selected, policy) => {
     if (!issued.has(policy) || !isDeepStrictEqual(scope, selected)) return null;
     const original = await inspect(() => true).catch(() => null);

@@ -1,13 +1,14 @@
-import { act, createElement as h } from 'react';
+import { act, createElement as h, Profiler } from 'react';
 import { create, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { useWorkbenchStore } from '../../../stores/useWorkbenchStore';
 import { cuemeshClient } from '../../../api/cuemeshClient';
 import type { EngineOptions } from '../../../api/engineOptions';
-import { confirmedChoice, engineOwner, planFor, useEngineSelections } from '../../../stores/engineSelection';
+import { confirmedChoice, engineOwner, ownerKey, planFor, useEngineSelections } from '../../../stores/engineSelection';
 import { ComposerModelPicker } from './ComposerModelPicker';
 import { watchChoiceBoundary, nextChoices } from '../../../stores/nextSessionChoice';
 import { currentRuntime, modelChoices } from './modelChoices';
+import { modelDirectory } from './modelDirectory';
 
 vi.mock('react-i18next', async original => ({
   ...await original<typeof import('react-i18next')>(),
@@ -76,13 +77,288 @@ it('matches onboarding metadata without advertising local presence as permission
   expect(props.onSelect).not.toHaveBeenCalled();
 });
 
-function selectOnlineThread() {
+function selectOnlineThread(empty = false) {
   const thread = { id: 'thread', agentId: 'lead', cuemeshSessionId: 'session', running: false, title: 'Shot',
-    turns: [], eventCursor: 0, updatedAt: '' };
+    turns: empty ? [] : [{ id: 'existing-message' } as never], historyLoaded: true, eventCursor: 0, updatedAt: '' };
   useWorkbenchStore.setState({ cuemeshOnline: true, activeThreadId: 'thread', threads: [thread],
     composerText: 'keep this draft' });
   return engineOwner(thread, 'lead', cuemeshClient.getConnectionRevision());
 }
+
+it('directly selects a model before the first message and shares no history', async () => {
+  const owner = selectOnlineThread(true);
+  vi.spyOn(cuemeshClient, 'getEngineOptions').mockResolvedValue(engineCatalog);
+  await act(async () => { show(); });
+  click('composer-runtime-codex');
+  act(() => view.root.findByProps({ 'data-model-value': 'code-1' }).props.onClick());
+  expect(view.root.findAllByProps({ 'data-testid': 'engine-accept' })).toHaveLength(0);
+  expect(view.root.findAllByProps({ 'data-testid': 'agent-switch-confirm' })).toHaveLength(0);
+  expect(planFor(owner)).toMatchObject({ engine: 'codex', model: 'code-1', context: 'none' });
+  expect(props.onClose).toHaveBeenCalledOnce();
+  expect(useWorkbenchStore.getState().composerText).toBe('keep this draft');
+});
+
+it.each(['claude-code', 'codebuddy', 'antigravity', 'workbuddy'] as const)(
+  'skips the switch prompt for an empty composer even with a prior %s session', async engine => {
+    selectOnlineThread(true);
+    const id = engine === 'claude-code' ? 'dcc-main' : engine;
+    const [original] = useWorkbenchStore.getState().threads;
+    const old = { ...original, id: 'previous', cuemeshSessionId: 'previous', agentId: id,
+      turns: [{ id: 'prior' } as never] };
+    const agent = { ...useWorkbenchStore.getState().cuemeshAgents[0], id, name: engine, can_chat: true, available: true };
+    const runtime = { agent_id: id, type: id === 'workbuddy' ? 'workbuddy' : 'generic', entrypoints: { acp: {
+      protocol: id === 'dcc-main' ? 'claude-cli' : 'acp', available: true, configured: true, transport: 'command',
+    } } };
+    const create = vi.fn<typeof initial.createRuntimeThread>(async (_agent, connection, _current, options) => {
+      const target = { ...original, id: 'new', cuemeshSessionId: 'new', agentId: id };
+      useWorkbenchStore.setState({ activeAgentId: id, activeThreadId: 'new', composerText: '',
+        pendingDestinationModel: options?.model && { model: options.model, owner: ownerKey(engineOwner(target, id, connection)) },
+        threads: [target, original, old] });
+      return 'new';
+    });
+    const resume = vi.fn();
+    useWorkbenchStore.setState({ threads: [original, old], cuemeshAgents: [agent], cuemeshRuntimes: [runtime],
+      createRuntimeThread: create, selectThread: resume });
+    // A delayed source probe cannot prevent the first click on a registered model.
+    vi.spyOn(cuemeshClient, 'getEngineOptions').mockImplementation(() => new Promise(() => {}));
+    const revision = cuemeshClient.getConnectionRevision();
+    const provider = engine === 'claude-code' ? 'claude-cli' : engine === 'antigravity' ? 'antigravity-acp' : 'workbuddy-code';
+    vi.spyOn(cuemeshClient, 'getDisplayAccountScope').mockResolvedValue({ revision, account: 'fixture', userId: 'local' });
+    vi.spyOn(cuemeshClient, 'browseModels').mockResolvedValue({ agent_id: id, provider, models, current_model: 'sonnet' });
+    vi.spyOn(cuemeshClient, 'isCurrentModelCatalog').mockReturnValue(true);
+    const write = vi.fn(async (model: string) => {
+      useWorkbenchStore.setState(s => ({ modelCatalog: { ...s.modelCatalog, currentModel: model } }));
+    });
+    useWorkbenchStore.setState({ selectModelOption: write });
+    await modelDirectory.load(revision, id, engine, true);
+    vi.spyOn(cuemeshClient, 'listAgents').mockResolvedValue([agent]);
+    vi.spyOn(cuemeshClient, 'listRuntimes').mockResolvedValue({
+      runtimes: [runtime], inventory: { installed: [], probes: [], pending: false }, installedCommands: [],
+    });
+    await act(async () => { show({engine:'codex'}); });
+    click('composer-runtime-' + engine);
+    const model = view.root.findByProps({ 'data-model-value': 'opus' });
+    expect(model.props.disabled).toBe(false);
+    await act(async () => { model.props.onClick(); });
+    expect(view.root.findAllByProps({ 'data-testid': 'agent-switch-confirm' })).toHaveLength(0);
+    expect(create).toHaveBeenCalledOnce();
+    expect(resume).not.toHaveBeenCalled();
+    expect(write).toHaveBeenCalledExactlyOnceWith('opus');
+    expect(useWorkbenchStore.getState()).toMatchObject({ activeThreadId: 'new', composerText: 'keep this draft' });
+  });
+
+it('marks the selected model pending before an empty draft finishes opening', async () => {
+  const revision = cuemeshClient.getConnectionRevision();
+  selectOnlineThread(true);
+  const initial = useWorkbenchStore.getState();
+  const draft = { ...initial.threads[0], isDraft: true, id: 'draft:lead', cuemeshSessionId: 'draft:lead' };
+  let finish!: (session: null) => void;
+  const materialize = vi.fn(() => new Promise<null>(resolve => { finish = resolve; }));
+  useWorkbenchStore.setState({ activeThreadId: draft.id, threads: [draft], materializeDraftThread: materialize,
+    modelCatalog: { ...initial.modelCatalog, models: [], sessionManaged: true, unconfirmed: true }, showToast: vi.fn() });
+  vi.spyOn(cuemeshClient, 'getDisplayAccountScope').mockResolvedValue({ revision, account: 'fixture', userId: 'local' });
+  vi.spyOn(cuemeshClient, 'browseModels').mockResolvedValue({
+    agent_id: 'lead', provider: 'claude-cli', models, current_model: 'sonnet',
+  });
+  vi.spyOn(cuemeshClient, 'getEngineOptions').mockImplementation(() => new Promise(() => {}));
+  await modelDirectory.load(revision, 'lead', 'claude-code', true);
+  await act(async () => { show(); });
+  const choose = view.root.findByProps({ 'data-model-value': 'opus' }).props.onClick;
+  act(() => { choose(); choose(); });
+  await act(async () => { await useWorkbenchStore.getState().sendPrompt(); });
+  expect(materialize).toHaveBeenCalledOnce();
+  expect(useWorkbenchStore.getState().pendingDestinationModel?.model.value).toBe('opus');
+  await act(async () => { finish(null); });
+  expect(useWorkbenchStore.getState().pendingDestinationModel).toBeUndefined();
+  expect(useWorkbenchStore.getState().composerText).toBe('keep this draft');
+  expect(props.onSelect).not.toHaveBeenCalled();
+});
+
+it.each(['confirmed', 'missing', 'changed', 'away-and-back', 'superseded'] as const)(
+  'accepts the first preview click on an empty existing session and verifies its own catalog (%s)', async result => {
+    const owner = selectOnlineThread(true);
+    const connection = owner.connection;
+    vi.spyOn(cuemeshClient, 'getDisplayAccountScope').mockResolvedValue({ revision: connection, account: 'fixture', userId: 'local' });
+    vi.spyOn(cuemeshClient, 'browseModels').mockResolvedValue({
+      agent_id: 'lead', provider: 'claude-cli', models, current_model: 'sonnet',
+    });
+    vi.spyOn(cuemeshClient, 'getEngineOptions').mockImplementation(() => new Promise(() => {}));
+    vi.spyOn(cuemeshClient, 'isCurrentModelCatalog').mockReturnValue(true);
+    const create = vi.spyOn(cuemeshClient, 'createSession');
+    const materialize = vi.fn();
+    const write = vi.fn(async (value: string) => {
+      useWorkbenchStore.setState(s => ({ modelCatalog: { ...s.modelCatalog, currentModel: value } }));
+    });
+    let release!: () => void;
+    const load = vi.fn(() => new Promise<void>(resolve => { release = resolve; }));
+    const state = useWorkbenchStore.getState();
+    useWorkbenchStore.setState({ selectModelOption: write, materializeDraftThread: materialize, reloadActiveModels: load,
+      modelCatalog: { ...state.modelCatalog, models: [], sessionManaged: true, unconfirmed: true }, showToast: vi.fn() });
+    await modelDirectory.load(connection, 'lead', 'claude-code', true);
+    await act(async () => { show(); });
+    const row = view.root.findByProps({ 'data-model-value': 'opus' });
+    expect(row.props.disabled).toBe(false);
+    act(() => { row.props.onClick(); row.props.onClick(); });
+    expect(load).toHaveBeenCalledOnce();
+    expect(useWorkbenchStore.getState().pendingDestinationModel?.model.value).toBe('opus');
+    expect(write).not.toHaveBeenCalled();
+    await act(async () => {
+      if (result === 'away-and-back') useWorkbenchStore.setState({ activeThreadId: 'other' });
+      if (result === 'superseded') useWorkbenchStore.setState({
+        pendingDestinationModel: { owner: ownerKey(owner), model: { value: 'sonnet', label: 'Sonnet' } },
+      });
+      useWorkbenchStore.setState({ modelCatalog: { ...state.modelCatalog, models: result === 'missing' ? [] : models },
+        activeThreadId: result === 'changed' ? 'another-chat' : owner.threadId });
+      release();
+    });
+    expect(write).toHaveBeenCalledTimes(result === 'confirmed' ? 1 : 0);
+    expect(props.onClose).toHaveBeenCalledTimes(result === 'confirmed' ? 1 : 0);
+    if (result === 'superseded') expect(useWorkbenchStore.getState().pendingDestinationModel?.model.value).toBe('sonnet');
+    else expect(useWorkbenchStore.getState().pendingDestinationModel).toBeUndefined();
+    expect(useWorkbenchStore.getState().composerText).toBe('keep this draft');
+    expect(materialize).not.toHaveBeenCalled();
+    expect(create).not.toHaveBeenCalled();
+  });
+
+it('keeps an offered list visible through a failed refresh and accepts only a new readback', async () => {
+  selectOnlineThread(true);
+  let fail!: (cause: Error) => void;
+  const refreshed = { ...engineCatalog, engines: [{ ...engineCatalog.engines[0],
+    models: [{ value: 'code-2', label: 'Code 2' }] }] };
+  vi.spyOn(cuemeshClient, 'getEngineOptions').mockResolvedValueOnce(engineCatalog)
+    .mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; })).mockResolvedValueOnce(refreshed);
+  await act(async () => { show(); });
+  click('composer-runtime-codex');
+  const old = () => view.root.findByProps({ 'data-model-value': 'code-1' });
+  expect(old().props.disabled).toBe(false);
+  await act(async () => { click('refresh-model-catalog'); });
+  expect(view.root.findByProps({ 'data-testid': 'refresh-model-catalog' }).props['aria-busy']).toBe(true);
+  expect(old().props.disabled).toBe(true);
+  await act(async () => { fail(new Error('offline')); });
+  expect(old().props.disabled).toBe(true);
+  expect(view.root.findByProps({ 'data-testid': 'model-refresh-error' }).children).toContain('runtimePicker.refreshFailed');
+  act(() => old().props.onClick());
+  expect(useEngineSelections.getState().plans.size).toBe(0);
+  await act(async () => { click('refresh-model-catalog'); });
+  expect(view.root.findAllByProps({ 'data-model-value': 'code-1' })).toHaveLength(0);
+  expect(view.root.findByProps({ 'data-model-value': 'code-2' }).props.disabled).toBe(false);
+});
+
+it.each(['draft', 'no thread'])('refreshes an existing agent list without creating a session (%s)', async kind => {
+  selectOnlineThread(true);
+  const before = useWorkbenchStore.getState();
+  const draft = { ...before.threads[0], id: 'draft:lead', cuemeshSessionId: 'draft:lead', isDraft: true };
+  const materialize = vi.fn();
+  const activeThreadId = kind === 'draft' ? draft.id : null;
+  useWorkbenchStore.setState({ activeThreadId, threads: activeThreadId ? [draft] : [], materializeDraftThread: materialize });
+  vi.spyOn(cuemeshClient, 'getEngineOptions').mockResolvedValue({ ...engineCatalog, session_id: null });
+  const create = vi.spyOn(cuemeshClient, 'createSession');
+  const discover = vi.spyOn(cuemeshClient, 'discoverModelCatalog').mockResolvedValue({
+    ...before.modelCatalog, models: [...models, { value: 'new-option', label: 'New option' }],
+  });
+  await act(async () => { show(); });
+  expect(view.root.findByProps({ 'data-model-value': 'sonnet' })).toBeDefined();
+  await act(async () => { click('refresh-model-catalog'); });
+  expect(materialize).not.toHaveBeenCalled();
+  expect(create).not.toHaveBeenCalled();
+  expect(discover).toHaveBeenCalledOnce();
+  expect(discover.mock.calls[0].slice(0, 2)).toEqual(['lead', undefined]);
+  expect(discover.mock.calls[0][3]).toBe(true);
+  expect(view.root.findByProps({ 'data-model-value': 'new-option' })).toBeDefined();
+  expect(useWorkbenchStore.getState()).toMatchObject({ activeThreadId, composerText: 'keep this draft' });
+});
+
+it('ignores a late agent refresh when a session replaces the blank composer', async () => {
+  selectOnlineThread(true);
+  const { threads, modelCatalog, reloadActiveModels } = useWorkbenchStore.getState();
+  useWorkbenchStore.setState({ activeThreadId: null, threads: [] });
+  let finish!: (catalog: typeof modelCatalog) => void;
+  vi.spyOn(cuemeshClient, 'discoverModelCatalog').mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+  const read = reloadActiveModels(true);
+  expect(useWorkbenchStore.getState().modelCatalog).toMatchObject({ models, refreshing: true });
+  useWorkbenchStore.setState({ activeThreadId: threads[0].id, threads, modelCatalog });
+  finish({ ...modelCatalog, models: [{ value: 'late', label: 'Late' }] });
+  await read;
+  expect(useWorkbenchStore.getState().modelCatalog).toBe(modelCatalog);
+});
+
+it('keeps the active session list on repeated refresh failures and discards foreign previews', async () => {
+  selectOnlineThread(true);
+  const owned = vi.spyOn(cuemeshClient, 'isCurrentModelCatalog').mockReturnValue(true);
+  const discover = vi.spyOn(cuemeshClient, 'discoverModelCatalog').mockRejectedValue(new Error('unavailable'));
+  useWorkbenchStore.setState(s => ({ modelCatalog: { ...s.modelCatalog, sessionManaged: true } }));
+  const read = useWorkbenchStore.getState;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const request = read().reloadActiveModels(true);
+    expect(read().modelCatalog).toMatchObject({ models, refreshing: true, modelReadOnly: true });
+    await request;
+    expect(read().modelCatalog).toMatchObject({ models, unconfirmed: true });
+  }
+  expect(discover.mock.calls.at(-1)?.slice(0, 2)).toEqual(['lead', 'session']);
+  expect(discover.mock.calls.at(-1)?.[3]).toBe(true);
+  owned.mockReturnValue(false);
+  await read().reloadActiveModels(true);
+  expect(read().modelCatalog.models).toEqual([]);
+  expect(props.onSelect).not.toHaveBeenCalled();
+});
+
+it('paints the active choices immediately and waits for current admission before enabling a write', async () => {
+  selectOnlineThread();
+  let finish!: (value: EngineOptions) => void;
+  vi.spyOn(cuemeshClient, 'getEngineOptions').mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+  show();
+  const option = () => view.root.findByProps({ 'data-model-value': 'opus' });
+  expect(option().props.disabled).toBe(true);
+  act(() => option().props.onClick());
+  expect(props.onSelect).not.toHaveBeenCalled();
+  await act(async () => { finish(engineCatalog); });
+  expect(option().props.disabled).toBe(false);
+});
+
+it('ignores unrelated workbench ticks while the picker is open', () => {
+  const paint = vi.fn();
+  act(() => { view = create(h(Profiler, { id: 'picker', onRender: paint }, h(ComposerModelPicker, props))); });
+  paint.mockClear();
+  for (let i = 0; i < 30; i++) {
+    act(() => useWorkbenchStore.setState({ sceneOutlinerRequestId: i + 1 }));
+  }
+  expect(paint).not.toHaveBeenCalled();
+  click('composer-runtime-antigravity');
+  expect(view.root.findByProps({ 'data-testid': 'composer-runtime-antigravity' }).props['aria-selected']).toBe(true);
+});
+
+it('opens a warmed engine directly on its models, refreshes in place and defers chat creation until confirmation', async () => {
+  selectOnlineThread();
+  const agent = { ...initial.cuemeshAgents[0], id: 'antigravity', type: 'generic', name: 'Antigravity', can_chat: true, available: true };
+  useWorkbenchStore.setState({
+    cuemeshAgents: [agent],
+    cuemeshRuntimes: [{ agent_id: agent.id, entrypoints: { acp: { protocol: 'acp', transport: 'command', available: true, configured: true } } }],
+  });
+  const createChat = vi.spyOn(cuemeshClient, 'createSession');
+  const revision = cuemeshClient.getConnectionRevision();
+  const snapshot = (id: string) => ({ agent_id: agent.id, provider: 'antigravity-acp', current_model: id, models: [{ value: id, label: id }] });
+  let update!: (value: unknown) => void;
+  vi.spyOn(cuemeshClient, 'getDisplayAccountScope').mockResolvedValue({ revision, account: 'fixture', userId: 'local' });
+  vi.spyOn(cuemeshClient, 'getEngineOptions').mockResolvedValue(engineCatalog);
+  const browse = vi.spyOn(cuemeshClient, 'browseModels').mockResolvedValueOnce(snapshot('first'))
+    .mockImplementationOnce(() => new Promise(resolve => { update = resolve; }));
+  await modelDirectory.load(revision, agent.id, agent.id, true);
+  await act(async () => { show(); });
+  click('composer-runtime-antigravity');
+  expect(view.root.findByProps({ 'data-model-value': 'first' }).props.disabled).toBe(false);
+  expect(browse).toHaveBeenCalledTimes(1);
+  expect(view.root.findAllByProps({ 'data-testid': 'agent-switch-confirm' })).toHaveLength(0);
+  await act(async () => { click('refresh-model-catalog'); });
+  expect(view.root.findByProps({ 'data-model-value': 'first' })).toBeDefined();
+  expect(browse).toHaveBeenLastCalledWith(agent.id, true);
+  await act(async () => { update(snapshot('second')); });
+  expect(view.root.findAllByProps({ 'data-model-value': 'first' })).toHaveLength(0);
+  act(() => { view.root.findByProps({ 'data-model-value': 'second' }).props.onClick(); });
+  expect(view.root.findByProps({ 'data-testid': 'agent-switch-confirm' })).toBeDefined();
+  expect(createChat).not.toHaveBeenCalled();
+  expect(useWorkbenchStore.getState().composerText).toBe('keep this draft');
+  expect(useWorkbenchStore.getState().activeAgentId).toBe('lead');
+});
 
 it('offers a separately enrolled runner without mutating the current engine or sending the draft', async () => {
   selectOnlineThread();
@@ -99,11 +375,15 @@ it('offers a separately enrolled runner without mutating the current engine or s
   await act(async () => { view = create(h(ComposerModelPicker, props)); });
   click('composer-runtime-codex');
   expect(createNewThread).not.toHaveBeenCalled();
+  expect(view.root.findAllByProps({ 'data-testid': 'agent-switch-confirm' })).toHaveLength(0);
+  click('composer-runtime-default');
   expect(view.root.findByProps({ 'data-testid': 'agent-switch-confirm' })).toBeDefined();
   expect(view.root.findByProps({ type: 'checkbox' }).props.checked).toBe(false);
   click('composer-runtime-new-chat');
   click('composer-runtime-new-chat');
   expect(cuemeshClient.listRuntimes).toHaveBeenCalledTimes(1);
+  expect(cuemeshClient.listRuntimes).toHaveBeenCalledWith(false, expect.any(AbortSignal), 'codex');
+  expect(cuemeshClient.listAgents).toHaveBeenCalledWith(expect.any(AbortSignal), 'codex');
   await act(async () => {
     resolve({ runtimes, inventory: { installed: [], probes: [], pending: false }, installedCommands: [] });
   });
@@ -140,6 +420,7 @@ it('can select a verified existing chat while excluding placeholders and unrelat
   });
   await act(async () => { view = create(h(ComposerModelPicker, props)); });
   click('composer-runtime-codex');
+  click('composer-runtime-default');
   const options = () => view.root.findByProps({ 'aria-label': 'runtimePicker.destination' }).findAllByType('button');
   expect(options()).toHaveLength(2);
   expect(options()[0].props['aria-pressed']).toBe(true);
@@ -253,6 +534,7 @@ it('checks only on an explicit refresh when a profile is missing and never start
   });
   expect(refresh.mock.calls.map(([force]) => force)).toEqual([true, false]);
   expect(profiles).toHaveBeenCalledTimes(1);
+  click('composer-runtime-default');
   expect(view.root.findByProps({ 'data-testid': 'agent-switch-confirm' })).toBeDefined();
   expect(useWorkbenchStore.getState().activeAgentId).toBe('lead');
   expect(createSession).not.toHaveBeenCalled();
@@ -275,6 +557,41 @@ it('consumes a manual refresh once even when the agent stays unavailable', async
   expect(view.root.findAllByProps({ 'data-testid': 'agent-switch-confirm' })).toHaveLength(0);
 });
 
+it('shows warmed models immediately while validating a local registration and enables only the verified target', async () => {
+  const { connection } = selectOnlineThread(true);
+  const profile = { ...useWorkbenchStore.getState().cuemeshAgents[0], id: 'codex', can_chat: true, available: true };
+  const runtime = { agent_id: profile.id, entrypoints: { acp: {
+    protocol: 'codex-app-server', transport: 'command', configured: true, available: true,
+  } } };
+  const create = vi.spyOn(cuemeshClient, 'createSession');
+  vi.spyOn(cuemeshClient, 'getDisplayAccountScope').mockResolvedValue({ revision: connection, account: 'local-preview' });
+  const browse = vi.spyOn(cuemeshClient, 'browseModels').mockResolvedValue({
+    agent_id: profile.id, provider: 'codex-app-server', models: [{ value: 'ready-model', label: 'Ready model' }],
+  });
+  await modelDirectory.load(connection, profile.id, 'codex', true);
+  let finish!: (profiles: typeof profile[]) => void;
+  vi.spyOn(cuemeshClient, 'getEngineOptions').mockImplementation(() => new Promise(() => {}));
+  vi.spyOn(cuemeshClient, 'listAgents').mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+  vi.spyOn(cuemeshClient, 'listRuntimes').mockResolvedValue({
+    runtimes: [runtime], inventory: { installed: [], probes: [], pending: false }, installedCommands: [],
+  });
+  useWorkbenchStore.setState({ liveRosterRevision: connection, cuemeshRuntimes: [runtime],
+    cuemeshAgents: [{ ...profile, available: false, available_pending: true }] });
+  await act(async () => { show(); });
+  click('composer-runtime-codex');
+  const row = () => view.root.findByProps({ 'data-model-value': 'ready-model' });
+  expect(row().props.disabled).toBe(true);
+  act(() => row().props.onClick());
+  expect(view.root.findAllByProps({ 'data-testid': 'agent-switch-confirm' })).toHaveLength(0);
+  expect(view.root.findAllByProps({ 'data-testid': 'composer-runtime-default' })).toHaveLength(0);
+  await act(async () => { finish([profile]); });
+  expect(row().props.disabled).toBe(false);
+  expect(browse).toHaveBeenCalledOnce();
+  expect(create).not.toHaveBeenCalled();
+  expect(props.onSelect).not.toHaveBeenCalled();
+  expect(useWorkbenchStore.getState().composerText).toBe('keep this draft');
+});
+
 it('refreshes a checking registration and confirms the agent even if the in-chat engine list is unavailable', async () => {
   selectOnlineThread();
   const agent = { ...useWorkbenchStore.getState().cuemeshAgents[0], id: 'codex', can_chat: true, available: true };
@@ -290,11 +607,24 @@ it('refreshes a checking registration and confirms the agent even if the in-chat
   const create = vi.spyOn(cuemeshClient, 'createSession');
   await act(async () => { show(); });
   await act(async () => { click('composer-runtime-codex'); });
+  click('composer-runtime-default');
   expect(view.root.findByProps({ 'data-testid': 'agent-switch-confirm' })).toBeDefined();
   expect(cuemeshClient.listRuntimes).toHaveBeenCalledExactlyOnceWith(false, expect.any(AbortSignal));
   act(() => view.root.findByProps({ children: 'runtimePicker.cancel' }).props.onClick());
   expect(create).not.toHaveBeenCalled();
   expect(useWorkbenchStore.getState().composerText).toBe('keep this draft');
+});
+
+it('does not silently switch a listed conversation while its history is still loading', async () => {
+  const owner = selectOnlineThread(true);
+  useWorkbenchStore.setState(s => ({ threads: s.threads.map(row => ({ ...row, historyLoaded: false, eventCursor: -1 })) }));
+  vi.spyOn(cuemeshClient, 'getEngineOptions').mockResolvedValue(engineCatalog);
+  await act(async () => { show(); });
+  click('composer-runtime-codex');
+  act(() => view.root.findByProps({ 'data-model-value': 'code-1' }).props.onClick());
+  expect(view.root.findByProps({ 'data-testid': 'engine-accept' })).toBeDefined();
+  expect(planFor(owner)).toBeUndefined();
+  expect(props.onClose).not.toHaveBeenCalled();
 });
 
 it.each([true, false])('stages an exact choice only after confirmation with explicit history=%s', async include => {
@@ -630,7 +960,7 @@ it('ignores obsolete discovery and never exposes the prior thread’s choices in
   show();
   expect(view.root.findByProps({ role: 'status' }).children).toEqual(['runtimePicker.checking']);
   const signal = read.mock.calls[0][2]!;
-  const draft = { ...useWorkbenchStore.getState().threads[0], id: 'draft:lead', cuemeshSessionId: 'draft:lead', isDraft: true };
+  const draft = { ...useWorkbenchStore.getState().threads[0], turns: [], id: 'draft:lead', cuemeshSessionId: 'draft:lead', isDraft: true };
   await act(async () => { useWorkbenchStore.setState({ activeThreadId: draft.id, threads: [draft] }); });
   expect(signal.aborted).toBe(true);
   expect(read).toHaveBeenLastCalledWith('lead', undefined, expect.any(AbortSignal));
@@ -639,7 +969,7 @@ it('ignores obsolete discovery and never exposes the prior thread’s choices in
   expect(view.root.findAllByProps({ 'data-model-value': 'code-1' })).toHaveLength(0);
   act(() => view.root.findByProps({ 'data-model-value': 'draft-only' }).props.onClick());
   expect(view.root.findAllByProps({ type: 'checkbox' })).toHaveLength(0);
-  click('engine-accept');
+  expect(view.root.findAllByProps({ 'data-testid': 'engine-accept' })).toHaveLength(0);
   const owner = engineOwner(draft, 'lead', cuemeshClient.getConnectionRevision());
   expect(planFor(owner)).toMatchObject({ model: 'draft-only', context: 'none', status: 'selected' });
   expect(planFor(oldOwner)).toBeUndefined();

@@ -84,6 +84,7 @@ export interface RuntimeProvider {
 }
 
 export interface RuntimeEntrypoint {
+  permission_provider?: string;
   configured?: boolean;
   available?: boolean;
   transport?: string;
@@ -505,6 +506,7 @@ export interface PromptEvent extends SessionEventPosition {
 }
 
 export interface RunApproval {
+  requested_seq?: number;
   run_id: string;
   approval_id: string;
   title: string;
@@ -670,7 +672,7 @@ export type Request =
   | { kind: 'disconnect_plugin'; id: string }
   | { kind: 'agents' | 'sessions' | 'runtimes' | 'runs' | 'preferences' | 'providers' | 'connections' }
   | { kind: 'agent' | 'run' | 'cancel_run' | 'check_provider' | 'operation'; id: string }
-  | { kind: 'decide_run_approval'; run_id: string; approval_id: string; option_id: string }
+  | { kind: 'decide_run_approval'; session_id?: string; run_id: string; approval_id: string; option_id: string }
   | { kind: 'messages'; session_id: string }
   | { kind: 'events'; session_id: string; after: number }
   | { kind: 'create_session'; agent_id: string }
@@ -690,8 +692,14 @@ export type Request =
   | { kind: 'update_preferences'; revision: number; theme: Preferences['theme']; locale: string };
 
 export function policyProviderForRuntime(agent?: Agent, runtime?: AgentRuntime): PolicyProvider | undefined {
-  const protocol = runtime?.entrypoints?.acp?.protocol;
+  const entry = runtime?.entrypoints?.acp;
+  const protocol = entry?.protocol;
   if (protocol === 'codex-app-server' || protocol === 'claude-cli') return protocol;
+  if (entry && (entry.transport === 'command' || entry.transport === 'stdio') &&
+      (protocol === 'acp' || protocol === 'codebuddy-acp') &&
+      (entry.permission_provider === 'antigravity-acp' || entry.permission_provider === 'workbuddy-code')) {
+    return entry.permission_provider;
+  }
   if (isLocalWorkBuddy(agent, runtime)) return 'generic-acp';
 }
 

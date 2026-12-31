@@ -94,3 +94,36 @@ it('keeps both popover edges visible across narrow and wide panes without accumu
   act(() => view.unmount());
   expect(disconnect).toHaveBeenCalledOnce();
 });
+
+it('refits a panel when the trigger moves after the dock resize notification', () => {
+  let runFrame!: () => void;
+  const cancelAnimationFrame = vi.fn();
+  const viewport = Object.assign(new EventTarget(), { innerWidth: 1080, cancelAnimationFrame,
+    requestAnimationFrame: vi.fn((callback: () => void) => { runFrame = callback; return 3; }) });
+  vi.stubGlobal('window', viewport);
+  vi.stubGlobal('document', new EventTarget());
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.stubGlobal('MutationObserver', class { observe() {} disconnect() {} });
+  const layout = new EventTarget();
+  let left = 286, width = 315;
+  const style = { translate: '', maxWidth: '' };
+  const panel = { style, closest: () => layout, getBoundingClientRect: () =>
+    ({ left: left + (parseFloat(style.translate) || 0), width }) };
+  const host = { querySelector: (selector: string) => selector.includes('dialog') ? panel : {} };
+  let view: ReturnType<typeof create>;
+  act(() => { view = create(h(HeaderPopoverBoundary, { children: 'menu' }), { createNodeMock: () => host }); });
+  runFrame();
+  viewport.innerWidth = 380;
+  width = 0;
+  viewport.dispatchEvent(new Event('resize'));
+  left = 264;
+  width = 315;
+  runFrame();
+  expect(panel.getBoundingClientRect().left + width).toBe(368);
+  left = -56;
+  layout.dispatchEvent(new Event('transitionend'));
+  expect(panel.getBoundingClientRect().left).toBe(12);
+  act(() => view.unmount());
+  expect(cancelAnimationFrame).toHaveBeenCalledWith(3);
+  expect(style.translate).toBe('');
+});
