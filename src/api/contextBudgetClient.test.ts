@@ -50,8 +50,8 @@ describe('chat context budget', () => {
     expect(await updateCompactionConfig(session, {})).toBeNull();
   });
 
-  it.each([[null, '0'], [0, '0'], [-1, '0'], [250, '250'], [1500, '1.5k'], [120000, '120k'],
-    [2000000, '2.0M']] as const)('formats the composer counter for %s', (count, label) => {
+  it.each([[null, '0'], [0, '0'], [-1, '0'], [250, '250'], [1500, '1.5K'], [120000, '120K'],
+    [2000000, '2M']] as const)('formats the composer counter for %s', (count, label) => {
     expect(formatCompactTokens(count)).toBe(label);
   });
 });

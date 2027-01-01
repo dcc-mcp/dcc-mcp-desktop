@@ -68,8 +68,8 @@ describe('assayClient', () => {
     expect(formatCompactTokens(0)).toBe('0');
     expect(formatCompactTokens(840)).toBe('840');
     expect(formatCompactTokens(12_500)).toBe('12.5K');
-    expect(formatCompactTokens(1_587_425_366)).toBe('1.59B');
-    expect(formatCompactTokens(125_761_028)).toBe('125.76M');
+    expect(formatCompactTokens(1_587_425_366)).toBe('1.6B');
+    expect(formatCompactTokens(125_761_028)).toBe('126M');
   });
 
   it('merges CueMesh platform and local Assay scan summaries accurately', () => {

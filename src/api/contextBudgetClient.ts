@@ -1,3 +1,4 @@
+import { formatTokens } from '@auroraview/agent-ui';
 import { loopbackAwareFetch } from './tauriLoopbackFetch';
 import { resolveCueMeshOrigin } from '../platform/platformAdapter';
 
@@ -134,8 +135,5 @@ export async function updateCompactionConfig(
 }
 
 export function formatCompactTokens(count?: number | null): string {
-  if (!count || count <= 0) return '0';
-  if (count >= 1_000_000) return `${(count / 1_000_000).toFixed(1)}M`;
-  if (count >= 1_000) return `${(count / 1_000).toFixed(count >= 100_000 ? 0 : 1)}k`;
-  return String(Math.round(count));
+  return formatTokens(Math.max(0, Number(count ?? 0)));
 }

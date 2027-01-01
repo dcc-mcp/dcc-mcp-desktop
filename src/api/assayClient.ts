@@ -1,3 +1,4 @@
+import { formatTokens } from '@auroraview/agent-ui';
 import { invoke } from '@tauri-apps/api/core';
 import type {
   AssayHookMode,
@@ -97,12 +98,7 @@ export async function fetchLivePrStatuses(options?: {
 }
 
 export function formatCompactTokens(tokens: number | null | undefined): string {
-  const n = Number(tokens ?? 0);
-  if (!Number.isFinite(n) || n <= 0) return '0';
-  if (n >= 1_000_000_000) return `${(n / 1_000_000_000).toFixed(2)}B`;
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
-  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;
-  return String(Math.round(n));
+  return formatTokens(Math.max(0, Number(tokens ?? 0)));
 }
 
 export function formatRelativeIso(iso?: string | null): string {
