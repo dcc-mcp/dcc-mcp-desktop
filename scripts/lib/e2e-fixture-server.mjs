@@ -66,6 +66,7 @@ export async function startDeterministicE2eFixture(distDir = path.resolve(proces
     cancelledRunIds: [],
     longStreamRunId: null,
     timers: new Set(),
+    artifacts: [],
     surfaceState: null,
     surfaceActionSeq: 0,
     surfaceActionResults: [],
@@ -515,6 +516,17 @@ export async function startDeterministicE2eFixture(distDir = path.resolve(proces
         ]);
       }
 
+      if (p === '/api/v1/artifacts' && method === 'GET') {
+        return sendJson(req, res, { artifacts: state.artifacts });
+      }
+      const artifactReadMatch = p.match(/^\/api\/v1\/artifacts\/([^/]+)$/);
+      if (artifactReadMatch && method === 'GET') {
+        const id = decodeURIComponent(artifactReadMatch[1]);
+        const artifact = state.artifacts.find((item) => item.id === id);
+        return artifact
+          ? sendJson(req, res, artifact)
+          : sendJson(req, res, { error: 'artifact_not_found' }, 404);
+      }
       if (p === '/api/v1/artifacts/events' || p === '/api/v1/surface/events' || p === '/api/v1/client/actions/stream') {
         res.writeHead(200, {
           'Content-Type': 'text/event-stream',
