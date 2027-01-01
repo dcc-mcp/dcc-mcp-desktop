@@ -17,6 +17,7 @@ describe('first-use checklist and tips', () => {
     expect(completedReply({ ...done, replyMarkdown: ' ' })).toBe(false);
     expect(completedReply({ ...done, kind: 'fresh-start' })).toBe(false);
     expect(completedReply({ ...done, userText: '' })).toBe(false);
+    expect(completedReply({ ...done, interrupted: true })).toBe(false);
   });
 
   it('resumes a skipped setup, retains true milestones and does not nag after a reload', () => {

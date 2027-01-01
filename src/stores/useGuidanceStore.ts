@@ -1,4 +1,5 @@
 import { firstUseTopics, wizardProgress, type FirstUseTopic } from '../lib/firstUse';
+import type { CreativeGoalId } from '../lib/goalFirstOnboarding';
 import { create } from 'zustand';
 import { getBundledAppVersion, getShowcaseEntry, isSemverGreater } from '../services/showcaseRegistry';
 import type {
@@ -143,6 +144,8 @@ export function resolveLaunchGuidance(params: {
 export interface GuidanceStoreState extends PersistedGuidanceState {
   wizardOpen: boolean;
   wizardStep: number;
+  creativeGoal: CreativeGoalId;
+  setCreativeGoal: (goal: CreativeGoalId) => void;
   microTourOpen: boolean;
   microTourStep: number;
   checklistExpandedInSidebar: boolean;
@@ -223,6 +226,8 @@ export const useGuidanceStore = create<GuidanceStoreState>((set, get) => {
     ...initialPersisted,
     wizardOpen: false,
     wizardStep: 1,
+    creativeGoal: 'inspect',
+    setCreativeGoal: (creativeGoal) => set({ creativeGoal }),
     microTourOpen: false,
     microTourStep: 1,
     checklistExpandedInSidebar: false,
@@ -395,6 +400,7 @@ export const useGuidanceStore = create<GuidanceStoreState>((set, get) => {
         ...fresh,
         wizardOpen: true,
         wizardStep: 1,
+        creativeGoal: 'inspect',
         microTourOpen: false,
         whatsNewOpen: false,
       });
