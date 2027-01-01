@@ -27,7 +27,7 @@ function isAuthenticationFailure(low: string): boolean {
 
 // Never copy excerpts from an error into a turn, the clipboard or a voice transcript.
 // Older services can include the entire upstream response in an error string.
-const PUBLIC_FAILURE_CODES = [
+export const PUBLIC_FAILURE_CODES = [
   'invalid_request_error',
   'model_not_found',
   'rate_limit_exceeded',
@@ -42,6 +42,10 @@ const PUBLIC_FAILURE_CODES = [
   'queue_unavailable',
   'target_minimized',
   'foreground_activation_refused',
+  'transport_disconnected',
+  'runtime_missing',
+  'discovery_pending',
+  'ambiguous_discovery',
 ] as const;
 
 const SAFE_INPUT_REJECTION_REASONS = new Set([

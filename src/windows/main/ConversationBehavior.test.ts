@@ -465,4 +465,49 @@ describe('mobile conversation and live author', () => {
     mount();
     checkRendered();
   });
+
+  it.each([
+    ['HTTP 401 Unauthorized: secret /synthetic/private/fixture', 'chat.failure.runtimeAuthHint', 'auth_failed', false],
+    ['permission denied: read /synthetic/private/fixture --flag=SECRET_9', 'chat.failure.runtimePermissionHint', 'permission_denied', false],
+    ['connection lost while contacting CueMesh', 'chat.failure.runtimeTransportHint', 'transport_disconnected', false],
+    ['provider_failed: unknown runtime error', 'chat.failure.runtimeTurnHint', 'provider_failed', false],
+  ])('classifies runtime failure into an actionable card in both display modes: %s', async (errorText, hintKey, reason, canRetry) => {
+    for (const mode of ['hidden', 'expanded'] as const) {
+      copyReply.mockClear();
+      const failedTurn = {
+        ...turn('runtime-failure'), errorText, failedAtMs: Date.now(),
+        steps: [{ id: 's1', status: 'failed' as const, text: errorText }],
+      };
+      update({ reasoningDisplayMode: mode, showToast: vi.fn(), threads: [thread([failedTurn])] });
+      mount();
+      const card = view.root.findByProps({ 'data-testid': 'failed-turn-recovery-card' });
+      const serialized = JSON.stringify(view.toJSON());
+      expect(serialized).toContain('chat.failure.runtimeTitle');
+      expect(serialized).toContain(hintKey);
+      expect(serialized).not.toMatch(/SECRET_9|\/synthetic\/private/);
+      const buttons = card.findAllByType('button');
+      const buttonText = (button: (typeof buttons)[number]) => {
+        const texts: string[] = [];
+        const walk = (node: unknown) => {
+          if (typeof node === 'string') texts.push(node);
+          else if (Array.isArray(node)) node.forEach(walk);
+          else if (node && typeof node === 'object' && 'children' in node) walk((node as { children: unknown }).children);
+        };
+        walk(button.props.children);
+        return texts.join('');
+      };
+      const retryButton = buttons.find(button => buttonText(button).includes('chat.failure.retryBtn'));
+      expect(Boolean(retryButton)).toBe(canRetry && mode === 'hidden');
+      const copyButton = buttons.find(button => button.props['data-testid'] === 'copy-failure-diagnostics');
+      await act(async () => { await copyButton!.props.onClick(); });
+      expect(copyReply).toHaveBeenCalledTimes(1);
+      const payload = JSON.parse(copyReply.mock.calls[0][0] as string);
+      expect(payload).toMatchObject({
+        outcome: 'failed', reason, agent_id: lead, request_id: 'runtime-failure',
+        recovered_by_new_context: false,
+      });
+      expect(JSON.stringify(payload)).not.toMatch(/SECRET_9|\/synthetic\/private/);
+      act(() => { view.unmount(); });
+    }
+  });
 });

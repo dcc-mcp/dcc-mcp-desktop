@@ -1004,7 +1004,17 @@
       "cancelledTitle": "Agent run was cancelled",
       "cancelledHint": "The turn was stopped before a tool could be replayed. Nothing was retried automatically.",
       "genericTitle": "Turn could not be completed",
-      "genericHint": "Retry this message or Start Fresh if the session became stale."
+      "genericHint": "Retry this message or Start Fresh if the session became stale.",
+      "runtimeTitle": "Runtime turn could not be verified",
+      "runtimeHiddenHint": "Check the runtime connection, selected model, and permissions, then retry this same turn.",
+      "copyDiagnostics": "Copy diagnostics",
+      "runtimeConfigHint": "Installed or connected status is not enough. Select a configured runtime and valid model for this conversation, then retry this same turn.",
+      "runtimeAuthHint": "Installed or connected status is not enough. Refresh the runtime connection and confirm sign-in, then retry this same turn.",
+      "runtimePermissionHint": "The runtime denied permission for this step. Review the permission setting, then retry this same turn without starting a new context.",
+      "runtimeTransportHint": "The runtime transport disconnected. Refresh the connection and retry this same turn without replacing the conversation.",
+      "runtimeModelHint": "The selected model or quota could not serve this turn. Choose another valid model or wait briefly, then retry this same turn.",
+      "runtimeDiscoveryHint": "Runtime discovery is still pending. Refresh the connection and wait for verification before retrying this same turn.",
+      "runtimeTurnHint": "The runtime failed to produce a verified reply. Inspect the redacted diagnostic and retry this same turn; a new context is not required."
     },
     "fold": {
       "expandAll": "Expand all details in this turn",
