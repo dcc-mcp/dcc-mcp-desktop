@@ -2060,6 +2060,7 @@ export function ExternalSessionLiveView({
                               {/* Rich Markdown: Mermaid Studio Flowcharts, Embedded Images, File Artifact Cards, Action Links */}
                               <RichMarkdown
                                 content={msg.text}
+                                actionScope={sessionKey + ':' + msg.id}
                                 pictures={pictures}
                                 variant="assistant"
                                 onOpenFile={(filePath) => void handleOpenFile(filePath)}

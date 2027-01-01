@@ -529,18 +529,24 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
   const [toolsMenuOpen, setToolsMenuOpen] = useState(false);
   const [stageSize, setStageSize] = useState<{ w: number; h: number }>({ w: 1280, h: 720 });
   const [imageOverlayBounds, setImageOverlayBounds] = useState<ViewportOverlayBounds | null>(null);
-  const [snipTarget, setSnipTarget] = useState<SnipSessionTarget | null>(null);
+  const [snipTarget, setSnipTarget] = useState<(SnipSessionTarget & { token: number }) | null>(null);
   // Monotonic session id: cancelled/reopened snips invalidate an in-flight
   // capture so it cannot inject into or close a different snip session.
   const snipSessionTokenRef = useRef(0);
+  const captureGenerationRef = useRef(0);
   const openSnip = useCallback((target: SnipSessionTarget) => {
     snipSessionTokenRef.current += 1;
-    setSnipTarget(target);
+    setSnipTarget({ ...target, token: snipSessionTokenRef.current });
   }, []);
   const closeSnip = useCallback(() => {
     snipSessionTokenRef.current += 1;
     setSnipTarget(null);
   }, []);
+  useEffect(() => {
+    captureGenerationRef.current += 1;
+    setSnipTarget(null);
+    return () => { captureGenerationRef.current++; snipSessionTokenRef.current++; };
+  }, [targetKey]);
   const frameCounterRef = useRef({ count: 0, windowStart: Date.now() });
   const tileFramesRef = useRef<Map<number, string | null>>(new Map());
 
@@ -1019,63 +1025,6 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
     tileFramesRef.current.set(slotIndex, frameUrl);
   }, []);
 
-  const injectCapturedImageToChat = useCallback(
-    async (payload: {
-      dataUrl: string;
-      tag: string;
-      roi: NormalizedRegion | null;
-      width?: number;
-      height?: number;
-    }) => {
-      // Capture thread/draft identity BEFORE awaiting the image read. A thread
-      // switch during resolution must not redirect the image to a new composer.
-      const store = useWorkbenchStore.getState();
-      const threadId = store.activeThreadId ?? '';
-      const revision = store.composerRevision[threadId] ?? 0;
-      const hadDraft = Boolean(store.composerText);
-      const snipToken = snipSessionTokenRef.current;
-
-      // Snapshot frames may be HTTP URLs; resolve to bytes before queueing or
-      // the upload loop silently drops the attachment while a success toast shows.
-      const attachment = await resolveViewportSnapshotToAttachment(payload.dataUrl);
-      if (!attachment) {
-        showToast('截取画面读取失败，请重试');
-        return;
-      }
-      const safeTag = payload.tag.toLowerCase().replace(/[^a-z0-9_-]+/g, '_');
-      const filename = `${safeTag}_${payload.roi ? 'snip' : 'viewport'}_${Date.now().toString(36)}.jpg`;
-      const coordsTag = payload.roi
-        ? `[${payload.tag.toUpperCase()} 视口框选区域 x:${Math.round(payload.roi.x1 * 100)}%-${Math.round(payload.roi.x2 * 100)}%, y:${Math.round(payload.roi.y1 * 100)}%-${Math.round(payload.roi.y2 * 100)}%] `
-        : '';
-      const prompt = coordsTag ? (hadDraft ? coordsTag : `${coordsTag}请分析并优化框选区域的细节：`) : '';
-      const image: AttachedImageRef = {
-        id: `img_vp_${Date.now()}`,
-        name: filename,
-        mimeType: attachment.mimeType,
-        dataUrl: attachment.dataUrl,
-        base64Data: attachment.base64Data,
-        kind: 'viewport',
-      };
-      // Stage against the ORIGINATING thread. If that thread is no longer active,
-      // flush returns 'staged' and selectThread will apply it on switching back.
-      // A canceled/reopened snip does not consume the captured identity.
-      if (threadId) {
-        useWorkbenchStore.getState().stageImageHandoff({ threadId, revision, image, prompt });
-        useWorkbenchStore.getState().flushStagedImageHandoffs(threadId);
-      }
-      // Only close the snip that initiated this capture, and only if it is still
-      // the active session (a cancel/reopen increments the token).
-      if (snipToken === snipSessionTokenRef.current) closeSnip();
-      useWorkbenchStore.setState({ railView: 'home' });
-      showToast(
-        payload.roi
-          ? `已截取 ${payload.tag.toUpperCase()} 局部画面并附带至对话输入框`
-          : `已截取 ${payload.tag.toUpperCase()} 画面并附带至对话输入框`,
-      );
-    },
-    [showToast, closeSnip],
-  );
-
   const buildMonitorWallComposite = useCallback(async (): Promise<string> => {
     const snapshots: MonitorWallTileSnapshot[] = resolvedGridChoices.map((choice, idx) => ({
       slotIndex: idx,
@@ -1087,43 +1036,91 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
     return await compositeMonitorWallToDataUrl(snapshots, gridLayout.cols, gridLayout.rows);
   }, [resolvedGridChoices, gridLayout.cols, gridLayout.rows]);
 
+  const readCapture = useCallback(async (): Promise<SnipSessionTarget | null> => {
+    if (gridMode !== 1) {
+      const srcUrl = await buildMonitorWallComposite();
+      return srcUrl ? {
+        srcUrl,
+        tag: `MONITOR-WALL-${gridMode}CH`,
+        title: `${gridMode} 屏监视墙全景（或点击单通道剪刀放大框选）`,
+      } : null;
+    }
+    const snap = frame?.frameUrl ? frame : await fetchFrame();
+    return snap.frameUrl ? {
+      srcUrl: snap.frameUrl,
+      tag: (targetDcc || 'DCC').toUpperCase(),
+      title: `${formatCleanDccTitle(targetDcc || 'DCC')} 实时视口`,
+    } : null;
+  }, [gridMode, buildMonitorWallComposite, frame, fetchFrame, targetDcc]);
+
   const handleOpenSnipOverlay = useCallback(async () => {
     setCompareOpen(false);
     setRemoteControl(false);
     setToolsMenuOpen(false);
     setLayoutMenuOpen(false);
-    if (gridMode !== 1) {
-      const compositeUrl = await buildMonitorWallComposite();
-      if (!compositeUrl) {
-        showToast('监视墙暂无可截取画面');
+    const generation = captureGenerationRef.current;
+    const target = await readCapture().catch(() => null);
+    if (generation !== captureGenerationRef.current) return;
+    if (target) openSnip(target);
+    else showToast(t('viewport.noFrame', { dcc: targetDcc || 'DCC' }));
+  }, [openSnip, readCapture, showToast, t, targetDcc]);
+
+  const injectCapturedImageToChat = useCallback(
+    async (target?: Pick<SnipSessionTarget, 'srcUrl' | 'tag'> & Partial<Pick<SnipSessionTarget, 'title' | 'token'>>, roi: NormalizedRegion | null = null) => {
+      // Capture the destination before any frame request, compositing or crop.
+      const store = useWorkbenchStore.getState();
+      const threadId = store.activeThreadId;
+      if (!threadId) {
+        showToast(t('viewport.chooseConversation'));
         return;
       }
-      openSnip({
-        srcUrl: compositeUrl,
-        tag: `MONITOR-WALL-${gridMode}CH`,
-        title: `${gridMode} 屏监视墙全景（或点击单通道剪刀放大框选）`,
-      });
-      return;
-    }
-    const snap = frame?.frameUrl ? frame : await fetchFrame();
-    if (!snap.frameUrl) {
-      showToast('当前视口暂无可截取画面，请先连接运行中的 DCC 窗口');
-      return;
-    }
-    openSnip({
-      srcUrl: snap.frameUrl,
-      tag: (targetDcc || 'DCC').toUpperCase(),
-      title: `${formatCleanDccTitle(targetDcc || 'DCC')} 实时视口`,
-    });
-  }, [gridMode, buildMonitorWallComposite, frame, fetchFrame, targetDcc, showToast]);
+      const revision = store.composerRevision[threadId] ?? 0;
+      const hadDraft = Boolean(store.composerText);
+      const generation = captureGenerationRef.current;
+      const overlayToken = target?.token;
+      const source = target ?? await readCapture().catch(() => null);
+      if (generation !== captureGenerationRef.current ||
+          (overlayToken !== undefined && overlayToken !== snipSessionTokenRef.current)) return;
+      if (!source) {
+        showToast(t('viewport.noFrame', { dcc: targetDcc || 'DCC' }));
+        return;
+      }
+      const attachment = await resolveViewportSnapshotToAttachment(source.srcUrl, roi);
+      if (generation !== captureGenerationRef.current ||
+          (overlayToken !== undefined && overlayToken !== snipSessionTokenRef.current)) return;
+      if (!attachment) {
+        showToast(t(roi ? 'viewport.cropFailed' : 'viewport.captureFailed'));
+        return;
+      }
+      const tag = source.tag.toUpperCase();
+      const safeTag = tag.toLowerCase().replace(/[^a-z0-9_-]+/g, '_');
+      const coordsTag = roi
+        ? `[${tag} 视口框选区域 x:${Math.round(roi.x1 * 100)}%-${Math.round(roi.x2 * 100)}%, y:${Math.round(roi.y1 * 100)}%-${Math.round(roi.y2 * 100)}%] `
+        : '';
+      const prompt = coordsTag ? (hadDraft ? coordsTag : `${coordsTag}请分析并优化框选区域的细节：`) : '';
+      const image: AttachedImageRef = {
+        id: `img_vp_${Date.now()}`,
+        name: `${safeTag}_${roi ? 'snip' : 'viewport'}_${Date.now().toString(36)}.jpg`,
+        ...attachment,
+        kind: 'viewport',
+      };
+      store.stageImageHandoff({ threadId, revision, image, prompt });
+      const result = store.flushStagedImageHandoffs(threadId);
+      if (result === 'discarded') {
+        showToast(t('viewport.draftChanged'));
+        return;
+      }
+      if (overlayToken !== undefined) closeSnip();
+      if (result === 'staged') return;
+      useWorkbenchStore.setState({ railView: 'home' });
+      showToast(t(roi ? 'viewport.regionToChat' : 'viewport.capturedToChat', { dcc: tag }));
+    },
+    [closeSnip, readCapture, showToast, t, targetDcc],
+  );
 
   const handleQuickCaptureTile = useCallback(
     (choice: DccChoiceItem, channelLabel: string, frameUrl: string) => {
-      void injectCapturedImageToChat({
-        dataUrl: frameUrl,
-        tag: `${channelLabel}_${choice.dccApp.toUpperCase()}`,
-        roi: null,
-      });
+      void injectCapturedImageToChat({ srcUrl: frameUrl, tag: `${channelLabel}_${choice.dccApp.toUpperCase()}` });
     },
     [injectCapturedImageToChat],
   );
@@ -1276,32 +1273,6 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
       .then(scheduleImmediateRefresh);
   };
 
-  const handleCaptureToChat = async () => {
-    if (gridMode !== 1) {
-      const compositeUrl = await buildMonitorWallComposite();
-      if (!compositeUrl) {
-        showToast('监视墙暂无可截取画面');
-        return;
-      }
-      await injectCapturedImageToChat({
-        dataUrl: compositeUrl,
-        tag: `MONITOR-WALL-${gridMode}CH`,
-        roi: null,
-      });
-      return;
-    }
-    const snap = frame?.frameUrl ? frame : await fetchFrame();
-    if (!snap.frameUrl) {
-      showToast('当前视口暂无可截取画面');
-      return;
-    }
-    await injectCapturedImageToChat({
-      dataUrl: snap.frameUrl,
-      tag: (targetDcc || 'DCC').toUpperCase(),
-      roi: null,
-    });
-  };
-
   const still = frame?.frameUrl !== brokenFrame ? frame?.frameUrl : null;
   const activeImgSrc = (!streamFailed && liveMjpegUrl) || still;
   const hasWindow = frame?.iconic || matchedInstance?.online;
@@ -1406,7 +1377,7 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
           <button
             type="button"
             data-testid="viewport-capture-btn"
-            onClick={() => void handleCaptureToChat()}
+            onClick={() => void injectCapturedImageToChat()}
             title={gridMode > 1 ? `一键截取 ${gridMode} 屏全景监视墙发给对话` : '一键截取当前视口发给对话'}
             className="grid h-[25px] w-[25px] shrink-0 place-items-center rounded-[7px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] text-[var(--dcc-secondary)] hover:bg-[var(--dcc-active)] hover:text-[var(--dcc-text)]"
           >
@@ -2084,8 +2055,9 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
         {/* Full-Stage Magnified Snipaste-Style Screenshot Overlay (Single & Multi-Screen) */}
         {snipTarget && (
           <ViewportSnipOverlay
+            key={snipTarget.token}
             target={snipTarget}
-            onConfirmToChat={injectCapturedImageToChat}
+            onConfirmToChat={roi => injectCapturedImageToChat(snipTarget, roi)}
             onCopiedToClipboard={(msg) => showToast(msg)}
             onCancel={closeSnip}
           />

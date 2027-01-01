@@ -39,6 +39,30 @@ function captureFixture(contextAvailable = true) {
 }
 
 describe('viewportGeometry', () => {
+  it('never enlarges a narrow crop beyond the selected pixels or the image edge', async () => {
+    const { ctx } = captureFixture();
+    const roi = { x1: 0.98, x2: 1, y1: 0.1, y2: 0.13 };
+    const result = await cropFrameToDataUrl('source', roi);
+    expect(result).toMatchObject({ width: 8, height: 12 });
+    expect(ctx.drawImage).toHaveBeenCalledWith(expect.anything(), 392, 40, 8, 12, 0, 0, 8, 12);
+    for (const x1 of [1, 0.9999, NaN, -0.2]) {
+      expect(await cropFrameToDataUrl('source', { ...roi, x1 })).toBeNull();
+    }
+    expect(ctx.drawImage).toHaveBeenCalledOnce();
+  });
+
+  it('attaches only the crop and never substitutes the original snapshot on failure', async () => {
+    const { ctx } = captureFixture();
+    const roi = { x1: 0.98, x2: 1, y1: 0.1, y2: 0.13 };
+    const original = 'data:image/jpeg;base64,T1JJR0lOQUw=';
+    expect(await resolveViewportSnapshotToAttachment(original, roi)).toEqual({
+      dataUrl: 'data:image/jpeg;base64,fixture', base64Data: 'fixture', mimeType: 'image/jpeg',
+    });
+    expect(ctx.drawImage).toHaveBeenCalledWith(expect.anything(), 392, 40, 8, 12, 0, 0, 8, 12);
+    expect(await resolveViewportSnapshotToAttachment(original, { ...roi, x1: 1 })).toBeNull();
+    expect(await resolveViewportSnapshotToAttachment(original, null)).toMatchObject({ dataUrl: original });
+  });
+
   it('maps reversed drag coordinates through the SDK before cropping the requested region', async () => {
     const { ctx, canvas } = captureFixture();
     const result = await cropFrameToDataUrl('source', { x1: 0.75, x2: 0.25, y1: 0.9, y2: 0.5 });

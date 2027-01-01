@@ -834,6 +834,7 @@ const TurnItem = memo(function TurnItem({
               <RichMarkdown
                 content={turn.replyMarkdown}
                 linkedReply={linkedReply}
+                actionScope={sessionId + ':' + turn.id}
                 pictures={turn.replyPictures}
                 streaming={turn.streaming}
                 onOpenFile={async (filePath, options) => {

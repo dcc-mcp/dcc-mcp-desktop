@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { cuemeshClient } from '../../api/cuemeshClient';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
 import * as geometry from './viewportGeometry';
+import { ViewportSnipOverlay } from './ViewportSnipOverlay';
 import { DccLiveViewportSurface } from './DccLiveViewportSurface';
 import '../../i18n';
 
@@ -168,4 +169,62 @@ it('runs one independent loop per tile without a duplicate single-window capture
   await visibility(false);
   await advance(35);
   expect(requests).toEqual([711, 711, 712]);
+});
+
+const region = { x1: 0.1, y1: 0.2, x2: 0.6, y2: 0.9 };
+const selectedFrame = { dataUrl: 'data:image/jpeg;base64,Q1JPUA==', base64Data: 'Q1JPUA==', mimeType: 'image/jpeg' };
+const overlay = () => root!.root.findByType(ViewportSnipOverlay);
+
+async function pendingCrop() {
+  const showToast = vi.fn();
+  useWorkbenchStore.setState({ activeThreadId: 'origin', composerText: 'Draft', composerRevision: { origin: 3 },
+    pendingImages: [], stagedImageHandoffs: [], showToast, railView: 'plugins' });
+  reply = async pid => Response.json(frame(pid));
+  await select(711);
+  await act(async () => root!.root.findByProps({ 'data-testid': 'viewport-annotate-btn' }).props.onClick());
+  let finish!: (result: typeof selectedFrame | null) => void;
+  const read = vi.spyOn(geometry, 'resolveViewportSnapshotToAttachment')
+    .mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  let submitted!: Promise<void>;
+  act(() => { submitted = overlay().props.onConfirmToChat(region); });
+  expect(read).toHaveBeenCalledExactlyOnceWith(url, region);
+  return { showToast, settle: (value: typeof selectedFrame | null) => act(async () => {
+    finish(value);
+    await submitted;
+  }) };
+}
+
+it('stages a pending crop only for the original conversation without navigating another one', async () => {
+  const pending = await pendingCrop();
+  act(() => useWorkbenchStore.setState({ activeThreadId: 'other', composerText: 'New draft' }));
+  await pending.settle(selectedFrame);
+  const store = useWorkbenchStore.getState();
+  expect(store.pendingImages).toEqual([]);
+  expect(store.railView).toBe('plugins');
+  expect(store.composerText).toBe('New draft');
+  expect(store.stagedImageHandoffs).toMatchObject([{ threadId: 'origin', revision: 3, image: selectedFrame }]);
+  act(() => {
+    useWorkbenchStore.setState({ activeThreadId: 'origin', composerText: 'Draft' });
+    store.flushStagedImageHandoffs('origin');
+  });
+  expect(useWorkbenchStore.getState().pendingImages).toMatchObject([selectedFrame]);
+});
+
+it.each(['cancel', 'edit', 'failed', 'switch target'] as const)('rejects a stale or unavailable crop after %s', async reason => {
+  const pending = await pendingCrop();
+  if (reason === 'cancel') {
+    act(() => overlay().props.onCancel());
+    await act(async () => root!.root.findByProps({ 'data-testid': 'viewport-annotate-btn' }).props.onClick());
+  }
+  if (reason === 'edit') act(() => useWorkbenchStore.setState({ composerRevision: { origin: 4 }, composerText: 'Edited' }));
+  if (reason === 'switch target') await select(712);
+  await pending.settle(reason === 'failed' ? null : selectedFrame);
+  const state = useWorkbenchStore.getState();
+  expect(state.pendingImages).toEqual([]);
+  expect(state.stagedImageHandoffs).toEqual([]);
+  expect(state.railView).toBe('plugins');
+  if (reason === 'edit') expect(state.composerText).toBe('Edited');
+  if (reason === 'failed' || reason === 'edit') expect(pending.showToast).toHaveBeenCalledOnce();
+  else expect(pending.showToast).not.toHaveBeenCalled();
+  expect(root!.root.findAllByType(ViewportSnipOverlay)).toHaveLength(reason === 'switch target' ? 0 : 1);
 });
