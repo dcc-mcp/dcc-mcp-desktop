@@ -201,7 +201,13 @@ test('summarizeScenarioReport records per-scenario capability evidence without r
         observableReadback: { activeRightTabKind: 'artifact' },
       },
     },
-    { name: '8. Skipped', required: true, status: 'skipped', skippedReason: 'native host' },
+    {
+      name: '8. Skipped',
+      required: true,
+      status: 'skipped',
+      skippedReason: 'native host',
+      detail: { evidenceTier: 'headless-fixture', capability: 'should_not_be_exported' },
+    },
   ], { mode: 'headless-fixture' });
   assert.deepEqual(summary.capabilityEvidence, [{
     scenario: '7. Artifact catalog',
