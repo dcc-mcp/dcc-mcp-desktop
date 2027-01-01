@@ -54,7 +54,7 @@ import { liveChatOptions } from './liveCallControls';
 import { captureCallBinding } from '../../lib/liveCallBinding';
 import { useOverlayOcclusion } from '../../lib/useOverlayOcclusion';
 import { isDraftThreadId } from '../../lib/threadLifecycle';
-import { runtimeFailureCard, runtimeFailurePayload } from '../../lib/runtimeTurnDiagnostics';
+import { effectiveFailedTurnError, runtimeFailureCard, runtimeFailurePayload, selectEffectiveRuntimeError } from '../../lib/runtimeTurnDiagnostics';
 import { extractTurnEditedFiles } from '../../lib/workbenchNavigation';
 import { playUiSound } from '../../lib/uiSounds';
 import { AttachedFileCardList } from '../../components/AgUiWidgets';
@@ -312,13 +312,23 @@ const TurnItem = memo(function TurnItem({
     errorText: turn.errorText,
     failedStepText,
   }), [turn.agentId, turn.runId, turn.id, turn.errorText, failedStepText]);
-  // Single error source for the card, Retry gate, technical details and copy payload.
-  const effectiveRuntimeError = failureDiagnostics.reason;
+  // Failure presence comes from the original failure evidence, never the
+  // payload's fallback reason; a completed turn with a recovered tool failure
+  // stays a normal reply. The card classifies the selected raw error so timeout
+  // and reconciliation stages are not reduced to generic HTTP codes.
+  const failedTurnError = useMemo(
+    () => effectiveFailedTurnError({ errorText: turn.errorText, failedStepText, completed: outcome === 'success' }),
+    [turn.errorText, failedStepText, outcome],
+  );
+  const effectiveRuntimeError = useMemo(
+    () => selectEffectiveRuntimeError({ errorText: turn.errorText, failedStepText }),
+    [turn.errorText, failedStepText],
+  );
   const runtimeFailure = useMemo(
-    () => (effectiveRuntimeError
+    () => (failedTurnError
       ? runtimeFailureCard(effectiveRuntimeError, failureStageContext)
       : null),
-    [effectiveRuntimeError, failureStageContext],
+    [failedTurnError, effectiveRuntimeError, failureStageContext],
   );
   const copyFailureDiagnostics = useCallback(() => {
     void copyTextToClipboard(JSON.stringify(failureDiagnostics, null, 2))
@@ -338,9 +348,10 @@ const TurnItem = memo(function TurnItem({
       ? runtimeFailure?.rawDetail || classifiedFailure?.rawDetail
       : classifiedFailure?.rawDetail) : undefined;
   const requiresRunReview = Boolean(
-    turn.errorText &&
+    failedTurnError &&
       !turn.runReviewResolved &&
-      /needs_reconciliation|unconfirmed prompt outcome/i.test(turn.errorText),
+      (runtimeFailure?.kind === 'reconciliation' ||
+        /needs_reconciliation|unconfirmed prompt outcome/i.test(failedTurnError)),
   );
 
   const currentSurface = useMemo(() => resolveCurrentSurfaceSource(), []);
@@ -757,7 +768,7 @@ const TurnItem = memo(function TurnItem({
             <div
               role="alert"
               aria-live="polite"
-              data-testid={!outcome ? 'muse-failed-indicator' : 'failed-turn-recovery-card'}
+              data-testid={!outcome && !failedTurnError ? 'muse-failed-indicator' : 'failed-turn-recovery-card'}
               className="mt-1.5 rounded-[11px] border border-[var(--dcc-border-strong)] border-l-[3px] border-l-[var(--dcc-failed)] bg-[var(--dcc-pane)] px-3.5 py-2.5 text-[12.5px] text-[var(--dcc-text)]"
             >
               <div className="flex items-start gap-2.5">
@@ -770,26 +781,40 @@ const TurnItem = memo(function TurnItem({
                     {t(runtimeFailure?.hintKey ?? 'chat.failure.runtimeHiddenHint', t('chat.failure.genericHint'))}
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                    {runtimeFailure?.canRetry !== false && (
+                    {requiresRunReview ? (
                       <button
                         type="button"
-                        onClick={() => void retryFailedTurn(turn.id)}
+                        data-testid="review-run-status"
+                        onClick={() => void reviewRun(turn.id)}
                         className="inline-flex h-[26px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-[var(--dcc-ink-btn)] px-2.5 text-[11.5px] font-medium text-[var(--dcc-ink-btn-fg)] transition-opacity hover:opacity-90"
                       >
-                        <RotateCcw size={11.5} className="shrink-0" />
-                        <span>{t('chat.failure.retryBtn', 'Retry')}</span>
+                        <ShieldCheck size={11.5} className="shrink-0" />
+                        <span>{t('chat.failure.reviewBtn', 'Review task status')}</span>
+                      </button>
+                    ) : (
+                      (runtimeFailure?.canRetry !== false || Boolean(turn.errorText)) && (
+                        <button
+                          type="button"
+                          onClick={() => void retryFailedTurn(turn.id)}
+                          className="inline-flex h-[26px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-[var(--dcc-ink-btn)] px-2.5 text-[11.5px] font-medium text-[var(--dcc-ink-btn-fg)] transition-opacity hover:opacity-90"
+                        >
+                          <RotateCcw size={11.5} className="shrink-0" />
+                          <span>{t('chat.failure.retryBtn', 'Retry')}</span>
+                        </button>
+                      )
+                    )}
+                    {Boolean(failedTurnError) && !requiresRunReview && (
+                      <button
+                        type="button"
+                        data-testid="copy-failure-diagnostics"
+                        onClick={copyFailureDiagnostics}
+                        className="inline-flex h-[26px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 text-[11.5px] text-[var(--dcc-secondary)] transition-colors hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]"
+                      >
+                        <Copy size={11.5} className="shrink-0" />
+                        <span>{t('chat.failure.copyDiagnostics', 'Copy diagnostics')}</span>
                       </button>
                     )}
-                    <button
-                      type="button"
-                      data-testid="copy-failure-diagnostics"
-                      onClick={copyFailureDiagnostics}
-                      className="inline-flex h-[26px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 text-[11.5px] text-[var(--dcc-secondary)] transition-colors hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]"
-                    >
-                      <Copy size={11.5} className="shrink-0" />
-                      <span>{t('chat.failure.copyDiagnostics', 'Copy diagnostics')}</span>
-                    </button>
-                    {Boolean(outcome) && !turn.errorText && runtimeFailure?.suggestFreshStart !== false && (
+                    {Boolean(failedTurnError) && !turn.errorText && runtimeFailure?.suggestFreshStart !== false && (
                       <button
                         type="button"
                         onClick={() => void startFreshSession()}
@@ -803,7 +828,7 @@ const TurnItem = memo(function TurnItem({
               </div>
             </div>
           ) : null
-        ) : presentation.showTrace ? (
+        ) : presentation.showTrace && !failedTurnError ? (
           <ActivityTraceDisclosure
             sessionId={sessionId}
             runKey={turn.runId || turn.id}
@@ -920,7 +945,7 @@ const TurnItem = memo(function TurnItem({
               />
             )}
 
-            {presentation.showReply && effectiveRuntimeError && (classifiedFailure || runtimeFailure) && (
+            {(presentation.showReply || failedTurnError) && failedTurnError && (classifiedFailure || runtimeFailure) && (
               <div
                 data-testid="failed-turn-recovery-card"
                 role="alert"
@@ -930,12 +955,12 @@ const TurnItem = memo(function TurnItem({
                   <AlertCircle size={15} className="mt-0.5 shrink-0 text-[#ef4444]" />
                   <div className="min-w-0 flex-1 space-y-1">
                     <div className="font-medium leading-snug text-[var(--dcc-text)]">
-                      {!sendFailure && runtimeFailure?.stage
+                      {!sendFailure && runtimeFailure
                         ? t(runtimeFailure.titleKey, runtimeFailure.defaultTitle)
                         : failureTitle}
                     </div>
                     <div className="text-[11.5px] leading-relaxed text-[var(--dcc-secondary)]">
-                      {!sendFailure && runtimeFailure?.stage
+                      {!sendFailure && runtimeFailure
                         ? t(runtimeFailure.hintKey, runtimeFailure.defaultHint)
                         : failureHint}
                     </div>
@@ -951,6 +976,7 @@ const TurnItem = memo(function TurnItem({
                       ) : requiresRunReview ? (
                         <button
                           type="button"
+                          data-testid="review-run-status"
                           onClick={() => void reviewRun(turn.id)}
                           className="inline-flex h-[26px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-[var(--dcc-ink-btn)] px-2.5 text-[11.5px] font-medium text-[var(--dcc-ink-btn-fg)] transition-opacity hover:opacity-90"
                         >
@@ -967,7 +993,8 @@ const TurnItem = memo(function TurnItem({
                           <span>{t('chat.failure.retryBtn', 'Retry')}</span>
                         </button>
                       )}
-                      {!sendFailure && effectiveRuntimeError && runtimeFailure?.stage && (
+                      {!sendFailure && failedTurnError && Boolean(effectiveRuntimeError) &&
+                        (runtimeFailure?.stage || !classifiedFailure) && (
                         <button
                           type="button"
                           data-testid="copy-failure-diagnostics"

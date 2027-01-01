@@ -1,4 +1,5 @@
 import { visibleActivitySteps } from './chatActivity';
+import { effectiveFailedTurnError } from './runtimeTurnDiagnostics';
 import type { ReasoningDisplayMode } from '../types/ecosystem';
 import type { ChatTurn } from '../types/workbench';
 import type { PersonaState } from '../vendor/conversation/Persona';
@@ -38,7 +39,11 @@ export function resolveAssistantTurnPresentation({
   outcome,
   reasoningDisplayMode,
 }: AssistantTurnPresentationInput): AssistantTurnPresentation {
-  const phase: PersonaState = turn.errorText ? 'failed' : turn.reconnecting ? 'idle' : (outcome ?? appearanceState);
+  const failedStepText = turn.steps.find(step => step.status === 'failed')?.text || '';
+  const failedTurnError = effectiveFailedTurnError({
+    errorText: turn.errorText, failedStepText, completed: outcome === 'success',
+  });
+  const phase: PersonaState = failedTurnError ? 'failed' : turn.reconnecting ? 'idle' : (outcome ?? appearanceState);
   const busy = turn.streaming && isBusyActivity(phase);
   const hasVisibleTrace = reasoningDisplayMode !== 'hidden' &&
     (busy || visibleActivitySteps(turn.steps, reasoningDisplayMode).length > 0);
@@ -68,13 +73,14 @@ export function resolveAssistantTurnPresentation({
     Boolean(turn.replyMarkdown?.trim()) ||
     hasReplyPictures ||
     Boolean(turn.errorText) ||
+    Boolean(failedTurnError) ||
     hasVisibleTrace ||
     showFailureCard ||
     hasGeneratedImages ||
     editedFiles.length > 0;
   const showReply = hasReplyText || hasReplyPictures ||
     (Boolean(turn.errorText) && !showFailureCard) ||
-    (showFailureCard && !turn.steps.some(step => step.status === 'failed' && step.file)) ||
+    Boolean(failedTurnError && !showFailureCard) ||
     hasGeneratedImages;
   const showTrace = reasoningDisplayMode !== 'hidden' && hasVisibleTrace;
   return {

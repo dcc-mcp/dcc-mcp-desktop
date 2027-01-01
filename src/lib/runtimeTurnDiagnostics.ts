@@ -6,7 +6,7 @@
  * without copying provider messages, command arguments, credentials or paths.
  */
 
-import { classifyTurnFailure, type ClassifiedTurnFailure, type TimeoutStageContext } from './threadLifecycle';
+import { classifyTurnFailure, storedTurnFailure, type ClassifiedTurnFailure, type TimeoutStageContext } from './threadLifecycle';
 import { PUBLIC_FAILURE_CODES, STABLE_RUNTIME_FAILURE_CODES, isStablePermissionDenial, isStableTransportDisconnect, turnDiagnostic, type TurnFailureKind } from './turnDiagnostic';
 
 export type RuntimeId = 'codex' | 'antigravity';
@@ -86,8 +86,8 @@ export function redactedRuntimeDetail(raw: unknown): string {
   if (kind === 'model_rejected') return 'model_rejected';
   if (kind === 'timeout') return 'timeout';
   if (kind === 'dcc_cua') return 'queue_unavailable';
-  if (low === 'connection lost') return 'transport_disconnected';
   if (permissionPattern(low)) return 'permission_denied';
+  if (disconnectPattern(message)) return 'transport_disconnected';
   if (/\blogin[_ -]?required\b|unauthenticated|not logged in/.test(low)) return 'login_required';
   if (/\bprovider[_ -]?failed\b|turn[_ -]?failed/.test(low)) return 'provider_failed';
   if (technicalDetail) return technicalDetail;
@@ -287,6 +287,18 @@ export function selectEffectiveRuntimeError(input: {
     : input.errorText || input.failedStepText || '';
 }
 
+/** Return the raw error text that actually evidences a failed turn, or '' for a normal reply. */
+export function effectiveFailedTurnError(input: {
+  errorText?: string | null;
+  failedStepText?: string | null;
+  completed?: boolean;
+}): string {
+  if (input.completed) return '';
+  if (input.errorText) return selectEffectiveRuntimeError(input);
+  const { kind } = input.failedStepText ? turnDiagnostic(input.failedStepText) : { kind: undefined };
+  return kind && kind !== 'generic' ? input.failedStepText || '' : '';
+}
+
 /** Build the closed, copyable diagnostic payload for a failed turn. */
 export function runtimeFailurePayload(input: {
   agentId?: string | null;
@@ -307,7 +319,9 @@ export function runtimeFailurePayload(input: {
     const classified = classifyTurnFailure(effectiveError);
     return {
       outcome: 'failed',
-      reason: classified.rawDetail || effectiveKind,
+      reason: effectiveKind === 'reconciliation' || effectiveKind === 'timeout'
+        ? storedTurnFailure(effectiveError)
+        : classified.rawDetail || effectiveKind,
       stage: 'turn_failed',
       agent_id: input.agentId || '',
       request_id: input.requestId || '',

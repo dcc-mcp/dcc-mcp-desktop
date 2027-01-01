@@ -303,6 +303,67 @@ describe('mobile conversation and live author', () => {
   });
 
   it.each(['hidden', 'minimal', 'expanded', 'steps_only'] as const)(
+    'renders no failed-turn card for a normal completed or recovered-tool reply in %s mode', mode => {
+      const completed = { ...turn('ok'), replyMarkdown: 'Hello, I am ready.' };
+      update({ reasoningDisplayMode: mode, threads: [thread([completed])] });
+      mount();
+      expect(find({ 'data-testid': 'failed-turn-recovery-card' })).toHaveLength(0);
+      expect(find({ 'data-testid': 'muse-failed-indicator' })).toHaveLength(0);
+      expect(find({ 'data-testid': 'copy-failure-diagnostics' })).toHaveLength(0);
+
+      const recovered = {
+        ...turn('recovered'), replyMarkdown: 'Done',
+        steps: [{ id: 'tool', status: 'failed' as const, text: 'HTTP 504 timeout' }],
+      };
+      update({
+        threads: [thread([recovered])],
+        lastResult: { sessionId: id, runId: 'recovered', state: 'success' },
+      });
+      expect(find({ 'data-testid': 'failed-turn-recovery-card' })).toHaveLength(0);
+      expect(find({ 'data-testid': 'muse-failed-indicator' })).toHaveLength(0);
+      expect(find({ 'data-testid': 'copy-failure-diagnostics' })).toHaveLength(0);
+    },
+  );
+
+  it.each(['hidden', 'minimal', 'expanded', 'steps_only'] as const)(
+    'renders exactly one recovery card for a failed step without a reply in %s mode', mode => {
+      const stepOnly = {
+        ...turn('step-fail'),
+        steps: [{ id: 'tool', status: 'failed' as const, text: 'HTTP 504 timeout' }],
+      };
+      update({ reasoningDisplayMode: mode, threads: [thread([stepOnly])] });
+      mount();
+      expect(find({ 'data-testid': 'failed-turn-recovery-card' })).toHaveLength(1);
+      expect(find({ 'data-testid': 'muse-failed-indicator' })).toHaveLength(0);
+      const copyButtons = find({ 'data-testid': 'failed-turn-recovery-card' })[0]
+        .findAllByType('button').filter(button => button.findAllByType('span')
+          .some(span => span.children.join('') === 'chat.failure.copyDiagnostics'));
+      expect(copyButtons).toHaveLength(1);
+      expect(JSON.stringify(view.toJSON())).toContain('chat.failure.timeoutHint');
+      expect(JSON.stringify(view.toJSON())).toContain('chat.startFreshBtn');
+    },
+  );
+
+  it.each(['hidden', 'expanded'] as const)(
+    'allows only run review for an uncertain 409 step and keeps Retry disabled in %s mode', mode => {
+      const uncertain = {
+        ...turn('uncertain'), errorText: 'Run failed',
+        steps: [{ id: 'tool', status: 'failed' as const, text: 'HTTP 409 unconfirmed prompt outcome' }],
+      };
+      update({ reasoningDisplayMode: mode, threads: [thread([uncertain])] });
+      mount();
+      expect(find({ 'data-testid': 'failed-turn-recovery-card' })).toHaveLength(1);
+      expect(find({ 'data-testid': 'muse-failed-indicator' })).toHaveLength(0);
+      expect(JSON.stringify(view.toJSON())).toContain('chat.failure.reconciliationHint');
+      const buttons = find({ 'data-testid': 'failed-turn-recovery-card' })[0]
+        .findAllByType('button').map(button => button.findAllByType('span').map(span => span.children.join('')).join('') || button.children.join(''));
+      expect(buttons).toContain('chat.failure.reviewBtn');
+      expect(buttons).not.toContain('chat.failure.retryBtn');
+      expect(buttons).toContain('chat.startFreshBtn');
+    },
+  );
+
+  it.each(['hidden', 'minimal', 'expanded', 'steps_only'] as const)(
     'keeps confirmed file edits actionable without a text or image reply in %s mode', reasoningDisplayMode => {
       const open = vi.fn();
       const result = turn('edit');

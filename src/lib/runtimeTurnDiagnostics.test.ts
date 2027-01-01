@@ -5,6 +5,7 @@ import { storedTurnFailure } from './turnDiagnostic';
 import {
   canonicalRuntimeId,
   classifyRuntimeTurn,
+  effectiveFailedTurnError,
   redactedRuntimeDetail,
   runtimeFailureCard,
   runtimeFailurePayload,
@@ -137,6 +138,36 @@ describe('runtime diagnostic regressions on preserved failure contracts', () => 
   });
 
   it.each([
+    'connection lost while contacting CueMesh',
+    'network request failed',
+    'failed to fetch',
+  ])('redacts transport disconnect phrase %s to the closed code', error => {
+    expect(redactedRuntimeDetail(error)).toBe('transport_disconnected');
+  });
+
+  it('keeps failed-step timeout and reconciliation classifications in card and copy', () => {
+    for (const [step, hintKey, suggestFreshStart, reason] of [
+      ['HTTP 504 timeout', 'chat.failure.timeoutHint', true, 'timeout'],
+      ['HTTP 409 unconfirmed prompt outcome', 'chat.failure.reconciliationHint', true, 'needs_reconciliation'],
+    ] as const) {
+      const payload = runtimeFailurePayload({ errorText: 'Run failed', failedStepText: step });
+      const selected = selectEffectiveRuntimeError({ errorText: 'Run failed', failedStepText: step });
+      expect(payload).toMatchObject({ reason, stage: 'turn_failed' });
+      expect(runtimeFailureCard(selected)).toMatchObject({ hintKey, suggestFreshStart });
+      expect(runtimeFailureCard(payload.reason)).toMatchObject({ hintKey, suggestFreshStart });
+    }
+  });
+
+  it('separates normal completed replies from failure evidence', () => {
+    expect(effectiveFailedTurnError({})).toBe('');
+    expect(effectiveFailedTurnError({
+      failedStepText: 'HTTP 504 timeout after a recovered tool call', completed: true,
+    })).toBe('');
+    expect(effectiveFailedTurnError({ errorText: 'Run failed', failedStepText: 'HTTP 504 timeout' })).toBe('HTTP 504 timeout');
+    expect(runtimeFailurePayload({})).toMatchObject({ reason: 'turn_failed', outcome: 'failed' });
+  });
+
+  it.each([
     [extraRoot, 'permission_denied'],
     ['permission denied: read /synthetic/private/fixture', 'permission_denied'],
     ['HTTP 403 forbidden', 'permission_denied'],
@@ -179,7 +210,7 @@ describe('runtime diagnostic regressions on preserved failure contracts', () => 
     ['Failed', extraRoot, 'permission_denied', 'chat.failure.runtimePermissionHint', false],
     ['generic turn failed', stepPermission, 'permission_denied', 'chat.failure.runtimePermissionHint', false],
     ['Failed', 'connection lost while contacting CueMesh', 'transport_disconnected', 'chat.failure.runtimeTransportHint', false],
-    ['connection lost while contacting CueMesh', stepPermission, 'permission_denied', 'chat.failure.runtimePermissionHint', false],
+    ['connection lost while contacting CueMesh', stepPermission, 'transport_disconnected', 'chat.failure.runtimeTransportHint', false],
   ])('unifies turn error %s with failed step %s across card, retry and copy', (errorText, failedStepText, stage, hintKey, canRetry) => {
     const payload = runtimeFailurePayload({ agentId: 'codex', requestId: 'run_mixed', errorText, failedStepText });
     const selected = selectEffectiveRuntimeError({ errorText, failedStepText });
@@ -229,7 +260,7 @@ describe('runtime diagnostic regressions on preserved failure contracts', () => 
       errorText: 'connection lost while contacting CueMesh', failedStepText: stepPermission,
     });
     expect(runtimeFailureCard(payload.reason)).toMatchObject({
-      hintKey: 'chat.failure.runtimePermissionHint', canRetry: false, rawDetail: 'permission_denied',
+      hintKey: 'chat.failure.runtimeTransportHint', canRetry: false, rawDetail: 'transport_disconnected',
     });
   });
 

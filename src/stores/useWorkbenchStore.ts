@@ -3,6 +3,7 @@ import { isWorkspaceDocument, previewDocumentForPane } from './workspaceDocument
 import { RunAdmissionDenied, RunInputError } from '../api/runAdmission';
 import { RunInputUnsupportedError } from '../api/cuemeshClient';
 import { mergePublicProgressSteps } from '../lib/publicProgress';
+import { selectEffectiveRuntimeError } from '../lib/runtimeTurnDiagnostics';
 import { RunReviewRequired } from '../api/runReview';
 import { failedPanelTurn, panelSendFailure } from './panelSendFailure';
 import { startupAgents, type AssistantInventory } from '../lib/assistantReadiness';
@@ -5221,6 +5222,10 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     if (duplicate || !failedTurn?.errorText || panelSendFailure(failedTurn) || failedTurn.streaming ||
         failedTurn.agentId !== thread.agentId ||
         !matchesInputOwner(failedTurn.inputOwner, thread)) return;
+    const failedStepText = failedTurn.steps.find(step => step.status === 'failed')?.text || '';
+    const effectiveFailure = selectEffectiveRuntimeError({ errorText: failedTurn.errorText, failedStepText });
+    if (!failedTurn.runReviewResolved &&
+        /(?:needs_reconciliation|unconfirmed prompt outcome)/i.test(effectiveFailure)) return;
     const panel = linkedDcc();
     if (!currentPanelRun(panel, failedTurn.dccRun)) {
       get().showToast(i18n.t('chat.dccTargetUnavailable'));
