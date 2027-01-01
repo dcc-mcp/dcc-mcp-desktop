@@ -1066,7 +1066,7 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
   }, [openSnip, readCapture, showToast, t, targetDcc]);
 
   const injectCapturedImageToChat = useCallback(
-    async (target?: SnipSessionTarget, roi: NormalizedRegion | null = null) => {
+    async (target?: Pick<SnipSessionTarget, 'srcUrl' | 'tag'> & Partial<Pick<SnipSessionTarget, 'title' | 'token'>>, roi: NormalizedRegion | null = null) => {
       // Capture the destination before any frame request, compositing or crop.
       const store = useWorkbenchStore.getState();
       const threadId = store.activeThreadId;
