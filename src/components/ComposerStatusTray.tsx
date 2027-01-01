@@ -39,7 +39,7 @@ export const ComposerStatusTray = memo(function ComposerStatusTray({
   const { sessionId: id, snapshot, compacting, compact } = budget;
   const usage = snapshot?.usage;
   return <AgentComposerStatusTray
-    key={id} open sessionId={id} isDraftSession={!id}
+    key={budget.scope} open sessionId={id} isDraftSession={!id}
     contextUsed={usage?.contextUsed} contextWindow={usage?.contextWindow}
     contextUsedPercent={usage?.usedPercent} savedTokens={snapshot?.compaction?.savedTokens}
     rateLimits={snapshot?.rateLimits?.limits?.map(limit => {

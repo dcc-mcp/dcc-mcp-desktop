@@ -2,6 +2,7 @@ import { act, createElement as h, type ComponentProps } from 'react';
 import { create, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { AgentComposerStatusTray } from '@auroraview/agent-ui/composer-status-tray';
+import { engineOwner } from '../stores/engineSelection';
 import { useComposerBudget } from '../hooks/useComposerBudget';
 import { ComposerContextGauge } from './ComposerContextGauge';
 import { ComposerStatusTray } from './ComposerStatusTray';
@@ -25,12 +26,17 @@ type FixtureProps = Omit<ComponentProps<typeof ComposerStatusTray>, 'budget'> & 
   sessionId?: string;
   isRunning?: boolean;
   gauge?: boolean;
+  connection?: number;
   onCompacted: (saved: number) => void;
   onError: (error: string) => void;
 };
 
-function Fixture({ sessionId, isRunning, gauge, onCompacted, onError, ...controls }: FixtureProps) {
-  const budget = useComposerBudget({ sessionId, isRunning, enabled: controls.open || !!gauge, onCompacted, onError });
+function Fixture({ sessionId, isRunning, gauge, connection = 1, onCompacted, onError, ...controls }: FixtureProps) {
+  const owner = engineOwner(sessionId ? { id: sessionId, agentId: 'agent', cuemeshSessionId: sessionId } : undefined,
+    'agent', connection);
+  const budget = useComposerBudget({
+    owner, isRunning, gaugeVisible: !!gauge, trayOpen: controls.open, onCompacted, onError,
+  });
   return h('div', null,
     h(ComposerStatusTray, { ...controls, budget }),
     gauge && h(ComposerContextGauge, { usage: budget.snapshot?.usage, memoryLines: 6,
@@ -166,4 +172,40 @@ it('never restores an earlier read after compaction or applies a mismatched rece
   expect(tray().contextUsedPercent).toBe(100);
   expect(view!.root.findByProps({ className: 'av-agent-usage-arc' }).props.stroke).toBe('var(--dcc-danger)');
   expect(props.onCompacted).toHaveBeenCalledExactlyOnceWith(1);
+});
+
+it('retries an unavailable gauge when opening status and refreshes after an idle period', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  try {
+    api.read.mockResolvedValueOnce(null);
+    await render({ open: false, gauge: true });
+    expect(api.read).toHaveBeenCalledOnce();
+    await render({ gauge: true });
+    expect(api.read).toHaveBeenCalledTimes(2);
+    expect(tray().contextUsed).toBe(30);
+    await render({ open: false, gauge: true });
+    vi.setSystemTime(Date.now() + 60_000);
+    api.read.mockResolvedValueOnce(usage('a', 80));
+    await render({ gauge: true });
+    expect(tray().contextUsedPercent).toBe(80);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('isolates the same session id across connections and ignores a stale compaction', async () => {
+  const old = deferred<unknown>();
+  api.compact.mockReturnValueOnce(old.promise);
+  await render({ connection: 1 });
+  const previous = tray().onCompact;
+  act(() => { void previous(); });
+  api.read.mockResolvedValueOnce(usage('a', 70));
+  await render({ connection: 2 });
+  expect(tray().compacting).toBe(false);
+  expect(tray().contextUsedPercent).toBe(70);
+  await act(async () => old.resolve({ ...usage('a', 20), ok: true, compaction: { savedTokens: 10 } }));
+  expect(props.onCompacted).not.toHaveBeenCalled();
+  expect(tray().contextUsedPercent).toBe(70);
+  await act(async () => previous());
+  expect(api.compact).toHaveBeenCalledOnce();
 });
