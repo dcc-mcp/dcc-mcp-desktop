@@ -152,6 +152,15 @@ Invalid theme refusal receipt:
 | `session_not_found` (HTTP 404) | Fixture `GET /api/v1/sessions/:id/messages` | Unknown or wrong session identifier. |
 | `stale` / `invalid_input` | `scripts/agent-session.ts` | Mismatched session binding or malformed command payload. |
 
+### Workspace artifact catalog & Surface Bridge `open_artifact` (scenario 7)
+
+`scripts/tests/desktop-e2e-scenarios.mjs` scenario 7 seeds a deterministic loopback artifact catalog, opens it through the real Library sidebar entry (`资料空间` → `新建 Space`), and asserts:
+- Both catalog titles render from `GET /api/v1/artifacts` through `artifactsClient.listMagpieArtifacts` / `refreshSpacesArtifacts`.
+- `window.__DCC_CONTRACT__.snapshot()` reports `activeRightTabKind === "artifact"` and `rightPaneCollapsed === false`.
+- `open_artifact` produces an `ok: true` Surface Bridge receipt carrying `tabId` and `artifactId` with the right pane visible.
+
+The scenario writes `detail.evidenceTier = "headless-fixture"`, `detail.capability`, and `detail.observableReadback`; `summarizeScenarioReport()` exports those as `summary.capabilityEvidence` per executed scenario. A skipped scenario produces no capability evidence, and the existing qualification/release gates are unchanged.
+
 ## What CI Covers vs. What Requires a Native Host or Operator
 
 | Area | Headless / Offline CI | Native Host / Operator Required |
@@ -160,6 +169,7 @@ Invalid theme refusal receipt:
 | Surface Bridge SSE scoping, invalid/refused actions, oversized receipts | Covered (`surfaceBridgeClient.scope.test.ts`, E2E scenario 6) | None |
 | Appearance round-trip & DOM/storage readback | Covered (E2E scenario 6) | Visual check on signed native candidate |
 | Disposable chat creation, history isolation, wrong-session 404, reopen without rerun | Covered (E2E scenario 6) | Multi-provider live persistence check |
+| Workspace artifact catalog readback & `open_artifact` receipt | Covered (E2E scenario 7, headless fixture) | Signed native host with live CueMesh artifacts |
 | Agent-session model/effort selection & preflight contracts | Covered (`test-agent-session`) | Live provider auth & billable echo turns (`test-agent-session-echo`) |
 | Tool approval & destructive confirmation | Covered by deterministic fixture (E2E scenario 3) | Explicit human decision on live runs |
 | Live voice microphone & audio output | Component synthesis fixtures only | Real microphone / speaker / OS permissions |

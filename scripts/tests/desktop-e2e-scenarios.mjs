@@ -1302,6 +1302,15 @@ export function summarizeScenarioReport(
         : passed > 0
           ? 'qualified'
           : 'incomplete';
+  const capabilityEvidence = list
+    .filter((s) => s?.status !== 'skipped' && s?.detail && typeof s.detail === 'object')
+    .map((s) => ({
+      scenario: s.name,
+      status: s.status,
+      ...(s.detail.evidenceTier ? { evidenceTier: s.detail.evidenceTier } : {}),
+      ...(s.detail.observableReadback ? { observableReadback: s.detail.observableReadback } : {}),
+      ...(s.detail.capability ? { capability: s.detail.capability } : {}),
+    }));
   return {
     total,
     passed,
@@ -1318,6 +1327,7 @@ export function summarizeScenarioReport(
     missingRequiredScenarios,
     streamingEvidenceValid: streamingCheck.ok,
     streamingEvidenceError: streamingCheck.ok ? null : streamingCheck.reason,
+    capabilityEvidence,
     qualificationStatus,
     releaseQualified: qualificationStatus === 'qualified',
     executedPassed: failed === 0 && streamingCheck.ok && passed > 0,
@@ -3165,6 +3175,143 @@ async function runScenarios(argv) {
         wrongSessionStatus: missingResp.status,
       };
     });
+
+    // Scenario 7 is fixture-only: real-window mode has no loopback artifact catalog or Surface Bridge dispatch.
+    if (!opts.cdp) {
+      await runScenario('7. Library artifact entry and artifact tab', async () => {
+        const catalog = [
+          { id: 'artifact_render_review', title: 'Render Review', version: 2, project_id: 'proj_artifacts' },
+          { id: 'artifact_rig_notes', title: 'Rig Notes', version: 1, project_id: 'proj_artifacts' },
+        ];
+        fixture.state.artifacts = catalog;
+        const detail = { catalogCount: catalog.length, catalogTitles: catalog.map((a) => a.title) };
+        detail.evidenceTier = 'headless-fixture';
+        detail.capability = 'artifact_catalog_and_open_artifact';
+
+        // Open the session drawer first: the Library entry lives inside the Muse sidebar.
+        const drawerOpen = `(() => {
+          const opener = document.querySelector('button[title="打开会话列表 (Ctrl+B)"]');
+          if (opener) {
+            opener.click();
+            return true;
+          }
+          return Boolean(document.querySelector('[data-testid="sidebar-nav-files"]'));
+        })()`;
+        assert.equal(await evalJs(drawerOpen), true, 'Session drawer opener must exist');
+        const libraryNav = `(() => {
+          const match = document.querySelector('[data-testid="sidebar-nav-files"]') ||
+            [...document.querySelectorAll('button')].find((b) => (b.textContent || '').includes('资料空间'));
+          if (match) match.click();
+          return Boolean(match);
+        })()`;
+        assert.equal(await evalJs(libraryNav), true, 'Library sidebar entry must exist');
+        await waitUntil(
+          evalJs,
+          `Boolean([...document.querySelectorAll('button')].find((b) => (b.textContent || '').includes('新建 Space')))`,
+          8000,
+          'Library new Space action available',
+        );
+        const createClicked = await evalJs(`(() => {
+          const match = [...document.querySelectorAll('button')].find((b) => (b.textContent || '').includes('新建 Space'));
+          if (!match) return false;
+          match.click();
+          return true;
+        })()`);
+        assert.equal(createClicked, true, 'New Space action must be clickable');
+        await waitUntil(
+          evalJs,
+          `window.__DCC_CONTRACT__?.snapshot?.()?.activeRightTabKind === 'artifact' && window.__DCC_CONTRACT__?.snapshot?.()?.rightPaneCollapsed === false`,
+          8000,
+          'artifact tab visible in __DCC_CONTRACT__ state',
+        );
+        await waitUntil(
+          evalJs,
+          `document.body.innerText.includes('Render Review') && document.body.innerText.includes('Rig Notes')`,
+          10000,
+          'artifact catalog rows rendered from live API readback',
+        );
+        const snap = await evalJs('window.__DCC_CONTRACT__.snapshot()');
+        assert.equal(snap.activeRightTabKind, 'artifact');
+        assert.equal(snap.rightPaneCollapsed, false);
+        detail.activeRightTabKind = snap.activeRightTabKind;
+        detail.observableReadback = {
+          activeRightTabKind: snap.activeRightTabKind,
+          rightPaneCollapsed: snap.rightPaneCollapsed,
+          renderedCatalogTitles: catalog.map((a) => a.title),
+        };
+
+        const waitForArtifactReceipt = async (actionId, timeoutMs = 6000) => {
+          const start = Date.now();
+          while (Date.now() - start < timeoutMs) {
+            const found = fixture.state.surfaceActionResults.find((item) => item.actionId === actionId);
+            if (found) return found;
+            await new Promise((r) => setTimeout(r, 60));
+          }
+          throw new Error(`Timed out waiting for Surface Bridge receipt for ${actionId}`);
+        };
+        const artReq = fixture.dispatchSurfaceAction('open_artifact', { artifactId: 'artifact_render_review', title: 'Render Review' });
+        const artReceipt = await waitForArtifactReceipt(artReq.id);
+        assert.equal(artReceipt.ok, true, `open_artifact failed: ${JSON.stringify(artReceipt)}`);
+        assert.equal(artReceipt.result?.artifactId, 'artifact_render_review');
+        assert.equal(artReceipt.result?.rightPaneCollapsed, false);
+        detail.openReceipt = { tabId: artReceipt.result?.tabId, artifactId: artReceipt.result?.artifactId };
+
+        // Restore the baseline layout before visual screenshot capture, and on every failure path.
+        const resetBaselineLayout = async () => {
+          fixture.state.artifacts = [];
+          // Close the artifact tab before collapsing the pane: the tab strip is only mounted while expanded.
+          await evalJs(`(() => {
+            const closeBtn = [...document.querySelectorAll('button[title="关闭标签页"]')].find((b) =>
+              /关闭 Render Review|关闭 Artifacts/i.test(b.getAttribute('aria-label') || '')
+            );
+            if (closeBtn) closeBtn.click();
+          })()`);
+          await waitUntil(
+            evalJs,
+            `window.__DCC_CONTRACT__?.snapshot?.()?.activeRightTabKind !== 'artifact'`,
+            5000,
+            'artifact tab closed after scenario',
+          );
+          const collapsed = await evalJs(`(() => {
+            const collapseBtn = [...document.querySelectorAll('button')].find((b) => {
+              if (b.getAttribute('data-testid') === 'right-pane-expand-wide') return false;
+              const label = [b.getAttribute('aria-label'), b.getAttribute('title')].filter(Boolean).join(' ');
+              return /收起右侧分栏|收起右侧面板|收起右侧|Collapse right pane|右パネルを閉じる/i.test(label);
+            });
+            if (!collapseBtn) return false;
+            collapseBtn.click();
+            return true;
+          })()`);
+          if (collapsed) {
+            await waitUntil(
+              evalJs,
+              `window.__DCC_CONTRACT__?.snapshot?.()?.rightPaneCollapsed === true`,
+              5000,
+              'right pane collapsed after artifact scenario',
+            );
+          }
+          await evalJs(`(() => {
+            const btn = [...document.querySelectorAll('button')].find((b) =>
+              /设置|Settings/i.test([b.getAttribute('title'), b.getAttribute('aria-label'), b.textContent].filter(Boolean).join(' '))
+            );
+            if (btn) btn.click();
+          })()`);
+          await waitUntil(evalJs, `document.querySelector('[data-mode-card="muse"]') !== null`, 5000, 'muse mode card visible');
+          await evalJs(`document.querySelector('[data-mode-card="muse"]')?.click()`);
+          await waitUntil(evalJs, `window.__DCC_CONTRACT__?.snapshot?.()?.workspaceMode === 'muse'`, 5000, 'restored muse mode');
+          await evalJs(`document.querySelector('button[title="返回对话"]')?.click()`);
+          await waitUntil(evalJs, `window.__DCC_CONTRACT__?.snapshot?.()?.railView === 'home'`, 5000, 'restored home view');
+        };
+        try {
+          if (opts.visualCheck || opts.updateBaselines) await resetBaselineLayout();
+        } finally {
+          if (!(opts.visualCheck || opts.updateBaselines)) {
+            fixture.state.artifacts = [];
+          }
+        }
+        return detail;
+      });
+    }
 
     // Visual Screenshot Baselines (fixed sizes + dark/light themes)
     if (!opts.cdp && (opts.visualCheck || opts.updateBaselines)) {

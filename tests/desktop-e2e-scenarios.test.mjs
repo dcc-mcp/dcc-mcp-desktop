@@ -188,6 +188,39 @@ test('summarizeScenarioReport enforces required vs optional qualification semant
   assert.equal(optionalOnlySkippedSummary.executedPassed, false);
 });
 
+test('summarizeScenarioReport records per-scenario capability evidence without relaxing qualification', () => {
+  const summary = summarizeScenarioReport([
+    { name: '1. Send', required: true, status: 'pass' },
+    {
+      name: '7. Artifact catalog',
+      required: true,
+      status: 'pass',
+      detail: {
+        evidenceTier: 'headless-fixture',
+        capability: 'artifact_catalog_and_open_artifact',
+        observableReadback: { activeRightTabKind: 'artifact' },
+      },
+    },
+    {
+      name: '8. Skipped',
+      required: true,
+      status: 'skipped',
+      skippedReason: 'native host',
+      detail: { evidenceTier: 'headless-fixture', capability: 'should_not_be_exported' },
+    },
+  ], { mode: 'headless-fixture' });
+  assert.deepEqual(summary.capabilityEvidence, [{
+    scenario: '7. Artifact catalog',
+    status: 'pass',
+    evidenceTier: 'headless-fixture',
+    observableReadback: { activeRightTabKind: 'artifact' },
+    capability: 'artifact_catalog_and_open_artifact',
+  }]);
+  assert.equal(summary.qualificationStatus, 'incomplete');
+  assert.equal(summary.releaseQualified, false);
+  assert.equal(summary.requiredSkipped, 1);
+});
+
 test('finalizeScenarioReportOnError blocks releaseQualified on suite-level errors while preserving incomplete status', () => {
   const tripwireReport = {
     passed: true,
