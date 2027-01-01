@@ -74,7 +74,7 @@ describe('goal-first onboarding surfaces', () => {
     });
     const rendered = render(h(DetectedAppsPanel, { onOpenSetup: vi.fn() }));
     const row = rendered.root.findByProps({ 'data-testid': 'onboarding-app-blender' });
-    expect(row.props['data-app-state']).toBe('installed');
+    expect(row.props['data-app-state']).toBe('detected');
     expect(rendered.root.findByProps({ 'data-testid': 'onboarding-app-setup-blender' })).toBeTruthy();
     act(() => rendered.root.findByProps({ 'data-testid': 'onboarding-redetect-apps' }).props.onClick());
     expect(scan).toHaveBeenCalled();

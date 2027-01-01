@@ -44,6 +44,9 @@ describe('goal-first onboarding evidence', () => {
     expect(prompt['en-US']).toMatch(/^\[dcc-buddy-first-task\] /);
     expect(isFirstTaskPrompt(prompt['en-US'])).toBe(true);
     expect(prompt['en-US']).toMatch(/read-only/i);
+    expect(prompt['en-US']).toMatch(/scene name and object count/i);
+    expect(firstTaskPrompt(creativeGoalById('model'), 'en-US')['en-US']).toMatch(/its name and object count/i);
+    expect(firstTaskPrompt(creativeGoalById('lookdev'), 'en-US')['en-US']).toMatch(/its name and object count/i);
     expect(isFirstTaskPrompt('ordinary user message')).toBe(false);
     expect(FIRST_TASK_PROMPT_MARKER).toBeTruthy();
   });
@@ -61,12 +64,13 @@ describe('goal-first onboarding evidence', () => {
     });
     expect(rows.map(row => [row.id, row.state])).toEqual([
       ['blender', 'callable'],
-      ['maya', 'installed'],
+      ['maya', 'detected'],
       ['nuke', 'offline'],
     ]);
     expect(rows[0].setupAvailable).toBe(false);
     expect(rows[0].label).toBe('guidance.wizard.pluginStateCallable');
     expect(rows[1].setupAvailable).toBe(true);
+    expect(rows[1].label).toBe('guidance.wizard.pluginStateDetected');
     expect(rows[2].label).toBe('guidance.wizard.pluginStateOffline');
   });
 
@@ -83,12 +87,27 @@ describe('goal-first onboarding evidence', () => {
     });
     expect(rows.map(row => [row.id, row.state])).toEqual([
       ['blender', 'callable'],
-      ['maya', 'connected'],
-      ['unreal', 'installed'],
-      ['houdini', 'offline'],
+      ['houdini', 'installed'],
+      ['maya', 'installed'],
+      ['unreal', 'detected'],
     ]);
-    expect(rows[1].label).toBe('guidance.wizard.pluginStateConnected');
+    expect(rows[1].label).toBe('guidance.wizard.pluginStateInstalled');
     expect(rows[2].label).toBe('guidance.wizard.pluginStateInstalled');
+    expect(rows[3].label).toBe('guidance.wizard.pluginStateDetected');
+    expect(rows.some(row => row.state === 'offline')).toBe(false);
+  });
+
+  it('names online-only and offline-only instances from the catalog', () => {
+    const rows = deriveDetectedApps({
+      detected: [],
+      onlineInstances: ['MAYA'],
+      offlineInstances: ['HOUDINI'],
+      t,
+    });
+    expect(rows.map(row => [row.id, row.name, row.state])).toEqual([
+      ['maya', 'Maya', 'callable'],
+      ['houdini', 'Houdini', 'offline'],
+    ]);
   });
 
   it('returns no rows when nothing is detected or online', () => {
@@ -118,7 +137,7 @@ describe('goal-first onboarding evidence', () => {
       prompt,
     });
     expect(setRailView).toHaveBeenCalledWith('home');
-    expect(setComposerText).toHaveBeenCalledWith('');
+    expect(setComposerText).not.toHaveBeenCalled();
     expect(sendPrompt).toHaveBeenCalledWith(prompt['en-US']);
     expect(sendPrompt.mock.calls[0][0].match(/\[dcc-buddy-first-task\]/g)).toHaveLength(1);
     vi.restoreAllMocks();

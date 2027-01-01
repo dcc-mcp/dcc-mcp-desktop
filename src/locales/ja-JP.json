@@ -1987,7 +1987,6 @@
       "goal": "最初に何をしますか？",
       "pluginStateDetected": "この PC で検出",
       "pluginStateInstalled": "コネクター導入済み",
-      "pluginStateConnected": "ゲートウェイに接続済み",
       "pluginStateCallable": "シーン確認を試せます",
       "pluginStateOffline": "オフラインまたは未対応",
       "pluginStateSetup": "接続設定を開く",

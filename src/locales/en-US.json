@@ -1987,7 +1987,6 @@
       "goal": "What would you like to do first?",
       "pluginStateDetected": "Detected on this computer",
       "pluginStateInstalled": "Connector installed",
-      "pluginStateConnected": "Connected to gateway",
       "pluginStateCallable": "Ready to inspect a scene",
       "pluginStateOffline": "Offline or unsupported",
       "pluginStateSetup": "Open setup",

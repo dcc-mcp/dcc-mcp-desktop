@@ -1987,7 +1987,6 @@
       "goal": "第一步想做什么？",
       "pluginStateDetected": "已在本机检测到",
       "pluginStateInstalled": "连接器已安装",
-      "pluginStateConnected": "已接入网关",
       "pluginStateCallable": "可尝试只读检查场景",
       "pluginStateOffline": "离线或暂不支持",
       "pluginStateSetup": "打开接入设置",

@@ -56,7 +56,6 @@ export function executeGuidanceAction(action: GuidanceAction): void {
       if (action.send) {
         const prompt = text.trim();
         if (prompt) {
-          wb.setComposerText('');
           void wb.sendPrompt(prompt);
         }
         return;

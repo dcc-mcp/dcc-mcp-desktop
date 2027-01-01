@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { RemoteDisplayGlyph, ThemeMoonGlyph, ThemeSunGlyph } from '../ui/choiceIcons';
 import {
@@ -162,6 +162,11 @@ export function OnboardingWizardModal() {
   useOverlayOcclusion(wizardOpen);
 
   const [creativeGoal, setCreativeGoal] = useState<CreativeGoalId | null>('inspect');
+  const goalRef = useRef(creativeGoal);
+  goalRef.current = creativeGoal;
+  useEffect(() => {
+    if (!wizardOpen) setCreativeGoal(goalRef.current);
+  }, [wizardOpen]);
   const locales = useMemo(() => getAvailableLocales(), []);
 
   useEffect(() => {

@@ -26,9 +26,9 @@ export const CREATIVE_GOALS: CreativeGoal[] = [
       'ja-JP': '制作ソフトでアセットの計画と造形を進めます。',
     },
     firstTask: {
-      'en-US': 'Help me plan the steps to model a simple prop in the connected editor. Do not modify the scene yet.',
-      'zh-CN': '帮我规划在当前已连接编辑器中制作一个简单道具的步骤，先不要修改场景。',
-      'ja-JP': '接続中のエディターで簡単な小道具を作る手順を計画してください。まだシーンは変更しないでください。',
+      'en-US': 'Inspect the currently connected scene in read-only mode and report its name and object count. Then help me plan the steps to model a simple prop. Do not modify, create or delete anything.',
+      'zh-CN': '请以只读方式检查当前已连接的场景并返回场景名称与对象数量，然后帮我规划制作一个简单道具的步骤。不要修改、创建或删除任何内容。',
+      'ja-JP': '現在接続中のシーンを読み取り専用で確認してシーン名とオブジェクト数を返してください。その後、簡単な小道具を作る手順を計画してください。変更・作成・削除は行わないでください。',
     },
   },
   {
@@ -44,9 +44,9 @@ export const CREATIVE_GOALS: CreativeGoal[] = [
       'ja-JP': '元のアセットを変えずに質感や照明の案を比較します。',
     },
     firstTask: {
-      'en-US': 'Suggest a read-only material and lighting check for the connected scene. Do not change anything.',
-      'zh-CN': '为当前已连接场景给出只读的材质与灯光检查建议，不要做任何修改。',
-      'ja-JP': '接続中のシーンのマテリアルと照明を読み取り専用で確認する案を提示してください。変更しないでください。',
+      'en-US': 'Inspect the currently connected scene in read-only mode and report its name and object count. Then suggest a material and lighting check. Do not change anything.',
+      'zh-CN': '请以只读方式检查当前已连接的场景并返回场景名称与对象数量，然后给出材质与灯光检查建议。不要做任何修改。',
+      'ja-JP': '現在接続中のシーンを読み取り専用で確認してシーン名とオブジェクト数を返してください。その後、マテリアルと照明の確認案を提示してください。変更しないでください。',
     },
   },
   {
@@ -107,7 +107,7 @@ export function firstTaskPrompt(goal: CreativeGoal | undefined, locale: Guidance
   };
 }
 
-export type DetectedAppState = 'detected' | 'installed' | 'connected' | 'callable' | 'offline';
+export type DetectedAppState = 'detected' | 'installed' | 'callable' | 'offline';
 
 export interface DetectedAppRow {
   id: string;
@@ -138,7 +138,6 @@ function stateLabel(state: DetectedAppState, t: (key: string) => string): string
   const key: Record<DetectedAppState, string> = {
     detected: 'guidance.wizard.pluginStateDetected',
     installed: 'guidance.wizard.pluginStateInstalled',
-    connected: 'guidance.wizard.pluginStateConnected',
     callable: 'guidance.wizard.pluginStateCallable',
     offline: 'guidance.wizard.pluginStateOffline',
   };
@@ -153,52 +152,41 @@ export function deriveDetectedApps(params: DetectedAppEvidence): DetectedAppRow[
   const { detected, onlineInstances, offlineInstances = [], t } = params;
   const online = new Set(onlineInstances.map(id => id.toLowerCase()));
   const offline = new Set(offlineInstances.map(id => id.toLowerCase()));
-  const byId = new Map<string, DetectedDcc>();
-  for (const app of detected) {
-    if (!app.installed) continue;
-    const key = app.id.toLowerCase();
-    const previous = byId.get(key);
-    if (!previous || (app.bridge_installed && !previous.bridge_installed)) byId.set(key, app);
-  }
-  for (const id of [...offline, ...online]) {
+  const stateRank: Record<DetectedAppState, number> = {
+    callable: 0, installed: 1, detected: 2, offline: 3,
+  };
+  const rows = new Map<string, DetectedAppRow>();
+  const addRow = (id: string, state: DetectedAppState) => {
     const key = id.toLowerCase();
-    if (byId.has(key)) continue;
-    byId.set(key, {
+    const previous = rows.get(key);
+    if (previous && stateRank[previous.state] <= stateRank[state]) return;
+    const name = previous?.name ?? appDisplayName(key);
+    rows.set(key, {
       id: key,
-      app_name: appDisplayName(key),
-      version: '',
-      protocol: '',
-      installed: false,
-      executable_path: null,
-      detected_from: [],
-      bridge_installed: online.has(key),
-      bridge_supported: true,
-      software_install_supported: false,
-      software_uninstall_supported: false,
-      installer: null,
-    });
-  }
-  return [...byId.values()].map((app) => {
-    const key = app.id.toLowerCase();
-    const state: DetectedAppState = online.has(key)
-      ? 'callable'
-      : offline.has(key)
-        ? 'offline'
-        : app.bridge_installed
-          ? 'connected'
-          : app.installed
-            ? 'installed'
-            : 'detected';
-    return {
-      id: app.id,
-      name: app.app_name || appDisplayName(app.id),
+      name,
       state,
       label: stateLabel(state, t),
       setupAvailable: state !== 'callable',
-    };
-  }).sort((a, b) => {
+    });
+  };
+
+  for (const id of offline) addRow(id, 'offline');
+  for (const app of detected) {
+    if (!app.installed) continue;
+    addRow(
+      app.id,
+      online.has(app.id.toLowerCase())
+        ? 'callable'
+        : app.bridge_installed
+          ? 'installed'
+          : 'detected',
+    );
+  }
+  for (const id of online) addRow(id, 'callable');
+
+  return [...rows.values()].sort((a, b) => {
     const rank: Record<DetectedAppState, number> = {
-      callable: 0, connected: 1, installed: 2, detected: 3, offline: 4,
+      callable: 0, installed: 1, detected: 2, offline: 3,
     };
     return rank[a.state] - rank[b.state] || a.name.localeCompare(b.name);
   });
