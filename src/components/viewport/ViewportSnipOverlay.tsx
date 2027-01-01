@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { Check, Copy, RotateCcw, X } from 'lucide-react';
 import { SnapshotCameraIcon } from '@auroraview/icons/ui/snapshot-camera';
 import {
@@ -6,6 +7,7 @@ import {
   computeRenderedImageRect,
   cropFrameToDataUrl,
   normalizeRegion,
+  viewportCropBounds,
   type BoxRect,
   type NormalizedRegion,
 } from './viewportGeometry';
@@ -21,13 +23,7 @@ export interface SnipSessionTarget {
 
 interface ViewportSnipOverlayProps {
   target: SnipSessionTarget;
-  onConfirmToChat: (payload: {
-    dataUrl: string;
-    tag: string;
-    roi: NormalizedRegion | null;
-    width: number;
-    height: number;
-  }) => Promise<void>;
+  onConfirmToChat: (region: NormalizedRegion | null) => Promise<void>;
   onCopiedToClipboard: (message: string) => void;
   onCancel: () => void;
 }
@@ -38,6 +34,7 @@ export function ViewportSnipOverlay({
   onCopiedToClipboard,
   onCancel,
 }: ViewportSnipOverlayProps) {
+  const { t } = useTranslation();
   const stageRef = useRef<HTMLDivElement | null>(null);
   const imgRef = useRef<HTMLImageElement | null>(null);
   const dragStartRef = useRef<{ nx: number; ny: number } | null>(null);
@@ -83,59 +80,38 @@ export function ViewportSnipOverlay({
     return clientPointToImageNormalized(clientX - sRect.left, clientY - sRect.top, paintedRect);
   };
 
+  const norm = selection ? normalizeRegion(selection) : null;
+  const pixels = norm && viewportCropBounds(norm, naturalSize.w, naturalSize.h);
+  const hasValidBox = Boolean(norm && pixels && norm.x2 - norm.x1 >= 0.015 && norm.y2 - norm.y1 >= 0.015);
+  const pending = useRef(false);
+
   const commitCrop = useCallback(
-    async (fullFrame = false) => {
+    async (fullFrame: boolean) => {
+      const region = fullFrame ? null : selection && normalizeRegion(selection);
+      if (pending.current || dragging || (!fullFrame && (!region || !hasValidBox))) return;
+      pending.current = true;
       setBusy(true);
       try {
-        if (fullFrame || !selection) {
-          await onConfirmToChat({
-            dataUrl: target.srcUrl,
-            tag: target.tag,
-            roi: null,
-            width: naturalSize.w,
-            height: naturalSize.h,
-          });
-          return;
-        }
-        const norm = normalizeRegion(selection);
-        if (norm.x2 - norm.x1 < 0.015 || norm.y2 - norm.y1 < 0.015) {
-          await onConfirmToChat({
-            dataUrl: target.srcUrl,
-            tag: target.tag,
-            roi: null,
-            width: naturalSize.w,
-            height: naturalSize.h,
-          });
-          return;
-        }
-        const cropped = await cropFrameToDataUrl(target.srcUrl, norm);
-        if (!cropped) {
-          onCopiedToClipboard('局部裁剪失败，请重新框选后重试');
-          return;
-        }
-        await onConfirmToChat({
-          dataUrl: cropped.dataUrl,
-          tag: target.tag,
-          roi: norm,
-          width: cropped.width,
-          height: cropped.height,
-        });
+        await onConfirmToChat(region);
       } finally {
+        pending.current = false;
         setBusy(false);
       }
     },
-    [selection, target, naturalSize, onConfirmToChat],
+    [dragging, hasValidBox, selection, onConfirmToChat],
   );
 
   const copyCrop = useCallback(async () => {
+    if (!hasValidBox || !selection || dragging || pending.current) return;
+    pending.current = true;
     setBusy(true);
     try {
-      const cropped = selection ? await cropFrameToDataUrl(target.srcUrl, selection) : null;
-      if (selection && !cropped) {
-        onCopiedToClipboard('局部裁剪失败，请重新框选后重试');
+      const cropped = await cropFrameToDataUrl(target.srcUrl, selection);
+      if (!cropped) {
+        onCopiedToClipboard(t('viewport.cropFailed'));
         return;
       }
-      const dataUrl = cropped?.dataUrl ?? target.srcUrl;
+      const { dataUrl } = cropped;
       if (typeof navigator !== 'undefined' && navigator.clipboard && 'write' in navigator.clipboard && typeof ClipboardItem !== 'undefined') {
         const res = await fetch(dataUrl);
         const blob = await res.blob();
@@ -148,28 +124,25 @@ export function ViewportSnipOverlay({
     } catch {
       onCopiedToClipboard('复制图片失败，可直接点“发送到对话”');
     } finally {
+      pending.current = false;
       setBusy(false);
     }
-  }, [selection, target, onCopiedToClipboard]);
+  }, [selection, target, hasValidBox, dragging, onCopiedToClipboard, t]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
         onCancel();
-      } else if (e.key === 'Enter' && selection && !dragging) {
+      } else if (e.key === 'Enter' && hasValidBox && !dragging && !e.isComposing && !e.repeat && !e.defaultPrevented) {
+        if ((e.target as Element | null)?.closest?.('button, input, textarea, [contenteditable="true"]')) return;
         e.preventDefault();
         void commitCrop(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onCancel, selection, dragging, commitCrop]);
-
-  const norm = selection ? normalizeRegion(selection) : null;
-  const hasValidBox = Boolean(norm && norm.x2 - norm.x1 >= 0.015 && norm.y2 - norm.y1 >= 0.015);
-  const pixelW = norm && naturalSize.w > 0 ? Math.round((norm.x2 - norm.x1) * naturalSize.w) : 0;
-  const pixelH = norm && naturalSize.h > 0 ? Math.round((norm.y2 - norm.y1) * naturalSize.h) : 0;
+  }, [onCancel, hasValidBox, dragging, commitCrop]);
 
   return (
     <div
@@ -215,7 +188,7 @@ export function ViewportSnipOverlay({
         ref={stageRef}
         data-testid="snip-canvas-stage"
         onPointerDown={(e) => {
-          if (e.button !== 0) return;
+          if (e.button !== 0 || pending.current) return;
           if ((e.target as HTMLElement).closest('button')) return;
           const pt = toNormalized(e.clientX, e.clientY);
           if (!pt) return;
@@ -235,6 +208,11 @@ export function ViewportSnipOverlay({
             x2: pt.nx,
             y2: pt.ny,
           });
+        }}
+        onPointerCancel={() => {
+          dragStartRef.current = null;
+          setDragging(false);
+          setSelection(null);
         }}
         onPointerUp={(e) => {
           if (!dragStartRef.current) return;
@@ -286,7 +264,7 @@ export function ViewportSnipOverlay({
                 >
                   {/* Dimension & Percentage Readout */}
                   <div className="absolute -top-6 left-0 inline-flex items-center gap-1.5 whitespace-nowrap rounded bg-[var(--dcc-pane)] px-1.5 py-0.5 font-mono-tabular text-[10px] font-medium text-[var(--dcc-text)] shadow-md">
-                    {pixelW > 0 && pixelH > 0 ? <span>{pixelW}×{pixelH}px</span> : null}
+                    {pixels && <span>{pixels.width}×{pixels.height}px</span>}
                     <span className="text-[var(--dcc-muted)]">
                       x{Math.round(norm.x1 * 100)}-{Math.round(norm.x2 * 100)}% y{Math.round(norm.y1 * 100)}-{Math.round(norm.y2 * 100)}%
                     </span>
@@ -324,6 +302,7 @@ export function ViewportSnipOverlay({
                       <button
                         type="button"
                         data-testid="snip-reset-btn"
+                        disabled={busy}
                         onClick={() => setSelection(null)}
                         title="重新框选"
                         className="grid h-[24px] w-[24px] shrink-0 place-items-center rounded-[6px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]"
