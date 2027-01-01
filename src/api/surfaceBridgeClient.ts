@@ -110,6 +110,21 @@ export interface ClientSurfaceActionEvent {
   createdAt: string;
 }
 
+export type ClientActionCompletionStatus = 'succeeded' | 'failed' | 'cancelled' | 'unknown';
+
+export interface ClientActionCompletionEvent {
+  seq: number;
+  eventType: string;
+  actionId: string;
+  action: string;
+  status: ClientActionCompletionStatus | string;
+  clientId?: string | null;
+  operationId?: string | null;
+  result?: Record<string, unknown> | null;
+  error?: string | null;
+  createdAt: string;
+}
+
 function readBearerToken(): string | null {
   try {
     const raw = typeof window !== 'undefined' ? window.localStorage.getItem('cuemesh_token') : null;
@@ -216,6 +231,148 @@ export interface SurfaceActionSubscriptionOptions {
   clientId?: string;
   onBinding?: (source: SurfaceActionSource | null) => void;
   onConnected?: (info: { reconnected: boolean; instanceReset: boolean }) => void;
+}
+
+export interface ClientActionCompletionSubscriptionOptions {
+  after?: number;
+  onConnected?: (info: { reconnected: boolean; instanceReset: boolean }) => void;
+  onDisconnected?: () => void;
+}
+
+function parseClientActionCompletion(value: unknown, eventId?: string): ClientActionCompletionEvent | null {
+  if (!value || typeof value !== 'object') return null;
+  const raw = value as Record<string, unknown>;
+  const seqFromId = eventId && /^\d+$/.test(eventId) ? Number(eventId) : NaN;
+  const rawSeq = typeof raw.seq === 'number' ? raw.seq : NaN;
+  const seq = Number.isSafeInteger(seqFromId) ? seqFromId : rawSeq;
+  const actionId = typeof raw.action_id === 'string' ? raw.action_id : raw.actionId;
+  const action = typeof raw.action === 'string' ? raw.action : '';
+  const status = typeof raw.status === 'string' ? raw.status : '';
+  const createdAt = typeof raw.created_at === 'string' ? raw.created_at : raw.createdAt;
+  if (!Number.isSafeInteger(seq) || seq <= 0 || typeof actionId !== 'string' || !actionId ||
+      !action || !status || typeof createdAt !== 'string' || !createdAt) return null;
+  const result = raw.result;
+  return {
+    seq,
+    eventType: typeof raw.event_type === 'string' ? raw.event_type :
+      typeof raw.eventType === 'string' ? raw.eventType : 'client.action.completed',
+    actionId,
+    action,
+    status,
+    clientId: typeof raw.client_id === 'string' ? raw.client_id :
+      typeof raw.clientId === 'string' ? raw.clientId : null,
+    operationId: typeof raw.operation_id === 'string' ? raw.operation_id :
+      typeof raw.operationId === 'string' ? raw.operationId : null,
+    result: result && typeof result === 'object' && !Array.isArray(result)
+      ? result as Record<string, unknown>
+      : result === null ? null : undefined,
+    error: typeof raw.error === 'string' ? raw.error : null,
+    createdAt,
+  };
+}
+
+/** Subscribes to CueMesh's durable client mutation completion cursor. */
+export function subscribeClientActionCompletions(
+  clientId: string,
+  onEvent: (event: ClientActionCompletionEvent) => void,
+  options?: ClientActionCompletionSubscriptionOptions,
+): () => void {
+  const controller = new AbortController();
+  let lastSeq = Number.isSafeInteger(options?.after) && (options?.after ?? 0) >= 0 ? options!.after! : 0;
+  let lastInstanceKey: string | null = null;
+  let lastOrigin: string | undefined;
+  let lastToken: string | null = null;
+  let hasConnectedOnce = false;
+
+  const connectLoop = async () => {
+    let backoffMs = 750;
+    while (!controller.signal.aborted) {
+      let disconnected = false;
+      try {
+        const origin = resolveCueMeshOrigin();
+        const token = readBearerToken();
+        const headers = await resolveScopedCueMeshSseHeaders(origin, { Accept: 'text/event-stream' });
+        let instanceReset = lastOrigin !== undefined && (lastOrigin !== origin || lastToken !== token);
+        if (instanceReset) {
+          lastSeq = 0;
+          lastInstanceKey = null;
+        }
+        lastOrigin = origin;
+        lastToken = token;
+        try {
+          const statusHeaders = await resolveScopedCueMeshSseHeaders(origin, { Accept: 'application/json' });
+          const status = await globalThis.fetch(`${origin}/api/v1/daemon/status`, {
+            method: 'GET', headers: statusHeaders, signal: controller.signal,
+          });
+          if (status.ok) {
+            const body = await status.json() as { instance_id?: string; started_at?: string; pid?: number };
+            const key = `${body.instance_id ?? ''}|${body.started_at ?? ''}|${body.pid ?? ''}`;
+            if (key !== '||') {
+              if (lastInstanceKey !== null && lastInstanceKey !== key) {
+                lastSeq = 0;
+                instanceReset = true;
+              }
+              lastInstanceKey = key;
+            }
+          }
+        } catch {
+          // The stream remains the source of truth if the optional probe is unavailable.
+        }
+        const query = new URLSearchParams({ after: String(lastSeq), clientId });
+        const response = await globalThis.fetch(
+          `${origin}/api/v1/client/action-events/stream?${query}`,
+          { method: 'GET', redirect: 'error', cache: 'no-store', headers, signal: controller.signal },
+        );
+        if (!response.ok || !response.body) throw new Error(`HTTP ${response.status}`);
+        backoffMs = 750;
+        options?.onConnected?.({ reconnected: hasConnectedOnce, instanceReset });
+        hasConnectedOnce = true;
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        let pendingEventId: string | undefined;
+        while (!controller.signal.aborted) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
+          let boundary = buffer.indexOf('\n\n');
+          while (boundary !== -1) {
+            const chunk = buffer.slice(0, boundary);
+            buffer = buffer.slice(boundary + 2);
+            const dataLines: string[] = [];
+            for (const line of chunk.split('\n')) {
+              if (line.startsWith('id:')) pendingEventId = line.slice(3).trim();
+              else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim());
+            }
+            if (dataLines.length) {
+              try {
+                const event = parseClientActionCompletion(JSON.parse(dataLines.join('\n')), pendingEventId);
+                pendingEventId = undefined;
+                if (event && event.seq > lastSeq && (!event.clientId || event.clientId === clientId)) {
+                  lastSeq = event.seq;
+                  onEvent(event);
+                }
+              } catch {
+                pendingEventId = undefined;
+              }
+            }
+            boundary = buffer.indexOf('\n\n');
+          }
+        }
+        disconnected = !controller.signal.aborted;
+        reader.releaseLock();
+      } catch {
+        disconnected = !controller.signal.aborted;
+      }
+      if (disconnected) options?.onDisconnected?.();
+      if (controller.signal.aborted) break;
+      await new Promise(resolve => setTimeout(resolve, backoffMs));
+      backoffMs = Math.min(backoffMs * 2, 12_000);
+    }
+  };
+
+  void connectLoop();
+  return () => controller.abort();
 }
 
 export function subscribeClientSurfaceActions(

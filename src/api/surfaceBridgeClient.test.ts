@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   pushClientSurfaceActionResult,
   pushClientSurfaceState,
+  subscribeClientActionCompletions,
   resolveScopedCueMeshSseHeaders,
   subscribeClientSurfaceActions,
   type ClientSurfaceSnapshotPayload,
@@ -298,5 +299,52 @@ describe('surfaceBridgeClient', () => {
       { reconnected: true, instanceReset: false },
     ]);
     expect(received).toEqual(['act_5', 'act_reset_1', 'act_after_err']);
+  });
+
+  it('replays action completions with the cursor, filters clients, and reconnects', async () => {
+    vi.useFakeTimers();
+    let streamAttempt = 0;
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url.includes('/api/v1/daemon/status')) {
+        return new Response(JSON.stringify({ instance_id: 'inst-1', started_at: 't1', pid: 42 }), {
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      streamAttempt += 1;
+      const frame = streamAttempt === 1
+        ? 'id: 4\nevent: client.action.completed\ndata: {"seq":4,"event_type":"client.action.completed","action_id":"act_4","action":"save_automation","status":"succeeded","client_id":"client-1","result":{"saved":true},"created_at":"2027-01-01T00:00:00Z"}\n\n'
+        : 'id: 5\ndata: {"seq":5,"action_id":"other","action":"save_automation","status":"succeeded","client_id":"other","created_at":"2027-01-01T00:00:01Z"}\n\nid: 6\ndata: {"seq":6,"action_id":"act_6","action":"update_agent","status":"failed","client_id":"client-1","error":"agent_update_failed","created_at":"2027-01-01T00:00:02Z"}\n\n';
+      return new Response(frame, { headers: { 'content-type': 'text/event-stream' } });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const received: string[] = [];
+    const connected: Array<{ reconnected: boolean; instanceReset: boolean }> = [];
+    const disconnected = vi.fn();
+    const stop = subscribeClientActionCompletions('client-1', event => received.push(event.actionId), {
+      onConnected: info => connected.push(info),
+      onDisconnected: disconnected,
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(10);
+      expect(received).toEqual(['act_4']);
+      expect(connected).toEqual([{ reconnected: false, instanceReset: false }]);
+      expect(disconnected).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(750);
+      expect(received).toEqual(['act_4', 'act_6']);
+      expect(connected).toEqual([
+        { reconnected: false, instanceReset: false },
+        { reconnected: true, instanceReset: false },
+      ]);
+      const streamUrls = fetchMock.mock.calls
+        .map(([url]) => url)
+        .filter(url => url.includes('/api/v1/client/action-events/stream'));
+      expect(streamUrls).toEqual([
+        'http://127.0.0.1:4321/api/v1/client/action-events/stream?after=0&clientId=client-1',
+        'http://127.0.0.1:4321/api/v1/client/action-events/stream?after=4&clientId=client-1',
+      ]);
+    } finally {
+      stop();
+      vi.useRealTimers();
+    }
   });
 });

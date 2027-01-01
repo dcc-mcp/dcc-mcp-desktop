@@ -2,7 +2,11 @@ import { act, createElement } from 'react';
 import { create } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
-import { pushClientSurfaceActionResult, pushClientSurfaceState, subscribeClientSurfaceActions } from '../../api/surfaceBridgeClient';
+import {
+  pushClientSurfaceActionResult,
+  pushClientSurfaceState,
+  subscribeClientSurfaceActions,
+} from '../../api/surfaceBridgeClient';
 import { cuemeshClient } from '../../api/cuemeshClient';
 import MainWorkbench from './MainWorkbench';
 import { MobileBottomNav } from '../../components/mobile/MobileBottomNav';
@@ -13,9 +17,11 @@ import { RightMultiTabPane } from './RightMultiTabPane';
 import type { ChatLayout } from './useChatLayout';
 import type { WorkbenchThread } from '../../types/workbench';
 
+const { subscribeCompletions } = vi.hoisted(() => ({ subscribeCompletions: vi.fn(() => () => {}) }));
 vi.mock('../../api/surfaceBridgeClient', () => ({
   pushClientSurfaceActionResult: vi.fn(async () => true),
   pushClientSurfaceState: vi.fn(async () => true),
+  subscribeClientActionCompletions: subscribeCompletions,
   subscribeClientSurfaceActions: vi.fn(() => () => {}),
 }));
 vi.mock('../../api/workbenchCommands', () => ({
@@ -223,6 +229,7 @@ it('emits accepted and final receipts for async plugin, automation, and agent ac
     bootstrapEcosystem: vi.fn(),
     refreshNeedsYouCount: vi.fn(),
   });
+  window.innerWidth = 1080;
   act(() => { view = create(createElement(MainWorkbench)); });
   const onAction = vi.mocked(subscribeClientSurfaceActions).mock.calls[0][0];
   const dispatch = (seq: number, action: string, params: Record<string, unknown>) => act(() => {
@@ -231,12 +238,23 @@ it('emits accepted and final receipts for async plugin, automation, and agent ac
   dispatch(101, 'install_plugin', { plugin_id: 'github' });
   dispatch(102, 'save_automation', { name: 'Nightly', prompt: 'Review', schedule_expr: '0 2 * * *', agent_id: 'lead' });
   dispatch(103, 'update_agent', { agent_id: 'lead', name: 'Lead Updated', model: 'new-model' });
+  const onCompletion = (subscribeCompletions.mock.calls[0] as unknown as [
+    string,
+    (event: Record<string, unknown>) => void,
+  ])[1];
+  for (const [actionId, action] of [['async-101', 'install_plugin'], ['async-102', 'save_automation'], ['async-103', 'update_agent']] as const) {
+    onCompletion({
+      seq: Number(actionId.slice(-3)), eventType: 'client.action.completed', actionId, action,
+      status: 'succeeded', clientId: 'test-client', operationId: null, result: { status: 'succeeded' },
+      error: null, createdAt: new Date().toISOString(),
+    });
+  }
   await act(async () => { await Promise.resolve(); await Promise.resolve(); });
 
-  expect(plugin).toHaveBeenCalledWith('github');
+  expect(plugin).toHaveBeenCalledWith('github', expect.objectContaining({ actionId: 'async-101' }));
   expect(automation).toHaveBeenCalledWith(expect.objectContaining({ name: 'Nightly', scheduleExpr: '0 2 * * *' }));
   expect(updateProfile).toHaveBeenCalledWith('lead', expect.objectContaining({ name: 'Lead Updated' }));
-  expect(setModel).toHaveBeenCalledWith('lead', 'new-model');
+  expect(setModel).toHaveBeenCalledWith('lead', 'new-model', expect.objectContaining({ actionId: 'async-103' }));
   const receipts = vi.mocked(pushClientSurfaceActionResult).mock.calls.map(([payload]) => payload);
   for (const id of ['async-101', 'async-102', 'async-103']) {
     const rows = receipts.filter((payload) => payload.actionId === id);

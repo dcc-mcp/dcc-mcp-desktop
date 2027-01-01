@@ -131,6 +131,12 @@ export interface CueMeshRuntimeSummary {
   features?: Record<string, unknown> | null;
 }
 
+export interface CueMeshActionCorrelation {
+  actionId: string;
+  clientId: string;
+  action: string;
+}
+
 export function isUnsupportedSessionApiError(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error ?? '');
   return /CueMesh HTTP 404[^\n]*\/api\/v1\/sessions(?:[/?)]|$)/i.test(message);
@@ -889,14 +895,21 @@ export class CueMeshClient {
    * the person picked in chat. Separate from `updateAgentProfile` because that
    * payload is validated to four fields only.
    */
-  async setAgentModel(agentId: string, model: string): Promise<void> {
+  async setAgentModel(agentId: string, model: string, correlation?: CueMeshActionCorrelation): Promise<void> {
     const generation = this.endpointGeneration;
     const revision = await withModelDeadline(8000, async signal => {
       const current = await this.readAgentModel(agentId, signal);
       if (generation !== this.endpointGeneration || signal.aborted) throw new Error('CueMesh endpoint changed');
       const saved = await this.requestJson<{ id?: string; model?: string }>(`/api/v1/agents/${encodeURIComponent(agentId)}`, {
         method: 'PATCH', signal, redirect: 'error',
-        extraHeaders: { 'If-Match': `"${current.revision}"` },
+        extraHeaders: {
+          'If-Match': `"${current.revision}"`,
+          ...(correlation && {
+            'x-cuemesh-action-id': correlation.actionId,
+            'x-cuemesh-client-id': correlation.clientId,
+            'x-cuemesh-action': correlation.action,
+          }),
+        },
         jsonBody: { model },
       });
       if (saved.data?.id !== agentId || saved.data?.model !== model ||
@@ -914,6 +927,7 @@ export class CueMeshClient {
   async updateAgentProfile(
     agentId: string,
     profile: { name: string; avatar: string; description: string; instructions: string },
+    correlation?: CueMeshActionCorrelation,
   ): Promise<void> {
     const generation = this.endpointGeneration;
     const current = await this.requestJson<Record<string, unknown>>(
@@ -924,7 +938,14 @@ export class CueMeshClient {
     }
     await this.requestJson(`/api/v1/agents/${encodeURIComponent(agentId)}`, {
       method: 'PATCH',
-      extraHeaders: { 'If-Match': `"${current.etag}"` },
+      extraHeaders: {
+        'If-Match': `"${current.etag}"`,
+        ...(correlation && {
+          'x-cuemesh-action-id': correlation.actionId,
+          'x-cuemesh-client-id': correlation.clientId,
+          'x-cuemesh-action': correlation.action,
+        }),
+      },
       jsonBody: profile,
     });
   }
@@ -2755,78 +2776,133 @@ export class CueMeshClient {
     }
   }
 
-  async installPlugin(pluginId: string): Promise<StudioPluginEntry[]> {
-    const resp = await fetch(
-      `${this.studioBridgeUrl}/api/plugins/${encodeURIComponent(pluginId)}/install`,
-      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' },
-    );
-    if (!resp.ok) throw new Error(`Install plugin HTTP ${resp.status}`);
-    const body = (await resp.json()) as { plugins?: StudioPluginEntry[] };
-    return Array.isArray(body.plugins) ? body.plugins : [];
-  }
-
-  async installRemoteMcpPlugin(entry: RemoteMcpRegistryEntry): Promise<StudioPluginEntry[]> {
-    const resp = await fetch(`${this.studioBridgeUrl}/api/plugins/install-remote`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        id: entry.id,
-        name: entry.name,
-        version: entry.version,
-        description: entry.description || '',
-        endpoint: entry.remotes?.[0]?.endpoint || '',
-      }),
-    });
-    if (!resp.ok) throw new Error(`Install remote MCP plugin HTTP ${resp.status}`);
-    const body = (await resp.json()) as { plugins?: StudioPluginEntry[] };
-    return Array.isArray(body.plugins) ? body.plugins : [];
-  }
-
-  async uninstallPlugin(pluginId: string): Promise<StudioPluginEntry[]> {
-    const resp = await fetch(
-      `${this.studioBridgeUrl}/api/plugins/${encodeURIComponent(pluginId)}/uninstall`,
-      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' },
-    );
-    if (!resp.ok) {
-      const err = (await resp.json().catch(() => ({}))) as { error?: string };
-      throw new Error(err.error || `Uninstall plugin HTTP ${resp.status}`);
+  private async publishClientActionCompletion(
+    correlation: CueMeshActionCorrelation | undefined,
+    action: string,
+    status: 'succeeded' | 'failed',
+    result?: Record<string, unknown>,
+    error?: string,
+  ): Promise<void> {
+    if (!correlation) return;
+    try {
+      await fetch(`${this.baseUrl}/api/v1/client/action-events`, {
+        method: 'POST',
+        redirect: 'error',
+        headers: this.headers(true),
+        body: JSON.stringify({
+          action_id: correlation.actionId,
+          action,
+          status,
+          client_id: correlation.clientId,
+          result,
+          error,
+        }),
+      });
+    } catch {
+      // The Studio Bridge mutation remains authoritative when CueMesh is restarting.
     }
-    const body = (await resp.json()) as { plugins?: StudioPluginEntry[] };
-    return Array.isArray(body.plugins) ? body.plugins : [];
+  }
+
+  private async runCorrelatedPluginAction<T>(
+    correlation: CueMeshActionCorrelation | undefined,
+    action: string,
+    operation: () => Promise<T>,
+    result: (value: T) => Record<string, unknown>,
+  ): Promise<T> {
+    try {
+      const value = await operation();
+      await this.publishClientActionCompletion(correlation, action, 'succeeded', result(value));
+      return value;
+    } catch (error) {
+      await this.publishClientActionCompletion(correlation, action, 'failed', undefined, 'plugin_action_failed');
+      throw error;
+    }
+  }
+
+  async installPlugin(pluginId: string, correlation?: CueMeshActionCorrelation): Promise<StudioPluginEntry[]> {
+    return this.runCorrelatedPluginAction(correlation, 'install_plugin', async () => {
+      const resp = await fetch(
+        `${this.studioBridgeUrl}/api/plugins/${encodeURIComponent(pluginId)}/install`,
+        { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' },
+      );
+      if (!resp.ok) throw new Error(`Install plugin HTTP ${resp.status}`);
+      const body = (await resp.json()) as { plugins?: StudioPluginEntry[] };
+      return Array.isArray(body.plugins) ? body.plugins : [];
+    }, plugins => ({ plugin_id: pluginId, installed: true, plugin_count: plugins.length }));
+  }
+
+  async installRemoteMcpPlugin(entry: RemoteMcpRegistryEntry, correlation?: CueMeshActionCorrelation): Promise<StudioPluginEntry[]> {
+    return this.runCorrelatedPluginAction(correlation, 'install_plugin', async () => {
+      const resp = await fetch(`${this.studioBridgeUrl}/api/plugins/install-remote`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: entry.id,
+          name: entry.name,
+          version: entry.version,
+          description: entry.description || '',
+          endpoint: entry.remotes?.[0]?.endpoint || '',
+        }),
+      });
+      if (!resp.ok) throw new Error(`Install remote MCP plugin HTTP ${resp.status}`);
+      const body = (await resp.json()) as { plugins?: StudioPluginEntry[] };
+      return Array.isArray(body.plugins) ? body.plugins : [];
+    }, plugins => ({ plugin_id: entry.id, installed: true, plugin_count: plugins.length }));
+  }
+
+  async uninstallPlugin(pluginId: string, correlation?: CueMeshActionCorrelation): Promise<StudioPluginEntry[]> {
+    return this.runCorrelatedPluginAction(correlation, 'uninstall_plugin', async () => {
+      const resp = await fetch(
+        `${this.studioBridgeUrl}/api/plugins/${encodeURIComponent(pluginId)}/uninstall`,
+        { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' },
+      );
+      if (!resp.ok) {
+        const err = (await resp.json().catch(() => ({}))) as { error?: string };
+        throw new Error(err.error || `Uninstall plugin HTTP ${resp.status}`);
+      }
+      const body = (await resp.json()) as { plugins?: StudioPluginEntry[] };
+      return Array.isArray(body.plugins) ? body.plugins : [];
+    }, plugins => ({ plugin_id: pluginId, installed: false, plugin_count: plugins.length }));
   }
 
   async togglePlugin(
     pluginId: string,
     params: { enabled?: boolean; boundAgentIds?: string[] },
+    correlation?: CueMeshActionCorrelation,
   ): Promise<StudioPluginEntry[]> {
-    const resp = await fetch(
-      `${this.studioBridgeUrl}/api/plugins/${encodeURIComponent(pluginId)}/toggle`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(params),
-      },
-    );
-    if (!resp.ok) throw new Error(`Toggle plugin HTTP ${resp.status}`);
-    const body = (await resp.json()) as { plugins?: StudioPluginEntry[] };
-    return Array.isArray(body.plugins) ? body.plugins : [];
+    return this.runCorrelatedPluginAction(correlation, 'toggle_plugin', async () => {
+      const resp = await fetch(
+        `${this.studioBridgeUrl}/api/plugins/${encodeURIComponent(pluginId)}/toggle`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(params),
+        },
+      );
+      if (!resp.ok) throw new Error(`Toggle plugin HTTP ${resp.status}`);
+      const body = (await resp.json()) as { plugins?: StudioPluginEntry[] };
+      return Array.isArray(body.plugins) ? body.plugins : [];
+    }, plugins => ({ plugin_id: pluginId, enabled: params.enabled === true, plugin_count: plugins.length }));
   }
 
   async configurePlugin(
     pluginId: string,
     params: { endpoint?: string; secretValue?: string; boundAgentIds?: string[] },
+    correlation?: CueMeshActionCorrelation,
   ): Promise<StudioPluginEntry[]> {
-    const resp = await fetch(
-      `${this.studioBridgeUrl}/api/plugins/${encodeURIComponent(pluginId)}/configure`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(params),
-      },
-    );
-    if (!resp.ok) throw new Error(`Configure plugin HTTP ${resp.status}`);
-    const body = (await resp.json()) as { plugins?: StudioPluginEntry[] };
-    return Array.isArray(body.plugins) ? body.plugins : [];
+    return this.runCorrelatedPluginAction(correlation, 'configure_plugin', async () => {
+      const resp = await fetch(
+        `${this.studioBridgeUrl}/api/plugins/${encodeURIComponent(pluginId)}/configure`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(params),
+        },
+      );
+      if (!resp.ok) throw new Error(`Configure plugin HTTP ${resp.status}`);
+      const body = (await resp.json()) as { plugins?: StudioPluginEntry[] };
+      return Array.isArray(body.plugins) ? body.plugins : [];
+    }, plugins => ({ plugin_id: pluginId, configured: true, plugin_count: plugins.length }));
   }
 
   async listDccSceneObjects(dcc: string): Promise<DccSceneObjectItem[]> {
@@ -2951,6 +3027,7 @@ export class CueMeshClient {
     prompt: string;
     notifyBotBindingId?: string | null;
     enabled?: boolean;
+    correlation?: CueMeshActionCorrelation;
   }): Promise<StudioAutomationJob[]> {
     const targetAgent = params.agentId || 'voxy-lead';
     try {
@@ -2958,6 +3035,11 @@ export class CueMeshClient {
         schedules?: Array<Record<string, unknown>>;
       }>(`/api/v1/personal/${encodeURIComponent(targetAgent)}/schedules`, {
         method: 'POST',
+        extraHeaders: params.correlation ? {
+          'x-cuemesh-action-id': params.correlation.actionId,
+          'x-cuemesh-client-id': params.correlation.clientId,
+          'x-cuemesh-action': params.correlation.action,
+        } : undefined,
         jsonBody: {
           id: params.id,
           name: params.name,

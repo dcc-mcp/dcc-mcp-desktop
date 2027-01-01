@@ -35,7 +35,9 @@ import { subscribeArtifactWorkspaceEvents } from '../../api/artifactsClient';
 import {
   pushClientSurfaceActionResult,
   pushClientSurfaceState,
+  subscribeClientActionCompletions,
   subscribeClientSurfaceActions,
+  type ClientActionCompletionEvent,
   type ClientSurfaceSnapshotPayload,
   type ClientSurfaceActionResultPayload,
   type SurfaceActionSource,
@@ -90,6 +92,7 @@ import { resolveFriendlyDccName, type UpdatableEcosystemItem } from '../../lib/p
 import { resolveWorkbenchHost, useWorkbenchStore } from '../../stores/useWorkbenchStore';
 import { AssistantAvatar } from '../../components/AssistantAvatar';
 import { useTranslation } from 'react-i18next';
+import { ClientActionCompletionTracker } from '../../lib/clientActionCompletionTracker';
 import type { RailViewId } from '../../types/workbench';
 import PetApp from '../pet/PetApp';
 import { CenterChatPane } from './CenterChatPane';
@@ -105,6 +108,26 @@ import { useExternalSessionsStore } from '../../stores/useExternalSessionsStore'
 import { FeedView } from './FeedView';
 import { InstanceSidebar } from './InstanceSidebar';
 import { MuseGoalsDrawer } from './MuseGoalsDrawer';
+
+function unknownClientActionCompletion(
+  actionId: string,
+  reason: string,
+  action = 'unknown',
+  clientId?: string,
+): ClientActionCompletionEvent {
+  return {
+    seq: 0,
+    eventType: 'client.action.completed',
+    actionId,
+    action,
+    status: 'unknown',
+    clientId: clientId ?? null,
+    operationId: null,
+    result: { status: 'unknown' },
+    error: reason,
+    createdAt: new Date().toISOString(),
+  };
+}
 const PersonalAgentProfileModal = lazy(() =>
   import('./PersonalAgentProfileModal').then((m) => ({ default: m.PersonalAgentProfileModal })),
 );
@@ -568,6 +591,30 @@ export default function MainWorkbench() {
 
   // Execute agent-dispatched UI actions & schedule refresh notifications from CueMesh in real time.
   const actionEpochRef = useRef(0);
+  const completionTrackerRef = useRef(new ClientActionCompletionTracker());
+
+  useEffect(() => {
+    if (!cuemeshOnline || !desktopSurface) return undefined;
+    const stop = subscribeClientActionCompletions(clientId, (event) => {
+      completionTrackerRef.current.resolve(event);
+    }, {
+      onConnected: ({ instanceReset }) => {
+        if (!instanceReset) return;
+        completionTrackerRef.current.resolveUnknown(
+          (actionId, reason) => unknownClientActionCompletion(actionId, reason, 'unknown', clientId),
+          'cue_mesh_reset',
+        );
+      },
+    });
+    return () => {
+      stop();
+      completionTrackerRef.current.resolveUnknown(
+        (actionId, reason) => unknownClientActionCompletion(actionId, reason, 'unknown', clientId),
+        'completion_stream_closed',
+      );
+    };
+  }, [clientId, cuemeshOnline, desktopSurface]);
+
   useEffect(() => {
     if (!cuemeshOnline) return undefined;
     const epoch = ++actionEpochRef.current;
@@ -646,12 +693,43 @@ export default function MainWorkbench() {
         const run = (action: Promise<ScopedResult>) => {
           void action.then(report, () => report({ ok: false, error: 'action_failed' }));
         };
-        const runAccepted = (action: Promise<ScopedResult>) => {
+        const waitForCompletion = (actionId: string, current: () => boolean) => {
+          const completion = completionTrackerRef.current.wait(
+            actionId,
+            (id, reason) => unknownClientActionCompletion(id, reason, ev.action, clientId),
+          );
+          if (!current()) completion.cancel();
+          return completion;
+        };
+        const runAccepted = (action: Promise<ScopedResult>, awaitCompletion = false) => {
           report({ ok: true, result: { status: 'accepted' } });
-          void action.then((terminal) => report({
-            ...terminal,
-            result: { status: terminal.ok ? 'succeeded' : 'failed', ...terminal.result },
-          }), () => report({ ok: false, error: 'action_failed', result: { status: 'failed' } }));
+          const completion = awaitCompletion ? waitForCompletion(ev.id, connected) : null;
+          void action.then((terminal) => {
+            if (!completion) {
+              report({
+                ...terminal,
+                result: { status: terminal.ok ? 'succeeded' : 'failed', ...terminal.result },
+              });
+              return;
+            }
+            const reportCompletion = (event: ClientActionCompletionEvent) => {
+              if (event.status === 'succeeded') {
+                report({ ok: true, result: { status: 'succeeded', ...(event.result ?? terminal.result) } });
+              } else if (event.status === 'failed') {
+                report({
+                  ok: false,
+                  error: event.error || terminal.error || 'action_failed',
+                  result: { status: 'failed', ...(event.result ?? {}) },
+                });
+              } else {
+                report({ ok: false, error: event.error || 'completion_unknown', result: { status: 'unknown', ...(event.result ?? {}) } });
+              }
+            };
+            void completion.promise.then(reportCompletion);
+          }, () => {
+            completion?.cancel();
+            report({ ok: false, error: 'action_failed', result: { status: 'failed' } });
+          });
         };
         const params = ev.params ?? {};
         if (typeof params !== 'object' || Array.isArray(params)) {
@@ -882,10 +960,10 @@ export default function MainWorkbench() {
               report({ ok: false, error: 'missing_plugin_id' });
               break;
             }
-            runAccepted(cuemeshClient.installPlugin(pluginId).then((plugins) => {
+            runAccepted(cuemeshClient.installPlugin(pluginId, { actionId: ev.id, clientId, action: ev.action }).then((plugins) => {
               useWorkbenchStore.setState({ plugins });
               return { ok: true, result: { pluginId, installed: true, pluginCount: plugins.length } };
-            }).catch(error => ({ ok: false, error: error instanceof Error ? error.message : 'plugin_install_failed' })));
+            }).catch(() => ({ ok: false, error: 'plugin_install_failed' })), true);
             break;
           }
           case 'uninstall_plugin': {
@@ -898,10 +976,10 @@ export default function MainWorkbench() {
               report({ ok: false, error: 'missing_plugin_id' });
               break;
             }
-            runAccepted(cuemeshClient.uninstallPlugin(pluginId).then((plugins) => {
+            runAccepted(cuemeshClient.uninstallPlugin(pluginId, { actionId: ev.id, clientId, action: ev.action }).then((plugins) => {
               useWorkbenchStore.setState({ plugins });
               return { ok: true, result: { pluginId, installed: false, pluginCount: plugins.length } };
-            }).catch(error => ({ ok: false, error: error instanceof Error ? error.message : 'plugin_uninstall_failed' })));
+            }).catch(() => ({ ok: false, error: 'plugin_uninstall_failed' })), true);
             break;
           }
           case 'toggle_plugin': {
@@ -919,10 +997,10 @@ export default function MainWorkbench() {
               : Array.isArray(params.boundAgentIds)
                 ? params.boundAgentIds.filter((id): id is string => typeof id === 'string').slice(0, 32)
                 : undefined;
-            runAccepted(cuemeshClient.togglePlugin(pluginId, { enabled: params.enabled, boundAgentIds }).then((plugins) => {
+            runAccepted(cuemeshClient.togglePlugin(pluginId, { enabled: params.enabled, boundAgentIds }, { actionId: ev.id, clientId, action: ev.action }).then((plugins) => {
               useWorkbenchStore.setState({ plugins });
               return { ok: true, result: { pluginId, enabled: params.enabled, pluginCount: plugins.length } };
-            }).catch(error => ({ ok: false, error: error instanceof Error ? error.message : 'plugin_toggle_failed' })));
+            }).catch(() => ({ ok: false, error: 'plugin_toggle_failed' })), true);
             break;
           }
           case 'configure_plugin': {
@@ -939,11 +1017,11 @@ export default function MainWorkbench() {
             if (typeof params.endpoint === 'string' && /^https?:\/\//i.test(params.endpoint)) configuration.endpoint = params.endpoint;
             if (Array.isArray(params.bound_agent_ids)) configuration.boundAgentIds = params.bound_agent_ids.filter((id): id is string => typeof id === 'string').slice(0, 32);
             else if (Array.isArray(params.boundAgentIds)) configuration.boundAgentIds = params.boundAgentIds.filter((id): id is string => typeof id === 'string').slice(0, 32);
-            runAccepted(cuemeshClient.configurePlugin(pluginId, configuration).then((plugins) => {
+            runAccepted(cuemeshClient.configurePlugin(pluginId, configuration, { actionId: ev.id, clientId, action: ev.action }).then((plugins) => {
               useWorkbenchStore.setState({ plugins });
               const configured = plugins.find(plugin => plugin.id === pluginId);
               return { ok: true, result: { pluginId, configured: Boolean(configured), enabled: configured?.enabled ?? false } };
-            }).catch(error => ({ ok: false, error: error instanceof Error ? error.message : 'plugin_configure_failed' })));
+            }).catch(() => ({ ok: false, error: 'plugin_configure_failed' })), true);
             break;
           }
           case 'save_automation': {
@@ -972,11 +1050,12 @@ export default function MainWorkbench() {
               scheduleLabel: typeof params.schedule_label === 'string' ? params.schedule_label : undefined,
               targetDcc: typeof params.target_dcc === 'string' ? params.target_dcc : null,
               enabled: typeof params.enabled === 'boolean' ? params.enabled : true,
+              correlation: { actionId: ev.id, clientId, action: ev.action },
             }).then((automations) => {
               useWorkbenchStore.setState({ automations });
               const saved = automations.find(job => job.name === name);
               return { ok: true, result: { automationId: saved?.id ?? null, name, count: automations.length } };
-            }).catch(error => ({ ok: false, error: error instanceof Error ? error.message : 'automation_save_failed' })));
+            }).catch(() => ({ ok: false, error: 'automation_save_failed' })), true);
             break;
           }
           case 'update_agent':
@@ -999,13 +1078,22 @@ export default function MainWorkbench() {
               instructions: typeof params.instructions === 'string' ? params.instructions : current.instructions,
             };
             runAccepted((async () => {
-              if (ev.action === 'update_agent') await cuemeshClient.updateAgentProfile(agentId, profile);
-              if (model) await cuemeshClient.setAgentModel(agentId, model);
+              if (ev.action === 'update_agent') {
+                if (model) await cuemeshClient.updateAgentProfile(agentId, profile);
+                else await cuemeshClient.updateAgentProfile(
+                  agentId,
+                  profile,
+                  { actionId: ev.id, clientId, action: ev.action },
+                );
+              }
+              if (model) {
+                await cuemeshClient.setAgentModel(agentId, model, { actionId: ev.id, clientId, action: ev.action });
+              }
               const agents = await cuemeshClient.listAgents();
               useWorkbenchStore.setState({ cuemeshAgents: agents });
               const updated = agents.find(agent => agent.id === agentId);
               return { ok: true, result: { agentId, name: updated?.name ?? profile.name, model: (updated?.model ?? model) || null } };
-            })().catch(error => ({ ok: false, error: error instanceof Error ? error.message : 'agent_update_failed' })));
+            })().catch(() => ({ ok: false, error: 'agent_update_failed' })), true);
             break;
           }
           case 'schedules_updated': {
