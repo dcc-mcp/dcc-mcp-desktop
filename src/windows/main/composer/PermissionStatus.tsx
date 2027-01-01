@@ -2,7 +2,24 @@ import { useTranslation } from 'react-i18next';
 import { useSessionPolicyStore, sameSessionPolicyScope, sessionPolicyScope } from '../../../stores/sessionPolicy';
 import { includesFullAccess } from '../../../stores/foregroundPolicy';
 import { draftPermissionChoice, useWorkbenchStore } from '../../../stores/useWorkbenchStore';
-import { scopedExecutionSandbox, type SessionPolicy, type SessionPolicyChoice } from '../../../api/sessionPolicy';
+import { scopedExecutionSandbox, type ObservedReadOnly, type SessionPolicy, type SessionPolicyChoice } from '../../../api/sessionPolicy';
+
+/** A trusted, scope-matched native readback reveals the bounded sandbox even
+ * when no preference was ever configured (for example the read-only first task).
+ * Never elevates a session: only exact read-only / on-request qualifies, and
+ * full access still fails closed. Interactive bounded engines may still ask for
+ * approval, so this is display-only evidence, never a no-prompt choice. */
+export function effectiveReadOnlySelection(policy: SessionPolicy): ObservedReadOnly {
+  if (policy.revoked || policy.sync_state !== 'effective' || policy.last_source !== 'native_readback' ||
+      !policy.proven_callable || (policy.execution_class !== 'interactive_bounded' &&
+      policy.execution_class !== 'scoped_non_interactive')) return null;
+  const effective = policy.effective;
+  if (effective?.sandbox !== 'read-only' || effective.permission_mode !== 'read-only' ||
+      effective.approval_policy !== 'on-request') return null;
+  if (policy.desired?.sandbox === 'workspace-write' || policy.configured) return null;
+  if (includesFullAccess(policy) || includesFullAccess({ ...policy, configured: effective, effective: null })) return null;
+  return 'effectiveReadOnly';
+}
 
 export function policySelection(policy: SessionPolicy): SessionPolicyChoice | null {
   const values = policy.configured;
@@ -45,7 +62,8 @@ export function usePermissionStatus(session: string | null, agent: string, locke
   }
   if (locked || scope && !record) return { title, label: '', elevated: false };
   if (full) return { title, label: t('accessReview.title'), elevated: true };
+  const observed = record ? effectiveReadOnlySelection(record) : null;
   const label = !scope ? (draft === 'workspace-write' ? 'workspaceDefault' : draft) :
-    record ? policySelection(record) : null;
+    record ? policySelection(record) ?? observed : null;
   return { title, label: label ? t('executionPolicy.' + label) : '', elevated: false };
 }
