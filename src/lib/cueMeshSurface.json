@@ -12,7 +12,14 @@
     "get_appearance",
     "set_appearance",
     "switch_workspace_mode",
-    "refresh_feed"
+    "refresh_feed",
+    "install_plugin",
+    "uninstall_plugin",
+    "toggle_plugin",
+    "configure_plugin",
+    "save_automation",
+    "update_agent",
+    "set_agent_model"
   ],
   "views": ["home", "feed", "memory", "automations", "files", "plugins", "settings"],
   "modes": ["muse", "grok-bots", "codex-dots"]

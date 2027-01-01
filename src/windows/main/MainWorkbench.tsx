@@ -646,6 +646,13 @@ export default function MainWorkbench() {
         const run = (action: Promise<ScopedResult>) => {
           void action.then(report, () => report({ ok: false, error: 'action_failed' }));
         };
+        const runAccepted = (action: Promise<ScopedResult>) => {
+          report({ ok: true, result: { status: 'accepted' } });
+          void action.then((terminal) => report({
+            ...terminal,
+            result: { status: terminal.ok ? 'succeeded' : 'failed', ...terminal.result },
+          }), () => report({ ok: false, error: 'action_failed', result: { status: 'failed' } }));
+        };
         const params = ev.params ?? {};
         if (typeof params !== 'object' || Array.isArray(params)) {
           report({ ok: false, error: 'invalid_params' });
@@ -863,6 +870,142 @@ export default function MainWorkbench() {
                 : { ok: false, error: 'stale' },
               () => ({ ok: false, result: { refreshed: false, query: query || null }, error: 'feed_refresh_failed' }),
             ));
+            break;
+          }
+          case 'install_plugin': {
+            const pluginId = typeof params.plugin_id === 'string'
+              ? params.plugin_id.trim()
+              : typeof params.pluginId === 'string'
+                ? params.pluginId.trim()
+                : '';
+            if (!pluginId) {
+              report({ ok: false, error: 'missing_plugin_id' });
+              break;
+            }
+            runAccepted(cuemeshClient.installPlugin(pluginId).then((plugins) => {
+              useWorkbenchStore.setState({ plugins });
+              return { ok: true, result: { pluginId, installed: true, pluginCount: plugins.length } };
+            }).catch(error => ({ ok: false, error: error instanceof Error ? error.message : 'plugin_install_failed' })));
+            break;
+          }
+          case 'uninstall_plugin': {
+            const pluginId = typeof params.plugin_id === 'string'
+              ? params.plugin_id.trim()
+              : typeof params.pluginId === 'string'
+                ? params.pluginId.trim()
+                : '';
+            if (!pluginId) {
+              report({ ok: false, error: 'missing_plugin_id' });
+              break;
+            }
+            runAccepted(cuemeshClient.uninstallPlugin(pluginId).then((plugins) => {
+              useWorkbenchStore.setState({ plugins });
+              return { ok: true, result: { pluginId, installed: false, pluginCount: plugins.length } };
+            }).catch(error => ({ ok: false, error: error instanceof Error ? error.message : 'plugin_uninstall_failed' })));
+            break;
+          }
+          case 'toggle_plugin': {
+            const pluginId = typeof params.plugin_id === 'string'
+              ? params.plugin_id.trim()
+              : typeof params.pluginId === 'string'
+                ? params.pluginId.trim()
+                : '';
+            if (!pluginId || typeof params.enabled !== 'boolean') {
+              report({ ok: false, error: 'invalid_plugin_toggle_params' });
+              break;
+            }
+            const boundAgentIds = Array.isArray(params.bound_agent_ids)
+              ? params.bound_agent_ids.filter((id): id is string => typeof id === 'string').slice(0, 32)
+              : Array.isArray(params.boundAgentIds)
+                ? params.boundAgentIds.filter((id): id is string => typeof id === 'string').slice(0, 32)
+                : undefined;
+            runAccepted(cuemeshClient.togglePlugin(pluginId, { enabled: params.enabled, boundAgentIds }).then((plugins) => {
+              useWorkbenchStore.setState({ plugins });
+              return { ok: true, result: { pluginId, enabled: params.enabled, pluginCount: plugins.length } };
+            }).catch(error => ({ ok: false, error: error instanceof Error ? error.message : 'plugin_toggle_failed' })));
+            break;
+          }
+          case 'configure_plugin': {
+            const pluginId = typeof params.plugin_id === 'string'
+              ? params.plugin_id.trim()
+              : typeof params.pluginId === 'string'
+                ? params.pluginId.trim()
+                : '';
+            if (!pluginId) {
+              report({ ok: false, error: 'missing_plugin_id' });
+              break;
+            }
+            const configuration: { endpoint?: string; boundAgentIds?: string[] } = {};
+            if (typeof params.endpoint === 'string' && /^https?:\/\//i.test(params.endpoint)) configuration.endpoint = params.endpoint;
+            if (Array.isArray(params.bound_agent_ids)) configuration.boundAgentIds = params.bound_agent_ids.filter((id): id is string => typeof id === 'string').slice(0, 32);
+            else if (Array.isArray(params.boundAgentIds)) configuration.boundAgentIds = params.boundAgentIds.filter((id): id is string => typeof id === 'string').slice(0, 32);
+            runAccepted(cuemeshClient.configurePlugin(pluginId, configuration).then((plugins) => {
+              useWorkbenchStore.setState({ plugins });
+              const configured = plugins.find(plugin => plugin.id === pluginId);
+              return { ok: true, result: { pluginId, configured: Boolean(configured), enabled: configured?.enabled ?? false } };
+            }).catch(error => ({ ok: false, error: error instanceof Error ? error.message : 'plugin_configure_failed' })));
+            break;
+          }
+          case 'save_automation': {
+            const name = typeof params.name === 'string' ? params.name.trim() : '';
+            const prompt = typeof params.prompt === 'string' ? params.prompt.trim() : '';
+            const scheduleExpr = typeof params.schedule_expr === 'string'
+              ? params.schedule_expr.trim()
+              : typeof params.scheduleExpr === 'string'
+                ? params.scheduleExpr.trim()
+                : '';
+            const agentId = typeof params.agent_id === 'string'
+              ? params.agent_id.trim()
+              : typeof params.agentId === 'string'
+                ? params.agentId.trim()
+                : st.activeAgentId || st.leadAgentId;
+            if (!name || !prompt || !scheduleExpr || !agentId) {
+              report({ ok: false, error: 'invalid_automation_params' });
+              break;
+            }
+            runAccepted(cuemeshClient.saveAutomation({
+              id: typeof params.id === 'string' ? params.id : undefined,
+              name,
+              prompt,
+              agentId,
+              scheduleExpr,
+              scheduleLabel: typeof params.schedule_label === 'string' ? params.schedule_label : undefined,
+              targetDcc: typeof params.target_dcc === 'string' ? params.target_dcc : null,
+              enabled: typeof params.enabled === 'boolean' ? params.enabled : true,
+            }).then((automations) => {
+              useWorkbenchStore.setState({ automations });
+              const saved = automations.find(job => job.name === name);
+              return { ok: true, result: { automationId: saved?.id ?? null, name, count: automations.length } };
+            }).catch(error => ({ ok: false, error: error instanceof Error ? error.message : 'automation_save_failed' })));
+            break;
+          }
+          case 'update_agent':
+          case 'set_agent_model': {
+            const agentId = typeof params.agent_id === 'string'
+              ? params.agent_id.trim()
+              : typeof params.agentId === 'string'
+                ? params.agentId.trim()
+                : '';
+            const model = typeof params.model === 'string' ? params.model.trim() : '';
+            const current = st.cuemeshAgents.find(agent => agent.id === agentId);
+            if (!agentId || !current || (ev.action === 'set_agent_model' && !model)) {
+              report({ ok: false, error: 'invalid_agent_update_params' });
+              break;
+            }
+            const profile = {
+              name: typeof params.name === 'string' ? params.name : current.name,
+              avatar: typeof params.avatar === 'string' ? params.avatar : (current.avatar || ''),
+              description: typeof params.description === 'string' ? params.description : current.description,
+              instructions: typeof params.instructions === 'string' ? params.instructions : current.instructions,
+            };
+            runAccepted((async () => {
+              if (ev.action === 'update_agent') await cuemeshClient.updateAgentProfile(agentId, profile);
+              if (model) await cuemeshClient.setAgentModel(agentId, model);
+              const agents = await cuemeshClient.listAgents();
+              useWorkbenchStore.setState({ cuemeshAgents: agents });
+              const updated = agents.find(agent => agent.id === agentId);
+              return { ok: true, result: { agentId, name: updated?.name ?? profile.name, model: (updated?.model ?? model) || null } };
+            })().catch(error => ({ ok: false, error: error instanceof Error ? error.message : 'agent_update_failed' })));
             break;
           }
           case 'schedules_updated': {

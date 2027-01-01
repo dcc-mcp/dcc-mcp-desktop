@@ -2,7 +2,8 @@ import { act, createElement } from 'react';
 import { create } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
-import { pushClientSurfaceState, subscribeClientSurfaceActions } from '../../api/surfaceBridgeClient';
+import { pushClientSurfaceActionResult, pushClientSurfaceState, subscribeClientSurfaceActions } from '../../api/surfaceBridgeClient';
+import { cuemeshClient } from '../../api/cuemeshClient';
 import MainWorkbench from './MainWorkbench';
 import { MobileBottomNav } from '../../components/mobile/MobileBottomNav';
 import { buildAppContractSnapshot } from '../../lib/appContract';
@@ -203,6 +204,44 @@ it('reads back repeated panel commands, preserves tabs and rejects a detached ow
   act(() => { view.unmount(); });
   expect(await response).toBeNull();
   expect(readWorkbenchPanels()).toBeNull();
+});
+
+it('emits accepted and final receipts for async plugin, automation, and agent actions', async () => {
+  const plugin = vi.spyOn(cuemeshClient, 'installPlugin').mockResolvedValue([]);
+  const automation = vi.spyOn(cuemeshClient, 'saveAutomation').mockResolvedValue([]);
+  const profile = { id: 'lead', name: 'Lead', avatar: '', description: 'old', instructions: 'old', model: 'old-model' };
+  const updateProfile = vi.spyOn(cuemeshClient, 'updateAgentProfile').mockResolvedValue();
+  const setModel = vi.spyOn(cuemeshClient, 'setAgentModel').mockResolvedValue();
+  vi.spyOn(cuemeshClient, 'listAgents').mockResolvedValue([profile] as never);
+  useWorkbenchStore.setState({
+    cuemeshOnline: true,
+    activeAgentId: 'lead',
+    leadAgentId: 'lead',
+    cuemeshAgents: [profile] as never,
+    activeThreadId: existing.id,
+    threads: [existing],
+    bootstrapEcosystem: vi.fn(),
+    refreshNeedsYouCount: vi.fn(),
+  });
+  act(() => { view = create(createElement(MainWorkbench)); });
+  const onAction = vi.mocked(subscribeClientSurfaceActions).mock.calls[0][0];
+  const dispatch = (seq: number, action: string, params: Record<string, unknown>) => act(() => {
+    onAction({ seq, id: `async-${seq}`, createdAt: new Date().toISOString(), action, params });
+  });
+  dispatch(101, 'install_plugin', { plugin_id: 'github' });
+  dispatch(102, 'save_automation', { name: 'Nightly', prompt: 'Review', schedule_expr: '0 2 * * *', agent_id: 'lead' });
+  dispatch(103, 'update_agent', { agent_id: 'lead', name: 'Lead Updated', model: 'new-model' });
+  await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+
+  expect(plugin).toHaveBeenCalledWith('github');
+  expect(automation).toHaveBeenCalledWith(expect.objectContaining({ name: 'Nightly', scheduleExpr: '0 2 * * *' }));
+  expect(updateProfile).toHaveBeenCalledWith('lead', expect.objectContaining({ name: 'Lead Updated' }));
+  expect(setModel).toHaveBeenCalledWith('lead', 'new-model');
+  const receipts = vi.mocked(pushClientSurfaceActionResult).mock.calls.map(([payload]) => payload);
+  for (const id of ['async-101', 'async-102', 'async-103']) {
+    const rows = receipts.filter((payload) => payload.actionId === id);
+    expect(rows.map((payload) => payload.result?.status)).toEqual(['accepted', 'succeeded']);
+  }
 });
 
 it.each([true, false])('reports a rail-free landing, then restores saved conversation collapse %s', async collapsed => {
