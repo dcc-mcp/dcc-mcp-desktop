@@ -6,6 +6,8 @@ export interface DccViewportInputAuthorization {
   windowHandle: number;
   observationId: string;
   accessibilityStateId: string;
+  /** DCC-CUA's native visibility proof. Physical input must fail closed when the target is covered. */
+  desktopUnobscured: boolean;
 }
 
 export function isDccViewportInputAuthorized(
@@ -19,6 +21,7 @@ export function isDccViewportInputAuthorized(
       && binding.taskId.trim()
       && binding.observationId.trim()
       && binding.accessibilityStateId.trim()
+      && binding.desktopUnobscured === true
       && Number.isSafeInteger(binding.processId)
       && binding.processId > 0
       && Number.isSafeInteger(binding.windowHandle)

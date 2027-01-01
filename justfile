@@ -80,6 +80,12 @@ fetch-sidecars-linux:
 check-versions:
     vx node scripts/ci/check-version.mjs
 
+check-dcc-cua-contract:
+    vx node scripts/ci/check-dcc-cua-contract.mjs --json
+
+record-dcc-cua-stagecut pid window_id output duration_ms="12000":
+    powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File scripts/ci/record-dcc-cua-stagecut.ps1 -ProcessId {{pid}} -WindowId {{window_id}} -Output "{{output}}" -DurationMs {{duration_ms}}
+
 check-rust:
     vx cargo check --manifest-path src-tauri/Cargo.toml
 
@@ -319,7 +325,7 @@ lint target="x86_64-unknown-linux-gnu": fmt-check (clippy target)
 
 build: build-frontend check-rust
 
-validate target="x86_64-unknown-linux-gnu": check-versions test-assistant-web test-maya-bound-live-diagnostics build-frontend fmt-check (clippy target) test-frontend (test-rust target) check-rust
+validate target="x86_64-unknown-linux-gnu": check-versions check-dcc-cua-contract test-assistant-web test-maya-bound-live-diagnostics build-frontend fmt-check (clippy target) test-frontend (test-rust target) check-rust
 
 desktop-smoke target: install (verify-static-sidecars target)
     {{ if os_family() == "windows" { "$env:RUSTUP_TOOLCHAIN = '1.98.0-x86_64-pc-windows-msvc'; " } else { "" } }}just build-voice-bridge {{target}}

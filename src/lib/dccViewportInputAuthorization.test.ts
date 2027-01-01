@@ -9,6 +9,7 @@ const valid = {
   windowHandle: 456,
   observationId: 'observation-1',
   accessibilityStateId: 'state-1',
+  desktopUnobscured: true,
 };
 
 describe('DCC viewport input authorization', () => {
@@ -22,5 +23,6 @@ describe('DCC viewport input authorization', () => {
     expect(isDccViewportInputAuthorized(valid, 124)).toBe(false);
     expect(isDccViewportInputAuthorized({ ...valid, windowHandle: 0 }, 123)).toBe(false);
     expect(isDccViewportInputAuthorized({ ...valid, observationId: '' }, 123)).toBe(false);
+    expect(isDccViewportInputAuthorized({ ...valid, desktopUnobscured: false }, 123)).toBe(false);
   });
 });
