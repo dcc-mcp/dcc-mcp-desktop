@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { RemoteDisplayGlyph, ThemeMoonGlyph, ThemeSunGlyph } from '../ui/choiceIcons';
 import {
@@ -21,7 +21,6 @@ import {
 import {
   creativeGoalById,
   firstTaskPrompt,
-  type CreativeGoalId,
 } from '../../lib/goalFirstOnboarding';
 import { executeGuidanceAction } from '../../lib/guidanceActions';
 import { useAssistantReadiness } from '../../lib/useAssistantReadiness';
@@ -146,6 +145,8 @@ export function OnboardingWizardModal() {
     tutorialsEnabled,
     microTourCompleted,
     wizardStep,
+    creativeGoal,
+    setCreativeGoal,
     closeWizard,
     setWizardStep,
     startMicroTour,
@@ -161,12 +162,6 @@ export function OnboardingWizardModal() {
 
   useOverlayOcclusion(wizardOpen);
 
-  const [creativeGoal, setCreativeGoal] = useState<CreativeGoalId | null>('inspect');
-  const goalRef = useRef(creativeGoal);
-  goalRef.current = creativeGoal;
-  useEffect(() => {
-    if (!wizardOpen) setCreativeGoal(goalRef.current);
-  }, [wizardOpen]);
   const locales = useMemo(() => getAvailableLocales(), []);
 
   useEffect(() => {

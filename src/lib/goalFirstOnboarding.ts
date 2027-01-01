@@ -152,14 +152,19 @@ export function deriveDetectedApps(params: DetectedAppEvidence): DetectedAppRow[
   const { detected, onlineInstances, offlineInstances = [], t } = params;
   const online = new Set(onlineInstances.map(id => id.toLowerCase()));
   const offline = new Set(offlineInstances.map(id => id.toLowerCase()));
-  const stateRank: Record<DetectedAppState, number> = {
+  // Evidence precedence: online > offline > bridge_installed > installed.
+  // Display order (callable, installed, detected, offline) is intentionally separate.
+  const statePrecedence: Record<DetectedAppState, number> = {
+    callable: 0, offline: 1, installed: 2, detected: 3,
+  };
+  const displayRank: Record<DetectedAppState, number> = {
     callable: 0, installed: 1, detected: 2, offline: 3,
   };
   const rows = new Map<string, DetectedAppRow>();
   const addRow = (id: string, state: DetectedAppState) => {
     const key = id.toLowerCase();
     const previous = rows.get(key);
-    if (previous && stateRank[previous.state] <= stateRank[state]) return;
+    if (previous && statePrecedence[previous.state] <= statePrecedence[state]) return;
     const name = previous?.name ?? appDisplayName(key);
     rows.set(key, {
       id: key,
@@ -173,21 +178,19 @@ export function deriveDetectedApps(params: DetectedAppEvidence): DetectedAppRow[
   for (const id of offline) addRow(id, 'offline');
   for (const app of detected) {
     if (!app.installed) continue;
-    addRow(
-      app.id,
-      online.has(app.id.toLowerCase())
-        ? 'callable'
+    const key = app.id.toLowerCase();
+    const state: DetectedAppState = online.has(key)
+      ? 'callable'
+      : offline.has(key)
+        ? 'offline'
         : app.bridge_installed
           ? 'installed'
-          : 'detected',
-    );
+          : 'detected';
+    addRow(app.id, state);
   }
   for (const id of online) addRow(id, 'callable');
 
-  return [...rows.values()].sort((a, b) => {
-    const rank: Record<DetectedAppState, number> = {
-      callable: 0, installed: 1, detected: 2, offline: 3,
-    };
-    return rank[a.state] - rank[b.state] || a.name.localeCompare(b.name);
-  });
+  return [...rows.values()].sort((a, b) =>
+    displayRank[a.state] - displayRank[b.state] || a.name.localeCompare(b.name),
+  );
 }

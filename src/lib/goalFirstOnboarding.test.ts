@@ -87,14 +87,14 @@ describe('goal-first onboarding evidence', () => {
     });
     expect(rows.map(row => [row.id, row.state])).toEqual([
       ['blender', 'callable'],
-      ['houdini', 'installed'],
       ['maya', 'installed'],
       ['unreal', 'detected'],
+      ['houdini', 'offline'],
     ]);
     expect(rows[1].label).toBe('guidance.wizard.pluginStateInstalled');
-    expect(rows[2].label).toBe('guidance.wizard.pluginStateInstalled');
-    expect(rows[3].label).toBe('guidance.wizard.pluginStateDetected');
-    expect(rows.some(row => row.state === 'offline')).toBe(false);
+    expect(rows[2].label).toBe('guidance.wizard.pluginStateDetected');
+    expect(rows[3].label).toBe('guidance.wizard.pluginStateOffline');
+    expect(rows[3].name).toBe('Houdini');
   });
 
   it('names online-only and offline-only instances from the catalog', () => {
