@@ -389,7 +389,11 @@
     "openedWindows": "Windows",
     "takeBack": "Take back",
     "handoffPrompt": "Complete the step on the isolated screen, then return control to the assistant.",
-    "owners": { "agent": "Assistant controls", "paused": "Assistant paused", "human": "You have control" },
+    "owners": {
+      "agent": "Assistant controls",
+      "paused": "Assistant paused",
+      "human": "You have control"
+    },
     "states": {
       "connecting": "Connecting",
       "ready": "Ready",
@@ -407,12 +411,23 @@
       "failed": "Failed",
       "clarify": "Needs clarification"
     },
-    "actions": { "pause": "Pause", "take": "Take over", "resume": "Return to assistant", "front": "Front", "side": "Side", "perspective": "Perspective" }
+    "actions": {
+      "pause": "Pause",
+      "take": "Take over",
+      "resume": "Return to assistant",
+      "front": "Front",
+      "side": "Side",
+      "perspective": "Perspective"
+    }
   },
   "screen": {
     "tabTitle": "Screen",
     "sourceLabel": "Source · {{source}}",
-    "sources": { "virtual": "Virtual display", "local": "Local", "remote": "Remote" }
+    "sources": {
+      "virtual": "Virtual display",
+      "local": "Local",
+      "remote": "Remote"
+    }
   },
   "cueMeshArtifacts": {
     "title": "CueMesh artifacts (MCP)",
@@ -545,7 +560,9 @@
     "more": "More ideas",
     "less": "Show fewer ideas",
     "sessionUnavailable": "The selected session is no longer available in the live roster.",
-    "discover": "Ideas"
+    "discover": "Ideas",
+    "firstTask": "Inspect a sample scene (read-only)",
+    "firstTaskDraft": "Inspect the currently connected sample scene in read-only mode. Report the scene name and object count only. Do not modify, create or delete anything."
   },
   "homeDiscovery": {
     "noAgents": "No available agents yet",
@@ -1929,27 +1946,27 @@
       "tour": "Complete the workbench tour"
     },
     "wizard": {
-      "step1Title": "How do you want to use DCC Buddy?",
-      "step1Sub": "Choose a work style. Change it later in Settings.",
+      "step1Title": "Start with a creative goal",
+      "step1Sub": "Choose what you want to accomplish. You can change this later anytime.",
       "openModeLabel": "Default Open Mode",
       "openModeDesc": "Choose whether new agent tabs open as structured chat or native CLI terminal.",
       "openModeChat": "Structured Chat",
       "openModeTerminal": "Native CLI Terminal",
-      "step2Title": "Choose your look & chat surface",
-      "step2Sub": "Preview as you choose.",
+      "step2Title": "Find your creative software",
+      "step2Sub": "We detect supported editors on this computer. Continue without one if none is running.",
       "themeSystem": "System",
       "themeDark": "Dark",
       "themeLight": "Light",
       "skinsCount": "{{count}} built-in chat skins",
-      "step3Title": "Auto-discovered agents & DCC stack",
-      "step3Sub": "Find installed agents and DCC apps.",
+      "step3Title": "Choose an assistant",
+      "step3Sub": "Pick an available assistant for your creative goal.",
       "platformReady": "Ready",
       "platformMissing": "Not detected",
       "platformAggregated": "Worktrees & thread history aggregated automatically",
       "dccStackLabel": "Primary DCC Stack (optional)",
       "dccOnlineCount": "online instances",
-      "step4Title": "Execution safety & reasoning defaults",
-      "step4Sub": "Choose the default confirmation mode.",
+      "step4Title": "Try a safe first task",
+      "step4Sub": "Run one safe, read-only scene inspection to see a real result.",
       "permApprovalTitle": "Ask before high-impact actions",
       "permApprovalDesc": "Ask before high-impact actions.",
       "permAutoTitle": "Auto-run inside trusted workspace",
@@ -1957,14 +1974,37 @@
       "reasoningLabel": "Default Reasoning Display",
       "reasoningCalm": "Calm Summary (Default)",
       "reasoningMinimal": "Minimal Compact",
-      "readyNote": "Reopen it anytime from the sidebar ? menu.",
+      "readyNote": "Reopen this setup from the Getting Started checklist or the sidebar ? menu. Nothing is installed or changed without your consent.",
       "skip": "Skip setup",
       "back": "Back",
       "continue": "Continue",
       "finish": "Enter Workbench",
       "dccSetupTip": "Online DCCs connect automatically. Add others in Settings.",
       "dccSetupNowBtn": "Configure Selected DCC →",
-      "dccStudioDiscoveryBtn": "Studio Discovery & Deploy"
+      "dccStudioDiscoveryBtn": "Studio Discovery & Deploy",
+      "goalFirstIntro": "Tell us what you want to create. Your assistant makes a plan, and an app connector reads or edits the creative software you choose.",
+      "goalFirstHint": "Pick a goal to get a clear first result. Technical setup stays optional.",
+      "goal": "What would you like to do first?",
+      "pluginStateDetected": "Detected on this computer",
+      "pluginStateInstalled": "Connector installed",
+      "pluginStateConnected": "Connected to gateway",
+      "pluginStateCallable": "Ready to inspect a scene",
+      "pluginStateOffline": "Offline or unsupported",
+      "pluginStateSetup": "Open setup",
+      "pluginStateContinue": "Continue without an editor",
+      "pluginStateNoEditor": "No supported editor detected yet",
+      "pluginStateRecovery": "Retry detection",
+      "firstTaskTitle": "Inspect one disposable scene (read-only)",
+      "firstTaskDesc": "Ask your assistant to read the scene name and object count. Nothing in your project is modified.",
+      "firstTaskButton": "Run read-only inspection",
+      "firstTaskRunning": "Inspecting…",
+      "firstTaskDone": "First result verified",
+      "firstTaskNext": "Next suggested task: plan your first creation step",
+      "firstTaskUnavailable": "Assistant or editor not ready. You can retry, pick another assistant, or continue later.",
+      "firstTaskContinue": "Open Workbench",
+      "firstTaskRecovery": "Check assistant connection",
+      "advanced": "Advanced details (optional)",
+      "advancedHint": "MCP, Skills and Gateway terms are only shown here."
     },
     "tour": {
       "step1Title": "Start a new agent thread here",
@@ -2005,7 +2045,10 @@
       "actCreate": "Create",
       "actTour": "Explore",
       "actConfigure": "Configure",
-      "actView": "View"
+      "actView": "View",
+      "firstTask": "Verify a safe first read-only task",
+      "actFirstTask": "Try it now",
+      "firstTaskResult": "Read-only scene inspection completed without editing the scene."
     },
     "whatsNew": {
       "title": "What's New",

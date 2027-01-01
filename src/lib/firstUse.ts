@@ -8,6 +8,12 @@ export function completedReply(turn: Pick<ChatTurn, 'kind' | 'userText' | 'strea
     !!turn.userText?.trim() && (!!turn.replyMarkdown?.trim() || !!turn.replyPictures?.length);
 }
 
+export const FIRST_TASK_PROMPT_MARKER = '[dcc-buddy-first-task]';
+
+export function isFirstTaskPrompt(text: string): boolean {
+  return text.includes(FIRST_TASK_PROMPT_MARKER);
+}
+
 export function wizardProgress(step: unknown) {
   return typeof step === 'number' && Number.isInteger(step) && step >= 1 && step <= 4 ? step : 1;
 }

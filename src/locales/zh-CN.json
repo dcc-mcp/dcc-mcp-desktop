@@ -389,7 +389,11 @@
     "openedWindows": "窗口",
     "takeBack": "收回",
     "handoffPrompt": "请在隔离屏幕中完成当前步骤，然后交还助手继续执行。",
-    "owners": { "agent": "助手控制中", "paused": "助手已暂停", "human": "你已接手" },
+    "owners": {
+      "agent": "助手控制中",
+      "paused": "助手已暂停",
+      "human": "你已接手"
+    },
     "states": {
       "connecting": "连接中",
       "ready": "已就绪",
@@ -407,12 +411,23 @@
       "failed": "失败",
       "clarify": "待澄清"
     },
-    "actions": { "pause": "暂停", "take": "接手", "resume": "交还助手", "front": "正面", "side": "侧面", "perspective": "透视" }
+    "actions": {
+      "pause": "暂停",
+      "take": "接手",
+      "resume": "交还助手",
+      "front": "正面",
+      "side": "侧面",
+      "perspective": "透视"
+    }
   },
   "screen": {
     "tabTitle": "屏幕",
     "sourceLabel": "来源 · {{source}}",
-    "sources": { "virtual": "虚拟屏", "local": "本地", "remote": "远程" }
+    "sources": {
+      "virtual": "虚拟屏",
+      "local": "本地",
+      "remote": "远程"
+    }
   },
   "cueMeshArtifacts": {
     "title": "CueMesh 制品（MCP）",
@@ -545,7 +560,9 @@
     "more": "更多建议",
     "less": "收起建议",
     "sessionUnavailable": "所选会话已不在当前实时列表中，请刷新后重试。",
-    "discover": "灵感"
+    "discover": "灵感",
+    "firstTask": "只读检查示例场景",
+    "firstTaskDraft": "请以只读方式检查当前已连接的示例场景，只返回场景名称与对象数量，不要修改、创建或删除任何内容。"
   },
   "homeDiscovery": {
     "noAgents": "还没有可用 Agent",
@@ -1929,27 +1946,27 @@
       "tour": "完成工作台导览"
     },
     "wizard": {
-      "step1Title": "你希望如何使用 DCC Buddy？",
-      "step1Sub": "选择工作方式，之后可在设置里更改。",
+      "step1Title": "从创作目标开始",
+      "step1Sub": "选择你现在想完成的事，之后随时可以改。",
       "openModeLabel": "默认打开方式",
       "openModeDesc": "决定新建智能体标签页时默认进入对话流或终端 CLI。",
       "openModeChat": "格式化对话流",
       "openModeTerminal": "原生终端 CLI",
-      "step2Title": "选择你偏好的外观与对话质感",
-      "step2Sub": "边选边看效果。",
+      "step2Title": "发现本机创作软件",
+      "step2Sub": "自动检测本机支持的编辑器；没有打开或没有安装也可以继续。",
       "themeSystem": "跟随系统",
       "themeDark": "深色",
       "themeLight": "浅色",
       "skinsCount": "{{count}} 套内置对话皮肤",
-      "step3Title": "自动发现本地智能体与创作软件",
-      "step3Sub": "发现已安装的 Agent 和 DCC。",
+      "step3Title": "选择可用助手",
+      "step3Sub": "选择适合当前创作目标的可用助手。",
       "platformReady": "已就绪",
       "platformMissing": "未检测到",
       "platformAggregated": "已自动聚合工作树与历史对话",
       "dccStackLabel": "常用 DCC 软件栈（可选多选）",
       "dccOnlineCount": "个在线实例",
-      "step4Title": "设置执行安全边界与思考展示",
-      "step4Sub": "设置默认的确认方式。",
+      "step4Title": "完成一次安全只读体验",
+      "step4Sub": "运行一次安全的只读场景检查，获得第一个实际结果。",
       "permApprovalTitle": "高风险操作前询问确认",
       "permApprovalDesc": "高风险操作前先询问。",
       "permAutoTitle": "工作区内自动执行",
@@ -1957,14 +1974,37 @@
       "reasoningLabel": "默认思考过程展示",
       "reasoningCalm": "柔和摘要（默认）",
       "reasoningMinimal": "精简极速",
-      "readyNote": "随时从侧栏「?」重新打开。",
+      "readyNote": "随时可从「入门清单」或侧栏「?」重新打开。未经你的确认，不会自动安装软件或改动权限。",
       "skip": "跳过设置",
       "back": "上一步",
       "continue": "继续",
       "finish": "进入工作台",
       "dccSetupTip": "在线 DCC 会自动连接，其他软件可在设置中接入。",
       "dccSetupNowBtn": "立即配置选中 DCC →",
-      "dccStudioDiscoveryBtn": "工作室自动发现与部署"
+      "dccStudioDiscoveryBtn": "工作室自动发现与部署",
+      "goalFirstIntro": "先告诉我们你想创作什么。助手负责规划，应用连接器负责读取或修改你选中的创作软件。",
+      "goalFirstHint": "选定目标后即可获得第一个实际结果，技术细节可以稍后再看。",
+      "goal": "第一步想做什么？",
+      "pluginStateDetected": "已在本机检测到",
+      "pluginStateInstalled": "连接器已安装",
+      "pluginStateConnected": "已接入网关",
+      "pluginStateCallable": "可尝试只读检查场景",
+      "pluginStateOffline": "离线或暂不支持",
+      "pluginStateSetup": "打开接入设置",
+      "pluginStateContinue": "暂无编辑器，继续",
+      "pluginStateNoEditor": "暂未检测到支持的编辑器",
+      "pluginStateRecovery": "重新检测",
+      "firstTaskTitle": "只读检查一个临时场景",
+      "firstTaskDesc": "让助手读取场景名称与对象数量，不会修改你的任何项目内容。",
+      "firstTaskButton": "运行只读检查",
+      "firstTaskRunning": "正在检查…",
+      "firstTaskDone": "首个结果已验证",
+      "firstTaskNext": "建议下一步：规划你的第一个创作步骤",
+      "firstTaskUnavailable": "助手或编辑器尚未就绪。可重试、切换助手或稍后继续。",
+      "firstTaskContinue": "进入工作台",
+      "firstTaskRecovery": "检查助手连接",
+      "advanced": "高级信息（可选）",
+      "advancedHint": "MCP、Skill 与 Gateway 等技术术语仅在此展开。"
     },
     "tour": {
       "step1Title": "从这里启动新智能体任务",
@@ -2005,7 +2045,10 @@
       "actCreate": "去创建",
       "actTour": "去了解",
       "actConfigure": "去配置",
-      "actView": "去浏览"
+      "actView": "去浏览",
+      "firstTask": "完成一次安全的只读首次体验",
+      "actFirstTask": "去体验",
+      "firstTaskResult": "只读场景检查已完成，未修改场景。"
     },
     "whatsNew": {
       "title": "本版新功能",

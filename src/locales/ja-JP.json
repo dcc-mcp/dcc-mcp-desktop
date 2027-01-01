@@ -389,7 +389,11 @@
     "openedWindows": "ウィンドウ",
     "takeBack": "取り戻す",
     "handoffPrompt": "隔離画面で現在の手順を完了してから、アシスタントに操作を戻してください。",
-    "owners": { "agent": "アシスタントが操作中", "paused": "アシスタントが一時停止", "human": "あなたが操作中" },
+    "owners": {
+      "agent": "アシスタントが操作中",
+      "paused": "アシスタントが一時停止",
+      "human": "あなたが操作中"
+    },
     "states": {
       "connecting": "接続中",
       "ready": "準備完了",
@@ -407,12 +411,23 @@
       "failed": "失敗",
       "clarify": "確認が必要"
     },
-    "actions": { "pause": "一時停止", "take": "引き継ぐ", "resume": "アシスタントに戻す", "front": "正面", "side": "側面", "perspective": "透視" }
+    "actions": {
+      "pause": "一時停止",
+      "take": "引き継ぐ",
+      "resume": "アシスタントに戻す",
+      "front": "正面",
+      "side": "側面",
+      "perspective": "透視"
+    }
   },
   "screen": {
     "tabTitle": "画面",
     "sourceLabel": "ソース · {{source}}",
-    "sources": { "virtual": "仮想ディスプレイ", "local": "ローカル", "remote": "リモート" }
+    "sources": {
+      "virtual": "仮想ディスプレイ",
+      "local": "ローカル",
+      "remote": "リモート"
+    }
   },
   "cueMeshArtifacts": {
     "title": "CueMesh 成果物（MCP）",
@@ -545,7 +560,9 @@
     "more": "ほかの提案",
     "less": "閉じる",
     "sessionUnavailable": "選択したセッションは現在の一覧に存在しません。更新して再試行してください。",
-    "discover": "アイデア"
+    "discover": "アイデア",
+    "firstTask": "サンプルシーンを読み取り専用で確認",
+    "firstTaskDraft": "現在接続中のサンプルシーンを読み取り専用で確認し、シーン名とオブジェクト数のみを返してください。変更・作成・削除は行わないでください。"
   },
   "homeDiscovery": {
     "noAgents": "利用可能な Agent がまだありません",
@@ -1929,27 +1946,27 @@
       "tour": "ワークベンチのツアーを完了"
     },
     "wizard": {
-      "step1Title": "DCC Buddy の使い方を教えてください",
-      "step1Sub": "使い方を選び、あとで設定から変更できます。",
+      "step1Title": "制作の目標から始める",
+      "step1Sub": "今やりたいことを選びます。あとからいつでも変更できます。",
       "openModeLabel": "既定の開き方",
       "openModeDesc": "新しいエージェントタブをチャット形式で開くか、ネイティブ端末 CLI で開くかを選びます。",
       "openModeChat": "構造化チャット",
       "openModeTerminal": "ネイティブ CLI 端末",
-      "step2Title": "外観とチャットスキンを選択",
-      "step2Sub": "選びながらプレビューできます。",
+      "step2Title": "制作ソフトを検出する",
+      "step2Sub": "対応エディターをこの PC から検出します。見つからなくても続行できます。",
       "themeSystem": "システム連動",
       "themeDark": "ダーク",
       "themeLight": "ライト",
       "skinsCount": "{{count}} 種類の内蔵チャットスキン",
-      "step3Title": "ローカルのエージェントと DCC 環境を自動検出",
-      "step3Sub": "導入済みの Agent と DCC を検出します。",
+      "step3Title": "使えるアシスタントを選ぶ",
+      "step3Sub": "創作目標に合う利用可能なアシスタントを選びます。",
       "platformReady": "利用可能",
       "platformMissing": "未検出",
       "platformAggregated": "ワークツリーと会話履歴を自動集約",
       "dccStackLabel": "よく使う DCC ソフト（複数選択可）",
       "dccOnlineCount": "件のオンラインインスタンス",
-      "step4Title": "実行の安全境界と思考表示を設定",
-      "step4Sub": "既定の確認方法を選びます。",
+      "step4Title": "安全な読み取り専用タスクを試す",
+      "step4Sub": "安全な読み取り専用のシーン確認を一度実行して結果を確かめます。",
       "permApprovalTitle": "重要な操作の前に確認する",
       "permApprovalDesc": "重要な操作の前に確認します。",
       "permAutoTitle": "信頼済みワークスペース内で自動実行",
@@ -1957,14 +1974,37 @@
       "reasoningLabel": "既定の思考プロセス表示",
       "reasoningCalm": "落ち着いた要約（既定）",
       "reasoningMinimal": "コンパクト表示",
-      "readyNote": "サイドバーの「?」から再表示できます。",
+      "readyNote": "「スタートガイド」またはサイドバーの「?」からいつでも再表示できます。同意なくソフトの導入や権限変更は行いません。",
       "skip": "スキップ",
       "back": "戻る",
       "continue": "続ける",
       "finish": "ワークベンチを開く",
       "dccSetupTip": "オンラインの DCC は自動接続されます。他は設定から追加できます。",
       "dccSetupNowBtn": "選択中のDCCを設定 →",
-      "dccStudioDiscoveryBtn": "スタジオ自動検出・配備"
+      "dccStudioDiscoveryBtn": "スタジオ自動検出・配備",
+      "goalFirstIntro": "まずは作りたいことを教えてください。アシスタントが計画を立て、アプリコネクターが選んだ制作ソフトを読み書きします。",
+      "goalFirstHint": "目標を選ぶと最初の結果まで進めます。技術的な設定は任意です。",
+      "goal": "最初に何をしますか？",
+      "pluginStateDetected": "この PC で検出",
+      "pluginStateInstalled": "コネクター導入済み",
+      "pluginStateConnected": "ゲートウェイに接続済み",
+      "pluginStateCallable": "シーン確認を試せます",
+      "pluginStateOffline": "オフラインまたは未対応",
+      "pluginStateSetup": "接続設定を開く",
+      "pluginStateContinue": "エディターなしで続ける",
+      "pluginStateNoEditor": "対応エディターはまだ検出されていません",
+      "pluginStateRecovery": "再検出",
+      "firstTaskTitle": "使い捨てシーンを読み取り専用で確認",
+      "firstTaskDesc": "シーン名とオブジェクト数のみを読み取ります。プロジェクトは変更しません。",
+      "firstTaskButton": "読み取り専用チェックを実行",
+      "firstTaskRunning": "確認中…",
+      "firstTaskDone": "最初の結果を確認しました",
+      "firstTaskNext": "次の提案：最初の制作ステップを計画する",
+      "firstTaskUnavailable": "アシスタントまたはエディターが未接続です。再試行、別のアシスタント選択、または後で続行できます。",
+      "firstTaskContinue": "ワークベンチを開く",
+      "firstTaskRecovery": "アシスタント接続を確認",
+      "advanced": "詳細設定（任意）",
+      "advancedHint": "MCP / Skill / Gateway などの技術用語はここだけに表示されます。"
     },
     "tour": {
       "step1Title": "ここから新しいエージェントスレッドを開始",
@@ -2005,7 +2045,10 @@
       "actCreate": "作成",
       "actTour": "見る",
       "actConfigure": "設定",
-      "actView": "閲覧"
+      "actView": "閲覧",
+      "firstTask": "安全な読み取り専用タスクを完了",
+      "actFirstTask": "試す",
+      "firstTaskResult": "シーンを変更せずに読み取り専用チェックが完了しました。"
     },
     "whatsNew": {
       "title": "このバージョンの新機能",

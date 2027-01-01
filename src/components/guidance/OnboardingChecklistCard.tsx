@@ -3,6 +3,7 @@ import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Check, RotateCcw } from 'lucide-react';
 import { executeGuidanceAction } from '../../lib/guidanceActions';
+import { FIRST_TASK_PROMPT_MARKER } from '../../lib/firstUse';
 import { useGuidanceStore } from '../../stores/useGuidanceStore';
 import type { GuidanceAction } from '../../types/guidance';
 
@@ -47,16 +48,17 @@ export function useDerivedChecklistMilestones(): {
         action: { type: 'open_wizard', step: 3 },
       },
       {
-        id: 'first-chat',
-        label: t('guidance.tips.chat'),
-        complete: Boolean(checklistFlags.completedReply),
-        actionLabel: t('guidance.checklist.actTry'),
+        id: 'first-task',
+        label: t('guidance.checklist.firstTask'),
+        complete: Boolean(checklistFlags.verifiedFirstTask),
+        actionLabel: t('guidance.checklist.actFirstTask'),
         action: {
           type: 'prefill_prompt',
+          send: true,
           prompt: {
-            'en-US': 'Inspect live DCC instances and summarize workspace readiness.',
-            'zh-CN': '检查本机在线 DCC 实例与当前工作区状态，并给出就绪摘要。',
-            'ja-JP': 'オンラインのDCCインスタンスとワークスペース状態を確認して要約してください。',
+            'en-US': `${FIRST_TASK_PROMPT_MARKER} ${t('homeIdeas.firstTaskDraft', { defaultValue: 'Inspect the currently connected sample scene in read-only mode. Report the scene name and object count only. Do not modify, create or delete anything.' })}`,
+            'zh-CN': `${FIRST_TASK_PROMPT_MARKER} ${t('homeIdeas.firstTaskDraft', { defaultValue: '请以只读方式检查当前已连接的示例场景，只返回场景名称与对象数量，不要修改、创建或删除任何内容。' })}`,
+            'ja-JP': `${FIRST_TASK_PROMPT_MARKER} ${t('homeIdeas.firstTaskDraft', { defaultValue: '現在接続中のサンプルシーンを読み取り専用で確認し、シーン名とオブジェクト数のみを返してください。変更・作成・削除は行わないでください。' })}`,
           },
         },
       },

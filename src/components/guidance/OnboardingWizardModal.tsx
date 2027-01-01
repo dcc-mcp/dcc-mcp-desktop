@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { RemoteDisplayGlyph, ThemeMoonGlyph, ThemeSunGlyph } from '../ui/choiceIcons';
 import {
   Check,
+  ChevronDown,
   ChevronLeft,
   Globe,
 } from 'lucide-react';
@@ -11,6 +12,18 @@ import DccMcpBrand from '../DccMcpBrand';
 import { AgentInstallPanelHost } from './AgentInstallPanelHost';
 import { agentInstallCopy } from './agentInstallCopy';
 import { AssistantSetup, AssistantVerification } from './AssistantSetup';
+import {
+  DetectedAppsPanel,
+  FirstTaskPanel,
+  GoalFirstIntro,
+  GoalPicker,
+} from './GoalFirstOnboarding';
+import {
+  creativeGoalById,
+  firstTaskPrompt,
+  type CreativeGoalId,
+} from '../../lib/goalFirstOnboarding';
+import { executeGuidanceAction } from '../../lib/guidanceActions';
 import { useAssistantReadiness } from '../../lib/useAssistantReadiness';
 import { WORKSPACE_MODE_LIST, type WorkspaceModeId } from '../../config/workspaceModes';
 import { getAvailableLocales } from '../../i18n';
@@ -133,40 +146,22 @@ export function OnboardingWizardModal() {
     tutorialsEnabled,
     microTourCompleted,
     wizardStep,
-    preferredOpenMode,
-    preferredDccStack,
     closeWizard,
     setWizardStep,
-    setPreferredOpenMode,
-    togglePreferredDcc,
     startMicroTour,
-    requestSettingsTab,
   } = useGuidanceStore();
 
-  const workbench = useWorkbenchStore();
-  const canInherit = wizardOpen && wizardStep === 4 && canInheritEnginePermissions();
   const {
-    workspaceMode,
-    setWorkspaceMode,
-    themePreference,
-    setThemePreference,
-    chatSkin,
-    setChatSkin,
-    reasoningDisplayMode,
-    setReasoningDisplayMode,
-    setPermissionMode,
     locale,
     setLocale,
-    instances,
     setRailView,
     openDccSetupDrawer,
-  } = workbench;
+  } = useWorkbenchStore();
   const minimal = useWorkbenchStore(state => state.layoutOverrides.chatLayout === 'minimal');
-  const updateLayout = useWorkbenchStore(state => state.updateLayoutOverride);
 
   useOverlayOcclusion(wizardOpen);
 
-  const [themeChoice, setThemeChoice] = useState<ThemeChoice>(themePreference);
+  const [creativeGoal, setCreativeGoal] = useState<CreativeGoalId | null>('inspect');
   const locales = useMemo(() => getAvailableLocales(), []);
 
   useEffect(() => {
@@ -190,26 +185,7 @@ export function OnboardingWizardModal() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [wizardOpen, wizardStep, setWizardStep, closeWizard, setRailView, startMicroTour, tutorialsEnabled, microTourCompleted, minimal]);
 
-  const dccChoices = useMemo(() => {
-    const onlineApps = new Set(instances.filter(item => item.online === true).map((i) => i.dccApp.toLowerCase()));
-    return FEATURED_DCC_IDS.map((id) => {
-      const cat = DCC_ECOSYSTEM_CATALOG.find((c) => c.id === id);
-      return {
-        id,
-        name: cat
-          ? cat.name.replace(/^(?:Autodesk|Adobe|SideFX|Foundry|Maxon|Epic Games)\s+/i, '')
-          : id.toUpperCase(),
-        online: onlineApps.has(id),
-      };
-    });
-  }, [instances]);
-
   if (!wizardOpen) return null;
-
-  const applyThemeChoice = (choice: ThemeChoice) => {
-    setThemeChoice(choice);
-    setThemePreference(choice);
-  };
 
   const cycleLanguage = () => {
     if (locales.length === 0) return;
@@ -229,6 +205,15 @@ export function OnboardingWizardModal() {
       setRailView('home');
       if (!minimal && tutorialsEnabled !== false && !microTourCompleted) startMicroTour(1);
     }
+  };
+
+  const handleFinishAndTryFirstTask = () => {
+    closeWizard('completed');
+    executeGuidanceAction({
+      type: 'prefill_prompt',
+      send: true,
+      prompt: firstTaskPrompt(creativeGoalById(creativeGoal), i18n.language),
+    });
   };
 
   return (
@@ -286,7 +271,7 @@ export function OnboardingWizardModal() {
             </span>
           </div>
 
-          {/* STEP 1: Workspace Mode & Default Open Mode */}
+          {/* STEP 1: Creative goal first, then workspace mode preferences */}
           {wizardStep === 1 && (
             <div className="space-y-4">
               <div>
@@ -301,100 +286,14 @@ export function OnboardingWizardModal() {
                 </p>
               </div>
 
-              <div className="grid gap-3 sm:grid-cols-3">
-                {WORKSPACE_MODE_LIST.map((preset) => {
-                  const active = !minimal && workspaceMode === preset.id;
-                  return (
-                    <button
-                      key={preset.id}
-                      type="button"
-                      data-testid={`onboarding-mode-${preset.id}`}
-                      onClick={() => setWorkspaceMode(preset.id, { applyDefaults: true })}
-                      aria-pressed={active}
-                      className={`flex flex-col justify-between gap-2.5 rounded-[13px] border p-3 text-left transition-colors ${
-                        active
-                          ? 'border-[var(--dcc-text)] bg-[var(--dcc-active)]'
-                          : 'border-[var(--dcc-card-border)] bg-[var(--dcc-card)] hover:border-[var(--dcc-border-strong)]'
-                      }`}
-                    >
-                      <div className="space-y-2.5">
-                        <MiniModeWireframe mode={preset.id} active={active} />
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="min-w-0">
-                            <div className="truncate text-[13.5px] font-semibold text-[var(--dcc-text)]">
-                              {preset.shortName}
-                            </div>
-                            <div className="mt-0.5 truncate font-mono-tabular text-[10.5px] text-[var(--dcc-muted)]">
-                              {preset.badge}
-                            </div>
-                          </div>
-                          <span
-                            className={`grid h-[18px] w-[18px] shrink-0 place-items-center rounded-full border ${
-                              active
-                                ? 'border-[var(--dcc-ink-btn)] bg-[var(--dcc-ink-btn)] text-[var(--dcc-ink-btn-fg)]'
-                                : 'border-[var(--dcc-border-strong)] text-transparent'
-                            }`}
-                          >
-                            <Check size={11} strokeWidth={2.8} />
-                          </span>
-                        </div>
-                        <p className="text-[12px] leading-[1.52] text-[var(--dcc-muted)]">
-                          {preset.tagline}
-                        </p>
-                      </div>
-                    </button>
-                  );
-                })}
-                <button type="button" data-testid="onboarding-mode-minimal" aria-pressed={minimal}
-                  onClick={() => updateLayout({ chatLayout: 'minimal' })}
-                  className={`min-w-0 space-y-2.5 self-stretch rounded-[13px] border p-3 text-left transition-colors ${
-                    minimal ? 'border-[var(--dcc-text)] bg-[var(--dcc-active)]'
-                      : 'border-[var(--dcc-card-border)] bg-[var(--dcc-card)] hover:border-[var(--dcc-border-strong)]'
-                  }`}>
-                  <span aria-hidden className="flex h-[68px] flex-col justify-center gap-1 rounded-lg border border-[var(--dcc-divider)] bg-[var(--dcc-canvas)] px-5">
-                    <span className="ml-auto h-1.5 w-1/2 rounded-full bg-[var(--dcc-muted)]" />
-                    <span className="h-1.5 w-3/4 rounded-full bg-[var(--dcc-secondary)]" />
-                    <span className="mt-1 h-3 rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)]" />
-                  </span>
-                  <span className="flex items-center justify-between gap-2 text-sm font-semibold">
-                    {t('chatLayout.minimal')}{minimal && <Check aria-hidden size={14} />}
-                  </span>
-                  <span className="block text-xs leading-5 text-[var(--dcc-secondary)]">{t('chatLayout.description')}</span>
-                </button>
-              </div>
+              <GoalFirstIntro />
+              <GoalPicker selected={creativeGoal} onSelect={setCreativeGoal} />
 
-              <div className="flex flex-wrap items-center justify-between gap-3 rounded-[11px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-4 py-3">
-                <div className="min-w-0 flex-1">
-                  <div className="text-[13px] font-medium text-[var(--dcc-text)]">
-                    {t('guidance.wizard.openModeLabel')}
-                  </div>
-                  <div className="mt-0.5 text-[11.5px] text-[var(--dcc-muted)]">
-                    {t('guidance.wizard.openModeDesc')}
-                  </div>
-                </div>
-                <div className="inline-flex shrink-0 rounded-[9px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] p-0.5">
-                  {(['chat', 'terminal'] as const).map((mode) => (
-                    <button
-                      key={mode}
-                      type="button"
-                      onClick={() => setPreferredOpenMode(mode)}
-                      className={`whitespace-nowrap rounded-[7px] px-3 py-1 text-[12px] transition-colors ${
-                        preferredOpenMode === mode
-                          ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
-                          : 'text-[var(--dcc-muted)] hover:text-[var(--dcc-text)]'
-                      }`}
-                    >
-                      {mode === 'chat'
-                        ? t('guidance.wizard.openModeChat')
-                        : t('guidance.wizard.openModeTerminal')}
-                    </button>
-                  ))}
-                </div>
-              </div>
+              <DetailsDisclosure step={1} />
             </div>
           )}
 
-          {/* STEP 2: Theme & 6 Chat Skins (Live Canvas Preview) */}
+          {/* STEP 2: Detect local creative software and show minimal actionable states */}
           {wizardStep === 2 && (
             <div className="space-y-4">
               <div>
@@ -408,112 +307,17 @@ export function OnboardingWizardModal() {
                   {t('guidance.wizard.step2Sub')}
                 </p>
               </div>
-
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="inline-flex rounded-[10px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] p-0.5">
-                  {(
-                    [
-                      { id: 'system', label: t('guidance.wizard.themeSystem'), icon: RemoteDisplayGlyph },
-                      { id: 'dark', label: t('guidance.wizard.themeDark'), icon: ThemeMoonGlyph },
-                      { id: 'light', label: t('guidance.wizard.themeLight'), icon: ThemeSunGlyph },
-                    ] as const
-                  ).map(({ id, label, icon: Icon }) => (
-                    <button
-                      key={id}
-                      type="button"
-                      data-testid={`onboarding-theme-${id}`}
-                      onClick={() => applyThemeChoice(id)}
-                      className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[8px] px-3 py-1.5 text-[12px] transition-colors ${
-                        themeChoice === id
-                          ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
-                          : 'text-[var(--dcc-muted)] hover:text-[var(--dcc-text)]'
-                      }`}
-                    >
-                      <Icon size={13} className="shrink-0" />
-                      <span>{label}</span>
-                    </button>
-                  ))}
-                </div>
-
-                <span className="font-mono-tabular text-[11.5px] text-[var(--dcc-muted)]">
-                  {t('guidance.wizard.skinsCount', { count: CHAT_SKIN_PRESETS.length })}
-                </span>
-              </div>
-
-              <div className="grid gap-2.5 sm:grid-cols-3">
-                {CHAT_SKIN_PRESETS.map((preset) => {
-                  const active = chatSkin === preset.id;
-                  return (
-                    <button
-                      key={preset.id}
-                      type="button"
-                      data-testid={`onboarding-skin-${preset.id}`}
-                      onClick={() => setChatSkin(preset.id)}
-                      className={`flex flex-col gap-2 rounded-[11px] border p-2.5 text-left transition-colors ${
-                        active
-                          ? 'border-[var(--dcc-text)] bg-[var(--dcc-active)]'
-                          : 'border-[var(--dcc-card-border)] bg-[var(--dcc-card)] hover:border-[var(--dcc-border-strong)]'
-                      }`}
-                    >
-                      <div
-                        className="flex h-[48px] flex-col justify-between rounded-[7px] border border-white/10 p-2"
-                        style={{ backgroundColor: preset.swatchBg }}
-                      >
-                        <div className="ml-auto h-1.5 w-1/2 rounded-full bg-white/15" />
-                        <div className="flex items-center justify-between gap-2">
-                          <span
-                            className="h-1.5 w-3/5 rounded-full opacity-75"
-                            style={{ backgroundColor: preset.swatchAccent }}
-                          />
-                          <span
-                            className="h-2.5 w-2.5 rounded-full"
-                            style={{ backgroundColor: preset.swatchAccent }}
-                          />
-                        </div>
-                      </div>
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="min-w-0 truncate text-[12.5px] font-medium text-[var(--dcc-text)]">
-                          {skinLabel(t, preset)}
-                        </span>
-                        {active && <Check size={13} className="shrink-0 text-[var(--dcc-text)]" />}
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-
-              <div className="flex flex-wrap items-center justify-between gap-3 rounded-[11px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-4 py-3">
-                <span className="text-[12.5px] font-medium text-[var(--dcc-text)]">
-                  {t('guidance.wizard.reasoningLabel')}
-                </span>
-                <div className="inline-flex shrink-0 rounded-[9px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] p-0.5">
-                  {(
-                    [
-                      ['hidden', t('guidance.wizard.reasoningCalm')],
-                      ['minimal', t('guidance.wizard.reasoningMinimal')],
-                    ] as Array<[ReasoningDisplayMode, string]>
-                  ).map(([val, lbl]) => (
-                    <button
-                      key={val}
-                      type="button"
-                      onClick={() => setReasoningDisplayMode(val)}
-                      className={`whitespace-nowrap rounded-[7px] px-2.5 py-1 text-[11.5px] transition-colors ${
-                        reasoningDisplayMode === val
-                          ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
-                          : 'text-[var(--dcc-muted)] hover:text-[var(--dcc-text)]'
-                      }`}
-                    >
-                      {lbl}
-                    </button>
-                  ))}
-                </div>
-              </div>
+              <DetectedAppsPanel onOpenSetup={(dccId) => {
+                closeWizard();
+                setRailView('home');
+                void openDccSetupDrawer(dccId);
+              }} />
             </div>
           )}
 
-          {/* STEP 3: Local detection, verified chat choices and DCC stack */}
+          {/* STEP 3: Assistant setup & verification, with technical details optional */}
           {wizardStep === 3 && (
-            <div className="min-w-0 space-y-4">
+            <div className="space-y-4">
               <div>
                 <h1
                   id="onboarding-wizard-title"
@@ -521,87 +325,15 @@ export function OnboardingWizardModal() {
                 >
                   {t('guidance.wizard.step3Title')}
                 </h1>
-                <p className="mt-1.5 text-sm leading-5 text-[var(--dcc-secondary)]">
-                  {agentInstallCopy(locale).step}
+                <p className="mt-1.5 text-[13px] text-[var(--dcc-muted)]">
+                  {t('guidance.wizard.step3Sub')}
                 </p>
               </div>
-
               <OnboardingAgentInstall />
-
-              <div className="space-y-2 pt-1">
-                <div className="flex items-center justify-between gap-2 text-[12px] font-medium text-[var(--dcc-secondary)]">
-                  <span>{t('guidance.wizard.dccStackLabel')}</span>
-                  <span className="font-mono-tabular text-[11px] text-[var(--dcc-muted)]">
-                    {instances.filter(instance => instance.online === true).length} {t('guidance.wizard.dccOnlineCount')}
-                  </span>
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  {dccChoices.map((dcc) => {
-                    const selected = preferredDccStack.includes(dcc.id);
-                    return (
-                      <button
-                        key={dcc.id}
-                        type="button"
-                        onClick={() => togglePreferredDcc(dcc.id)}
-                        className={`inline-flex h-[32px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[9px] border px-2.5 text-[12px] transition-colors ${
-                          selected
-                            ? 'border-[var(--dcc-text)] bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
-                            : 'border-[var(--dcc-card-border)] bg-[var(--dcc-card)] text-[var(--dcc-secondary)] hover:border-[var(--dcc-border-strong)]'
-                        }`}
-                      >
-                        <DccBrandLogo dccApp={dcc.id} size={13} />
-                        <span>{dcc.name}</span>
-                        {dcc.online && (
-                          <span className="h-1.5 w-1.5 rounded-full bg-[var(--dcc-connected)]" />
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
-
-                {/* Actionable DCC Adapter Setup & Studio Discovery Strip */}
-                <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-[10px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-3.5 py-2.5 text-[12px]">
-                  <span className="min-w-0 flex-1 text-[var(--dcc-muted)]">
-                    {t('guidance.wizard.dccSetupTip')}
-                  </span>
-                  <div className="flex shrink-0 flex-col items-stretch gap-1.5 sm:flex-row sm:items-center sm:justify-end">
-                    <button
-                      type="button"
-                      data-testid="onboarding-setup-dcc-now-btn"
-                      onClick={() => {
-                        const targetDcc =
-                          preferredDccStack.find(
-                            (id) => !dccChoices.find((c) => c.id === id)?.online,
-                          ) ||
-                          preferredDccStack[0] ||
-                          'maya';
-                        closeWizard();
-                        setRailView('home');
-                        void openDccSetupDrawer(targetDcc);
-                      }}
-                      className="inline-flex h-[28px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[7px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-canvas)] px-2.5 text-[11.5px] font-medium text-[var(--dcc-text)] transition-colors hover:bg-[var(--dcc-active)]"
-                    >
-                      <span>{t('guidance.wizard.dccSetupNowBtn')}</span>
-                    </button>
-                    <button
-                      type="button"
-                      data-testid="onboarding-studio-discovery-btn"
-                      onClick={() => {
-                        closeWizard();
-                        requestSettingsTab('mcp');
-                        setRailView('settings');
-                      }}
-                      className="inline-flex h-[28px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[7px] px-2 text-[11.5px] text-[var(--dcc-link)] transition-colors hover:bg-[var(--dcc-hover)]"
-                    >
-                      <span>{t('guidance.wizard.dccStudioDiscoveryBtn')}</span>
-                    </button>
-                  </div>
-                </div>
-              </div>
             </div>
           )}
 
-          {/* STEP 4: Safety Boundaries & Ready */}
+          {/* STEP 4: Safe first read-only task and recovery */}
           {wizardStep === 4 && (
             <div className="space-y-4">
               <div>
@@ -615,77 +347,11 @@ export function OnboardingWizardModal() {
                   {t('guidance.wizard.step4Sub')}
                 </p>
               </div>
-
-              <div className={canInherit ? 'grid gap-3 sm:grid-cols-3' : 'grid gap-3 sm:grid-cols-2'}>
-                {(
-                  [
-                    {
-                      id: 'inherit' as const,
-                      title: t('executionPolicy.inherit'),
-                      badge: t('guidance.common.recommended'),
-                      desc: t('executionPolicy.inheritHint'),
-                    },
-                    {
-                      id: 'approval' as const,
-                      title: t('guidance.wizard.permApprovalTitle'),
-                      badge: '',
-                      desc: t('guidance.wizard.permApprovalDesc'),
-                    },
-                    {
-                      id: 'auto' as const,
-                      title: t('executionPolicy.workspaceDefault'),
-                      badge: '',
-                      desc: t('executionPolicy.workspaceDefaultHint'),
-                    },
-                  ] as const
-                ).filter(opt => opt.id !== 'inherit' || canInherit).map((opt) => {
-                  const choice = draftPermissionChoice(workbench);
-                  const active = (choice === 'workspace-write' ? 'auto' : choice) === opt.id;
-                  return (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      aria-pressed={active}
-                      data-permission-choice={opt.id}
-                      onClick={() => setPermissionMode(opt.id)}
-                      className={`flex flex-col gap-2 rounded-[13px] border p-4 text-left transition-colors ${
-                        active
-                          ? 'border-[var(--dcc-text)] bg-[var(--dcc-active)]'
-                          : 'border-[var(--dcc-card-border)] bg-[var(--dcc-card)] hover:border-[var(--dcc-border-strong)]'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex min-w-0 items-center gap-2">
-                          <span className="truncate text-[13.5px] font-semibold text-[var(--dcc-text)]">
-                            {opt.title}
-                          </span>
-                          {opt.badge && (
-                            <span className="shrink-0 rounded-[5px] bg-[var(--dcc-hover)] px-1.5 py-0.5 text-[10.5px] text-[var(--dcc-secondary)]">
-                              {opt.badge}
-                            </span>
-                          )}
-                        </div>
-                        <span
-                          className={`grid h-[18px] w-[18px] shrink-0 place-items-center rounded-full border ${
-                            active
-                              ? 'border-[var(--dcc-ink-btn)] bg-[var(--dcc-ink-btn)] text-[var(--dcc-ink-btn-fg)]'
-                              : 'border-[var(--dcc-border-strong)] text-transparent'
-                          }`}
-                        >
-                          <Check size={11} strokeWidth={2.8} />
-                        </span>
-                      </div>
-                      <p className="text-[12px] leading-[1.55] text-[var(--dcc-muted)]">
-                        {opt.desc}
-                      </p>
-                    </button>
-                  );
-                })}
-              </div>
-
-              <div className="rounded-[12px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] p-4 text-[12.5px] leading-[1.6] text-[var(--dcc-secondary)]">
+              <FirstTaskPanel goal={creativeGoal} onRun={handleFinishAndTryFirstTask} />
+              <p className="rounded-[10px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-3.5 py-2.5 text-[12px] leading-[1.55] text-[var(--dcc-muted)]">
                 {t('guidance.wizard.readyNote')}
-              </div>
+              </p>
+              <DetailsDisclosure step={4} />
             </div>
           )}
         </div>
@@ -730,6 +396,340 @@ export function OnboardingWizardModal() {
         </footer>
       </section>
     </div>
+  );
+}
+
+function DetailsDisclosure({ step }: { step: 1 | 4 }) {
+  const { t } = useTranslation();
+  const {
+    closeWizard,
+    requestSettingsTab,
+    preferredOpenMode,
+    setPreferredOpenMode,
+    preferredDccStack,
+    togglePreferredDcc,
+  } = useGuidanceStore();
+  const {
+    workspaceMode, setWorkspaceMode, themePreference, setThemePreference,
+    chatSkin, setChatSkin, reasoningDisplayMode, setReasoningDisplayMode,
+    setPermissionMode, instances,
+    setRailView, openDccSetupDrawer,
+  } = useWorkbenchStore();
+  const minimal = useWorkbenchStore(state => state.layoutOverrides.chatLayout === 'minimal');
+  const updateLayout = useWorkbenchStore(state => state.updateLayoutOverride);
+  const canInherit = step === 4 && canInheritEnginePermissions();
+  const [themeChoice, setThemeChoice] = useState<ThemeChoice>(themePreference);
+  const applyThemeChoice = (choice: ThemeChoice) => {
+    setThemeChoice(choice);
+    setThemePreference(choice);
+  };
+  const onlineCount = instances.filter(item => item.online === true).length;
+  const dccChoices = FEATURED_DCC_IDS.map((id) => {
+    const cat = DCC_ECOSYSTEM_CATALOG.find((c) => c.id === id);
+    return {
+      id,
+      name: cat
+        ? cat.name.replace(/^(?:Autodesk|Adobe|SideFX|Foundry|Maxon|Epic Games)\s+/i, '')
+        : id.toUpperCase(),
+      online: instances.some(item => item.online === true && item.dccApp.toLowerCase() === id),
+    };
+  });
+
+  return (
+    <details data-testid={`onboarding-advanced-${step}`}
+      className="rounded-[10px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-3.5 py-2.5">
+      <summary className="flex min-h-8 cursor-pointer list-none items-center justify-between gap-2 text-[12px] text-[var(--dcc-link)]">
+        <span>{t('guidance.wizard.advanced')}</span>
+        <ChevronDown size={13} className="shrink-0" aria-hidden="true" />
+      </summary>
+      <p className="mt-1.5 text-[11.5px] leading-[1.5] text-[var(--dcc-muted)]">
+        {t('guidance.wizard.advancedHint')}
+      </p>
+      <div className="mt-3 space-y-4">
+        {step === 1 && (
+          <>
+            <div className="grid gap-3 sm:grid-cols-3">
+              {WORKSPACE_MODE_LIST.map((preset) => {
+                const active = !minimal && workspaceMode === preset.id;
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    data-testid={`onboarding-mode-${preset.id}`}
+                    onClick={() => setWorkspaceMode(preset.id, { applyDefaults: true })}
+                    aria-pressed={active}
+                    className={`flex flex-col justify-between gap-2.5 rounded-[13px] border p-3 text-left transition-colors ${
+                      active
+                        ? 'border-[var(--dcc-text)] bg-[var(--dcc-active)]'
+                        : 'border-[var(--dcc-card-border)] bg-[var(--dcc-card)] hover:border-[var(--dcc-border-strong)]'
+                    }`}
+                  >
+                    <div className="space-y-2.5">
+                      <MiniModeWireframe mode={preset.id} active={active} />
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="truncate text-[13.5px] font-semibold text-[var(--dcc-text)]">
+                            {preset.shortName}
+                          </div>
+                          <div className="mt-0.5 truncate font-mono-tabular text-[10.5px] text-[var(--dcc-muted)]">
+                            {preset.badge}
+                          </div>
+                        </div>
+                        <span
+                          className={`grid h-[18px] w-[18px] shrink-0 place-items-center rounded-full border ${
+                            active
+                              ? 'border-[var(--dcc-ink-btn)] bg-[var(--dcc-ink-btn)] text-[var(--dcc-ink-btn-fg)]'
+                              : 'border-[var(--dcc-border-strong)] text-transparent'
+                          }`}
+                        >
+                          <Check size={11} strokeWidth={2.8} />
+                        </span>
+                      </div>
+                      <p className="text-[12px] leading-[1.52] text-[var(--dcc-muted)]">
+                        {preset.tagline}
+                      </p>
+                    </div>
+                  </button>
+                );
+              })}
+              <button type="button" data-testid="onboarding-mode-minimal" aria-pressed={minimal}
+                onClick={() => updateLayout({ chatLayout: 'minimal' })}
+                className={`min-w-0 space-y-2.5 self-stretch rounded-[13px] border p-3 text-left transition-colors ${
+                  minimal ? 'border-[var(--dcc-text)] bg-[var(--dcc-active)]'
+                    : 'border-[var(--dcc-card-border)] bg-[var(--dcc-card)] hover:border-[var(--dcc-border-strong)]'
+                }`}>
+                <span aria-hidden className="flex h-[68px] flex-col justify-center gap-1 rounded-lg border border-[var(--dcc-divider)] bg-[var(--dcc-canvas)] px-5">
+                  <span className="ml-auto h-1.5 w-1/2 rounded-full bg-[var(--dcc-muted)]" />
+                  <span className="h-1.5 w-3/4 rounded-full bg-[var(--dcc-secondary)]" />
+                  <span className="mt-1 h-3 rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)]" />
+                </span>
+                <span className="flex items-center justify-between gap-2 text-sm font-semibold">
+                  {t('chatLayout.minimal')}{minimal && <Check aria-hidden size={14} />}
+                </span>
+                <span className="block text-xs leading-5 text-[var(--dcc-secondary)]">{t('chatLayout.description')}</span>
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-[11px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-4 py-3">
+              <div className="min-w-0 flex-1">
+                <div className="text-[13px] font-medium text-[var(--dcc-text)]">
+                  {t('guidance.wizard.openModeLabel')}
+                </div>
+                <div className="mt-0.5 text-[11.5px] text-[var(--dcc-muted)]">
+                  {t('guidance.wizard.openModeDesc')}
+                </div>
+              </div>
+              <div className="inline-flex shrink-0 rounded-[9px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] p-0.5">
+                {(['chat', 'terminal'] as const).map((mode) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    onClick={() => setPreferredOpenMode(mode)}
+                    className={`whitespace-nowrap rounded-[7px] px-3 py-1 text-[12px] transition-colors ${
+                      preferredOpenMode === mode
+                        ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
+                        : 'text-[var(--dcc-muted)] hover:text-[var(--dcc-text)]'
+                    }`}
+                  >
+                    {mode === 'chat'
+                      ? t('guidance.wizard.openModeChat')
+                      : t('guidance.wizard.openModeTerminal')}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </>
+        )}
+
+        {step === 4 && (
+          <>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="inline-flex rounded-[10px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] p-0.5">
+                {(
+                  [
+                    { id: 'system', label: t('guidance.wizard.themeSystem'), icon: RemoteDisplayGlyph },
+                    { id: 'dark', label: t('guidance.wizard.themeDark'), icon: ThemeMoonGlyph },
+                    { id: 'light', label: t('guidance.wizard.themeLight'), icon: ThemeSunGlyph },
+                  ] as const
+                ).map(({ id, label, icon: Icon }) => (
+                  <button
+                    key={id}
+                    type="button"
+                    data-testid={`onboarding-theme-${id}`}
+                    onClick={() => applyThemeChoice(id)}
+                    className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[8px] px-3 py-1.5 text-[12px] transition-colors ${
+                      themeChoice === id
+                        ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
+                        : 'text-[var(--dcc-muted)] hover:text-[var(--dcc-text)]'
+                    }`}
+                  >
+                    <Icon size={13} className="shrink-0" />
+                    <span>{label}</span>
+                  </button>
+                ))}
+              </div>
+              <span className="font-mono-tabular text-[11.5px] text-[var(--dcc-muted)]">
+                {t('guidance.wizard.skinsCount', { count: CHAT_SKIN_PRESETS.length })}
+              </span>
+            </div>
+
+            <div className="grid gap-2.5 sm:grid-cols-3">
+              {CHAT_SKIN_PRESETS.map((preset) => {
+                const active = chatSkin === preset.id;
+                return (
+                  <button key={preset.id} type="button" data-testid={`onboarding-skin-${preset.id}`}
+                    onClick={() => setChatSkin(preset.id)}
+                    className={`flex flex-col gap-2 rounded-[11px] border p-2.5 text-left transition-colors ${
+                      active
+                        ? 'border-[var(--dcc-text)] bg-[var(--dcc-active)]'
+                        : 'border-[var(--dcc-card-border)] bg-[var(--dcc-card)] hover:border-[var(--dcc-border-strong)]'
+                    }`}>
+                    <div className="flex h-[48px] flex-col justify-between rounded-[7px] border border-white/10 p-2"
+                      style={{ backgroundColor: preset.swatchBg }}>
+                      <div className="ml-auto h-1.5 w-1/2 rounded-full bg-white/15" />
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="h-1.5 w-3/5 rounded-full opacity-75" style={{ backgroundColor: preset.swatchAccent }} />
+                        <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: preset.swatchAccent }} />
+                      </div>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="min-w-0 truncate text-[12.5px] font-medium text-[var(--dcc-text)]">
+                        {skinLabel(t, preset)}
+                      </span>
+                      {active && <Check size={13} className="shrink-0 text-[var(--dcc-text)]" />}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-[11px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-4 py-3">
+              <span className="text-[12.5px] font-medium text-[var(--dcc-text)]">
+                {t('guidance.wizard.reasoningLabel')}
+              </span>
+              <div className="inline-flex shrink-0 rounded-[9px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] p-0.5">
+                {(
+                  [
+                    ['hidden', t('guidance.wizard.reasoningCalm')],
+                    ['minimal', t('guidance.wizard.reasoningMinimal')],
+                  ] as Array<[ReasoningDisplayMode, string]>
+                ).map(([val, lbl]) => (
+                  <button key={val} type="button" onClick={() => setReasoningDisplayMode(val)}
+                    className={`whitespace-nowrap rounded-[7px] px-2.5 py-1 text-[11.5px] transition-colors ${
+                      reasoningDisplayMode === val
+                        ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
+                        : 'text-[var(--dcc-muted)] hover:text-[var(--dcc-text)]'
+                    }`}>
+                    {lbl}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2 text-[12px] font-medium text-[var(--dcc-secondary)]">
+                <span>{t('guidance.wizard.dccStackLabel')}</span>
+                <span className="font-mono-tabular text-[11px] text-[var(--dcc-muted)]">
+                  {onlineCount} {t('guidance.wizard.dccOnlineCount')}
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {dccChoices.map((dcc) => {
+                  const selected = preferredDccStack.includes(dcc.id);
+                  return (
+                    <button
+                      key={dcc.id}
+                      type="button"
+                      aria-pressed={selected}
+                      onClick={() => togglePreferredDcc(dcc.id)}
+                      className={`inline-flex h-[32px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[9px] border px-2.5 text-[12px] transition-colors ${
+                        selected
+                          ? 'border-[var(--dcc-text)] bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
+                          : 'border-[var(--dcc-card-border)] bg-[var(--dcc-card)] text-[var(--dcc-secondary)] hover:border-[var(--dcc-border-strong)]'
+                      }`}
+                    >
+                      <DccBrandLogo dccApp={dcc.id} size={13} />
+                      <span>{dcc.name}</span>
+                      {dcc.online && <span className="h-1.5 w-1.5 rounded-full bg-[var(--dcc-connected)]" />}
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-[10px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-3.5 py-2.5 text-[12px]">
+                <span className="min-w-0 flex-1 text-[var(--dcc-muted)]">{t('guidance.wizard.dccSetupTip')}</span>
+                <div className="flex shrink-0 flex-col items-stretch gap-1.5 sm:flex-row sm:items-center">
+                  <button type="button" data-testid="onboarding-setup-dcc-now-btn"
+                    onClick={() => {
+                      const target = preferredDccStack[0] ?? dccChoices.find(dcc => dcc.online)?.id ?? 'blender';
+                      closeWizard();
+                      setRailView('home');
+                      void openDccSetupDrawer(target);
+                    }}
+                    className="inline-flex h-[28px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[7px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-canvas)] px-2.5 text-[11.5px] font-medium text-[var(--dcc-text)]">
+                    <span>{t('guidance.wizard.dccSetupNowBtn')}</span>
+                  </button>
+                  <button type="button" data-testid="onboarding-studio-discovery-btn"
+                    onClick={() => {
+                      closeWizard();
+                      requestSettingsTab('mcp');
+                      setRailView('settings');
+                    }}
+                    className="inline-flex h-[28px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[7px] px-2 text-[11.5px] text-[var(--dcc-link)]">
+                    <span>{t('guidance.wizard.dccStudioDiscoveryBtn')}</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div className={canInherit ? 'grid gap-3 sm:grid-cols-3' : 'grid gap-3 sm:grid-cols-2'}>
+              {(
+                [
+                  { id: 'inherit' as const, title: t('executionPolicy.inherit'),
+                    badge: t('guidance.common.recommended'), desc: t('executionPolicy.inheritHint') },
+                  { id: 'approval' as const, title: t('guidance.wizard.permApprovalTitle'),
+                    badge: '', desc: t('guidance.wizard.permApprovalDesc') },
+                  { id: 'auto' as const, title: t('executionPolicy.workspaceDefault'),
+                    badge: '', desc: t('executionPolicy.workspaceDefaultHint') },
+                ] as const
+              ).filter(opt => opt.id !== 'inherit' || canInherit).map((opt) => {
+                const choice = draftPermissionChoice(useWorkbenchStore.getState());
+                const active = (choice === 'workspace-write' ? 'auto' : choice) === opt.id;
+                return (
+                  <button key={opt.id} type="button" aria-pressed={active}
+                    data-permission-choice={opt.id} onClick={() => setPermissionMode(opt.id)}
+                    className={`flex flex-col gap-2 rounded-[13px] border p-4 text-left transition-colors ${
+                      active
+                        ? 'border-[var(--dcc-text)] bg-[var(--dcc-active)]'
+                        : 'border-[var(--dcc-card-border)] bg-[var(--dcc-card)] hover:border-[var(--dcc-border-strong)]'
+                    }`}>
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex min-w-0 items-center gap-2">
+                        <span className="truncate text-[13.5px] font-semibold text-[var(--dcc-text)]">
+                          {opt.title}
+                        </span>
+                        {opt.badge && (
+                          <span className="shrink-0 rounded-[5px] bg-[var(--dcc-hover)] px-1.5 py-0.5 text-[10.5px] text-[var(--dcc-secondary)]">
+                            {opt.badge}
+                          </span>
+                        )}
+                      </div>
+                      <span className={`grid h-[18px] w-[18px] shrink-0 place-items-center rounded-full border ${
+                        active
+                          ? 'border-[var(--dcc-ink-btn)] bg-[var(--dcc-ink-btn)] text-[var(--dcc-ink-btn-fg)]'
+                          : 'border-[var(--dcc-border-strong)] text-transparent'
+                      }`}>
+                        <Check size={11} strokeWidth={2.8} />
+                      </span>
+                    </div>
+                    <p className="text-[12px] leading-[1.55] text-[var(--dcc-muted)]">{opt.desc}</p>
+                  </button>
+                );
+              })}
+            </div>
+          </>
+        )}
+      </div>
+    </details>
   );
 }
 
