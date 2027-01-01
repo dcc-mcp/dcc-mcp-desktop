@@ -1,4 +1,5 @@
 import { readInventory, type AssistantInventory } from '../lib/assistantReadiness';
+import { identifier } from '../lib/remoteWorkspace';
 import {
   checkRunExecution, checkStandardRun, EngineSelectionError, readAdmittedRun, readEngineOptions, startEngineRun,
   type EngineExecutionReceipt, type EngineOptions,
@@ -2862,7 +2863,7 @@ export class CueMeshClient {
 
   private isUnsupportedScheduleRoute(err: unknown): boolean {
     const msg = err instanceof Error ? err.message : String(err ?? '');
-    return /CueMesh HTTP (?:404|405|501)\b/.test(msg);
+    return /^CueMesh HTTP (?:404|405|501)\b/.test(msg);
   }
 
   private encodePromptWithTargetDcc(prompt: string, targetDcc?: string | null): string {
@@ -2874,8 +2875,16 @@ export class CueMeshClient {
   private mapPersonalScheduleRows(
     schedules: Array<Record<string, unknown>>,
     fallbackAgentId: string,
+    connection: number,
   ): StudioAutomationJob[] {
+    if (connection !== this.getConnectionRevision()) throw new Error('Schedule connection changed');
+    const ids = new Set<string>();
     return schedules.map((item) => {
+      if (!identifier(item?.id) || ids.has(item.id) ||
+          (item.agent_id != null && item.agent_id !== fallbackAgentId)) {
+        throw new Error('Unverified schedule list');
+      }
+      ids.add(item.id);
       const resolvedAgentId = String(item.agent_id ?? fallbackAgentId);
       const rawPrompt = String(item.prompt ?? '');
       const dccPrefixMatch = rawPrompt.match(/^\[Target DCC:\s*([^\]]+)\]\r?\n/);
@@ -2891,11 +2900,17 @@ export class CueMeshClient {
         typeof item.last_session_id === 'string' && item.last_session_id.trim()
           ? item.last_session_id.trim()
           : null;
-      const lastSessionId =
-        explicitSessionId ??
-        (lastRunId || lastRunAt || runCount > 0 ? `personal_${resolvedAgentId}` : null);
+      const revision = item.revision;
+      const writable = typeof revision === 'number' && Number.isSafeInteger(revision) && revision > 0 &&
+        typeof item.enabled === 'boolean' && typeof item.name === 'string' &&
+        typeof item.schedule_expr === 'string' && typeof item.prompt === 'string' &&
+        (item.target_dcc == null || typeof item.target_dcc === 'string');
       return {
-        id: String(item.id ?? ''),
+        id: item.id,
+        source: writable ? {
+          kind: 'cuemesh', connection, revision, prompt: rawPrompt,
+          targetDcc: typeof item.target_dcc === 'string' ? item.target_dcc : null,
+        } : undefined,
         name: String(item.name ?? item.title ?? 'Scheduled Job'),
         agentId: resolvedAgentId,
         targetDcc,
@@ -2907,7 +2922,7 @@ export class CueMeshClient {
         createdAt: String(item.created_at ?? new Date().toISOString()),
         lastRunAt,
         nextRunAt: typeof item.next_run_at === 'string' ? item.next_run_at : null,
-        lastSessionId,
+        lastSessionId: explicitSessionId === `personal_${resolvedAgentId}` ? explicitSessionId : null,
         lastRunId,
         lastStatus: String(item.last_status ?? 'idle'),
         runCount,
@@ -2915,24 +2930,45 @@ export class CueMeshClient {
     });
   }
 
+  private studioJobs(rows: StudioAutomationJob[] | undefined, connection: number, origin: string): StudioAutomationJob[] {
+    if (connection !== this.getConnectionRevision() || origin !== this.studioBridgeUrl) {
+      throw new Error('Schedule connection changed');
+    }
+    return Array.isArray(rows) ? rows.map(row => ({ ...row, source: { kind: 'studio', connection, origin } })) : [];
+  }
+
+  private scheduleSource(job: StudioAutomationJob) {
+    const source = job.source;
+    if (!identifier(job.id) || !identifier(job.agentId) || !source ||
+        source.connection !== this.getConnectionRevision() ||
+        (source.kind === 'studio' && (!this.hasDistinctStudioBridge() || source.origin !== this.studioBridgeUrl))) {
+      throw new Error('Unverified schedule. Refresh before continuing.');
+    }
+    return source;
+  }
+
   async listAutomations(agentId = 'voxy-lead'): Promise<StudioAutomationJob[]> {
     const safeAgent = encodeURIComponent(agentId || 'voxy-lead');
+    const connection = this.getConnectionRevision();
+    const origin = this.studioBridgeUrl;
     try {
       const { data } = await this.requestJson<{
         schedules?: Array<Record<string, unknown>>;
       }>(`/api/v1/personal/${safeAgent}/schedules`);
       if (Array.isArray(data?.schedules)) {
-        return this.mapPersonalScheduleRows(data.schedules, agentId || 'voxy-lead');
+        return this.mapPersonalScheduleRows(data.schedules, agentId || 'voxy-lead', connection);
       }
-    } catch {
-      // Fall back to Studio Bridge if personal schedule API is unreachable.
+      return [];
+    } catch (err) {
+      if (!this.isUnsupportedScheduleRoute(err) || connection !== this.getConnectionRevision() ||
+          origin !== this.studioBridgeUrl) throw err;
     }
     if (this.hasDistinctStudioBridge()) {
       try {
         const resp = await fetch(`${this.studioBridgeUrl}/api/automations`);
         if (resp.ok) {
           const body = (await resp.json()) as { automations?: StudioAutomationJob[] };
-          if (Array.isArray(body.automations)) return body.automations;
+          return this.studioJobs(body.automations, connection, origin);
         }
       } catch {
         // Ignore bridge error when CueMesh is running standalone.
@@ -2942,7 +2978,6 @@ export class CueMeshClient {
   }
 
   async saveAutomation(params: {
-    id?: string;
     name: string;
     agentId: string;
     targetDcc?: string | null;
@@ -2953,13 +2988,14 @@ export class CueMeshClient {
     enabled?: boolean;
   }): Promise<StudioAutomationJob[]> {
     const targetAgent = params.agentId || 'voxy-lead';
+    const connection = this.getConnectionRevision();
+    const origin = this.studioBridgeUrl;
     try {
       const { data } = await this.requestJson<{
         schedules?: Array<Record<string, unknown>>;
       }>(`/api/v1/personal/${encodeURIComponent(targetAgent)}/schedules`, {
         method: 'POST',
         jsonBody: {
-          id: params.id,
           name: params.name,
           schedule_expr: params.scheduleExpr,
           prompt: this.encodePromptWithTargetDcc(params.prompt, params.targetDcc),
@@ -2968,10 +3004,12 @@ export class CueMeshClient {
         },
       });
       if (Array.isArray(data?.schedules)) {
-        return this.mapPersonalScheduleRows(data.schedules, targetAgent);
+        return this.mapPersonalScheduleRows(data.schedules, targetAgent, connection);
       }
+      throw new Error('Schedule creation was not confirmed. Refresh before continuing.');
     } catch (err) {
-      if (!this.hasDistinctStudioBridge() || !this.isUnsupportedScheduleRoute(err)) {
+      if (connection !== this.getConnectionRevision() || origin !== this.studioBridgeUrl ||
+          !this.hasDistinctStudioBridge() || !this.isUnsupportedScheduleRoute(err)) {
         throw err;
       }
     }
@@ -2985,25 +3023,31 @@ export class CueMeshClient {
       throw new Error(err.error || `Save automation HTTP ${resp.status}`);
     }
     const body = (await resp.json()) as { automations?: StudioAutomationJob[] };
-    return Array.isArray(body.automations) ? body.automations : [];
+    return this.studioJobs(body.automations, connection, origin);
   }
 
-  async toggleAutomation(
-    id: string,
-    enabled: boolean,
-    existing?: StudioAutomationJob,
-  ): Promise<StudioAutomationJob[]> {
-    if (existing) {
-      return this.saveAutomation({
-        id: existing.id,
-        name: existing.name,
-        agentId: existing.agentId || 'voxy-lead',
-        targetDcc: existing.targetDcc,
-        scheduleExpr: existing.scheduleExpr,
-        scheduleLabel: existing.scheduleLabel,
-        prompt: existing.prompt,
-        enabled,
-      });
+  async toggleAutomation(job: StudioAutomationJob, enabled: boolean): Promise<StudioAutomationJob[]> {
+    const { id, agentId } = job;
+    const source = this.scheduleSource(job);
+    if (source.kind === 'cuemesh') {
+      // Preserve the exact prompt and target, including a legacy prompt-only target.
+      const { data } = await this.requestJson<{ ok: boolean; schedules: Array<Record<string, unknown>> }>(
+        `/api/v1/personal/${encodeURIComponent(agentId)}/schedules`, {
+          method: 'POST',
+          jsonBody: {
+            id, name: job.name, enabled, expected_revision: source.revision,
+            schedule_expr: job.scheduleExpr, prompt: source.prompt, target_dcc: source.targetDcc,
+          },
+        });
+      const rows = this.mapPersonalScheduleRows(data?.schedules ?? [], agentId, source.connection);
+      const saved = rows.find(row => row.id === id);
+      if (data?.ok !== true || !saved || saved.enabled !== enabled ||
+          saved.name !== job.name || saved.scheduleExpr !== job.scheduleExpr ||
+          saved.source?.kind !== 'cuemesh' || saved.source.revision !== source.revision + Number(enabled !== job.enabled) ||
+          saved.source.prompt !== source.prompt || saved.source.targetDcc !== source.targetDcc) {
+        throw new Error('Schedule change was not confirmed. Refresh before continuing.');
+      }
+      return rows;
     }
     const resp = await fetch(
       `${this.studioBridgeUrl}/api/automations/${encodeURIComponent(id)}/toggle`,
@@ -3015,41 +3059,34 @@ export class CueMeshClient {
     );
     if (!resp.ok) throw new Error(`Toggle automation HTTP ${resp.status}`);
     const body = (await resp.json()) as { automations?: StudioAutomationJob[] };
-    return Array.isArray(body.automations) ? body.automations : [];
+    return this.studioJobs(body.automations, source.connection, source.origin);
   }
 
-  async runAutomationNow(
-    id: string,
-    agentId = 'voxy-lead',
-  ): Promise<{
+  async runAutomationNow(job: StudioAutomationJob): Promise<{
     triggered: { automationId: string; sessionId: string; runId: string | null };
     automations: StudioAutomationJob[];
   }> {
-    try {
+    const { id, agentId } = job;
+    const source = this.scheduleSource(job);
+    if (source.kind === 'cuemesh') {
       const { data } = await this.requestJson<{
+        ok?: boolean;
         run_id?: string | null;
         session_id?: string | null;
         schedules?: Array<Record<string, unknown>>;
       }>(
-        `/api/v1/personal/${encodeURIComponent(agentId || 'voxy-lead')}/schedules/${encodeURIComponent(id)}/run`,
-        { method: 'POST', jsonBody: {} },
+        `/api/v1/personal/${encodeURIComponent(agentId)}/schedules/${encodeURIComponent(id)}/run`,
+        { method: 'POST', jsonBody: { expected_revision: source.revision } },
       );
-      return {
-        triggered: {
-          automationId: id,
-          sessionId: String(data?.session_id ?? `personal_${agentId || 'voxy-lead'}`),
-          runId: typeof data?.run_id === 'string' ? data.run_id : null,
-        },
-        automations: Array.isArray(data?.schedules)
-          ? this.mapPersonalScheduleRows(data.schedules, agentId || 'voxy-lead')
-          : await this.listAutomations(agentId),
-      };
-    } catch (err) {
-      // Never resubmit on ambiguous errors (500 / network drop) because CueMesh may
-      // have already queued the run; only fall back on definitive unsupported-route responses.
-      if (!this.hasDistinctStudioBridge() || !this.isUnsupportedScheduleRoute(err)) {
-        throw err;
+      const automations = this.mapPersonalScheduleRows(data?.schedules ?? [], agentId, source.connection);
+      const admitted = automations.find(row => row.id === id);
+      if (data?.ok !== true || data.session_id !== `personal_${agentId}` || !identifier(data.run_id) ||
+          admitted?.source?.kind !== 'cuemesh' ||
+          admitted.source.revision !== source.revision || admitted.lastRunId !== data.run_id) {
+        throw new Error('Schedule run was not confirmed. Refresh before continuing.');
       }
+      admitted.lastSessionId = data.session_id;
+      return { triggered: { automationId: id, sessionId: data.session_id, runId: data.run_id }, automations };
     }
     const resp = await fetch(
       `${this.studioBridgeUrl}/api/automations/${encodeURIComponent(id)}/run`,
@@ -3069,11 +3106,13 @@ export class CueMeshClient {
     };
     return {
       triggered: body.triggered,
-      automations: Array.isArray(body.automations) ? body.automations : [],
+      automations: this.studioJobs(body.automations, source.connection, source.origin),
     };
   }
 
   async deleteAutomation(id: string, agentId = 'voxy-lead'): Promise<StudioAutomationJob[]> {
+    const connection = this.getConnectionRevision();
+    const origin = this.studioBridgeUrl;
     let nativeRows: StudioAutomationJob[] | null = null;
     try {
       const { data } = await this.requestJson<{
@@ -3083,18 +3122,20 @@ export class CueMeshClient {
         { method: 'DELETE' },
       );
       if (Array.isArray(data?.schedules)) {
-        nativeRows = this.mapPersonalScheduleRows(data.schedules, agentId || 'voxy-lead');
+        nativeRows = this.mapPersonalScheduleRows(data.schedules, agentId || 'voxy-lead', connection);
       }
+      if (!nativeRows) throw new Error('Schedule deletion was not confirmed. Refresh before continuing.');
     } catch (err) {
-      if (!this.hasDistinctStudioBridge() || !this.isUnsupportedScheduleRoute(err)) {
+      if (connection !== this.getConnectionRevision() || origin !== this.studioBridgeUrl ||
+          !this.hasDistinctStudioBridge() || !this.isUnsupportedScheduleRoute(err)) {
         throw err;
       }
     }
     if (nativeRows !== null) {
       // Keep legacy Studio Bridge store in sync so its cron loop cannot keep running
       // or re-mirroring a job that was deleted through native CueMesh.
-      if (this.hasDistinctStudioBridge()) {
-        await fetch(`${this.studioBridgeUrl}/api/automations/${encodeURIComponent(id)}`, {
+      if (this.hasDistinctStudioBridge() && origin === this.studioBridgeUrl) {
+        await fetch(`${origin}/api/automations/${encodeURIComponent(id)}`, {
           method: 'DELETE',
         }).catch(() => undefined);
       }
@@ -3106,7 +3147,7 @@ export class CueMeshClient {
     );
     if (!resp.ok) throw new Error(`Delete automation HTTP ${resp.status}`);
     const body = (await resp.json()) as { automations?: StudioAutomationJob[] };
-    return Array.isArray(body.automations) ? body.automations : [];
+    return this.studioJobs(body.automations, connection, origin);
   }
 
   // ==========================================================================

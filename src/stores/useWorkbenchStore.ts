@@ -1801,7 +1801,6 @@ export interface WorkbenchState {
   setReplyLanguage: (lang: ReplyLanguageMode) => Promise<void>;
   refreshAutomations: () => Promise<void>;
   saveAutomationJob: (params: {
-    id?: string;
     name: string;
     agentId: string;
     targetDcc?: string | null;
@@ -9564,8 +9563,9 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   toggleAutomationJob: async (id, enabled) => {
     try {
       const existing = get().automations.find((j) => j.id === id);
-      const automations = await cuemeshClient.toggleAutomation(id, enabled, existing);
-      set({ automations });
+      if (!existing) return get().showToast(i18n.t('executionPolicy.status.unverified'));
+      const automations = await cuemeshClient.toggleAutomation(existing, enabled);
+      if (get().automations.includes(existing)) set({ automations });
     } catch (err) {
       get().showToast(err instanceof Error ? err.message : String(err));
     }
@@ -9580,13 +9580,14 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         if (get().automations.find(job => job.id === id) !== existing || existing.agentId !== agentId) {
           throw new Error(i18n.t('executionPolicy.status.stale'));
         }
-        return cuemeshClient.runAutomationNow(id, agentId);
+        return cuemeshClient.runAutomationNow(existing);
       });
+      if (!get().automations.includes(existing)) return;
       set({ automations });
       get().showToast(`▶ 已触发定时任务运行 (${triggered.sessionId.slice(0, 10)})`);
-      await get().bootstrapEcosystem();
-      if (triggered.sessionId) {
-        await get().selectThread(triggered.sessionId);
+      // A receipt updates its own timeline without replacing the user's current draft or tabs.
+      if (get().activeThreadId === triggered.sessionId && triggered.sessionId === 'personal_voxy-lead') {
+        await get().syncPersonalTimeline();
       }
     } catch (err) {
       get().showToast(err instanceof Error ? err.message : String(err));

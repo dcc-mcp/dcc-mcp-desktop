@@ -14,6 +14,9 @@ required-features = ["assistant-service"]
 [workspace]
 members = [".", "crates/dcc-voice-bridge"]
 
+[workspace.dependencies]
+personal-agent-core = { git = "https://github.com/dcc-mcp/personal-agent.git", rev = "7c1e2d4181be4139f2e1b6c78b5182dbac7633ec", default-features = false }
+
 [build-dependencies]
 tauri-build = { version = "2.5.1", features = [] }
 
@@ -75,6 +78,7 @@ custom-protocol = ["tauri/custom-protocol"]
 default = ["custom-protocol"]
 
 [dev-dependencies]
+personal-agent-core = { workspace = true, features = ["http-adapter"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
 tauri = { version = "2.9.0", features = ["test"] }
 tower = { version = "0.5", features = ["util"] }

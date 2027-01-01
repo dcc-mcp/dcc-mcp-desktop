@@ -366,6 +366,36 @@ describe('explicit foreground admission', () => {
     expect(schedule).not.toHaveBeenCalled();
   });
 
+  it('keeps the displayed draft and artifact when a personal schedule receives a run', async () => {
+    const sessionId = 'personal_artist';
+    policy.desired = { permission_mode: 'plan' };
+    policy.configured = { permission_mode: 'read-only', sandbox: 'read-only', approval_policy: 'on-request' };
+    vi.spyOn(client, 'getSessionPolicy').mockResolvedValue({ ...policy, session_id: sessionId });
+    const schedule = {
+      id: 'daily', name: 'Report', schedule_expr: '0 9 * * *', prompt: 'Draft', revision: 2, enabled: true,
+    };
+    mock.request
+      .mockResolvedValueOnce(Response.json({ schedules: [schedule] }))
+      .mockResolvedValueOnce(Response.json({
+        ok: true, session_id: sessionId, run_id: 'render-run',
+        schedules: [{ ...schedule, last_run_id: 'render-run' }],
+      }));
+    const automations = await client.listAutomations('artist');
+    const artifact = { id: 'daily', title: 'Report', kind: 'artifact' as const, artifactId: 'draft', fav: '', favBg: '' };
+    const bootstrap = vi.fn();
+    const select = vi.fn();
+    store.setState({ automations, rightTabs: [artifact], activeRightTabId: artifact.id,
+      bootstrapEcosystem: bootstrap, selectThread: select });
+    await state().runAutomationJobNow('daily');
+    expect(state().automations[0]).toMatchObject({ lastSessionId: sessionId, lastRunId: 'render-run' });
+    expect(state().activeThreadId).toBe(thread.id);
+    expect(state().composerText).toBe('synthetic input');
+    expect(state().rightTabs).toEqual([artifact]);
+    expect(state().activeRightTabId).toBe(artifact.id);
+    expect(bootstrap).not.toHaveBeenCalled();
+    expect(select).not.toHaveBeenCalled();
+  });
+
   it.each(['agent', 'session', 'missing identity', 'execution', 'invalid id'])(
     'refuses a contradictory foreground run receipt with %s and never starts a watcher or retries', async issue => {
       await confirm();

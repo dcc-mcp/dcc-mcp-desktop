@@ -108,6 +108,21 @@ installed `zh-CN` engine (`MS-2052-80-DESK`). No audio device was opened and
 no recording or transcription was attempted; engine presence does not verify
 microphone access, recognition accuracy, or the Desktop voice interaction.
 
+## Personal Agent candidate compatibility
+
+The `personal_agent` integration test runs the embedded CueMesh router with
+temporary storage and two independently constructed SDK clients for one
+synthetic owner. Both clients use the same pinned SDK revision as the voice
+bridge. The HTTP adapter is a test dependency. Desktop continues to submit
+scheduled work through its existing session permission checks.
+
+Replaying a permitted render event must yield one queued run and one user
+task. After the other client edits and pauses the schedule, the previous
+revision must fail both a save and a manual run. An explicit resume after
+cancellation keeps the task and session but returns a new run. The test
+starts no worker. Model output, cross-account isolation, artifact editing,
+delivery and signed native voice acceptance require separate evidence.
+
 ## Preview verification: 2026-12-01
 
 The Windows model-performance preview used a CueMesh executable with SHA-256
