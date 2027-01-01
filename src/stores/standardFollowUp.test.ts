@@ -112,6 +112,7 @@ describe('standard follow-up delivery #341', () => {
     expect(store.getState().threads[0].turns[0].runReviewResolved).toBe(true);
 
     vi.spyOn(client, 'getUnresolvedRuns').mockResolvedValue([]);
+    vi.spyOn(client, 'getRun').mockResolvedValue({ id: run.id, session_id: owner.sessionId, status: 'failed' });
     await store.getState().retryFailedTurn('turn-341');
     expect(send).toHaveBeenCalledOnce();
     expect(store.getState().threads[0].turns[0].errorText).toBeUndefined();

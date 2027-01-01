@@ -374,6 +374,11 @@ describe('linked DCC run requests', () => {
     expect(failed.errorText).toBe('HTTP 503');
     expect(submitted).toHaveBeenCalledOnce();
     inventory.mockReturnValue({ instances: [other] });
+    vi.spyOn(cuemeshClient, 'getRun').mockResolvedValueOnce({
+      id: 'run-linked',
+      session_id: state().threads[0].cuemeshSessionId,
+      status: 'failed',
+    });
     await state().retryFailedTurn(failed.id);
     expect(submitted).toHaveBeenCalledOnce();
     expect(state().threads[0].turns[0].errorText).toBe('HTTP 503');

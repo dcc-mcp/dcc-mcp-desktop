@@ -282,6 +282,7 @@ describe('production chat transport with synthetic CueMesh reads', () => {
     }], 'voxy-lead');
     store.setState({ threads: [{ ...thread(), turns: [{ ...turn, errorText: 'Failed' }] }] });
     vi.spyOn(client, 'getUnresolvedRuns').mockResolvedValue([]);
+    vi.spyOn(client, 'getRun').mockResolvedValue({ id: 'old', session_id: session, status: 'failed' });
     const read = vi.spyOn(client, 'getSessionImage')
       .mockRejectedValueOnce(new Error('403 denied'))
       .mockResolvedValueOnce({ id, name: 'image.png', data: png, mime_type: 'image/png' });

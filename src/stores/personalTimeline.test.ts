@@ -219,6 +219,7 @@ describe('personal timeline windows', () => {
     let finish!: (value: string[]) => void;
     const gate = new Promise<string[]>(resolve => { finish = resolve; });
     const reconcile = vi.spyOn(cuemeshClient, 'getUnresolvedRuns').mockReturnValue(gate);
+    vi.spyOn(cuemeshClient, 'getRun').mockResolvedValue({ id: run, session_id: id, status: 'failed' });
     const retry = store.getState().retryFailedTurn(failed.id);
     await vi.waitFor(() => expect(reconcile).toHaveBeenCalledOnce());
     await store.getState().syncPersonalTimeline();
@@ -741,5 +742,121 @@ describe('personal timeline windows', () => {
     merged = store.getState().threads[0].turns[0];
     expect(merged.errorText).toBeUndefined();
     expect(merged.runReviewResolved).toBeUndefined();
+  });
+
+  it('clears stale cached 500 errors when authoritative run receipt is completed and blocks duplicate retry', async () => {
+    const run = 'run-completed-with-stale-cache';
+    const userMsg = { ...prompt(run, 1), session_id: id, content: 'Inspect scene' };
+    const replyWithPicture = { ...messages[1], id: 'a-' + run, run_id: run, session_id: id, seq: 2, content: 'Done', images: [picture] };
+    const cacheKey = 'dcc_buddy_run_traces_v1';
+    const memStorage = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => memStorage.get(k) ?? null,
+      setItem: (k: string, v: string) => { memStorage.set(k, v); },
+      removeItem: (k: string) => { memStorage.delete(k); },
+    });
+    localStorage.setItem(cacheKey, JSON.stringify({
+      [run]: {
+        sessionId: id,
+        thoughtDurationSec: '1.2',
+        steps: [],
+        errorText: 'HTTP 500',
+        failedAtMs: 123456,
+      },
+    }));
+    const request = setup();
+    request.mockResolvedValue(page([userMsg, replyWithPicture], false, 601));
+    vi.spyOn(cuemeshClient, 'listRuns').mockResolvedValue([
+      { id: run, session_id: id, status: 'completed', completed_at: '2026-12-31T04:00:00.000Z' },
+    ]);
+    store.setState({
+      threads: [{
+        ...store.getState().threads[0],
+        turns: [{
+          ...parse([userMsg, replyWithPicture])[0],
+          errorText: 'HTTP 500',
+          failedAtMs: 123456,
+        }],
+      }],
+    });
+
+    await store.getState().syncPersonalTimeline();
+    const reconciled = store.getState().threads[0].turns[0];
+    expect(reconciled.errorText).toBeUndefined();
+    expect(reconciled.failedAtMs).toBeUndefined();
+    expect(reconciled.interrupted).toBe(false);
+    const saved = JSON.parse(localStorage.getItem(cacheKey) || '{}');
+    expect(saved[run]?.errorText).toBeUndefined();
+    expect(saved[run]?.failedAtMs).toBeUndefined();
+
+    // Even if a stale failure card is still present in memory, retry must recheck getRun and never resubmit.
+    const sendPrompt = vi.fn();
+    store.setState({
+      modelCatalog: publishedCatalog(),
+      sendPrompt,
+      threads: [{
+        ...store.getState().threads[0],
+        turns: [{ ...reconciled, errorText: 'HTTP 500', failedAtMs: 123456 }],
+      }],
+    });
+    vi.spyOn(cuemeshClient, 'getUnresolvedRuns').mockResolvedValue([]);
+    const getRun = vi.spyOn(cuemeshClient, 'getRun').mockResolvedValue({
+      id: run,
+      session_id: id,
+      status: 'completed',
+      completed_at: '2026-12-31T04:00:00.000Z',
+    });
+    await store.getState().retryFailedTurn(reconciled.id);
+    expect(getRun).toHaveBeenCalledOnce();
+    expect(sendPrompt).not.toHaveBeenCalled();
+    expect(store.getState().threads[0].turns[0].errorText).toBeUndefined();
+  });
+
+  it('fails closed on retry when run status is unavailable or non-terminal', async () => {
+    const run = 'run-unverifiable';
+    const userMsg = { ...prompt(run, 1), session_id: id, content: 'Inspect scene' };
+    const failed = { ...parse([userMsg])[0], errorText: 'HTTP 500', failedAtMs: 123456 };
+    const sendPrompt = vi.fn();
+    const showToast = vi.fn();
+    setup().mockResolvedValue(page([userMsg], false, 601));
+    store.setState({
+      modelCatalog: publishedCatalog(),
+      sendPrompt,
+      showToast,
+      threads: [{ ...store.getState().threads[0], turns: [failed] }],
+    });
+    vi.spyOn(cuemeshClient, 'getUnresolvedRuns').mockResolvedValue([]);
+    const getRun = vi.spyOn(cuemeshClient, 'getRun').mockRejectedValueOnce(new Error('offline'));
+    await store.getState().retryFailedTurn(failed.id);
+    expect(sendPrompt).not.toHaveBeenCalled();
+    expect(showToast).toHaveBeenCalledWith(i18n.t('chat.runReview.unavailable'));
+    expect(store.getState().threads[0].turns[0].errorText).toBe('HTTP 500');
+
+    getRun.mockResolvedValueOnce({ id: run, session_id: id, status: 'running' });
+    await store.getState().retryFailedTurn(failed.id);
+    expect(sendPrompt).not.toHaveBeenCalled();
+    expect(store.getState().threads[0].turns[0].errorText).toBe('HTTP 500');
+  });
+
+  it('reconciles older paginated turns beyond the first 60 messages against authoritative run receipts', async () => {
+    const failedAt = '2026-12-31T03:00:00.000Z';
+    setup();
+    vi.spyOn(cuemeshClient, 'listRuns').mockResolvedValue([
+      {
+        id: 'r0',
+        session_id: id,
+        status: 'failed',
+        error: 'HTTP 502 bad_gateway',
+        completed_at: failedAt,
+      },
+    ]);
+    await store.getState().loadOlderPersonalTurns();
+    const olderTurn = store.getState().threads[0].turns.find((t) => t.runId === 'r0');
+    expect(olderTurn).toMatchObject({
+      runId: 'r0',
+      errorText: 'HTTP 502',
+      failedAtMs: Date.parse(failedAt),
+      interrupted: false,
+    });
   });
 });
