@@ -306,23 +306,26 @@ const TurnItem = memo(function TurnItem({
     () => turn.steps.find((step) => step.status === 'failed')?.text || '',
     [turn.steps],
   );
+  const effectiveRuntimeError = turn.errorText && !/generic (?:turn )?failed/i.test(turn.errorText)
+    ? turn.errorText
+    : failedStepText || turn.errorText || '';
   const runtimeFailure = useMemo(
-    () => (turn.errorText || failedStepText
-      ? runtimeFailureCard(turn.errorText || failedStepText, failureStageContext)
+    () => (effectiveRuntimeError
+      ? runtimeFailureCard(effectiveRuntimeError, failureStageContext)
       : null),
-    [turn.errorText, failedStepText, failureStageContext],
+    [effectiveRuntimeError, failureStageContext],
   );
   const copyFailureDiagnostics = useCallback(() => {
     const payload = runtimeFailurePayload({
       agentId: turn.agentId,
       requestId: turn.runId || turn.id,
-      errorText: turn.errorText || failedStepText,
+      errorText: effectiveRuntimeError,
       failedStepText,
     });
     void copyTextToClipboard(JSON.stringify(payload, null, 2))
       .then(() => useWorkbenchStore.getState().showToast(t('chat.receiptCopied')))
       .catch(() => useWorkbenchStore.getState().showToast(t('chat.receiptFailed')));
-  }, [turn.agentId, turn.runId, turn.id, turn.errorText, failedStepText, t]);
+  }, [turn.agentId, turn.runId, turn.id, effectiveRuntimeError, failedStepText, t]);
   const failureTitle = !classifiedFailure ? '' : sendFailure?.unconfirmed
     ? [t('chat.failure.panelUnconfirmedTitle'), classifiedFailure.rawDetail].filter(Boolean).join(' · ')
     : sendFailure ? t('chat.failure.inputRejectedTitle')
@@ -332,7 +335,9 @@ const TurnItem = memo(function TurnItem({
     : sendFailure ? sendFailure.notice || t('chat.failure.inputRejectedHint')
       : t(classifiedFailure.hintKey, classifiedFailure.defaultHint);
   const failureDetail = !sendFailure || classifiedFailure?.kind === 'input_rejected'
-    ? classifiedFailure?.rawDetail : undefined;
+    ? (!sendFailure && runtimeFailure?.stage
+      ? runtimeFailure?.rawDetail || classifiedFailure?.rawDetail
+      : classifiedFailure?.rawDetail) : undefined;
   const requiresRunReview = Boolean(
     turn.errorText &&
       !turn.runReviewResolved &&
@@ -785,13 +790,15 @@ const TurnItem = memo(function TurnItem({
                       <Copy size={11.5} className="shrink-0" />
                       <span>{t('chat.failure.copyDiagnostics', 'Copy diagnostics')}</span>
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => void startFreshSession()}
-                      className="inline-flex h-[26px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 text-[11.5px] text-[var(--dcc-secondary)] transition-colors hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]"
-                    >
-                      <span>{t('chat.startFreshBtn', 'Start Fresh')}</span>
-                    </button>
+                    {runtimeFailure?.suggestFreshStart !== false && (
+                      <button
+                        type="button"
+                        onClick={() => void startFreshSession()}
+                        className="inline-flex h-[26px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 text-[11.5px] text-[var(--dcc-secondary)] transition-colors hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]"
+                      >
+                        <span>{t('chat.startFreshBtn', 'Start Fresh')}</span>
+                      </button>
+                    )}
                   </div>
                 </div>
               </div>
@@ -914,7 +921,7 @@ const TurnItem = memo(function TurnItem({
               />
             )}
 
-            {turn.errorText && classifiedFailure && (
+            {(turn.errorText || failedStepText) && (classifiedFailure || runtimeFailure) && (
               <div
                 data-testid="failed-turn-recovery-card"
                 role="alert"
@@ -951,7 +958,7 @@ const TurnItem = memo(function TurnItem({
                           <ShieldCheck size={11.5} className="shrink-0" />
                           <span>{t('chat.failure.reviewBtn', '核对任务状态')}</span>
                         </button>
-                      ) : runtimeFailure?.canRetry && (
+                      ) : runtimeFailure?.canRetry && !requiresRunReview && (
                         <button
                           type="button"
                           onClick={() => void retryFailedTurn(turn.id)}
@@ -961,7 +968,7 @@ const TurnItem = memo(function TurnItem({
                           <span>{t('chat.failure.retryBtn', 'Retry')}</span>
                         </button>
                       )}
-                      {!sendFailure && runtimeFailure?.stage && (
+                      {!sendFailure && (effectiveRuntimeError || failedStepText) && runtimeFailure?.stage && (
                         <button
                           type="button"
                           data-testid="copy-failure-diagnostics"
@@ -970,6 +977,15 @@ const TurnItem = memo(function TurnItem({
                         >
                           <Copy size={11.5} className="shrink-0" />
                           <span>{t('chat.failure.copyDiagnostics', 'Copy diagnostics')}</span>
+                        </button>
+                      )}
+                      {!sendFailure && runtimeFailure?.suggestFreshStart && (
+                        <button
+                          type="button"
+                          onClick={() => void startFreshSession()}
+                          className="inline-flex h-[26px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 text-[11.5px] text-[var(--dcc-secondary)] transition-colors hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]"
+                        >
+                          <span>{t('chat.startFreshBtn', 'Start Fresh')}</span>
                         </button>
                       )}
                     </div>

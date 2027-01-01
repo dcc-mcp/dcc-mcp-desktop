@@ -25,6 +25,37 @@ function isAuthenticationFailure(low: string): boolean {
     /\b(?:failed to refresh oauth2? (?:session|token)|oauth2? token refresh failed)\b/.test(low);
 }
 
+/** Closed runtime codes that must survive history reload instead of degrading to 'Failed'. */
+export const STABLE_RUNTIME_FAILURE_CODES = [
+  'permission_denied',
+  'transport_disconnected',
+] as const;
+
+/** Additional sandbox root rejections carry no HTTP status but are permission denials. */
+const PERMISSION_TEXT_PATTERNS = [
+  /\bpermission[ _-]?denied\b/i,
+  /\bforbidden\b/i,
+  /\bapproval[_ -]?denied\b/i,
+  /\b403\b/,
+  /broadened workspace-write sandbox with an extra writable root/i,
+];
+
+export function isStablePermissionDenial(message: string): boolean {
+  return PERMISSION_TEXT_PATTERNS.some(pattern => pattern.test(message));
+}
+
+/** Transport disconnects carry no HTTP status; keep the closed code across history reload. */
+const TRANSPORT_DISCONNECT_PATTERNS = [
+  /\bconnection lost\b/i,
+  /\bnetwork request failed\b/i,
+  /\bfailed to fetch\b/i,
+  /\bdisconnect(?:ed)?\b/i,
+];
+
+export function isStableTransportDisconnect(message: string): boolean {
+  return TRANSPORT_DISCONNECT_PATTERNS.some(pattern => pattern.test(message));
+}
+
 // Never copy excerpts from an error into a turn, the clipboard or a voice transcript.
 // Older services can include the entire upstream response in an error string.
 export const PUBLIC_FAILURE_CODES = [
@@ -160,6 +191,11 @@ export function storedTurnFailure(raw: unknown, fallback: 'Failed' | 'Run status
   const message = typeof raw === 'string' ? raw : '';
   const { kind, technicalDetail } = turnDiagnostic(message);
   const cancelled = /\bcancell?ed\b/i.test(message) ? ' cancelled' : '';
+  if (isStablePermissionDenial(message)) return 'permission_denied';
+  if (isStableTransportDisconnect(message)) return 'transport_disconnected';
+  for (const code of STABLE_RUNTIME_FAILURE_CODES) {
+    if (new RegExp('\\b' + code + '\\b', 'i').test(message)) return code;
+  }
   if (technicalDetail && kind !== 'reconciliation' && turnDiagnostic(technicalDetail).kind === kind) {
     return technicalDetail;
   }

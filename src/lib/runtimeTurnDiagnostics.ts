@@ -7,7 +7,7 @@
  */
 
 import { classifyTurnFailure, type ClassifiedTurnFailure, type TimeoutStageContext } from './threadLifecycle';
-import { PUBLIC_FAILURE_CODES, turnDiagnostic, type TurnFailureKind } from './turnDiagnostic';
+import { PUBLIC_FAILURE_CODES, STABLE_RUNTIME_FAILURE_CODES, isStablePermissionDenial, isStableTransportDisconnect, turnDiagnostic, type TurnFailureKind } from './turnDiagnostic';
 
 export type RuntimeId = 'codex' | 'antigravity';
 
@@ -58,6 +58,7 @@ export interface RuntimeTurnDiagnostic {
 /** Legacy failure kinds whose existing recovery contract must stay intact. */
 const RUNTIME_AGNOSTIC_FAILURE_KINDS = new Set<TurnFailureKind>([
   'input_rejected', 'dcc_target_changed', 'policy_changed',
+  'cancelled', 'timeout', 'reconciliation', 'predecessor_blocked',
 ]);
 
 const runtimeAliases: Record<string, RuntimeId> = {
@@ -65,8 +66,8 @@ const runtimeAliases: Record<string, RuntimeId> = {
 };
 
 const publicCodes = PUBLIC_FAILURE_CODES;
-const permissionPattern = /\bpermission[ _-]?denied\b|forbidden|approval[_ -]?denied|\b403\b/;
-const disconnectPattern = /\b(?:connection lost|network request failed|failed to fetch|disconnect(?:ed)?)\b/;
+const permissionPattern = isStablePermissionDenial;
+const disconnectPattern = isStableTransportDisconnect;
 
 export function canonicalRuntimeId(value?: string | null): RuntimeId | null {
   if (typeof value !== 'string') return null;
@@ -85,7 +86,7 @@ export function redactedRuntimeDetail(raw: unknown): string {
   if (kind === 'model_rejected') return 'model_rejected';
   if (kind === 'timeout') return 'timeout';
   if (kind === 'dcc_cua') return 'queue_unavailable';
-  if (permissionPattern.test(low)) return 'permission_denied';
+  if (permissionPattern(low)) return 'permission_denied';
   if (/\blogin[_ -]?required\b|unauthenticated|not logged in/.test(low)) return 'login_required';
   if (/\bprovider[_ -]?failed\b|turn[_ -]?failed/.test(low)) return 'provider_failed';
   if (technicalDetail) return technicalDetail;
@@ -143,21 +144,22 @@ export function classifyRuntimeTurn(evidence: RuntimeTurnEvidence): RuntimeTurnD
     const low = evidence.errorText.toLowerCase();
     const failure = fromFailureKind(turnDiagnostic(evidence.errorText).kind);
     const detail = redactedRuntimeDetail(evidence.errorText);
-    if (permissionPattern.test(low) || detail === 'permission_denied') {
+    const stableCode = STABLE_RUNTIME_FAILURE_CODES.find(code => new RegExp('\\b' + code + '\\b').test(low));
+    if (permissionPattern(low) || detail === 'permission_denied' || stableCode === 'permission_denied') {
       return {
         stage: 'permission_denied', detail: 'permission_denied',
         hintKey: 'chat.failure.runtimePermissionHint', recovery: 'refresh_connection',
         canRetrySameTurn: false, verified: false,
       };
     }
-    if (disconnectPattern.test(low)) {
+    if (disconnectPattern(low) || stableCode === 'transport_disconnected') {
       return {
         stage: 'transport_disconnected', detail: 'transport_disconnected',
         hintKey: 'chat.failure.runtimeTransportHint', recovery: 'refresh_connection',
         canRetrySameTurn: false, verified: false,
       };
     }
-    return { ...failure, detail: detail || failure.detail };
+    return { ...failure, detail: detail || failure.detail, hintKey: failure.hintKey ?? null, canRetrySameTurn: failure.canRetrySameTurn };
   }
 
   if (evidence.runStatus === 'failed') {
@@ -277,10 +279,13 @@ export function runtimeFailurePayload(input: {
   request_id: string;
   recovered_by_new_context: false;
 } {
-  const diagnostic = classifyRuntimeTurn({ errorText: input.errorText || input.failedStepText });
+  const effectiveError = !input.errorText || !redactedRuntimeDetail(input.errorText)
+    ? input.failedStepText || input.errorText
+    : input.errorText;
+  const diagnostic = classifyRuntimeTurn({ errorText: effectiveError });
   return {
     outcome: 'failed',
-    reason: diagnostic.detail || redactedRuntimeDetail(input.failedStepText) || 'turn_failed',
+    reason: diagnostic.detail || redactedRuntimeDetail(effectiveError) || 'turn_failed',
     stage: diagnostic.stage,
     agent_id: input.agentId || '',
     request_id: input.requestId || '',

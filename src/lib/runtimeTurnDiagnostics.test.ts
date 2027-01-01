@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import en from '../locales/en-US.json';
+import { storedTurnFailure } from './turnDiagnostic';
 import {
   canonicalRuntimeId,
   classifyRuntimeTurn,
@@ -118,5 +119,57 @@ describe('runtime first-turn and follow-up diagnostics', () => {
       reason: 'permission_denied', stage: 'permission_denied', recovered_by_new_context: false,
     });
     expect(JSON.stringify(payload)).not.toMatch(/private|SECRET_9/);
+  });
+});
+
+describe('runtime diagnostic regressions on preserved failure contracts', () => {
+  const extraRoot = 'invalid request: Codex broadened workspace-write sandbox with an extra writable root outside the session workspace';
+  const stepPermission = 'permission denied while reading /synthetic/private/fixture --flag=SECRET_9';
+
+  it.each([
+    ['timeout', 'chat.failure.timeoutHint'],
+    ['needs_reconciliation', 'chat.failure.reconciliationHint'],
+    ['blocked_by_uncertain_predecessor', 'chat.failure.predecessorBlockedHint'],
+  ])('preserves the legacy failure card for %s', (error, hintKey) => {
+    expect(runtimeFailureCard(error)).toMatchObject({ hintKey });
+  });
+
+  it.each([
+    [extraRoot, 'permission_denied'],
+    ['permission denied: read /synthetic/private/fixture', 'permission_denied'],
+    ['HTTP 403 forbidden', 'permission_denied'],
+    ['connection lost while contacting CueMesh', 'transport_disconnected'],
+    ['transport_disconnected', 'transport_disconnected'],
+  ])('keeps %s classified through storedTurnFailure and direct classification', (error, stage) => {
+    const stored = storedTurnFailure(error);
+    expect(stored).toBe(stage);
+    expect(classifyRuntimeTurn({ errorText: error })).toMatchObject({
+      stage, detail: stage, canRetrySameTurn: false,
+    });
+    expect(classifyRuntimeTurn({ errorText: stored })).toMatchObject({
+      stage, detail: stage, canRetrySameTurn: false,
+    });
+  });
+
+  it('classifies a generic turn error together with a specific failed step consistently', () => {
+    const payload = runtimeFailurePayload({
+      agentId: 'codex', requestId: 'run_failed_step',
+      errorText: 'Failed', failedStepText: stepPermission,
+    });
+    expect(payload).toMatchObject({ stage: 'permission_denied', reason: 'permission_denied' });
+    expect(JSON.stringify(payload)).not.toMatch(/private|SECRET_9/);
+  });
+
+  it('never leaks raw command arguments or personal paths into repeated diagnostic copies', () => {
+    for (let i = 0; i < 238; i += 1) {
+      const payload = JSON.stringify(runtimeFailurePayload({
+        agentId: 'codex', requestId: 'run_' + i,
+        errorText: extraRoot + ' on /synthetic/private/fixture --token=REDACTED_TOKEN',
+      }));
+      expect(payload).not.toMatch(/private|REDACTED_TOKEN|Get-Secret|pwsh/);
+      expect(JSON.parse(payload)).toMatchObject({
+        stage: 'permission_denied', reason: 'permission_denied', recovered_by_new_context: false,
+      });
+    }
   });
 });
