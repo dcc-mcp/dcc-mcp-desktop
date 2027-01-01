@@ -72,7 +72,10 @@ export function resolveAssistantTurnPresentation({
     showFailureCard ||
     hasGeneratedImages ||
     editedFiles.length > 0;
-  const showReply = hasReplyText || hasReplyPictures || Boolean(turn.errorText) || hasGeneratedImages;
+  const showReply = hasReplyText || hasReplyPictures ||
+    (Boolean(turn.errorText) && !showFailureCard) ||
+    (showFailureCard && !turn.steps.some(step => step.status === 'failed' && step.file)) ||
+    hasGeneratedImages;
   const showTrace = reasoningDisplayMode !== 'hidden' && hasVisibleTrace;
   return {
     phase,

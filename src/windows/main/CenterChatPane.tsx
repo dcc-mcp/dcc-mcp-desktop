@@ -17,7 +17,7 @@ import '../../vendor/conversation/conversation.css';
 import '../../vendor/conversation/transcript.css';
 import '../../vendor/conversation/dialog.css';
 import '../../vendor/conversation/attachment-drop.css';
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   AlertCircle,
@@ -54,6 +54,7 @@ import { liveChatOptions } from './liveCallControls';
 import { captureCallBinding } from '../../lib/liveCallBinding';
 import { useOverlayOcclusion } from '../../lib/useOverlayOcclusion';
 import { isDraftThreadId } from '../../lib/threadLifecycle';
+import { runtimeFailureCard, runtimeFailurePayload } from '../../lib/runtimeTurnDiagnostics';
 import { extractTurnEditedFiles } from '../../lib/workbenchNavigation';
 import { playUiSound } from '../../lib/uiSounds';
 import { AttachedFileCardList } from '../../components/AgUiWidgets';
@@ -117,7 +118,7 @@ import type { SubmitMode } from '../../platform/dockTheme';
 import { isProactiveTurn } from '../../lib/autonomy';
 import { modelChangesByTurn } from '../../stores/modelChanges';
 import { ModelChangeAnnouncer, ModelChangeDivider } from '../../components/chat/ModelChangeDivider';
-import { classifyTurnFailure } from '../../lib/threadLifecycle';
+import { classifyTurnFailure, type TimeoutStageContext } from '../../lib/threadLifecycle';
 import { panelSendFailure } from '../../stores/panelSendFailure';
 
 /**
@@ -279,27 +280,51 @@ const TurnItem = memo(function TurnItem({
     },
     [],
   );
+  const failureStageContext = useMemo<TimeoutStageContext>(() => ({
+    startedAtMs: turn.startedAtMs,
+    lastProgressAtMs: turn.lastProgressAtMs,
+    approvalRequestedAtMs: turn.approvalRequestedAtMs,
+    approvalExpiresAtMs: turn.approvalExpiresAtMs,
+    nowMs: turn.failedAtMs ?? turn.lastProgressAtMs,
+    cancelled: (turn.errorText || '').toLowerCase().includes('cancelled')
+      || (turn.errorText || '').toLowerCase().includes('canceled'),
+  }), [
+    turn.errorText,
+    turn.startedAtMs,
+    turn.lastProgressAtMs,
+    turn.failedAtMs,
+    turn.approvalRequestedAtMs,
+    turn.approvalExpiresAtMs,
+  ]);
   const classifiedFailure = useMemo(
     () => (turn.errorText
-      ? classifyTurnFailure(turn.errorText, {
-          startedAtMs: turn.startedAtMs,
-          lastProgressAtMs: turn.lastProgressAtMs,
-          approvalRequestedAtMs: turn.approvalRequestedAtMs,
-          approvalExpiresAtMs: turn.approvalExpiresAtMs,
-          nowMs: turn.failedAtMs ?? turn.lastProgressAtMs,
-          cancelled: turn.errorText.toLowerCase().includes('cancelled')
-            || turn.errorText.toLowerCase().includes('canceled'),
-        })
+      ? classifyTurnFailure(turn.errorText, failureStageContext)
       : null),
-    [
-      turn.errorText,
-      turn.startedAtMs,
-      turn.lastProgressAtMs,
-      turn.failedAtMs,
-      turn.approvalRequestedAtMs,
-      turn.approvalExpiresAtMs,
-    ],
+    [turn.errorText, failureStageContext],
   );
+  const failedStepText = useMemo(
+    () => turn.steps.find((step) => step.status === 'failed')?.text || '',
+    [turn.steps],
+  );
+  const failureDiagnostics = useMemo(() => runtimeFailurePayload({
+    agentId: turn.agentId,
+    requestId: turn.runId || turn.id,
+    errorText: turn.errorText,
+    failedStepText,
+  }), [turn.agentId, turn.runId, turn.id, turn.errorText, failedStepText]);
+  // Single error source for the card, Retry gate, technical details and copy payload.
+  const effectiveRuntimeError = failureDiagnostics.reason;
+  const runtimeFailure = useMemo(
+    () => (effectiveRuntimeError
+      ? runtimeFailureCard(effectiveRuntimeError, failureStageContext)
+      : null),
+    [effectiveRuntimeError, failureStageContext],
+  );
+  const copyFailureDiagnostics = useCallback(() => {
+    void copyTextToClipboard(JSON.stringify(failureDiagnostics, null, 2))
+      .then(() => useWorkbenchStore.getState().showToast(t('chat.receiptCopied')))
+      .catch(() => useWorkbenchStore.getState().showToast(t('chat.receiptFailed')));
+  }, [failureDiagnostics, t]);
   const failureTitle = !classifiedFailure ? '' : sendFailure?.unconfirmed
     ? [t('chat.failure.panelUnconfirmedTitle'), classifiedFailure.rawDetail].filter(Boolean).join(' · ')
     : sendFailure ? t('chat.failure.inputRejectedTitle')
@@ -309,7 +334,9 @@ const TurnItem = memo(function TurnItem({
     : sendFailure ? sendFailure.notice || t('chat.failure.inputRejectedHint')
       : t(classifiedFailure.hintKey, classifiedFailure.defaultHint);
   const failureDetail = !sendFailure || classifiedFailure?.kind === 'input_rejected'
-    ? classifiedFailure?.rawDetail : undefined;
+    ? (!sendFailure && runtimeFailure?.stage
+      ? runtimeFailure?.rawDetail || classifiedFailure?.rawDetail
+      : classifiedFailure?.rawDetail) : undefined;
   const requiresRunReview = Boolean(
     turn.errorText &&
       !turn.runReviewResolved &&
@@ -737,27 +764,40 @@ const TurnItem = memo(function TurnItem({
                 <AlertCircle size={15} className="mt-0.5 shrink-0 text-[var(--dcc-failed)]" />
                 <div className="min-w-0 flex-1 space-y-1">
                   <div className="font-medium leading-snug text-[var(--dcc-text)]">
-                    {t('chat.runFailedCompact', '执行失败，请重试')}
+                    {t('chat.failure.runtimeTitle', t('chat.runFailedCompact', '执行失败，请重试'))}
                   </div>
                   <div className="text-[11.5px] leading-relaxed text-[var(--dcc-secondary)]">
-                    {t('chat.failure.genericHint')}
+                    {t(runtimeFailure?.hintKey ?? 'chat.failure.runtimeHiddenHint', t('chat.failure.genericHint'))}
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                    {runtimeFailure?.canRetry !== false && (
+                      <button
+                        type="button"
+                        onClick={() => void retryFailedTurn(turn.id)}
+                        className="inline-flex h-[26px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-[var(--dcc-ink-btn)] px-2.5 text-[11.5px] font-medium text-[var(--dcc-ink-btn-fg)] transition-opacity hover:opacity-90"
+                      >
+                        <RotateCcw size={11.5} className="shrink-0" />
+                        <span>{t('chat.failure.retryBtn', 'Retry')}</span>
+                      </button>
+                    )}
                     <button
                       type="button"
-                      onClick={() => void retryFailedTurn(turn.id)}
-                      className="inline-flex h-[26px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-[var(--dcc-ink-btn)] px-2.5 text-[11.5px] font-medium text-[var(--dcc-ink-btn-fg)] transition-opacity hover:opacity-90"
-                    >
-                      <RotateCcw size={11.5} className="shrink-0" />
-                      <span>{t('chat.failure.retryBtn', 'Retry')}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void startFreshSession()}
+                      data-testid="copy-failure-diagnostics"
+                      onClick={copyFailureDiagnostics}
                       className="inline-flex h-[26px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 text-[11.5px] text-[var(--dcc-secondary)] transition-colors hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]"
                     >
-                      <span>{t('chat.startFreshBtn', 'Start Fresh')}</span>
+                      <Copy size={11.5} className="shrink-0" />
+                      <span>{t('chat.failure.copyDiagnostics', 'Copy diagnostics')}</span>
                     </button>
+                    {Boolean(outcome) && !turn.errorText && runtimeFailure?.suggestFreshStart !== false && (
+                      <button
+                        type="button"
+                        onClick={() => void startFreshSession()}
+                        className="inline-flex h-[26px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 text-[11.5px] text-[var(--dcc-secondary)] transition-colors hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]"
+                      >
+                        <span>{t('chat.startFreshBtn', 'Start Fresh')}</span>
+                      </button>
+                    )}
                   </div>
                 </div>
               </div>
@@ -880,7 +920,7 @@ const TurnItem = memo(function TurnItem({
               />
             )}
 
-            {turn.errorText && classifiedFailure && (
+            {presentation.showReply && effectiveRuntimeError && (classifiedFailure || runtimeFailure) && (
               <div
                 data-testid="failed-turn-recovery-card"
                 role="alert"
@@ -890,10 +930,14 @@ const TurnItem = memo(function TurnItem({
                   <AlertCircle size={15} className="mt-0.5 shrink-0 text-[#ef4444]" />
                   <div className="min-w-0 flex-1 space-y-1">
                     <div className="font-medium leading-snug text-[var(--dcc-text)]">
-                      {failureTitle}
+                      {!sendFailure && runtimeFailure?.stage
+                        ? t(runtimeFailure.titleKey, runtimeFailure.defaultTitle)
+                        : failureTitle}
                     </div>
                     <div className="text-[11.5px] leading-relaxed text-[var(--dcc-secondary)]">
-                      {failureHint}
+                      {!sendFailure && runtimeFailure?.stage
+                        ? t(runtimeFailure.hintKey, runtimeFailure.defaultHint)
+                        : failureHint}
                     </div>
                     <div className="flex flex-wrap items-center gap-1.5 pt-1">
                       {sendFailure ? (
@@ -913,7 +957,7 @@ const TurnItem = memo(function TurnItem({
                           <ShieldCheck size={11.5} className="shrink-0" />
                           <span>{t('chat.failure.reviewBtn', '核对任务状态')}</span>
                         </button>
-                      ) : classifiedFailure.canRetry && (
+                      ) : runtimeFailure?.canRetry && !requiresRunReview && Boolean(turn.errorText) && (
                         <button
                           type="button"
                           onClick={() => void retryFailedTurn(turn.id)}
@@ -923,7 +967,18 @@ const TurnItem = memo(function TurnItem({
                           <span>{t('chat.failure.retryBtn', 'Retry')}</span>
                         </button>
                       )}
-                      {!sendFailure && classifiedFailure.suggestFreshStart && (
+                      {!sendFailure && effectiveRuntimeError && runtimeFailure?.stage && (
+                        <button
+                          type="button"
+                          data-testid="copy-failure-diagnostics"
+                          onClick={copyFailureDiagnostics}
+                          className="inline-flex h-[26px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 text-[11.5px] text-[var(--dcc-secondary)] transition-colors hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]"
+                        >
+                          <Copy size={11.5} className="shrink-0" />
+                          <span>{t('chat.failure.copyDiagnostics', 'Copy diagnostics')}</span>
+                        </button>
+                      )}
+                      {!sendFailure && runtimeFailure?.suggestFreshStart && (
                         <button
                           type="button"
                           onClick={() => void startFreshSession()}
