@@ -8,7 +8,7 @@ import {
   sessionPolicyBindingKey,
   type SessionPolicyChoice,
 } from '../../../stores/sessionPolicy';
-import type { SessionPolicyErrorCode } from '../../../api/sessionPolicy';
+import { nativePolicyIssue, type SessionPolicyErrorCode } from '../../../api/sessionPolicy';
 import { effectiveReadOnlySelection, policySelection } from './PermissionStatus';
 import { AccessReview, type AccessReviewRequest } from './AccessReview';
 import { accessReviewStatus, captureFullAccessGuard, includesFullAccess } from '../../../stores/foregroundPolicy';
@@ -50,7 +50,10 @@ export function ExecutionPolicyMenu({ sessionId, agentId, busy, live, liveMode, 
   // 'scoped-read' would silently write a new scoped policy to an existing conversation.
   // An interactive bounded read-only policy may still ask, so it gets its own status.
   const observedReadOnly = !local && !!record && !policySelection(record)
-    ? effectiveReadOnlySelection(record) : null;
+    ? effectiveReadOnlySelection(record) ??
+      (!record.configured && record.effective && nativePolicyIssue(record) === 'unverified'
+        ? 'effectiveReadOnlyUnverified' : null)
+    : null;
   const choices = local ? localChoices.filter(choice => choice !== 'inherit' || canInheritEnginePermissions()) :
     (current?.choices ?? []).filter(value =>
     (!codex || value !== 'workspace-write') && (value !== 'scoped-read' ||

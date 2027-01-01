@@ -2,7 +2,7 @@ import { useTranslation } from 'react-i18next';
 import { useSessionPolicyStore, sameSessionPolicyScope, sessionPolicyScope } from '../../../stores/sessionPolicy';
 import { includesFullAccess } from '../../../stores/foregroundPolicy';
 import { draftPermissionChoice, useWorkbenchStore } from '../../../stores/useWorkbenchStore';
-import { scopedExecutionSandbox, type ObservedReadOnly, type SessionPolicy, type SessionPolicyChoice } from '../../../api/sessionPolicy';
+import { nativePolicyIssue, scopedExecutionSandbox, type ObservedReadOnly, type SessionPolicy, type SessionPolicyChoice } from '../../../api/sessionPolicy';
 
 /** A trusted, scope-matched native readback reveals the bounded sandbox even
  * when no preference was ever configured (for example the read-only first task).
@@ -10,6 +10,7 @@ import { scopedExecutionSandbox, type ObservedReadOnly, type SessionPolicy, type
  * full access still fails closed. Interactive bounded engines may still ask for
  * approval, so this is display-only evidence, never a no-prompt choice. */
 export function effectiveReadOnlySelection(policy: SessionPolicy): ObservedReadOnly {
+  if (nativePolicyIssue(policy) !== null) return null;
   if (policy.revoked || policy.sync_state !== 'effective' || policy.last_source !== 'native_readback' ||
       !policy.proven_callable || (policy.execution_class !== 'interactive_bounded' &&
       policy.execution_class !== 'scoped_non_interactive')) return null;

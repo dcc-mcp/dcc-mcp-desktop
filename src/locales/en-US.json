@@ -262,6 +262,7 @@
       "idle": "Preparing this chat…",
       "inherited": "This chat uses its default engine policy.",
       "effectiveReadOnly": "No saved preference. This chat is currently verified read-only, and the engine may still ask before actions. Choose a mode only if you want to change it.",
+      "effectiveReadOnlyUnverified": "No saved preference. The current native status could not be verified. Choose a mode only if you want to change it.",
       "declared": "Declared, awaiting engine confirmation.",
       "configured": "Saved. The engine will confirm on the next run.",
       "effective": "The engine confirmed permissions for this chat.",

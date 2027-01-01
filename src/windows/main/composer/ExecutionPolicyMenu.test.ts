@@ -2,7 +2,7 @@ import { act, createElement } from 'react';
 import { create, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cuemeshClient } from '../../../api/cuemeshClient';
-import { SessionPolicyError, type SessionPolicy } from '../../../api/sessionPolicy';
+import { SessionPolicyError, nativePolicyIssue, type SessionPolicy } from '../../../api/sessionPolicy';
 import { sessionPolicyBindingKey, sessionPolicyScope, useSessionPolicyStore } from '../../../stores/sessionPolicy';
 import { useWorkbenchStore } from '../../../stores/useWorkbenchStore';
 import { ExecutionPolicyMenu } from './ExecutionPolicyMenu';
@@ -409,6 +409,61 @@ describe('effective read-only visibility without a configured preference', () =>
     ];
     for (const policy of invalid) expect(effectiveReadOnlySelection(policy)).toBeNull();
 
+    // Synthetic native states that fail the shared policy validator must not
+    // claim a verified read-only sandbox; they stay neutral and never write.
+    const unverified: Array<[string, SessionPolicy]> = [
+      ['no supported approval modes', { ...readOnlyRecord, capabilities: {
+        ...readOnlyRecord.capabilities, supported_approval_policies: [] } }],
+      ['noninteractive class with on-request', { ...readOnlyRecord, execution_class: 'scoped_non_interactive' }],
+      ['desired without configured', { ...readOnlyRecord, desired: { sandbox: 'read-only' } }],
+      ['unsupported sandbox list', { ...readOnlyRecord, capabilities: {
+        ...readOnlyRecord.capabilities, supported_sandboxes: ['workspace-write'] } }],
+    ];
+    const neutralCopy: Record<string, string> = {
+      'en-US': 'No saved preference. The current native status could not be verified.',
+      'zh-CN': '未配置偏好；当前原生状态未核实',
+      'ja-JP': '保存された設定はありません。現在のネイティブ状態を確認できませんでした。',
+    };
+    const { default: i18n } = await import('../../../i18n');
+    const initialLocale = i18n.language;
+    try {
+      for (const locale of ['en-US', 'zh-CN', 'ja-JP']) {
+        await i18n.changeLanguage(locale);
+        expect(i18n.t('executionPolicy.status.effectiveReadOnlyUnverified')).toContain(neutralCopy[locale]);
+        expect(i18n.t('executionPolicy.status.effectiveReadOnlyUnverified')).not.toContain(exactCopy[locale].verifiedReadOnly);
+        for (const [name, policy] of unverified) {
+          expect(nativePolicyIssue(policy), name).toBe('unverified');
+          expect(effectiveReadOnlySelection(policy), name).toBeNull();
+        }
+      }
+      await i18n.changeLanguage('zh-CN');
+      for (const [name, policy] of unverified) {
+        vi.mocked(cuemeshClient.getSessionPolicy).mockResolvedValue(policy);
+        useSessionPolicyStore.setState({
+          state: { scope: sessionPolicyScope('shot', 'lead'), status: 'ready', policy,
+            choices: ['scoped-read', 'scoped', 'approval'], canSave: true, error: null },
+        });
+        await mount();
+        const status = view.root.findByProps({ role: 'status' }).children.join('');
+        expect(status, name).toContain(neutralCopy['zh-CN']);
+        expect(status, name).not.toContain(exactCopy['zh-CN'].verifiedReadOnly);
+        expect(view.root.findAllByProps({ role: 'radio' }).filter(node => node.props['aria-checked'] === true), name).toHaveLength(0);
+        const action = view.root.findAllByProps({ 'data-policy-apply': true });
+        expect(action.length === 0 || action[0].props.disabled, name).toBe(true);
+        act(() => { view.unmount(); });
+        const probe = createElement(() => {
+          const state = usePermissionStatus('shot', 'lead', false);
+          return createElement('span', { 'data-label': state.label, 'data-elevated': String(state.elevated) });
+        });
+        act(() => { view = create(probe); });
+        expect(view.root.findByType('span').props['data-label'], name).toBe('');
+        act(() => { view.unmount(); });
+      }
+    } finally {
+      await i18n.changeLanguage(initialLocale);
+    }
+
+    expect(cuemeshClient.updateSessionPolicy).not.toHaveBeenCalled();
     vi.mocked(cuemeshClient.getSessionPolicy).mockResolvedValue(scopedRecord);
     await mount();
     expect(choice('scoped').props['aria-checked']).toBe(true);
