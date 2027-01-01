@@ -1361,6 +1361,7 @@
     "dismiss": "关闭提示",
     "executionModel": "执行模型",
     "defaultModel": "智能体默认模型",
+    "effort": "思考强度",
     "disconnect": {
       "unavailable": "当前环境未启用麦克风或实时通话，可以继续用文字聊天。",
       "microphoneDenied": "麦克风访问被拒绝。请允许 DCC Buddy 使用麦克风后再拨打。",

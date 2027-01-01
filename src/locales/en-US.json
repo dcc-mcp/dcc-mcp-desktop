@@ -1361,6 +1361,7 @@
     "dismiss": "Dismiss",
     "executionModel": "Execution model",
     "defaultModel": "Agent default",
+    "effort": "Reasoning effort",
     "disconnect": {
       "unavailable": "Microphone or call support is unavailable here. You can continue in text chat.",
       "microphoneDenied": "Microphone access was denied. Allow DCC Buddy to use the microphone before calling again.",

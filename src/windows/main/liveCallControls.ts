@@ -194,7 +194,8 @@ export function liveCallControls(chat: Chat, call: Call) {
   return {
     ownsChat, activePermission,
     props: {
-      brainModelLabel, modelValue, modelUnavailable, choices, onSelectModel,
+      brainModelLabel, activeEffort: ownsChat ? call.activeEffort : null,
+      modelValue, modelUnavailable, choices, onSelectModel,
       pendingModelLabel: ownsChat ? call.pendingModelLabel : null,
       modelFeedback: ownsChat ? call.modelFeedback : null,
       retryElsewhere,
