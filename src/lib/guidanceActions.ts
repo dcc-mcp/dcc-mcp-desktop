@@ -56,7 +56,7 @@ export function executeGuidanceAction(action: GuidanceAction): void {
       if (action.send) {
         const prompt = text.trim();
         if (prompt) {
-          void wb.sendPrompt(prompt);
+          void wb.sendPrompt(prompt, undefined, { preservePendingInputs: true });
         }
         return;
       }

@@ -3,8 +3,8 @@ import type { ChatTurn } from '../types/workbench';
 export const firstUseTopics = ['assistant', 'dcc', 'browser', 'magpie', 'composer'] as const;
 export type FirstUseTopic = typeof firstUseTopics[number];
 
-export function completedReply(turn: Pick<ChatTurn, 'kind' | 'userText' | 'streaming' | 'errorText' | 'replyMarkdown' | 'replyPictures'>) {
-  return turn.kind !== 'fresh-start' && !turn.streaming && !turn.errorText &&
+export function completedReply(turn: Pick<ChatTurn, 'kind' | 'userText' | 'streaming' | 'errorText' | 'interrupted' | 'replyMarkdown' | 'replyPictures'>) {
+  return turn.kind !== 'fresh-start' && !turn.streaming && !turn.interrupted && !turn.errorText &&
     !!turn.userText?.trim() && (!!turn.replyMarkdown?.trim() || !!turn.replyPictures?.length);
 }
 

@@ -45,8 +45,11 @@ describe('goal-first onboarding evidence', () => {
     expect(isFirstTaskPrompt(prompt['en-US'])).toBe(true);
     expect(prompt['en-US']).toMatch(/read-only/i);
     expect(prompt['en-US']).toMatch(/scene name and object count/i);
-    expect(firstTaskPrompt(creativeGoalById('model'), 'en-US')['en-US']).toMatch(/its name and object count/i);
-    expect(firstTaskPrompt(creativeGoalById('lookdev'), 'en-US')['en-US']).toMatch(/its name and object count/i);
+    for (const goal of CREATIVE_GOALS) {
+      const prompt = firstTaskPrompt(goal, 'en-US')['en-US'];
+      expect(prompt).toMatch(/scene name and object count/i);
+      expect(prompt).not.toMatch(/help me plan|suggest a material|could be animated/i);
+    }
     expect(isFirstTaskPrompt('ordinary user message')).toBe(false);
     expect(FIRST_TASK_PROMPT_MARKER).toBeTruthy();
   });
@@ -138,7 +141,7 @@ describe('goal-first onboarding evidence', () => {
     });
     expect(setRailView).toHaveBeenCalledWith('home');
     expect(setComposerText).not.toHaveBeenCalled();
-    expect(sendPrompt).toHaveBeenCalledWith(prompt['en-US']);
+    expect(sendPrompt).toHaveBeenCalledWith(prompt['en-US'], undefined, { preservePendingInputs: true });
     expect(sendPrompt.mock.calls[0][0].match(/\[dcc-buddy-first-task\]/g)).toHaveLength(1);
     vi.restoreAllMocks();
   });
@@ -157,7 +160,7 @@ describe('goal-first onboarding evidence', () => {
       send: true,
       prompt: { 'en-US': 'plain user request', 'zh-CN': '普通请求', 'ja-JP': '通常の依頼' },
     });
-    expect(sendPrompt).toHaveBeenCalledWith('plain user request');
+    expect(sendPrompt).toHaveBeenCalledWith('plain user request', undefined, { preservePendingInputs: true });
     vi.restoreAllMocks();
   });
 });

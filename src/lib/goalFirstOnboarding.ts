@@ -97,8 +97,10 @@ export function creativeGoalById(id: CreativeGoalId | null | undefined): Creativ
 }
 
 export function firstTaskPrompt(goal: CreativeGoal | undefined, locale: GuidanceLocaleCode | string): LocalizedCopy {
-  const base = goal?.firstTask ??
-    CREATIVE_GOALS.find(item => item.id === 'inspect')!.firstTask;
+  // The first task is always the shared read-only scene inspection; a goal-specific
+  // follow-up plan comes only after inspection succeeds.
+  void goal;
+  const base = CREATIVE_GOALS.find(item => item.id === 'inspect')!.firstTask;
   const prefix = `${FIRST_TASK_PROMPT_MARKER} `;
   return {
     'en-US': prefix + base['en-US'],
