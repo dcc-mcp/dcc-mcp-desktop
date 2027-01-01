@@ -6,7 +6,7 @@ import { SessionPolicyError, type SessionPolicy } from '../../../api/sessionPoli
 import { sessionPolicyBindingKey, sessionPolicyScope, useSessionPolicyStore } from '../../../stores/sessionPolicy';
 import { useWorkbenchStore } from '../../../stores/useWorkbenchStore';
 import { ExecutionPolicyMenu } from './ExecutionPolicyMenu';
-import { policySelection, usePermissionStatus } from './PermissionStatus';
+import { effectiveReadOnlySelection, policySelection, usePermissionStatus } from './PermissionStatus';
 
 const base: SessionPolicy = {
   provider: 'claude-cli', account_id: 'profile', session_id: 'shot', sync_state: 'configured',
@@ -276,5 +276,73 @@ describe('usePermissionStatus', () => {
     expect(mountProbe('shot')['data-label']).toBeTruthy();
     setReady({ ...base, provider: 'codex-app-server', configured: { sandbox: 'danger-full-access', approval_policy: 'never' } });
     expect(mountProbe('shot')['data-elevated']).toBe('true');
+  });
+});
+
+describe('effective read-only visibility without a configured preference', () => {
+  const readOnlyValues = { sandbox: 'read-only', permission_mode: 'read-only', approval_policy: 'on-request' };
+  const readOnlyRecord: SessionPolicy = {
+    ...base, provider: 'codex-app-server', sync_state: 'effective', revision: 4,
+    execution_class: 'scoped_non_interactive', desired: null, configured: null, effective: readOnlyValues,
+    last_source: 'native_readback', proven_callable: true,
+    capabilities: { ...base.capabilities, provider: 'codex-app-server', can_apply_sandbox: true,
+      can_apply_approval_policy: true, can_apply_scoped_non_interactive: true,
+      supported_scoped_non_interactive_sandboxes: ['read-only', 'workspace-write'],
+      supported_sandboxes: ['read-only', 'workspace-write'], supported_permission_modes: ['read-only', 'workspace-write'],
+      supported_approval_policies: ['on-request', 'never'] },
+  };
+
+  it('shows the badge and read-only hint but never auto-selects or writes a policy', async () => {
+    vi.mocked(cuemeshClient.getSessionPolicy).mockResolvedValue(readOnlyRecord);
+    useSessionPolicyStore.setState({
+      state: { scope: sessionPolicyScope('shot', 'lead'), status: 'ready', policy: readOnlyRecord,
+        choices: ['scoped-read', 'scoped', 'approval'], canSave: true, error: null },
+    });
+    await mount();
+    expect(view.root.findAllByProps({ role: 'radio' }).filter(node => node.props['aria-checked'] === true)).toHaveLength(0);
+    expect(choice('scoped-read').props['aria-checked']).toBe(false);
+    expect(choice('scoped-read').props.disabled).toBe(false);
+    expect(choice('scoped').props['aria-checked']).toBe(false);
+    expect(apply().props.disabled).toBe(true);
+    expect(view.root.findByProps({ role: 'status' }).children.join('')).toContain('未配置偏好');
+
+    expect(cuemeshClient.updateSessionPolicy).not.toHaveBeenCalled();
+    expect(effectiveReadOnlySelection(readOnlyRecord)).toBe('scoped-read');
+    act(() => { view.unmount(); });
+    const probe = createElement(() => {
+      const status = usePermissionStatus('shot', 'lead', false);
+      return createElement('span', { 'data-label': status.label, 'data-elevated': String(status.elevated) });
+    });
+    act(() => { view = create(probe); });
+    expect(view.root.findByType('span').props['data-label']).toBeTruthy();
+    expect(view.root.findByType('span').props['data-elevated']).toBe('false');
+  });
+
+  it('preserves explicit scoped selection and never treats stale or elevated readback as read-only', async () => {
+    const scoped = { sandbox: 'workspace-write', permission_mode: 'workspace-write', approval_policy: 'never' };
+    const scopedRecord: SessionPolicy = {
+      ...readOnlyRecord, desired: { sandbox: 'workspace-write', approval_policy: 'never' },
+      configured: scoped, effective: scoped, execution_class: 'scoped_non_interactive',
+    };
+    expect(policySelection(scopedRecord)).toBe('scoped');
+    expect(effectiveReadOnlySelection(scopedRecord)).toBeNull();
+    const invalid: SessionPolicy[] = [
+      { ...readOnlyRecord, last_source: 'http' },
+      { ...readOnlyRecord, sync_state: 'configured' },
+      { ...readOnlyRecord, proven_callable: false },
+      { ...readOnlyRecord, revoked: true },
+      { ...readOnlyRecord, effective: { ...readOnlyValues, approval_policy: 'never' } },
+      { ...readOnlyRecord, effective: { ...readOnlyValues, sandbox: 'danger-full-access' } },
+      { ...readOnlyRecord, desired: { sandbox: 'workspace-write', approval_policy: 'never' } },
+      { ...readOnlyRecord, configured: { sandbox: 'danger-full-access', approval_policy: 'never' } },
+    ];
+    for (const policy of invalid) expect(effectiveReadOnlySelection(policy)).toBeNull();
+
+    vi.mocked(cuemeshClient.getSessionPolicy).mockResolvedValue(scopedRecord);
+    await mount();
+    expect(choice('scoped').props['aria-checked']).toBe(true);
+    expect(view.root.findAllByProps({ 'data-policy-choice': 'scoped-read' })).toHaveLength(0);
+    expect(apply().props.disabled).toBe(true);
+    expect(cuemeshClient.updateSessionPolicy).not.toHaveBeenCalled();
   });
 });
