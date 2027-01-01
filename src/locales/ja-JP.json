@@ -1361,6 +1361,7 @@
     "dismiss": "閉じる",
     "executionModel": "実行モデル",
     "defaultModel": "エージェントの既定値",
+    "effort": "推論レベル",
     "disconnect": {
       "unavailable": "マイクまたは音声通話を利用できません。テキストで続けられます。",
       "microphoneDenied": "マイクへのアクセスが拒否されました。DCC Buddy にマイクの使用を許可してから、もう一度発信してください。",
