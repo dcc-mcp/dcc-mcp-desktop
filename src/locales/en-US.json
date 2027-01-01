@@ -224,6 +224,7 @@
     "inheritHint": "Use your engine’s permission settings. If none are set, prefer automatic execution in the workspace.",
     "scoped-read": "Read only, no prompts",
     "scoped-readHint": "Read without editing or requesting extra access.",
+    "effectiveReadOnly": "Read only, may ask",
     "continueUnsupported": "This CueMesh version does not support continuous execution.",
     "title": "Permissions",
     "draft": "New chat defaults",

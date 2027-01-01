@@ -224,6 +224,7 @@
     "inheritHint": "エンジンの権限設定を優先します。未設定の場合は作業領域内の自動実行を優先します。",
     "scoped-read": "読み取り専用・確認なし",
     "scoped-readHint": "読み取りのみを許可し、編集や追加権限の要求は行いません。",
+    "effectiveReadOnly": "読み取り専用・確認あり",
     "continueUnsupported": "この CueMesh では継続実行に対応していません。",
     "title": "実行権限",
     "draft": "新規会話の既定値",

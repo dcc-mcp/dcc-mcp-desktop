@@ -224,6 +224,7 @@
     "inheritHint": "优先使用你的引擎权限设置。未设置时，优先在工作区内自动执行。",
     "scoped-read": "仅读取，无需确认",
     "scoped-readHint": "只允许读取，不编辑文件，也不申请额外权限。",
+    "effectiveReadOnly": "只读，可能询问",
     "continueUnsupported": "当前 CueMesh 不支持持续执行。",
     "title": "执行权限",
     "draft": "新对话默认值",

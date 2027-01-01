@@ -318,22 +318,33 @@ describe('effective read-only visibility without a configured preference', () =>
       return createElement('span', { 'data-label': state.label, 'data-elevated': String(state.elevated) });
     });
     act(() => { view = create(probe); });
-    expect(view.root.findByType('span').props['data-label']).toBeTruthy();
+    expect(view.root.findByType('span').props['data-label']).toBe('只读，可能询问');
     expect(view.root.findByType('span').props['data-elevated']).toBe('false');
   });
 
-  it('exposes exact wording in all three locales and never claims no-confirmation', async () => {
+  it('exposes exact localized badge and menu wording in all three locales', async () => {
     const { default: i18n } = await import('../../../i18n');
+    const badges: Record<string, string> = {
+      'en-US': 'Read only, may ask',
+      'zh-CN': '只读，可能询问',
+      'ja-JP': '読み取り専用・確認あり',
+    };
     const hints: string[] = [];
     for (const locale of ['en-US', 'zh-CN', 'ja-JP']) {
       await i18n.changeLanguage(locale);
+      const badge = i18n.t('executionPolicy.effectiveReadOnly');
+      expect(badge).toBe(badges[locale]);
+      expect(badge).not.toBe('executionPolicy.effectiveReadOnly');
+      expect(badge.length).toBeLessThan(33);
       const status = i18n.t('executionPolicy.status.effectiveReadOnly');
       expect(status).not.toBe(i18n.t('executionPolicy.status.inherited'));
       expect(status).not.toContain('无需确认');
       expect(status).not.toContain('no prompts');
+      expect(status).not.toContain('確認なし');
       hints.push(status);
     }
     expect(new Set(hints).size).toBe(3);
+    await i18n.changeLanguage('zh-CN');
   });
 
   it('preserves explicit scoped selection and never treats stale or elevated readback as read-only', async () => {
