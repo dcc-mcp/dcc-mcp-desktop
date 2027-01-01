@@ -533,6 +533,7 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
   // Monotonic session id: cancelled/reopened snips invalidate an in-flight
   // capture so it cannot inject into or close a different snip session.
   const snipSessionTokenRef = useRef(0);
+  const captureGenerationRef = useRef(0);
   const openSnip = useCallback((target: SnipSessionTarget) => {
     snipSessionTokenRef.current += 1;
     setSnipTarget({ ...target, token: snipSessionTokenRef.current });
@@ -542,8 +543,9 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
     setSnipTarget(null);
   }, []);
   useEffect(() => {
+    captureGenerationRef.current += 1;
     setSnipTarget(null);
-    return () => { snipSessionTokenRef.current++; };
+    return () => { captureGenerationRef.current++; snipSessionTokenRef.current++; };
   }, [targetKey]);
   const frameCounterRef = useRef({ count: 0, windowStart: Date.now() });
   const tileFramesRef = useRef<Map<number, string | null>>(new Map());
@@ -1056,15 +1058,15 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
     setRemoteControl(false);
     setToolsMenuOpen(false);
     setLayoutMenuOpen(false);
-    const token = ++snipSessionTokenRef.current;
+    const generation = captureGenerationRef.current;
     const target = await readCapture().catch(() => null);
-    if (token !== snipSessionTokenRef.current) return;
+    if (generation !== captureGenerationRef.current) return;
     if (target) openSnip(target);
     else showToast(t('viewport.noFrame', { dcc: targetDcc || 'DCC' }));
   }, [openSnip, readCapture, showToast, t, targetDcc]);
 
   const injectCapturedImageToChat = useCallback(
-    async (target?: Pick<SnipSessionTarget, 'srcUrl' | 'tag'>, roi: NormalizedRegion | null = null) => {
+    async (target?: SnipSessionTarget, roi: NormalizedRegion | null = null) => {
       // Capture the destination before any frame request, compositing or crop.
       const store = useWorkbenchStore.getState();
       const threadId = store.activeThreadId;
@@ -1074,15 +1076,18 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
       }
       const revision = store.composerRevision[threadId] ?? 0;
       const hadDraft = Boolean(store.composerText);
-      const token = snipSessionTokenRef.current;
+      const generation = captureGenerationRef.current;
+      const overlayToken = target?.token;
       const source = target ?? await readCapture().catch(() => null);
-      if (token !== snipSessionTokenRef.current) return;
+      if (generation !== captureGenerationRef.current ||
+          (overlayToken !== undefined && overlayToken !== snipSessionTokenRef.current)) return;
       if (!source) {
         showToast(t('viewport.noFrame', { dcc: targetDcc || 'DCC' }));
         return;
       }
       const attachment = await resolveViewportSnapshotToAttachment(source.srcUrl, roi);
-      if (token !== snipSessionTokenRef.current) return;
+      if (generation !== captureGenerationRef.current ||
+          (overlayToken !== undefined && overlayToken !== snipSessionTokenRef.current)) return;
       if (!attachment) {
         showToast(t(roi ? 'viewport.cropFailed' : 'viewport.captureFailed'));
         return;
@@ -1105,7 +1110,7 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
         showToast(t('viewport.draftChanged'));
         return;
       }
-      closeSnip();
+      if (overlayToken !== undefined) closeSnip();
       if (result === 'staged') return;
       useWorkbenchStore.setState({ railView: 'home' });
       showToast(t(roi ? 'viewport.regionToChat' : 'viewport.capturedToChat', { dcc: tag }));

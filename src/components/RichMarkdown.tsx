@@ -1713,7 +1713,7 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
         return <del className="text-[var(--dcc-muted)] line-through">{children}</del>;
       },
     }),
-    [openImageLabel, canOpenImage, canDraftAction, previewLinks, linkHost, openFileActionMenu, variant, props.surface, embedded, reply],
+    [openImageLabel, canOpenImage, canDraftAction, previewLinks, linkHost, openFileActionMenu, variant, props.surface, props.actionScope, embedded, reply],
   );
 
   if (!content && !pictures?.length) return null;

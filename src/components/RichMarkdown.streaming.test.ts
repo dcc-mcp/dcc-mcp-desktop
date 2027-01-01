@@ -117,6 +117,24 @@ describe('RichMarkdown stream', () => {
     expect(tree.root.findByType('button').props.disabled).toBe(true);
   });
 
+  it('resets editable A2UI fields when the host scope changes', () => {
+    const surface = (scope: string) => {
+      const payload = { protocol: 'a2ui.v1', surfaceId: 'review', revision: 1, rootId: 'root',
+        components: [
+          { id: 'root', type: 'Column', children: ['note', 'review'] },
+          { id: 'note', type: 'TextField', props: { text: 'Note', value: 'Initial' } },
+          { id: 'review', type: 'Button', props: { text: 'Review' }, action: { name: 'review' } },
+        ] };
+      return { fence: '~~~a2ui\n' + JSON.stringify(payload) + '\n~~~', actionScope: scope };
+    };
+    const first = surface('session-one');
+    render(first.fence, { streaming: false, actionScope: first.actionScope, onSelectAgUiChoice: vi.fn() });
+    const input = () => tree.root.findByType('input');
+    act(() => input().props.onChange({ currentTarget: { value: 'Private edit' } }));
+    render(first.fence, { streaming: false, actionScope: 'session-two', onSelectAgUiChoice: vi.fn() });
+    expect(input().props.value).toBe('Initial');
+  });
+
   it('keeps equal plain-text lines visible before a final rewrite without doubling hard breaks', () => {
     for (const [text, streaming] of [['A\nA\n', true], ['A\nB\n', false]] as const) {
       render(text, { streaming });

@@ -19,6 +19,8 @@ export interface SnipSessionTarget {
   tag: string;
   /** Human-readable header caption, e.g. `CH-01 · SpeedTree 10.0.0`. */
   title: string;
+  /** Internal overlay generation used to reject stale async captures. */
+  token?: number;
 }
 
 interface ViewportSnipOverlayProps {
