@@ -701,23 +701,27 @@ it('translates the verified read-only badge across inline text, title and aria-l
     'zh-CN': '只读，可能询问',
     'ja-JP': '読み取り専用・確認あり',
   };
-  for (const locale of ['en-US', 'zh-CN', 'ja-JP']) {
-    await i18n.changeLanguage(locale);
-    act(() => { view = create(createElement(HybridComposer, { home: true })); });
-    const button = view!.root.findByProps({ 'data-testid': 'unified-execution-mode-toggle' });
-    const expected = badges[locale];
-    const title = `${i18n.t('executionPolicy.title')} · ${expected}`;
-    expect(button.props.title).toBe(title);
-    expect(button.props['aria-label']).toBe(title);
-    const inline = button.findAllByType('span')
-      .find(node => node.props.className?.includes('dcc-toolbar-secondary-label'))
-      ?.children.join('') ?? '';
-    expect(inline).toBe(expected);
-    expect(inline).not.toContain('executionPolicy.');
-    expect(button.props['data-elevated']).toBeUndefined();
-    act(() => { view?.unmount(); });
-    view = undefined;
+  const initialLocale = i18n.language;
+  try {
+    for (const locale of ['en-US', 'zh-CN', 'ja-JP']) {
+      await i18n.changeLanguage(locale);
+      act(() => { view = create(createElement(HybridComposer, { home: true })); });
+      const button = view!.root.findByProps({ 'data-testid': 'unified-execution-mode-toggle' });
+      const expected = badges[locale];
+      const title = `${i18n.t('executionPolicy.title')} · ${expected}`;
+      expect(button.props.title).toBe(title);
+      expect(button.props['aria-label']).toBe(title);
+      const inline = button.findAllByType('span')
+        .find(node => node.props.className?.includes('dcc-toolbar-secondary-label'))
+        ?.children.join('') ?? '';
+      expect(inline).toBe(expected);
+      expect(inline).not.toContain('executionPolicy.');
+      expect(button.props['data-elevated']).toBeUndefined();
+      act(() => { view?.unmount(); });
+      view = undefined;
+    }
+  } finally {
+    await i18n.changeLanguage(initialLocale);
   }
-  await i18n.changeLanguage('zh-CN');
   expect(update).not.toHaveBeenCalled();
 });

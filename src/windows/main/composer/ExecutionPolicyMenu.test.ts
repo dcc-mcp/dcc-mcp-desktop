@@ -292,59 +292,99 @@ describe('effective read-only visibility without a configured preference', () =>
       supported_approval_policies: ['on-request', 'never'] },
   };
 
-  it('shows the verified read-only status with an interactive-bounded readback, never auto-selects or writes', async () => {
-    vi.mocked(cuemeshClient.getSessionPolicy).mockResolvedValue(readOnlyRecord);
-    useSessionPolicyStore.setState({
-      state: { scope: sessionPolicyScope('shot', 'lead'), status: 'ready', policy: readOnlyRecord,
-        choices: ['scoped-read', 'scoped', 'approval'], canSave: true, error: null },
-    });
-    await mount();
-    const status = view.root.findByProps({ role: 'status' }).children.join('');
-    expect(status).toContain('未配置偏好');
-    expect(status).toContain('已核实为只读');
-    expect(status).toContain('可能询问确认');
-    expect(status).not.toBe('未单独设置，按会话和引擎的默认策略执行。');
-    expect(status).not.toContain('无需确认');
-    expect(view.root.findAllByProps({ role: 'radio' }).filter(node => node.props['aria-checked'] === true)).toHaveLength(0);
-    expect(choice('approval').props['aria-checked']).toBe(false);
-    expect(choice('scoped').props['aria-checked']).toBe(false);
-    expect(apply().props.disabled).toBe(true);
+  const exactCopy: Record<string, { badge: string; status: string; inherited: string;
+    unconfigured: string; verifiedReadOnly: string; mayAsk: string; noPrompts: string }> = {
+    'en-US': {
+      badge: 'Read only, may ask',
+      status: 'No saved preference. This chat is currently verified read-only, and the engine may still ask before actions. Choose a mode only if you want to change it.',
+      inherited: 'This chat uses its default engine policy.',
+      unconfigured: 'No saved preference',
+      verifiedReadOnly: 'verified read-only',
+      mayAsk: 'may still ask',
+      noPrompts: 'no prompts',
+    },
+    'zh-CN': {
+      badge: '只读，可能询问',
+      status: '未配置偏好；本会话当前已核实为只读，执行前引擎仍可能询问确认。仅当要更改权限时才需要选择模式。',
+      inherited: '未单独设置，按会话和引擎的默认策略执行。',
+      unconfigured: '未配置偏好',
+      verifiedReadOnly: '已核实为只读',
+      mayAsk: '可能询问确认',
+      noPrompts: '无需确认',
+    },
+    'ja-JP': {
+      badge: '読み取り専用・確認あり',
+      status: '保存された設定はありません。この会話は現在読み取り専用として確認されていますが、操作前にエンジンが確認を求める場合があります。変更する場合のみモードを選択してください。',
+      inherited: '会話とエンジンの既定の権限を使用します。',
+      unconfigured: '保存された設定はありません',
+      verifiedReadOnly: '読み取り専用として確認',
+      mayAsk: '確認を求める場合があります',
+      noPrompts: '確認なし',
+    },
+  };
 
-    expect(cuemeshClient.updateSessionPolicy).not.toHaveBeenCalled();
-    expect(effectiveReadOnlySelection(readOnlyRecord)).toBe('effectiveReadOnly');
-    act(() => { view.unmount(); });
-    const probe = createElement(() => {
-      const state = usePermissionStatus('shot', 'lead', false);
-      return createElement('span', { 'data-label': state.label, 'data-elevated': String(state.elevated) });
-    });
-    act(() => { view = create(probe); });
-    expect(view.root.findByType('span').props['data-label']).toBe('只读，可能询问');
-    expect(view.root.findByType('span').props['data-elevated']).toBe('false');
+  it('shows the verified read-only status with an interactive-bounded readback, never auto-selects or writes', async () => {
+    const { default: i18n } = await import('../../../i18n');
+    const initialLocale = i18n.language;
+    await i18n.changeLanguage('zh-CN');
+    try {
+      vi.mocked(cuemeshClient.getSessionPolicy).mockResolvedValue(readOnlyRecord);
+      useSessionPolicyStore.setState({
+        state: { scope: sessionPolicyScope('shot', 'lead'), status: 'ready', policy: readOnlyRecord,
+          choices: ['scoped-read', 'scoped', 'approval'], canSave: true, error: null },
+      });
+      await mount();
+      const status = view.root.findByProps({ role: 'status' }).children.join('');
+      expect(status).toContain(exactCopy['zh-CN'].unconfigured);
+      expect(status).toContain(exactCopy['zh-CN'].verifiedReadOnly);
+      expect(status).toContain(exactCopy['zh-CN'].mayAsk);
+      expect(status).not.toBe(exactCopy['zh-CN'].inherited);
+      expect(status).not.toContain(exactCopy['zh-CN'].noPrompts);
+      expect(view.root.findAllByProps({ role: 'radio' }).filter(node => node.props['aria-checked'] === true)).toHaveLength(0);
+      expect(choice('approval').props['aria-checked']).toBe(false);
+      expect(choice('scoped').props['aria-checked']).toBe(false);
+      expect(apply().props.disabled).toBe(true);
+
+      expect(cuemeshClient.updateSessionPolicy).not.toHaveBeenCalled();
+      expect(effectiveReadOnlySelection(readOnlyRecord)).toBe('effectiveReadOnly');
+      act(() => { view.unmount(); });
+      const probe = createElement(() => {
+        const state = usePermissionStatus('shot', 'lead', false);
+        return createElement('span', { 'data-label': state.label, 'data-elevated': String(state.elevated) });
+      });
+      act(() => { view = create(probe); });
+      expect(view.root.findByType('span').props['data-label']).toBe(exactCopy['zh-CN'].badge);
+      expect(view.root.findByType('span').props['data-elevated']).toBe('false');
+    } finally {
+      await i18n.changeLanguage(initialLocale);
+    }
   });
 
   it('exposes exact localized badge and menu wording in all three locales', async () => {
     const { default: i18n } = await import('../../../i18n');
-    const badges: Record<string, string> = {
-      'en-US': 'Read only, may ask',
-      'zh-CN': '只读，可能询问',
-      'ja-JP': '読み取り専用・確認あり',
-    };
-    const hints: string[] = [];
-    for (const locale of ['en-US', 'zh-CN', 'ja-JP']) {
-      await i18n.changeLanguage(locale);
-      const badge = i18n.t('executionPolicy.effectiveReadOnly');
-      expect(badge).toBe(badges[locale]);
-      expect(badge).not.toBe('executionPolicy.effectiveReadOnly');
-      expect(badge.length).toBeLessThan(33);
-      const status = i18n.t('executionPolicy.status.effectiveReadOnly');
-      expect(status).not.toBe(i18n.t('executionPolicy.status.inherited'));
-      expect(status).not.toContain('无需确认');
-      expect(status).not.toContain('no prompts');
-      expect(status).not.toContain('確認なし');
-      hints.push(status);
+    const initialLocale = i18n.language;
+    try {
+      const hints: string[] = [];
+      for (const locale of ['en-US', 'zh-CN', 'ja-JP']) {
+        await i18n.changeLanguage(locale);
+        const expected = exactCopy[locale];
+        const badge = i18n.t('executionPolicy.effectiveReadOnly');
+        expect(badge).toBe(expected.badge);
+        expect(badge).not.toBe('executionPolicy.effectiveReadOnly');
+        expect(badge.length).toBeLessThan(33);
+        const status = i18n.t('executionPolicy.status.effectiveReadOnly');
+        expect(status).toBe(expected.status);
+        expect(status).not.toBe(i18n.t('executionPolicy.status.inherited'));
+        expect(status).toContain(expected.unconfigured);
+        expect(status).toContain(expected.verifiedReadOnly);
+        expect(status).toContain(expected.mayAsk);
+        expect(status).not.toContain(expected.noPrompts);
+        hints.push(status);
+      }
+      expect(new Set(hints).size).toBe(3);
+    } finally {
+      await i18n.changeLanguage(initialLocale);
     }
-    expect(new Set(hints).size).toBe(3);
-    await i18n.changeLanguage('zh-CN');
   });
 
   it('preserves explicit scoped selection and never treats stale or elevated readback as read-only', async () => {
