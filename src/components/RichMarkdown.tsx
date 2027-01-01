@@ -101,6 +101,8 @@ import { embeddedReader, LinkedReplyLink, type LinkedReply } from './LinkedReply
 import { remarkLinkedReply, replyTarget } from './remarkLinkedReply';
 
 export interface RichMarkdownProps {
+  /** Stable host scope for editable A2UI fields. */
+  actionScope?: string;
   content: string;
   linkedReply?: LinkedReply;
   /** Only host-projected raster previews belong here. */
@@ -588,6 +590,7 @@ function CodeBlockCard({
   foldCode,
   surface = 'chat',
   onSelectAgUiChoice,
+  actionScope,
   onOpenFile,
   onOpenWebLink,
 }: {
@@ -597,6 +600,7 @@ function CodeBlockCard({
   foldCode: boolean;
   surface?: MermaidSurface;
   onSelectAgUiChoice?: (value: string, mode?: 'send' | 'draft') => void;
+  actionScope?: string;
   onOpenFile?: (filePath: string, options?: { isDecodedPath?: boolean }) => void;
   onOpenWebLink?: (url: string, label?: string) => void;
 }) {
@@ -726,7 +730,7 @@ function CodeBlockCard({
       // A complete, explicitly marked document can draft a response. It cannot execute a prompt or load a URL.
       if (lowLang === 'a2ui') {
         const document = normalizeAgentA2UISurface(parsed);
-        if (document) return <A2UISurface surface={document} disabled={!onSelectAgUiChoice}
+        if (document) return <A2UISurface scopeKey={actionScope ?? (surface ?? 'chat') + ':message'} surface={document} disabled={!onSelectAgUiChoice}
           onAction={onSelectAgUiChoice && (({ surfaceId, action, revision, componentId }) => {
             onSelectAgUiChoice(JSON.stringify({
               type: 'a2ui.action', protocol: AGENT_A2UI_PROTOCOL, surface_id: surfaceId,
@@ -1190,6 +1194,7 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
               incomplete={incomplete}
               foldCode={variant === 'assistant' && props.surface !== 'report'}
               surface={props.surface ?? 'chat'}
+              actionScope={props.actionScope}
               onSelectAgUiChoice={canDraftAction ? (v, m) => cbRef.current.onSelectAgUiChoice?.(v, m) : undefined}
               onOpenFile={(fp) => cbRef.current.onOpenFile?.(fp)}
               onOpenWebLink={(u, l) => cbRef.current.onOpenWebLink?.(u, l)}
