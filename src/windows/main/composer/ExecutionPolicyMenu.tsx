@@ -48,12 +48,13 @@ export function ExecutionPolicyMenu({ sessionId, agentId, busy, live, liveMode, 
   // Display the current trusted read-only readback on an already-initialized session,
   // but never mark an actionable choice when no preference was configured: applying
   // 'scoped-read' would silently write a new scoped policy to an existing conversation.
-  const observedReadOnly = !local && !!record && !policySelection(record) &&
-    effectiveReadOnlySelection(record) === 'scoped-read';
+  // An interactive bounded read-only policy may still ask, so it gets its own status.
+  const observedReadOnly = !local && !!record && !policySelection(record)
+    ? effectiveReadOnlySelection(record) : null;
   const choices = local ? localChoices.filter(choice => choice !== 'inherit' || canInheritEnginePermissions()) :
     (current?.choices ?? []).filter(value =>
     (!codex || value !== 'workspace-write') && (value !== 'scoped-read' ||
-      record?.configured?.sandbox === 'read-only' || observedReadOnly));
+      record?.configured?.sandbox === 'read-only'));
   const configured = local ? draftPermissionChoice(workbench) :
     record ? policySelection(record) : null;
   const existingFull = includesFullAccess(record);
@@ -70,7 +71,7 @@ export function ExecutionPolicyMenu({ sessionId, agentId, busy, live, liveMode, 
     (awaitingDefault && record.native_default === 'full' ? full ? 'confirmDefault' : 'unavailableDefault' :
       awaitingDefault && record.native_default === 'unavailable' ? 'unavailableDefault' :
       null) ??
-    (status !== 'ready' ? status : record?.configured ? record.sync_state : observedReadOnly ? 'effectiveReadOnly' : 'inherited');
+    (status !== 'ready' ? status : record?.configured ? record.sync_state : observedReadOnly ?? 'inherited');
 
   useEffect(() => {
     setSelection(null);

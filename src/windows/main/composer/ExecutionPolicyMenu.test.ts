@@ -283,7 +283,7 @@ describe('effective read-only visibility without a configured preference', () =>
   const readOnlyValues = { sandbox: 'read-only', permission_mode: 'read-only', approval_policy: 'on-request' };
   const readOnlyRecord: SessionPolicy = {
     ...base, provider: 'codex-app-server', sync_state: 'effective', revision: 4,
-    execution_class: 'scoped_non_interactive', desired: null, configured: null, effective: readOnlyValues,
+    execution_class: 'interactive_bounded', desired: null, configured: null, effective: readOnlyValues,
     last_source: 'native_readback', proven_callable: true,
     capabilities: { ...base.capabilities, provider: 'codex-app-server', can_apply_sandbox: true,
       can_apply_approval_policy: true, can_apply_scoped_non_interactive: true,
@@ -292,30 +292,48 @@ describe('effective read-only visibility without a configured preference', () =>
       supported_approval_policies: ['on-request', 'never'] },
   };
 
-  it('shows the badge and read-only hint but never auto-selects or writes a policy', async () => {
+  it('shows the verified read-only status with an interactive-bounded readback, never auto-selects or writes', async () => {
     vi.mocked(cuemeshClient.getSessionPolicy).mockResolvedValue(readOnlyRecord);
     useSessionPolicyStore.setState({
       state: { scope: sessionPolicyScope('shot', 'lead'), status: 'ready', policy: readOnlyRecord,
         choices: ['scoped-read', 'scoped', 'approval'], canSave: true, error: null },
     });
     await mount();
+    const status = view.root.findByProps({ role: 'status' }).children.join('');
+    expect(status).toContain('未配置偏好');
+    expect(status).toContain('已核实为只读');
+    expect(status).toContain('可能询问确认');
+    expect(status).not.toBe('未单独设置，按会话和引擎的默认策略执行。');
+    expect(status).not.toContain('无需确认');
     expect(view.root.findAllByProps({ role: 'radio' }).filter(node => node.props['aria-checked'] === true)).toHaveLength(0);
-    expect(choice('scoped-read').props['aria-checked']).toBe(false);
-    expect(choice('scoped-read').props.disabled).toBe(false);
+    expect(choice('approval').props['aria-checked']).toBe(false);
     expect(choice('scoped').props['aria-checked']).toBe(false);
     expect(apply().props.disabled).toBe(true);
-    expect(view.root.findByProps({ role: 'status' }).children.join('')).toContain('未配置偏好');
 
     expect(cuemeshClient.updateSessionPolicy).not.toHaveBeenCalled();
-    expect(effectiveReadOnlySelection(readOnlyRecord)).toBe('scoped-read');
+    expect(effectiveReadOnlySelection(readOnlyRecord)).toBe('effectiveReadOnly');
     act(() => { view.unmount(); });
     const probe = createElement(() => {
-      const status = usePermissionStatus('shot', 'lead', false);
-      return createElement('span', { 'data-label': status.label, 'data-elevated': String(status.elevated) });
+      const state = usePermissionStatus('shot', 'lead', false);
+      return createElement('span', { 'data-label': state.label, 'data-elevated': String(state.elevated) });
     });
     act(() => { view = create(probe); });
     expect(view.root.findByType('span').props['data-label']).toBeTruthy();
     expect(view.root.findByType('span').props['data-elevated']).toBe('false');
+  });
+
+  it('exposes exact wording in all three locales and never claims no-confirmation', async () => {
+    const { default: i18n } = await import('../../../i18n');
+    const hints: string[] = [];
+    for (const locale of ['en-US', 'zh-CN', 'ja-JP']) {
+      await i18n.changeLanguage(locale);
+      const status = i18n.t('executionPolicy.status.effectiveReadOnly');
+      expect(status).not.toBe(i18n.t('executionPolicy.status.inherited'));
+      expect(status).not.toContain('无需确认');
+      expect(status).not.toContain('no prompts');
+      hints.push(status);
+    }
+    expect(new Set(hints).size).toBe(3);
   });
 
   it('preserves explicit scoped selection and never treats stale or elevated readback as read-only', async () => {
@@ -331,6 +349,8 @@ describe('effective read-only visibility without a configured preference', () =>
       { ...readOnlyRecord, sync_state: 'configured' },
       { ...readOnlyRecord, proven_callable: false },
       { ...readOnlyRecord, revoked: true },
+      { ...readOnlyRecord, execution_class: 'elevated_bypass' },
+      { ...readOnlyRecord, execution_class: 'unsupported' },
       { ...readOnlyRecord, effective: { ...readOnlyValues, approval_policy: 'never' } },
       { ...readOnlyRecord, effective: { ...readOnlyValues, sandbox: 'danger-full-access' } },
       { ...readOnlyRecord, desired: { sandbox: 'workspace-write', approval_policy: 'never' } },
