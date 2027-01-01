@@ -149,7 +149,7 @@ describe('Historical run receipt reconciliation', () => {
     const [cancelled, completed] = applyRunReceiptsToTurns(
       [
         chatTurn({ id: 'u-cancel', runId: 'run-cancel', errorText: 'stale' }),
-        chatTurn({ id: 'u-done', runId: 'run-done', errorText: 'stale', failedAtMs: 1234 }),
+        chatTurn({ id: 'u-done', runId: 'run-done', errorText: 'stale', failedAtMs: 1234, interrupted: true }),
       ],
       [
         { id: 'run-cancel', session_id: 'ses-1', status: 'cancelled', completed_at: cancelledAt },
@@ -158,6 +158,6 @@ describe('Historical run receipt reconciliation', () => {
       'ses-1',
     );
     expect(cancelled).toMatchObject({ interrupted: true, errorText: undefined, failedAtMs: Date.parse(cancelledAt) });
-    expect(completed).toMatchObject({ errorText: undefined, failedAtMs: undefined });
+    expect(completed).toMatchObject({ errorText: undefined, failedAtMs: undefined, interrupted: false });
   });
 });

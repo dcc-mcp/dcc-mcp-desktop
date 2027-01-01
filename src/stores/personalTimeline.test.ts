@@ -838,10 +838,59 @@ describe('personal timeline windows', () => {
     expect(store.getState().threads[0].turns[0].errorText).toBe('HTTP 500');
   });
 
+  it.each([
+    ['empty object', {}],
+    ['missing session_id', { id: 'run-identity', status: 'completed' }],
+    ['mismatched session_id completed', { id: 'run-identity', session_id: 'other-session', status: 'completed' }],
+    ['mismatched session_id failed', { id: 'run-identity', session_id: 'other-session', status: 'failed' }],
+    ['missing run id same session failed', { session_id: id, status: 'failed' }],
+    ['mismatched run id same session failed', { id: 'run-other', session_id: id, status: 'failed' }],
+    ['mismatched run id same session completed', { id: 'run-other', session_id: id, status: 'completed' }],
+  ])('fails closed on retry when getRun receipt fails exact (id, session_id) check: %s', async (_label, receipt) => {
+    const run = 'run-identity';
+    const userMsg = { ...prompt(run, 1), session_id: id, content: 'Inspect scene' };
+    const failed = { ...parse([userMsg])[0], errorText: 'HTTP 429', failedAtMs: 123456 };
+    const sendPrompt = vi.fn();
+    const showToast = vi.fn();
+    setup().mockResolvedValue(page([userMsg], false, 601));
+    store.setState({
+      modelCatalog: publishedCatalog(),
+      sendPrompt,
+      showToast,
+      threads: [{ ...store.getState().threads[0], turns: [failed] }],
+    });
+    vi.spyOn(cuemeshClient, 'getUnresolvedRuns').mockResolvedValue([]);
+    vi.spyOn(cuemeshClient, 'getRun').mockResolvedValueOnce(receipt as never);
+
+    await store.getState().retryFailedTurn(failed.id);
+
+    expect(sendPrompt).not.toHaveBeenCalled();
+    expect(showToast).toHaveBeenCalledWith(i18n.t('chat.runReview.unavailable'));
+    expect(store.getState().threads[0].turns[0].errorText).toBe('HTTP 429');
+    expect(store.getState().threads[0].turns[0].failedAtMs).toBe(123456);
+  });
+
   it('reconciles older paginated turns beyond the first 60 messages against authoritative run receipts', async () => {
     const failedAt = '2026-12-31T03:00:00.000Z';
-    setup();
-    vi.spyOn(cuemeshClient, 'listRuns').mockResolvedValue([
+    const completedAt = '2026-12-31T03:05:00.000Z';
+    const cacheKey = 'dcc_buddy_run_traces_v1';
+    const memStorage = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => memStorage.get(k) ?? null,
+      setItem: (k: string, v: string) => { memStorage.set(k, v); },
+      removeItem: (k: string) => { memStorage.delete(k); },
+    });
+    localStorage.setItem(cacheKey, JSON.stringify({
+      r0: {
+        sessionId: id,
+        thoughtDurationSec: '0.5',
+        steps: [],
+        errorText: 'HTTP 502',
+        failedAtMs: Date.parse(failedAt),
+      },
+    }));
+    const request = setup();
+    const listRuns = vi.spyOn(cuemeshClient, 'listRuns').mockResolvedValue([
       {
         id: 'r0',
         session_id: id,
@@ -858,5 +907,41 @@ describe('personal timeline windows', () => {
       failedAtMs: Date.parse(failedAt),
       interrupted: false,
     });
+
+    // When the retained prefix run later completes, syncPersonalTimeline must clear
+    // both the in-memory failure and the cached trace error.
+    request.mockResolvedValue(page(messages, true, 601));
+    listRuns.mockResolvedValue([
+      {
+        id: 'r0',
+        session_id: id,
+        status: 'completed',
+        completed_at: completedAt,
+      },
+    ]);
+    await store.getState().syncPersonalTimeline();
+    const recovered = store.getState().threads[0].turns.find((t) => t.runId === 'r0');
+    expect(recovered?.errorText).toBeUndefined();
+    expect(recovered?.failedAtMs).toBeUndefined();
+    expect(recovered?.interrupted).toBe(false);
+    const saved = JSON.parse(localStorage.getItem(cacheKey) || '{}');
+    expect(saved.r0?.errorText).toBeUndefined();
+    expect(saved.r0?.failedAtMs).toBeUndefined();
+
+    // Also verify loadOlderPersonalTurns clears stale cache entries for completed runs.
+    localStorage.setItem(cacheKey, JSON.stringify({
+      r0: {
+        sessionId: id,
+        thoughtDurationSec: '0.5',
+        steps: [],
+        errorText: 'HTTP 502',
+        failedAtMs: Date.parse(failedAt),
+      },
+    }));
+    store.setState({ personalHasMore: true, personalEarliestSeq: 10, personalHistoryLoading: false });
+    await store.getState().loadOlderPersonalTurns();
+    const savedAfterLoadOlder = JSON.parse(localStorage.getItem(cacheKey) || '{}');
+    expect(savedAfterLoadOlder.r0?.errorText).toBeUndefined();
+    expect(savedAfterLoadOlder.r0?.failedAtMs).toBeUndefined();
   });
 });

@@ -5295,35 +5295,37 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         if (failedTurn.runId) {
           try {
             const run = await cuemeshClient.getRun(failedTurn.runId, AbortSignal.timeout(10_000));
-            if (run && run.session_id === thread.cuemeshSessionId) {
-              if (run.status === 'completed') {
-                clearCachedRunFailure(failedTurn.runId, thread.cuemeshSessionId);
-                const owner = currentFailure();
-                if (owner) set((s) => ({
-                  threads: s.threads.map((t) =>
-                    t.id === owner.id
-                      ? {
-                          ...t,
-                          turns: t.turns.map((tr) =>
-                            tr.id === turnId
-                              ? {
-                                  ...tr,
-                                  errorText: undefined,
-                                  failedAtMs: undefined,
-                                  interrupted: false,
-                                  runReviewResolved: undefined,
-                                }
-                              : tr,
-                          ),
-                        }
-                      : t,
-                  ),
-                }));
-                return;
-              }
-              if (run.status !== 'failed' && run.status !== 'cancelled') {
-                return;
-              }
+            if (!run || run.id !== failedTurn.runId || run.session_id !== thread.cuemeshSessionId) {
+              if (currentFailure()) get().showToast(i18n.t('chat.runReview.unavailable'));
+              return;
+            }
+            if (run.status === 'completed') {
+              clearCachedRunFailure(failedTurn.runId, thread.cuemeshSessionId);
+              const owner = currentFailure();
+              if (owner) set((s) => ({
+                threads: s.threads.map((t) =>
+                  t.id === owner.id
+                    ? {
+                        ...t,
+                        turns: t.turns.map((tr) =>
+                          tr.id === turnId
+                            ? {
+                                ...tr,
+                                errorText: undefined,
+                                failedAtMs: undefined,
+                                interrupted: false,
+                                runReviewResolved: undefined,
+                              }
+                            : tr,
+                        ),
+                      }
+                    : t,
+                ),
+              }));
+              return;
+            }
+            if (run.status !== 'failed' && run.status !== 'cancelled') {
+              return;
             }
           } catch {
             if (currentFailure()) get().showToast(i18n.t('chat.runReview.unavailable'));
@@ -9797,7 +9799,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         if (turn.streaming || !turn.runId) return false;
         const auth = authoritativeByRun.get(turn.runId);
         if (!auth) return false;
-        if (auth.status === 'completed') return turn.errorText !== undefined || turn.failedAtMs !== undefined;
+        if (auth.status === 'completed') return turn.errorText !== undefined || turn.failedAtMs !== undefined || Boolean(turn.interrupted);
         if (auth.status === 'cancelled') return !turn.interrupted || turn.errorText !== undefined;
         if (auth.status === 'failed') {
           const authError = auth.error ? storedTurnFailure(auth.error) : (turn.errorText ? storedTurnFailure(turn.errorText) : 'Failed');
@@ -9834,19 +9836,17 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         return;
       }
 
-      const reconciledPersisted = applyRunReceiptsToTurns(
-        parsePersistedMessagesToTurns(tl.messages, 'voxy-lead'),
+      const persistedTurns = parsePersistedMessagesToTurns(tl.messages, 'voxy-lead');
+      const latestTurns = applyRunReceiptsToTurns(
+        retainTimelinePrefix(existingTurns, persistedTurns, tl.earliest_seq),
         runRecords,
         'personal_voxy-lead',
       );
-      for (const turn of reconciledPersisted) {
+      for (const turn of latestTurns) {
         if (turn.runId && authoritativeByRun.get(turn.runId)?.status === 'completed') {
           clearCachedRunFailure(turn.runId, 'personal_voxy-lead');
         }
       }
-      const latestTurns = retainTimelinePrefix(
-        existingTurns, reconciledPersisted, tl.earliest_seq,
-      );
       // The run POST can precede persistence of its prompt. A poll during
       // cancellation must not discard the only row we can reattach to.
       const persistedRunIds = new Set(latestTurns.map(turn => turn.runId));
@@ -10141,6 +10141,19 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         runRecords,
         'personal_voxy-lead',
       );
+      if (Array.isArray(runRecords)) {
+        const completedRunIds = new Set(
+          runRecords
+            .filter((run) => run && typeof run.id === 'string' && run.id.trim() &&
+              run.session_id === 'personal_voxy-lead' && run.status === 'completed')
+            .map((run) => run.id),
+        );
+        for (const turn of olderTurns) {
+          if (turn.runId && completedRunIds.has(turn.runId)) {
+            clearCachedRunFailure(turn.runId, 'personal_voxy-lead');
+          }
+        }
+      }
       set((s) => ({
         personalHasMore: older.has_more,
         personalEarliestSeq: next,

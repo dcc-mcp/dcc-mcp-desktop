@@ -63,9 +63,9 @@ export function applyRunReceiptsToTurns(
       return { ...turn, interrupted: true, errorText: undefined, failedAtMs };
     }
     if (status === 'completed') {
-      if (turn.errorText === undefined && turn.failedAtMs === undefined) return turn;
+      if (turn.errorText === undefined && turn.failedAtMs === undefined && !turn.interrupted) return turn;
       changed = true;
-      return { ...turn, errorText: undefined, failedAtMs: undefined };
+      return { ...turn, errorText: undefined, failedAtMs: undefined, interrupted: false };
     }
     return turn;
   });
