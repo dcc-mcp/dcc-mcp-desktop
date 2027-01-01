@@ -17,6 +17,7 @@ import { PluginsMarketplaceView } from './PluginsMarketplaceView';
 import { CodexSettingsWorkspace } from './settings/CodexSettingsWorkspace';
 import { PlatformPill } from './SpecialistAgentModals';
 import { LibraryView } from './LibraryView';
+import { PersonalAgentControlCenter } from './PersonalAgentControlCenter';
 
 const SCHEDULE_PRESETS = [
   { expr: '*/30 * * * *', label: '每 30 分钟巡检 (*/30 * * * *)' },
@@ -77,6 +78,8 @@ export function RailSecondaryView({ onReturnToChat }: { onReturnToChat?: () => v
     return (
       <div className="min-w-0 flex-1 overflow-y-auto overflow-x-hidden bg-[var(--dcc-canvas)] px-4 py-5 sm:px-8 sm:py-7">
         <div className="mx-auto max-w-[880px] space-y-6 pb-10">
+          <PersonalAgentControlCenter />
+
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div>
               <h1 className="flex items-center gap-2 text-[22px] font-semibold tracking-[-0.02em] text-[var(--dcc-text)]">

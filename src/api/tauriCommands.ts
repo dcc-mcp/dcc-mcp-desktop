@@ -122,6 +122,44 @@ export const openMainWindow = (route?: string) =>
 
 export const quitApp = () => invoke<void>('quit_app');
 
+export interface DesktopUpdateCheckResult {
+  channel: 'stable' | 'nightly';
+  endpoint: string;
+  currentVersion: string;
+  available: boolean;
+  availableVersion?: string | null;
+  notes?: string | null;
+  pubDate?: string | null;
+  downloadUrl?: string | null;
+  target?: string | null;
+  noReleasePublished: boolean;
+  error?: string | null;
+  isMultiVersionJump: boolean;
+  directUpgradeSupported: boolean;
+  bridgeRequiredVersion?: string | null;
+  bridgeDownloadUrl?: string | null;
+  compareChangelogUrl?: string | null;
+}
+
+export interface DesktopUpdateInstallResult {
+  installed: boolean;
+  version: string;
+  restarting: boolean;
+}
+
+export const checkDesktopAppUpdate = (channel: 'stable' | 'nightly' = 'stable') =>
+  invoke<DesktopUpdateCheckResult>('check_desktop_app_update', { channel });
+
+export const installDesktopAppUpdate = (
+  expectedVersion: string,
+  channel: 'stable' | 'nightly' = 'stable',
+) =>
+  invoke<DesktopUpdateInstallResult>('install_desktop_app_update', {
+    channel,
+    expectedVersion,
+    restartAfterInstall: true,
+  });
+
 export const listAgentProfiles = () => invoke<AgentProfile[]>('list_agent_profiles');
 
 export const saveAgentProfile = (profile: AgentProfile) =>

@@ -2,7 +2,11 @@ import { DccBuddyAppIcon } from '@auroraview/icons/brand/dcc-buddy-app-icon';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { openExternalUrl } from '../api/workbenchCommands';
-import { quitApp } from '../api/tauriCommands';
+import {
+  checkDesktopAppUpdate,
+  installDesktopAppUpdate,
+  quitApp,
+} from '../api/tauriCommands';
 import { version as CURRENT_APP_VERSION } from '../../package.json';
 import { compareSimpleSemver } from './storageMigration';
 import {
@@ -65,6 +69,11 @@ export function StartupRecoveryScreen({
     offline: probe?.offline ?? false,
   });
   const primaryRef = useRef<HTMLButtonElement | null>(null);
+  const [autoUpdate, setAutoUpdate] = useState<{
+    state: 'idle' | 'checking' | 'installing' | 'failed' | 'installed';
+    error: string | null;
+  }>({ state: 'idle', error: null });
+  const autoUpdateAttempted = useRef<string | null>(null);
 
   useEffect(() => {
     primaryRef.current?.focus();
@@ -105,6 +114,32 @@ export function StartupRecoveryScreen({
     ? state.release
     : null;
 
+  useEffect(() => {
+    if (reason !== 'newerProfile' || !release || state.loading || !state.checked) return;
+    if (autoUpdateAttempted.current === release.version) return;
+    autoUpdateAttempted.current = release.version;
+    let cancelled = false;
+    setAutoUpdate({ state: 'checking', error: null });
+    void checkDesktopAppUpdate('stable')
+      .then(async (check) => {
+        if (cancelled) return;
+        if (!check.available || !check.availableVersion || !check.directUpgradeSupported) {
+          throw new Error(check.error || 'No directly installable stable update is available.');
+        }
+        setAutoUpdate({ state: 'installing', error: null });
+        await installDesktopAppUpdate(check.availableVersion, 'stable');
+        if (!cancelled) setAutoUpdate({ state: 'installed', error: null });
+      })
+      .catch((error) => {
+        if (cancelled) return;
+        setAutoUpdate({
+          state: 'failed',
+          error: error instanceof Error ? error.message : String(error),
+        });
+      });
+    return () => { cancelled = true; };
+  }, [reason, release, state.checked, state.loading]);
+
   const handleAction = async (action: RecoveryAction) => {
     if (action === 'refresh') {
       onRefresh?.();
@@ -133,6 +168,8 @@ export function StartupRecoveryScreen({
 
   const titleKey = reason === 'newerProfile' ? 'newerProfileTitle' : 'storageFailureTitle';
   const detailKey = reason === 'newerProfile' ? 'newerProfileDetail' : 'storageFailureDetail';
+  const autoUpdatePending = autoUpdate.state === 'checking' || autoUpdate.state === 'installing';
+  const downloadUrl = recoveryActionUrl(RECOVERY_ACTIONS.download, release);
 
   return (
     <div
@@ -163,6 +200,47 @@ export function StartupRecoveryScreen({
             : ''}
         {release ? ` · ${t('lifecycle.verifiedCompatibleVersion', { version: release.version })}` : ''}
       </p>
+      {autoUpdatePending && (
+        <div
+          data-testid="startup-recovery-auto-update"
+          className="dcc-startup-recovery-auto-update"
+          role="status"
+          aria-live="polite"
+        >
+          <div className="dcc-startup-recovery-orbit" aria-hidden="true">
+            <span />
+            <span />
+            <span />
+          </div>
+          <div>
+            <strong>
+              {t(autoUpdate.state === 'installing'
+                ? 'lifecycle.autoUpdateInstalling'
+                : 'lifecycle.autoUpdateChecking')}
+            </strong>
+            <p>{t('lifecycle.autoUpdateWait')}</p>
+          </div>
+        </div>
+      )}
+      {autoUpdate.state === 'failed' && (
+        <div className="dcc-startup-recovery-update-failure" role="alert">
+          <strong>{t('lifecycle.autoUpdateFailed')}</strong>
+          <p>{autoUpdate.error || t('lifecycle.autoUpdateFailedDetail')}</p>
+          <a
+            data-testid="startup-recovery-download-link"
+            className="dcc-startup-recovery-inline-link"
+            href={downloadUrl}
+            target="_blank"
+            rel="noreferrer"
+            onClick={(event) => {
+              event.preventDefault();
+              void openExternalUrl(downloadUrl);
+            }}
+          >
+            {t('lifecycle.autoUpdateDownload')}
+          </a>
+        </div>
+      )}
       {state.checked && !release && (
         <p className="dcc-startup-recovery-note" role="status">
           {t(state.offline ? 'lifecycle.recoveryOffline' : 'lifecycle.recoveryUnavailable')}
@@ -177,7 +255,7 @@ export function StartupRecoveryScreen({
           </button>
         </p>
       )}
-      <div className="dcc-startup-recovery-actions">
+      {!autoUpdatePending && <div className="dcc-startup-recovery-actions">
         <button
           ref={primaryRef}
           type="button"
@@ -225,7 +303,7 @@ export function StartupRecoveryScreen({
         >
           {t('lifecycle.exitStartup')}
         </button>
-      </div>
+      </div>}
       <p className="dcc-startup-recovery-preserve">
         {t(preWriteFailure ? 'lifecycle.preserveData' : 'lifecycle.preserveDataMigration')}
       </p>

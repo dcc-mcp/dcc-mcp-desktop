@@ -1,5 +1,6 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { act, create } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { version as CURRENT_APP_VERSION } from '../../package.json';
 import type { StartupRecoveryScreenProps } from './StartupRecoveryScreen';
@@ -18,9 +19,11 @@ function shiftPatch(version: string, delta: number): string {
 const PREVIOUS_VERSION = shiftPatch(CURRENT_APP_VERSION, -1);
 const NEXT_VERSION = shiftPatch(CURRENT_APP_VERSION, 1);
 
-const { openExternalUrl, quitApp, t } = vi.hoisted(() => ({
+const { openExternalUrl, quitApp, checkDesktopAppUpdate, installDesktopAppUpdate, t } = vi.hoisted(() => ({
   openExternalUrl: vi.fn(),
   quitApp: vi.fn(),
+  checkDesktopAppUpdate: vi.fn(),
+  installDesktopAppUpdate: vi.fn(),
   t: (key: string, vars?: Record<string, string>) => {
     const catalog = require('../locales/zh-CN.json') as Record<string, unknown>;
     const raw = key.split('.').reduce<unknown>(
@@ -36,7 +39,11 @@ const { openExternalUrl, quitApp, t } = vi.hoisted(() => ({
 }));
 
 vi.mock('../api/workbenchCommands', () => ({ openExternalUrl }));
-vi.mock('../api/tauriCommands', () => ({ quitApp }));
+vi.mock('../api/tauriCommands', () => ({
+  quitApp,
+  checkDesktopAppUpdate,
+  installDesktopAppUpdate,
+}));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t }) }));
 
 afterEach(() => {
@@ -176,5 +183,40 @@ describe('StartupRecoveryScreen', () => {
     });
     expect(html).not.toContain('现有用户数据未被修改');
     expect(html).toContain('存储迁移可能在失败前已部分写入');
+  });
+
+  it('automatically installs a verified Stable update for a newer profile', async () => {
+    checkDesktopAppUpdate.mockResolvedValue({
+      channel: 'stable',
+      endpoint: 'https://github.com/dcc-mcp/dcc-mcp-desktop/releases/latest/download/latest.json',
+      currentVersion: PREVIOUS_VERSION,
+      available: true,
+      availableVersion: NEXT_VERSION,
+      noReleasePublished: false,
+      error: null,
+      isMultiVersionJump: false,
+      directUpgradeSupported: true,
+    });
+    installDesktopAppUpdate.mockResolvedValue({ installed: true, version: NEXT_VERSION, restarting: true });
+    const { StartupRecoveryScreen } = await import('./StartupRecoveryScreen');
+    let view;
+    await act(async () => {
+      view = create(createElement(StartupRecoveryScreen, {
+        reason: 'newerProfile',
+        probe: {
+          compatibleRelease: {
+            version: NEXT_VERSION,
+            downloadUrl: `https://github.com/dcc-mcp/dcc-mcp-desktop/releases/tag/v${NEXT_VERSION}`,
+            notesUrl: `https://github.com/dcc-mcp/dcc-mcp-desktop/releases/tag/v${NEXT_VERSION}`,
+          },
+          manifestReady: true,
+          offline: false,
+        },
+      }));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(checkDesktopAppUpdate).toHaveBeenCalledWith('stable');
+    expect(installDesktopAppUpdate).toHaveBeenCalledWith(NEXT_VERSION, 'stable');
+    view?.unmount();
   });
 });

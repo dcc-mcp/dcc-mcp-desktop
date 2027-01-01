@@ -78,6 +78,63 @@
         outline-offset: 2px;
         border-radius: 4px;
       }
+      .dcc-startup-recovery-auto-update,
+      .dcc-startup-recovery-update-failure {
+        display: flex;
+        align-items: center;
+        gap: 14px;
+        width: min(560px, 100%);
+        box-sizing: border-box;
+        padding: 14px 16px;
+        border: 1px solid var(--dcc-border-strong, #45454d);
+        border-radius: 14px;
+        background: var(--dcc-card, #242428);
+        color: var(--dcc-text, #ececef);
+        box-shadow: 0 12px 30px rgba(0, 0, 0, 0.18);
+      }
+      .dcc-startup-recovery-auto-update strong,
+      .dcc-startup-recovery-update-failure strong {
+        display: block;
+        font: 600 14px/20px system-ui, sans-serif;
+      }
+      .dcc-startup-recovery-auto-update p,
+      .dcc-startup-recovery-update-failure p {
+        margin: 3px 0 0;
+        color: var(--dcc-secondary, #b4b4bc);
+        font: 400 12px/18px system-ui, sans-serif;
+      }
+      .dcc-startup-recovery-orbit {
+        position: relative;
+        width: 42px;
+        height: 42px;
+        flex: 0 0 42px;
+        border: 2px solid var(--dcc-border-strong, #45454d);
+        border-top-color: var(--dcc-accent, #16b9e6);
+        border-radius: 50%;
+        animation: dcc-startup-orbit 1.1s linear infinite;
+      }
+      .dcc-startup-recovery-orbit span {
+        position: absolute;
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        background: var(--dcc-accent, #16b9e6);
+      }
+      .dcc-startup-recovery-orbit span:nth-child(1) { left: 17px; top: -4px; }
+      .dcc-startup-recovery-orbit span:nth-child(2) { right: -3px; top: 17px; opacity: 0.7; }
+      .dcc-startup-recovery-orbit span:nth-child(3) { left: 17px; bottom: -4px; opacity: 0.45; }
+      .dcc-startup-recovery-update-failure {
+        display: block;
+        border-color: var(--dcc-warning, #d19a4a);
+      }
+      .dcc-startup-recovery-update-failure .dcc-startup-recovery-inline-link {
+        display: inline-block;
+        margin-top: 8px;
+      }
+      @keyframes dcc-startup-orbit { to { transform: rotate(360deg); } }
+      @media (prefers-reduced-motion: reduce) {
+        .dcc-startup-recovery-orbit { animation: none; }
+      }
       .dcc-startup-recovery-actions {
         display: flex;
         flex-wrap: wrap;
