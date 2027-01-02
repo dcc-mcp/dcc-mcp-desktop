@@ -33,7 +33,7 @@ import {
   RichMarkdown,
   type LinkContextMenuState,
 } from '../../components/RichMarkdown';
-import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
+import { captureDraftGuard, useWorkbenchStore } from '../../stores/useWorkbenchStore';
 import type { WorkspaceFileItem } from '../../types/workbench';
 
 const LazyUniversalAssetViewport = lazy(() =>
@@ -1135,15 +1135,26 @@ export function RightMultiTabPane({
       {activeTab.kind === 'artifact' && (
         <Suspense fallback={<RightPanelLoadingFallback label="正在加载交互式 Artifact 面板…" />}>
           <LazyMagpieArtifactSurface
+            key={JSON.stringify([activeTab.id, activeTab.artifactId, activeTab.gatewayReviewId])}
             initialArtifactId={activeTab.artifactId}
             initialGatewayReviewId={activeTab.gatewayReviewId}
             agentDisplayName={runtimeConfig?.agentName || 'DCC Buddy'}
             onOpenTopLevelUrl={(url, title) => openBrowserTab(url, title)}
             onOpenAssetUrl={(url, title) => void openFileInRightPane(url, title)}
-            onSendFeedbackToAgent={(feedback) => {
-              setComposerText(feedback);
-              useWorkbenchStore.setState({ railView: 'home' });
-              showToast('已将评审批注填入对话主脑输入框');
+            captureFeedbackRecipient={() => {
+              const before = useWorkbenchStore.getState();
+              const threadId = before.activeThreadId;
+              if (!threadId || !before.threads.some(thread => thread.id === threadId)) return;
+              const stillOwnsDraft = captureDraftGuard(before);
+              const revision = before.composerRevision[threadId] ?? 0;
+              return feedback => {
+                const now = useWorkbenchStore.getState();
+                if (!stillOwnsDraft(now) || (now.composerRevision[threadId] ?? 0) !== revision ||
+                    now.composerText !== before.composerText) return;
+                now.setComposerText(before.composerText ? before.composerText + '\n\n' + feedback : feedback);
+                useWorkbenchStore.setState({ railView: 'home' });
+                now.showToast('已将评审批注填入对话主脑输入框');
+              };
             }}
           />
         </Suspense>
