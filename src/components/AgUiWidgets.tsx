@@ -1,4 +1,7 @@
-import { useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { AgentSurfaceActionPill } from '@auroraview/agent-ui/surface-controls';
+import type { PromptCardIntent } from '../lib/promptCardIntent';
 import {
   AgentChangedFilesCard,
   AgentChoiceCard,
@@ -38,6 +41,7 @@ export interface AgUiBlockPayload {
   type: 'choices' | 'form' | 'changed-files' | 'link-card' | string;
   title?: string;
   prompt?: string;
+  // The send hint requires a visible, explicit submit action.
   mode?: 'send' | 'draft';
   options?: Array<{ label: string; value?: string; description?: string } | string>;
   fields?: Array<{
@@ -66,15 +70,25 @@ export interface AgUiBlockPayload {
  */
 export function AgUiInteractiveCard({
   spec,
-  onSelectChoice,
+  onDraftIntent,
+  onSend,
   onOpenFile,
   onOpenWebLink,
 }: {
   spec: AgUiBlockPayload;
-  onSelectChoice?: (text: string, mode?: 'send' | 'draft') => void;
+  onDraftIntent?: (intent: PromptCardIntent & { edit: 'replace' }) => void;
+  onSend?: (text: string) => void;
   onOpenFile?: (filePath: string) => void;
   onOpenWebLink?: (url: string, label?: string) => void;
 }) {
+  const { t } = useTranslation();
+  const canSend = spec.mode === 'send' && Boolean(onSend);
+  const canSubmit = canSend || Boolean(onDraftIntent);
+  const mounted = useRef(true);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
   const [selectedChoice, setSelectedChoice] = useState<string | null>(null);
   const [formValues, setFormValues] = useState<Record<string, AgentParameterValue>>(() => {
     const init: Record<string, AgentParameterValue> = {};
@@ -97,19 +111,26 @@ export function AgUiInteractiveCard({
             description: rawOpt.description,
           },
     );
-    return (
-      <AgentChoiceCard
-        title={spec.title}
-        description={spec.prompt}
-        options={sharedOptions}
-        selectedId={selectedChoice ?? undefined}
-        onSelect={(option) => {
-          setSelectedChoice(option.id);
-          onSelectChoice?.(option.id, spec.mode || 'draft');
-        }}
-        className="my-3"
-      />
-    );
+    const card = <AgentChoiceCard
+      title={spec.title}
+      description={spec.prompt}
+      options={sharedOptions}
+      selectedId={selectedChoice ?? undefined}
+      disabled={!canSubmit}
+      onSelect={(option) => {
+        if (!mounted.current || !canSubmit) return;
+        setSelectedChoice(option.id);
+        if (!canSend) onDraftIntent?.({ edit: 'replace', text: option.id });
+      }}
+      className="my-3"
+    />;
+    if (!canSend) return card;
+    return <div>
+      {card}
+      <AgentSurfaceActionPill type="button" data-testid="ag-ui-choice-submit" label={t('composer.send')}
+        disabled={!selectedChoice}
+        onClick={() => { if (mounted.current && selectedChoice) onSend?.(selectedChoice); }} />
+    </div>;
   }
 
   if (normalizedType === 'form' && Array.isArray(spec.fields) && spec.fields.length > 0) {
@@ -135,19 +156,20 @@ export function AgUiInteractiveCard({
         title={spec.title || '参数确认面板 (A2UI)'}
         fields={sharedFields}
         values={formValues}
+        disabled={!canSubmit}
         onChange={(fieldId, val) =>
           setFormValues((prev) => ({ ...prev, [fieldId]: val }))
         }
         onSubmit={(submitted) => {
+          if (!mounted.current || !canSubmit) return;
           const summary = (spec.fields ?? [])
             .map((f) => `${f.label}=${submitted[f.key]}`)
             .join('，');
-          onSelectChoice?.(
-            `${spec.title ? `[${spec.title}] ` : ''}按以下参数执行：${summary}`,
-            spec.mode || 'draft',
-          );
+          const text = `${spec.title ? `[${spec.title}] ` : ''}按以下参数执行：${summary}`;
+          if (canSend) onSend?.(text);
+          else onDraftIntent?.({ edit: 'replace', text });
         }}
-        labels={{ submit: spec.submitLabel || '确认参数至对话框' }}
+        labels={{ submit: canSend ? t('composer.send') : spec.submitLabel || '确认参数至对话框' }}
         className="my-3"
       />
     );

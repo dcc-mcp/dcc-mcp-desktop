@@ -44,9 +44,9 @@ describe('released workspace controls', () => {
   });
 
   it('keeps choices and parameter submissions as drafts and resolves original file paths by id', () => {
-    const onSelectChoice = vi.fn();
+    const onDraftIntent = vi.fn();
     const onOpenFile = vi.fn();
-    const props = { onSelectChoice, onOpenFile };
+    const props = { onDraftIntent, onOpenFile };
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     let view: ReactTestRenderer | undefined;
     try {
@@ -55,15 +55,19 @@ describe('released workspace controls', () => {
       } })); });
       const choice = view!.root.findByType(AgentChoiceCard);
       act(() => choice.props.onSelect(choice.props.options[1]));
-      expect(onSelectChoice).toHaveBeenCalledExactlyOnceWith('large', 'draft');
+      expect(onDraftIntent).toHaveBeenCalledExactlyOnceWith({ edit: 'replace', text: 'large' });
+      const staleChoice = choice.props.onSelect;
       act(() => view!.update(h(AgUiInteractiveCard, { ...props, key: 'params', spec: {
         type: 'form', fields: [{ key: 'count', label: 'Count', type: 'number', defaultValue: 1 }],
       } })));
       const form = () => view!.root.findByType(AgentParameterForm).props;
       expect(form().values.count).toBe(1);
+      act(() => staleChoice({ id: 'large' }));
+      expect(onDraftIntent).toHaveBeenCalledTimes(1);
       act(() => form().onChange('count', 3));
+      expect(onDraftIntent).toHaveBeenCalledTimes(1);
       act(() => form().onSubmit(form().values));
-      expect(onSelectChoice).toHaveBeenLastCalledWith(expect.stringContaining('Count=3'), 'draft');
+      expect(onDraftIntent).toHaveBeenLastCalledWith({ edit: 'replace', text: expect.stringContaining('Count=3') });
       const files = [{ path: '/one/scene.ma' }, { path: '/two/scene.ma' }];
       act(() => view!.update(h(AgUiInteractiveCard, { ...props, key: 'review', spec: { type: 'changed-files', files } })));
       const changes = view!.root.findByType(AgentChangedFilesCard).props;
@@ -75,6 +79,78 @@ describe('released workspace controls', () => {
       act(() => view?.unmount());
       vi.unstubAllGlobals();
     }
+  });
+
+  it('retains explicit send contracts without submitting a selected choice', () => {
+    const onDraftIntent = vi.fn();
+    const onSend = vi.fn();
+    const props = { onDraftIntent, onSend };
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    let view: ReactTestRenderer | undefined;
+    try {
+      act(() => { view = create(h(AgUiInteractiveCard, { ...props, spec: {
+        type: 'choices', mode: 'send', options: [{ label: 'Large', value: 'large' }],
+      } })); });
+      const submit = () => view!.root.findAllByType('button').find(node => node.props['data-testid'] === 'ag-ui-choice-submit')!.props;
+      expect(submit().disabled).toBe(true);
+      const choice = view!.root.findByType(AgentChoiceCard).props;
+      act(() => choice.onSelect(choice.options[0]));
+      expect(onSend).not.toHaveBeenCalled();
+      expect(onDraftIntent).not.toHaveBeenCalled();
+      expect(submit().disabled).toBe(false);
+      act(() => submit().onClick());
+      expect(onSend).toHaveBeenCalledExactlyOnceWith('large');
+      act(() => view!.update(h(AgUiInteractiveCard, { ...props, key: 'send-form', spec: {
+        type: 'form', mode: 'send', fields: [{ key: 'count', label: 'Count', type: 'number', defaultValue: 1 }],
+      } })));
+      const form = () => view!.root.findByType(AgentParameterForm).props;
+      expect(form().labels?.submit).toBe('composer.send');
+      act(() => form().onChange('count', 3));
+      expect(onSend).toHaveBeenCalledTimes(1);
+      act(() => form().onSubmit(form().values));
+      expect(onSend).toHaveBeenLastCalledWith(expect.stringContaining('Count=3'));
+      expect(onDraftIntent).not.toHaveBeenCalled();
+    } finally { act(() => view?.unmount()); vi.unstubAllGlobals(); }
+  });
+
+  it('uses draft wording and draft staging when the host cannot send', () => {
+    const onDraftIntent = vi.fn();
+    const onSend = vi.fn();
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    let view: ReactTestRenderer | undefined;
+    try {
+      act(() => { view = create(h(AgUiInteractiveCard, { onDraftIntent, spec: {
+        type: 'choices', mode: 'send', options: [{ label: 'Large', value: 'large' }],
+      } })); });
+      expect(view!.root.findAllByProps({ 'data-testid': 'ag-ui-choice-submit' })).toHaveLength(0);
+      const choice = view!.root.findByType(AgentChoiceCard).props;
+      expect(choice.disabled).toBe(false);
+      act(() => choice.onSelect(choice.options[0]));
+      expect(onDraftIntent).toHaveBeenCalledExactlyOnceWith({ edit: 'replace', text: 'large' });
+
+      act(() => view!.update(h(AgUiInteractiveCard, { onDraftIntent, key: 'draft-only-form', spec: {
+        type: 'form', mode: 'send', fields: [{ key: 'count', label: 'Count', type: 'number', defaultValue: 1 }],
+      } })));
+      const form = () => view!.root.findByType(AgentParameterForm).props;
+      expect(form().disabled).toBe(false);
+      expect(form().labels?.submit).toBe('确认参数至对话框');
+      act(() => form().onSubmit(form().values));
+      expect(onDraftIntent).toHaveBeenLastCalledWith({ edit: 'replace', text: expect.stringContaining('Count=1') });
+
+      act(() => view!.update(h(AgUiInteractiveCard, { onSend, key: 'draft-spec-no-draft-handler', spec: {
+        type: 'form', mode: 'draft', fields: [{ key: 'count', label: 'Count', type: 'number', defaultValue: 1 }],
+      } })));
+      expect(form().disabled).toBe(true);
+      expect(form().labels?.submit).toBe('确认参数至对话框');
+      act(() => form().onSubmit(form().values));
+      expect(onSend).not.toHaveBeenCalled();
+
+      act(() => view!.update(h(AgUiInteractiveCard, { key: 'readonly-send-choice', spec: {
+        type: 'choices', mode: 'send', options: [{ label: 'Large', value: 'large' }],
+      } })));
+      expect(view!.root.findAllByProps({ 'data-testid': 'ag-ui-choice-submit' })).toHaveLength(0);
+      expect(view!.root.findByType(AgentChoiceCard).props.disabled).toBe(true);
+    } finally { act(() => view?.unmount()); vi.unstubAllGlobals(); }
   });
 
   it('adapts selection and line numbers without leaking a local URI', () => {

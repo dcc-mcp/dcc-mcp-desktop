@@ -117,6 +117,7 @@ export interface RichMarkdownProps {
   onPinImageToBrowser?: (imageUrl: string, title?: string) => void;
   onQuoteImageToChat?: (imageUrl: string, label?: string) => void;
   onSelectAgUiChoice?: (value: string, mode?: 'send' | 'draft') => void;
+  onSendAgUiChoice?: (value: string) => void;
   onRunCommand?: (command: string, link: ParsedAgentActionLink) => void;
   onStartTeachingFlow?: (flowId: string, params?: Readonly<Record<string, string>>) => void;
 }
@@ -590,6 +591,7 @@ function CodeBlockCard({
   foldCode,
   surface = 'chat',
   onSelectAgUiChoice,
+  onSendAgUiChoice,
   actionScope,
   onOpenFile,
   onOpenWebLink,
@@ -600,6 +602,7 @@ function CodeBlockCard({
   foldCode: boolean;
   surface?: MermaidSurface;
   onSelectAgUiChoice?: (value: string, mode?: 'send' | 'draft') => void;
+  onSendAgUiChoice?: (value: string) => void;
   actionScope?: string;
   onOpenFile?: (filePath: string, options?: { isDecodedPath?: boolean }) => void;
   onOpenWebLink?: (url: string, label?: string) => void;
@@ -743,7 +746,9 @@ function CodeBlockCard({
         return <ChatFileCard path={parsed.path} name={parsed.name} sizeBytes={parsed.sizeBytes} />;
       }
       if (safeWidget(parsed, cleanType)) return (
-        <AgUiInteractiveCard key={code} spec={parsed} onSelectChoice={onSelectAgUiChoice}
+        <AgUiInteractiveCard key={JSON.stringify([actionScope ?? surface, code])} spec={parsed}
+          onDraftIntent={onSelectAgUiChoice && (intent => onSelectAgUiChoice(intent.text, 'draft'))}
+          onSend={onSendAgUiChoice}
           onOpenFile={onOpenFile} onOpenWebLink={onOpenWebLink} />
       );
     } catch {
@@ -942,6 +947,7 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
     ? props.linkedReply : undefined;
   const canOpenImage = Boolean(onZoomImage || onPinImageToBrowser);
   const canDraftAction = variant === 'assistant' && props.surface !== 'report' && Boolean(props.onSelectAgUiChoice);
+  const canSendAction = variant === 'assistant' && props.surface !== 'report' && Boolean(props.onSendAgUiChoice);
   const previewLinks = !embedded && variant === 'assistant' && Boolean(onZoomImage);
   const viewed = pictures?.filter(picture => picture.viewed);
   const outputs = pictures?.filter(picture => !picture.viewed);
@@ -1004,11 +1010,13 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
           cbRef.current.onRunCommand(cmd, lnk);
           return;
         }
+        const prompt = `请帮我执行以下命令并汇报结果：\n\`\`\`sh\n${cmd}\n\`\`\``;
+        if (cbRef.current.onSendAgUiChoice) {
+          cbRef.current.onSendAgUiChoice(prompt);
+          return;
+        }
         if (cbRef.current.onSelectAgUiChoice) {
-          cbRef.current.onSelectAgUiChoice(
-            `请帮我执行以下命令并汇报结果：\n\`\`\`sh\n${cmd}\n\`\`\``,
-            'send',
-          );
+          cbRef.current.onSelectAgUiChoice(prompt, 'send');
           return;
         }
         void navigator.clipboard.writeText(cmd).catch(() => undefined);
@@ -1195,7 +1203,12 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
               foldCode={variant === 'assistant' && props.surface !== 'report'}
               surface={props.surface ?? 'chat'}
               actionScope={props.actionScope}
-              onSelectAgUiChoice={canDraftAction ? (v, m) => cbRef.current.onSelectAgUiChoice?.(v, m) : undefined}
+              onSelectAgUiChoice={canDraftAction ? (value, mode) => {
+                if (cbRef.current.actionScope === props.actionScope) cbRef.current.onSelectAgUiChoice?.(value, mode);
+              } : undefined}
+              onSendAgUiChoice={canSendAction ? (value) => {
+                if (cbRef.current.actionScope === props.actionScope) cbRef.current.onSendAgUiChoice?.(value);
+              } : undefined}
               onOpenFile={(fp) => cbRef.current.onOpenFile?.(fp)}
               onOpenWebLink={(u, l) => cbRef.current.onOpenWebLink?.(u, l)}
             />
@@ -1713,7 +1726,7 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
         return <del className="text-[var(--dcc-muted)] line-through">{children}</del>;
       },
     }),
-    [openImageLabel, canOpenImage, canDraftAction, previewLinks, linkHost, openFileActionMenu, variant, props.surface, props.actionScope, embedded, reply],
+    [openImageLabel, canOpenImage, canDraftAction, canSendAction, previewLinks, linkHost, openFileActionMenu, variant, props.surface, props.actionScope, embedded, reply],
   );
 
   if (!content && !pictures?.length) return null;

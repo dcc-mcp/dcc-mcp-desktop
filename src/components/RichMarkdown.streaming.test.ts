@@ -3,6 +3,7 @@ import { act, createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { create } from 'react-test-renderer';
 import { createInstance } from 'i18next';
+import { AgentChoiceCard, AgentParameterForm } from '@auroraview/agent-ui';
 import { I18nextProvider, initReactI18next } from 'react-i18next';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RichMarkdown, resolvePreviewableMediaUrl, type RichMarkdownProps } from './RichMarkdown';
@@ -38,7 +39,7 @@ function tick(ms: number) {
 
 beforeEach(async () => {
   await i18n.use(initReactI18next).init({
-    lng: 'en', resources: { en: { translation: { chat: { openImage: 'Zoom' } } } },
+    lng: 'en', resources: { en: { translation: { chat: { openImage: 'Zoom' }, composer: { send: 'Send' } } } },
   });
   now = 1000;
   parses.length = 0;
@@ -115,6 +116,62 @@ describe('RichMarkdown stream', () => {
     });
     render(fence + '\n~~~', { streaming: false });
     expect(tree.root.findByType('button').props.disabled).toBe(true);
+  });
+
+  it('keeps explicit form submission, resets scope and rejects stale submission', () => {
+    const draftA = vi.fn();
+    const draftB = vi.fn();
+    const sendA = vi.fn();
+    const sendB = vi.fn();
+    const fence = '~~~ag-ui\n' + JSON.stringify({ type: 'form', mode: 'send', fields: [
+      { key: 'count', label: 'Count', type: 'number', defaultValue: 1 },
+    ] });
+    render(fence, { actionScope: 'session-a', onSelectAgUiChoice: draftA, onSendAgUiChoice: sendA });
+    expect(tree.root.findAllByType(AgentParameterForm)).toHaveLength(0);
+    render(fence + '\n~~~', { streaming: false, actionScope: 'session-a', onSelectAgUiChoice: draftA, onSendAgUiChoice: sendA });
+    const form = () => tree.root.findByType(AgentParameterForm).props;
+    expect(form().labels?.submit).toBe('Send');
+    act(() => form().onChange('count', 3));
+    expect(sendA).not.toHaveBeenCalled();
+    expect(draftA).not.toHaveBeenCalled();
+    const stale = form().onSubmit;
+    render(fence + '\n~~~', { streaming: false, actionScope: 'session-b', onSelectAgUiChoice: draftB, onSendAgUiChoice: sendB });
+    expect(form().values.count).toBe(1);
+    act(() => stale({ count: 3 }));
+    expect(sendA).not.toHaveBeenCalled();
+    expect(sendB).not.toHaveBeenCalled();
+    expect(draftA).not.toHaveBeenCalled();
+    expect(draftB).not.toHaveBeenCalled();
+    act(() => form().onSubmit(form().values));
+    expect(sendB).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('Count=1'));
+    expect(draftB).not.toHaveBeenCalled();
+  });
+
+  it('retains draft wording and draft staging when host omits onSendAgUiChoice', () => {
+    const draft = vi.fn();
+    const choiceFence = '~~~ag-ui\n' + JSON.stringify({
+      type: 'choices', mode: 'send', options: [{ label: 'Large', value: 'large' }],
+    }) + '\n~~~';
+    render(choiceFence, { streaming: false, actionScope: 'ext:1', onSelectAgUiChoice: draft });
+    expect(tree.root.findAllByProps({ 'data-testid': 'ag-ui-choice-submit' })).toHaveLength(0);
+    const choice = tree.root.findByType(AgentChoiceCard).props;
+    act(() => choice.onSelect(choice.options[0]));
+    expect(draft).toHaveBeenCalledExactlyOnceWith('large', 'draft');
+
+    const formFence = '~~~ag-ui\n' + JSON.stringify({
+      type: 'form', mode: 'send', fields: [{ key: 'count', label: 'Count', type: 'number', defaultValue: 1 }],
+    }) + '\n~~~';
+    render(formFence, { streaming: false, actionScope: 'ext:2', onSelectAgUiChoice: draft });
+    const form = tree.root.findByType(AgentParameterForm).props;
+    expect(form.labels?.submit).toBe('确认参数至对话框');
+    act(() => form.onSubmit(form.values));
+    expect(draft).toHaveBeenLastCalledWith(expect.stringContaining('Count=1'), 'draft');
+
+    const reportSend = vi.fn();
+    render(choiceFence, { streaming: false, surface: 'report', onSelectAgUiChoice: draft, onSendAgUiChoice: reportSend });
+    expect(tree.root.findAllByProps({ 'data-testid': 'ag-ui-choice-submit' })).toHaveLength(0);
+    expect(tree.root.findByType(AgentChoiceCard).props.disabled).toBe(true);
+    expect(reportSend).not.toHaveBeenCalled();
   });
 
   it('resets editable A2UI fields when the host scope changes', () => {

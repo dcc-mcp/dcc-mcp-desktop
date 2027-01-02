@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { applyPromptCardIntent } from '../../lib/promptCardIntent';
 import { homeSuggestions, inSnowSeason, withSuggestion } from './homeSuggestions';
 import { approvalKey } from '../../lib/approvalDecision';
 import type { WorkbenchThread } from '../../types/workbench';
@@ -46,7 +47,8 @@ describe('local home questions', () => {
     expect(homeSuggestions({ ...active, resolving: { [different]: true } }).actions[0].kind).toBe('approval');
   });
 
-  it('preserves draft whitespace and adds a suggestion only once', () => {
+  it('distinguishes exact prompt replacement from additive skill suggestions', () => {
+    expect(applyPromptCardIntent('  memo ', { edit: 'replace', text: 'Review' })).toBe('Review');
     const draft = withSuggestion('  memo ', 'Review');
     expect(draft).toBe('  memo \nReview');
     expect(withSuggestion(draft,'Review')).toBe(draft);
