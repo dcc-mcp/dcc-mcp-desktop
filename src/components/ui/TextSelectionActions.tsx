@@ -16,12 +16,14 @@ export function TextSelectionActions({ children, scope, captureRecipient, onCopy
 }) {
   const { t } = useTranslation();
   const container = useRef<HTMLDivElement | null>(null);
+  const toolbarRef = useRef<HTMLDivElement | null>(null);
   const [selected, setSelected] = useState<SelectedText | null>(null);
   const capture = useRef(captureRecipient);
   capture.current = captureRecipient;
   useOverlayOcclusion(Boolean(selected));
 
   useEffect(() => {
+    setSelected(null);
     const root = container.current;
     if (!root) return;
     const doc = root.ownerDocument;
@@ -48,14 +50,23 @@ export function TextSelectionActions({ children, scope, captureRecipient, onCopy
     const dismiss = (event: KeyboardEvent) => {
       if (event.key === 'Escape') setSelected(null);
     };
+    const onPointerDown = (event: Event) => {
+      const pointerEvent = event as PointerEvent;
+      const target = pointerEvent.target as Node | null;
+      if (target && toolbarRef.current?.contains(target)) return;
+      if (pointerEvent.button === 2 && target && root.contains(target)) return;
+      setSelected(null);
+    };
     const close = () => setSelected(null);
     doc.addEventListener('selectionchange', read);
     doc.addEventListener('keydown', dismiss);
-    doc.addEventListener('scroll', close, true);
+    doc.addEventListener('pointerdown', onPointerDown, { capture: true });
+    doc.addEventListener('scroll', close, { capture: true });
     return () => {
       doc.removeEventListener('selectionchange', read);
       doc.removeEventListener('keydown', dismiss);
-      doc.removeEventListener('scroll', close, true);
+      doc.removeEventListener('pointerdown', onPointerDown, { capture: true });
+      doc.removeEventListener('scroll', close, { capture: true });
     };
   }, [scope]);
 
@@ -71,7 +82,7 @@ export function TextSelectionActions({ children, scope, captureRecipient, onCopy
     const { left, top } = computeClampedPointPosition(selected.x, selected.y,
       { width: 190, height: 108 }, { width: viewport?.innerWidth ?? 380, height: viewport?.innerHeight ?? 860 }, 8);
     return createPortal(
-      <div role="toolbar" aria-label={t('threadMenu.reference')} style={{ left, top, boxShadow: 'var(--dcc-shadow-pop)' }}
+      <div ref={toolbarRef} role="toolbar" aria-label={t('threadMenu.reference')} style={{ left, top, boxShadow: 'var(--dcc-shadow-pop)' }}
         className="fixed z-[70] flex w-[190px] max-w-[calc(100vw-16px)] flex-col rounded-lg border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-1 text-left text-[12px] text-[var(--dcc-text)]"
         onMouseDown={event => event.preventDefault()}>
         <button type="button" className={btn} onClick={() => action('ask')}>{t('browser.askElement')}</button>

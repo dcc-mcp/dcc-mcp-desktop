@@ -855,6 +855,7 @@
     "compareImage": "Compare",
     "loadingImages": "Loading reference images…",
     "retryImages": "Retry reference images",
+    "selectionAskQuestion": "Explain this selection.",
     "activity": {
       "unconfirmed": "Result unconfirmed",
       "title": "Activity",

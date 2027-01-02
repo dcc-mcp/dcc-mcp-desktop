@@ -8,7 +8,7 @@ import { cuemeshClient } from '../../api/cuemeshClient';
 import { resolvePreviewableMediaUrl, RichMarkdown } from '../RichMarkdown';
 import { captureDraftGuard, useWorkbenchStore } from '../../stores/useWorkbenchStore';
 import { TextSelectionActions } from '../ui/TextSelectionActions';
-import type { RightTab } from '../../types/workbench';
+import type { LoadedWorkspaceFile, RightTab } from '../../types/workbench';
 
 function getPersonalDocHeaderNote(fileName: string, agentName: string): string | null {
   const upper = fileName.toUpperCase();
@@ -96,32 +96,56 @@ export function RightMarkdownEditorSurface({ tab }: { tab: RightTab }) {
   };
 
   const handleSave = async () => {
-    if (!tab.editorPath || saving) return;
+    const editorPath = tab.editorPath;
+    if (!editorPath || saving) return;
+    const savedDraft = draft;
+    let nextHash = expectedHash;
+    let savedFile: LoadedWorkspaceFile | undefined;
     setSaving(true);
     try {
       if (tab.editorScope === 'personal-memory') {
         const res = await cuemeshClient.writePersonalMemoryFile({
           agentId: 'voxy-lead',
-          path: tab.editorPath,
-          content: draft,
+          path: editorPath,
+          content: savedDraft,
           expectedHash: expectedHash || undefined,
         });
+        nextHash = res.hash;
         setExpectedHash(res.hash);
         await refreshPersonalMemory();
       } else {
-        await cuemeshClient.saveWorkspaceFile(tab.editorPath, draft);
+        savedFile = await cuemeshClient.saveWorkspaceFile(editorPath, savedDraft);
       }
-      setSavedBaseline(draft);
-      useWorkbenchStore.setState((s) => ({
-        rightTabs: s.rightTabs.map((t) =>
-          t.id === tab.id ? { ...t, markdown: draft, editorHash: expectedHash } : t,
-        ),
-      }));
+      setSavedBaseline(savedDraft);
+      useWorkbenchStore.setState((s) => {
+        let loadedFiles = s.loadedFiles;
+        if (tab.editorScope === 'workspace' && savedFile?.updatedAt) {
+          const prevLoaded = s.loadedFiles[editorPath];
+          const synced: LoadedWorkspaceFile = {
+            ...prevLoaded,
+            ...savedFile,
+            path: savedFile.path || prevLoaded?.path || editorPath,
+            content: typeof savedFile.content === 'string' ? savedFile.content : savedDraft,
+            updatedAt: savedFile.updatedAt,
+          };
+          loadedFiles = {
+            ...s.loadedFiles,
+            [editorPath]: synced,
+            ...(synced.path && synced.path !== editorPath ? { [synced.path]: synced } : {}),
+          };
+        }
+        return {
+          loadedFiles,
+          rightTabs: s.rightTabs.map((t) =>
+            t.id === tab.id ? { ...t, markdown: savedDraft, editorHash: nextHash } : t,
+          ),
+        };
+      });
       void cuemeshClient.postTraceLog({
         category: 'memory',
         action: 'memory.file_edited',
-        summary: `Saved ${tab.title} (${tab.editorScope || 'workspace'}, ${draft.length} chars)`,
-        data: { path: tab.editorPath, scope: tab.editorScope, bytes: draft.length },
+        summary: `Saved ${tab.title} (${tab.editorScope || 'workspace'}, ${savedDraft.length} chars)`,
+        data: { path: editorPath, scope: tab.editorScope, bytes: savedDraft.length },
       });
       void refreshTraceLogs(traceLogCategory);
       showToast(`✓ 已保存 ${tab.title}`);
@@ -134,8 +158,9 @@ export function RightMarkdownEditorSurface({ tab }: { tab: RightTab }) {
 
   const state = useWorkbenchStore.getState();
   const loaded = tab.editorPath ? state.loadedFiles[tab.editorPath] : undefined;
+  const activeTabRecord = state.rightTabs.find(entry => entry.id === tab.id) ?? tab;
   const canQuote = tab.editorScope === 'workspace' && !!loaded?.updatedAt &&
-    loaded.content === draft && tab.markdown === draft;
+    loaded.content === draft && activeTabRecord.markdown === draft;
   const sourceScope = JSON.stringify([tab.id, loaded?.updatedAt, state.activeThreadId, state.draftGeneration]);
   const captureRecipient = () => {
     const before = useWorkbenchStore.getState();
@@ -169,7 +194,7 @@ export function RightMarkdownEditorSurface({ tab }: { tab: RightTab }) {
         openMediaInRightPane(url, title, media?.kind || 'image');
       }}
     />;
-    return canQuote ? <TextSelectionActions key={sourceScope} scope={sourceScope}
+    return canQuote ? <TextSelectionActions scope={sourceScope}
       captureRecipient={captureRecipient} onCopyError={() => showToast(t('chat.fold.copyFailed'))}>
       {markdown}
     </TextSelectionActions> : markdown;
