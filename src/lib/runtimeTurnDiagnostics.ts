@@ -287,18 +287,43 @@ export function selectEffectiveRuntimeError(input: {
   failedStepText?: string | null;
   failedStepTexts?: ReadonlyArray<string>;
 }): string {
-  const turnKind = input.errorText ? turnDiagnostic(input.errorText).kind : undefined;
+  const { kind } = turnDiagnostic(input.errorText ?? '');
   const turnDetail = input.errorText ? redactedRuntimeDetail(input.errorText) : '';
   const isGenericTurnError = Boolean(input.errorText) && (
-    (!turnKind || turnKind === 'generic') && (!turnDetail || turnDetail === 'provider_failed' || turnDetail === 'turn_failed')
+    kind === 'generic' && (!turnDetail || turnDetail === 'provider_failed' || turnDetail === 'turn_failed')
   );
   const steps = input.failedStepTexts ?? (input.failedStepText ? [input.failedStepText] : []);
   // Unconfirmed admission takes precedence over other failure evidence.
-  if (turnKind === 'reconciliation' && input.errorText) return input.errorText;
+  if (kind === 'reconciliation' && input.errorText) return input.errorText;
   const uncertain = steps.find(step => turnDiagnostic(step).kind === 'reconciliation');
   if (uncertain) return uncertain;
   if (!isGenericTurnError && input.errorText) return input.errorText;
   return steps.find(step => Boolean(step.trim())) || input.errorText || '';
+}
+
+/**
+ * Return true only when a failed turn carries generic, non-uncertain failure
+ * evidence that can be refined to `workspace_root_denied` from a same-scope
+ * rejected policy readback. Previously uncertain outcomes, reconciliation
+ * steps, and specific classified failures retain higher priority.
+ */
+export function canAdoptScopedRootDenial(input: {
+  errorText?: string | null;
+  failedStepTexts?: ReadonlyArray<string>;
+  hasUnresolvedReview?: boolean;
+}): boolean {
+  if (input.hasUnresolvedReview) return false;
+  const steps = input.failedStepTexts ?? [];
+  const effective = selectEffectiveRuntimeError({
+    errorText: input.errorText,
+    failedStepTexts: steps,
+  }).trim();
+  if (!effective) return true;
+  if (/^run status unavailable$/i.test(effective)) return false;
+  const { kind } = turnDiagnostic(effective);
+  if (kind !== 'generic') return false;
+  const detail = redactedRuntimeDetail(effective);
+  return !detail || detail === 'provider_failed' || detail === 'turn_failed';
 }
 
 /**

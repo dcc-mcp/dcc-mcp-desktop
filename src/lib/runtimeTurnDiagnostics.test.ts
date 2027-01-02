@@ -4,6 +4,7 @@ import { classifyTurnFailure } from './threadLifecycle';
 import { storedTurnFailure } from './turnDiagnostic';
 import {
   actionableFailedStepTexts,
+  canAdoptScopedRootDenial,
   canonicalRuntimeId,
   classifyRuntimeTurn,
   effectiveFailedTurnError,
@@ -335,5 +336,36 @@ describe('runtime diagnostic regressions on preserved failure contracts', () => 
     }
     expect(effectiveFailedTurnError({ errorText: 'Failed', runStatus: 'completed' })).toBe('');
     expect(effectiveFailedTurnError({ errorText: 'Failed', failedStepText: step })).toBe(step);
+  });
+
+  it('allows scoped root-denial adoption only for generic non-uncertain failures', () => {
+    for (const generic of [undefined, '', 'Failed', 'Run failed', 'provider_failed', 'turn_failed']) {
+      expect(canAdoptScopedRootDenial({ errorText: generic })).toBe(true);
+    }
+    for (const specific of [
+      'Run status unavailable',
+      'needs_reconciliation',
+      'needs_reconciliation cancelled',
+      'blocked_by_uncertain_predecessor',
+      'HTTP 504 timeout',
+      'auth_failed',
+      'permission_denied',
+      'transport_disconnected',
+      'HTTP 500',
+    ]) {
+      expect(canAdoptScopedRootDenial({ errorText: specific })).toBe(false);
+    }
+    expect(canAdoptScopedRootDenial({
+      errorText: 'Failed',
+      failedStepTexts: ['HTTP 409 unconfirmed prompt outcome'],
+    })).toBe(false);
+    expect(canAdoptScopedRootDenial({
+      errorText: 'Failed',
+      failedStepTexts: ['HTTP 504 timeout'],
+    })).toBe(false);
+    expect(canAdoptScopedRootDenial({
+      errorText: 'Failed',
+      hasUnresolvedReview: true,
+    })).toBe(false);
   });
 });

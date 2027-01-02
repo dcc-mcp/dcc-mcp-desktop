@@ -55,7 +55,7 @@ import { captureCallBinding } from '../../lib/liveCallBinding';
 import { useOverlayOcclusion } from '../../lib/useOverlayOcclusion';
 import { isDraftThreadId } from '../../lib/threadLifecycle';
 import { WORKSPACE_ROOT_DENIED_CODE } from '../../lib/turnDiagnostic';
-import { actionableFailedStepTexts, effectiveFailedTurnError, runtimeFailureCard, runtimeFailurePayload, selectEffectiveRuntimeError } from '../../lib/runtimeTurnDiagnostics';
+import { actionableFailedStepTexts, canAdoptScopedRootDenial, effectiveFailedTurnError, runtimeFailureCard, runtimeFailurePayload, selectEffectiveRuntimeError } from '../../lib/runtimeTurnDiagnostics';
 import { sameSessionPolicyScope, sessionPolicyScope, useSessionPolicyStore } from '../../stores/sessionPolicy';
 import { extractTurnEditedFiles } from '../../lib/workbenchNavigation';
 import { playUiSound } from '../../lib/uiSounds';
@@ -191,12 +191,14 @@ const TurnItem = memo(function TurnItem({
   sessionId,
   outcome,
   isLatestTurn = true,
+  hasUnresolvedReview = false,
 }: {
   outcome?: 'success' | 'failed';
   portrait?: boolean;
   turn: ChatTurn;
   sessionId: string;
   isLatestTurn?: boolean;
+  hasUnresolvedReview?: boolean;
 }) {
   const { t } = useTranslation();
   const appearance = useWorkbenchStore(useShallow((state) => selectTurnAppearance(state, turn, sessionId)));
@@ -318,8 +320,19 @@ const TurnItem = memo(function TurnItem({
   }), [turn.errorText, failedStepTexts, outcome, turn.runStatus, turn.streaming, turn.replyMarkdown, turn.replyPictures, turn.steps]);
   // Native extra-root rejections carry no root phrase in the run/timeline row;
   // only the bound session policy readback records the closed denial code.
+  // Preserve reconciliation, uncertain outcomes, and specific classified errors.
+  const genericRootFallbackEligible = useMemo(() => Boolean(
+    isLatestTurn &&
+    failedTurnError &&
+    !sendFailure &&
+    canAdoptScopedRootDenial({
+      errorText: turn.errorText,
+      failedStepTexts,
+      hasUnresolvedReview,
+    }),
+  ), [isLatestTurn, failedTurnError, sendFailure, turn.errorText, failedStepTexts, hasUnresolvedReview]);
   const sessionRootDenied = useSessionPolicyStore((state) => {
-    if (!isLatestTurn || !failedTurnError || sendFailure) return false;
+    if (!genericRootFallbackEligible) return false;
     const scope = sessionPolicyScope(sessionId, turn.agentId);
     return Boolean(
       scope &&
@@ -359,9 +372,17 @@ const TurnItem = memo(function TurnItem({
       .then(() => useWorkbenchStore.getState().showToast(t('chat.receiptCopied')))
       .catch(() => useWorkbenchStore.getState().showToast(t('chat.receiptFailed')));
   }, [failureDiagnostics, t]);
-  const isWorkspaceRootDenied = sessionRootDenied ||
+  const requiresRunReview = Boolean(
+    failedTurnError &&
+      !turn.runReviewResolved &&
+      (runtimeFailure?.kind === 'reconciliation' ||
+        /needs_reconciliation|unconfirmed prompt outcome/i.test(failedTurnError)),
+  );
+  const isWorkspaceRootDenied = !requiresRunReview && (
+    sessionRootDenied ||
     runtimeFailure?.kind === 'workspace_root_denied' ||
-    classifiedFailure?.kind === 'workspace_root_denied';
+    classifiedFailure?.kind === 'workspace_root_denied'
+  );
   const failureTitle = !classifiedFailure ? '' : sendFailure?.unconfirmed
     ? [t('chat.failure.panelUnconfirmedTitle'), classifiedFailure.rawDetail].filter(Boolean).join(' · ')
     : sendFailure ? t('chat.failure.inputRejectedTitle')
@@ -374,13 +395,6 @@ const TurnItem = memo(function TurnItem({
     ? (!sendFailure && runtimeFailure?.stage
       ? runtimeFailure?.rawDetail || classifiedFailure?.rawDetail
       : classifiedFailure?.rawDetail) : undefined;
-  const requiresRunReview = Boolean(
-    !isWorkspaceRootDenied &&
-      failedTurnError &&
-      !turn.runReviewResolved &&
-      (runtimeFailure?.kind === 'reconciliation' ||
-        /needs_reconciliation|unconfirmed prompt outcome/i.test(failedTurnError)),
-  );
 
   const currentSurface = useMemo(() => resolveCurrentSurfaceSource(), []);
   const sourceBadge = formatSourceBadge(turn.source, currentSurface);
@@ -2323,6 +2337,7 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
                 <TurnOutputScope key={JSON.stringify([activeSessionId, turn.runId || turn.id, reasoningDisplayMode])}>
                   <TurnItem turn={turn} sessionId={activeSessionId}
                     isLatestTurn={turn === latestTurn}
+                    hasUnresolvedReview={Boolean(currentRunReview(activeThread))}
                     portrait={(mobile || embedded) && turn === latestTurn && turn.agentId === leadAgentId}
                     outcome={turn === latestTurn && turn.runId && lastResult?.runId === turn.runId &&
                       lastResult.sessionId === activeSessionId ? lastResult.state : undefined} />

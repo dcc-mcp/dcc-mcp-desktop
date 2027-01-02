@@ -644,6 +644,314 @@ describe('cold-start retry policy reconciliation', () => {
   });
 
   it.each([
+    ['direct-reconciliation', 'needs_reconciliation', []],
+    ['step-reconciliation', 'Run failed', [{ id: 'tool-1', status: 'failed' as const, text: 'HTTP 409 unconfirmed prompt outcome' }]],
+    ['specific-timeout', 'HTTP 504 timeout', []],
+  ] as const)(
+    'does not overwrite %s with workspace_root_denied when later policy readback is rejected',
+    async (_label, runError, steps) => {
+      const scope = sessionPolicyScope(session, owner.agentId)!;
+      let phase: 'before' | 'after' = 'before';
+      const initialPolicy = codexPolicy(1, false, 'effective');
+      const rejectedPolicy = codexPolicy(2, false, 'rejected');
+      vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+        const url = String(input);
+        if (url.endsWith('/policy')) {
+          return Response.json(phase === 'before'
+            ? { ...initialPolicy, can_write: true }
+            : {
+                ...rejectedPolicy,
+                can_write: true,
+                last_receipt: {
+                  sync_state: 'rejected',
+                  reason: 'Codex broadened workspace-write sandbox with an extra writable root outside workspace',
+                },
+              });
+        }
+        return policyFixtureResponse(url, init)
+          ?? Response.json(url.endsWith('/accounts/me')
+            ? { account_id: 'fixture', subject_id: 'operator', roles: ['owner'] }
+            : { sessions: [{ id: session, agent_id: owner.agentId, status: 'open' }] });
+      }));
+      await useSessionPolicyStore.getState().load(scope);
+      vi.spyOn(cuemeshClient, 'startSessionRun').mockImplementation(async () => {
+        phase = 'after';
+        return { ...run, status: 'running' };
+      });
+      vi.spyOn(cuemeshClient, 'watchSessionRun').mockImplementation(async () => {
+        if (steps.length > 0) {
+          store.setState((s) => ({
+            threads: s.threads.map((t) => ({
+              ...t,
+              turns: t.turns.map((tr) => ({ ...tr, steps: [...tr.steps, ...steps] })),
+            })),
+          }));
+        }
+        return { ...run, status: 'failed', error: runError };
+      });
+      store.setState({
+        threads: [{ ...thread(), running: false, activeRunId: undefined, turns: [] }],
+        composerText: 'mixed reconciliation then rejected policy',
+        draftsByThreadId: { [thread().id]: 'mixed reconciliation then rejected policy' },
+      });
+
+      await store.getState().sendPrompt();
+
+      const lastTurn = store.getState().threads[0].turns.at(-1);
+      expect(lastTurn?.errorText).not.toBe('workspace_root_denied');
+      if (runError === 'needs_reconciliation') {
+        expect(lastTurn?.errorText).toBe('needs_reconciliation');
+      } else if (runError === 'HTTP 504 timeout') {
+        expect(lastTurn?.errorText).toBe('timeout');
+      } else {
+        expect(lastTurn?.steps.some(st => st.text.includes('unconfirmed prompt outcome'))).toBe(true);
+      }
+      expect(useSessionPolicyStore.getState().state.policy?.rejection_reason).toBe('workspace_root_denied');
+    },
+  );
+
+  it.each(['unavailable', 'revoked', 'forbidden', 'conflict', 'stale'] as const)(
+    'fails closed without clearing draft or creating a failed row when unavailable sendPrompt refresh returns %s',
+    async (outcome) => {
+      const scope = sessionPolicyScope(session, owner.agentId)!;
+      setup(false, codexPolicy(2, false, 'effective'));
+      const file = { id: 'f-1', name: 'notes.txt', path: 'notes.txt', relativePath: 'notes.txt', ext: '.txt', sizeBytes: 12, language: 'text' };
+      useSessionPolicyStore.setState({
+        state: { scope, status: 'unavailable', policy: null, choices: [], canSave: false, error: 'unavailable' },
+        reviewRequest: null,
+      });
+      const toast = vi.fn();
+      vi.spyOn(store.getState(), 'showToast').mockImplementation(toast);
+      const start = vi.spyOn(cuemeshClient, 'startSessionRun').mockResolvedValue(run);
+      const refreshedState: SessionPolicyState = outcome === 'revoked'
+        ? { scope, status: 'revoked', policy: codexPolicy(3, false, 'revoked'), choices: [], canSave: false, error: 'revoked' }
+        : outcome === 'forbidden'
+          ? { scope, status: 'unavailable', policy: null, choices: [], canSave: false, error: 'forbidden' }
+          : outcome === 'conflict'
+            ? { scope, status: 'conflict', policy: null, choices: [], canSave: false, error: 'conflict' }
+            : outcome === 'stale'
+              ? { scope, status: 'stale', policy: null, choices: [], canSave: false, error: 'stale' }
+              : { scope, status: 'unavailable', policy: null, choices: [], canSave: false, error: 'unavailable' };
+      vi.spyOn(useSessionPolicyStore.getState(), 'load').mockImplementationOnce(async () => {
+        useSessionPolicyStore.setState({ state: refreshedState });
+        return refreshedState;
+      });
+      store.setState({
+        threads: [{ ...thread(), running: false, activeRunId: undefined, turns: [] }],
+        composerText: 'keep this draft',
+        draftsByThreadId: { [thread().id]: 'keep this draft' },
+        pendingFiles: [file],
+      });
+
+      await store.getState().sendPrompt();
+
+      expect(start).not.toHaveBeenCalled();
+      expect(store.getState().threads[0].turns).toEqual([]);
+      expect(store.getState().composerText).toBe('keep this draft');
+      expect(store.getState().pendingFiles).toEqual([file]);
+      if (outcome === 'stale') {
+        expect(toast).not.toHaveBeenCalled();
+      } else {
+        expect(toast).toHaveBeenCalledOnce();
+      }
+    },
+  );
+
+  it.each(['navigate', 'edit', 'attach'] as const)(
+    'aborts unavailable sendPrompt recovery and preserves newer inputs when user %s during load',
+    async (mutation) => {
+      const scope = sessionPolicyScope(session, owner.agentId)!;
+      setup(false, codexPolicy(2, false, 'effective'));
+      const newFile = { id: 'f-new', name: 'attached.txt', path: 'attached.txt', relativePath: 'attached.txt', ext: '.txt', sizeBytes: 24, language: 'text' };
+      const otherThread: WorkbenchThread = {
+        ...thread(), id: 'thread-other', cuemeshSessionId: 'standard-other', running: false, activeRunId: undefined, turns: [],
+      };
+      useSessionPolicyStore.setState({
+        state: { scope, status: 'unavailable', policy: null, choices: [], canSave: false, error: 'unavailable' },
+        reviewRequest: null,
+      });
+      const start = vi.spyOn(cuemeshClient, 'startSessionRun').mockResolvedValue(run);
+      const readyState = policyState(codexPolicy(2, false, 'effective'));
+      vi.spyOn(useSessionPolicyStore.getState(), 'load').mockImplementationOnce(async () => {
+        if (mutation === 'navigate') {
+          store.setState((s) => ({
+            activeThreadId: 'thread-other',
+            draftGeneration: s.draftGeneration + 1,
+            composerText: 'other thread draft',
+          }));
+        } else if (mutation === 'edit') {
+          store.getState().setComposerText('edited during recovery');
+        } else {
+          store.setState({ pendingFiles: [newFile] });
+        }
+        useSessionPolicyStore.setState({ state: readyState });
+        return readyState;
+      });
+      store.setState({
+        threads: [{ ...thread(), running: false, activeRunId: undefined, turns: [] }, otherThread],
+        composerText: 'old draft',
+        draftsByThreadId: { [thread().id]: 'old draft' },
+        pendingFiles: [],
+      });
+
+      await store.getState().sendPrompt();
+
+      expect(start).not.toHaveBeenCalled();
+      expect(store.getState().threads[0].turns).toEqual([]);
+      if (mutation === 'navigate') {
+        expect(store.getState().activeThreadId).toBe('thread-other');
+        expect(store.getState().composerText).toBe('other thread draft');
+      } else if (mutation === 'edit') {
+        expect(store.getState().composerText).toBe('edited during recovery');
+      } else {
+        expect(store.getState().composerText).toBe('old draft');
+        expect(store.getState().pendingFiles).toEqual([newFile]);
+      }
+    },
+  );
+
+  it.each(['unavailable', 'revoked', 'stale'] as const)(
+    'fails closed without clearing draft or queueing when unavailable steerActiveTurn refresh returns %s',
+    async (outcome) => {
+      const scope = sessionPolicyScope(session, owner.agentId)!;
+      setup(false, codexPolicy(2, false, 'effective'));
+      useSessionPolicyStore.setState({
+        state: { scope, status: 'unavailable', policy: null, choices: [], canSave: false, error: 'unavailable' },
+        reviewRequest: null,
+      });
+      const toast = vi.fn();
+      vi.spyOn(store.getState(), 'showToast').mockImplementation(toast);
+      const submitInput = vi.spyOn(cuemeshClient, 'submitRunInput');
+      const steerPersonal = vi.spyOn(cuemeshClient, 'steerPersonalRun');
+      const refreshedState: SessionPolicyState = outcome === 'revoked'
+        ? { scope, status: 'revoked', policy: codexPolicy(3, false, 'revoked'), choices: [], canSave: false, error: 'revoked' }
+        : outcome === 'stale'
+          ? { scope, status: 'stale', policy: null, choices: [], canSave: false, error: 'stale' }
+          : { scope, status: 'unavailable', policy: null, choices: [], canSave: false, error: 'unavailable' };
+      vi.spyOn(useSessionPolicyStore.getState(), 'load').mockImplementationOnce(async () => {
+        useSessionPolicyStore.setState({ state: refreshedState });
+        return refreshedState;
+      });
+      store.setState({
+        threads: [thread()],
+        composerText: 'steer draft',
+        draftsByThreadId: { [thread().id]: 'steer draft' },
+      });
+
+      await store.getState().steerActiveTurn();
+
+      expect(submitInput).not.toHaveBeenCalled();
+      expect(steerPersonal).not.toHaveBeenCalled();
+      expect(store.getState().queuedPrompts).toEqual([]);
+      expect(store.getState().composerText).toBe('steer draft');
+      expect(store.getState().draftsByThreadId[thread().id]).toBe('steer draft');
+      if (outcome === 'stale') {
+        expect(toast).not.toHaveBeenCalled();
+      } else {
+        expect(toast).toHaveBeenCalledOnce();
+      }
+    },
+  );
+
+  it.each(['edit', 'clear', 'navigate', 'attach'] as const)(
+    'aborts unavailable steerActiveTurn recovery without overwriting newer draft when user %s during load',
+    async (mutation) => {
+      const scope = sessionPolicyScope(session, owner.agentId)!;
+      setup(false, codexPolicy(2, false, 'effective'));
+      const newFile = { id: 'f-steer', name: 'extra.txt', path: 'extra.txt', relativePath: 'extra.txt', ext: '.txt', sizeBytes: 10, language: 'text' };
+      const otherThread: WorkbenchThread = {
+        ...thread(), id: 'thread-other', cuemeshSessionId: 'standard-other', running: false, activeRunId: undefined, turns: [],
+      };
+      useSessionPolicyStore.setState({
+        state: { scope, status: 'unavailable', policy: null, choices: [], canSave: false, error: 'unavailable' },
+        reviewRequest: null,
+      });
+      const submitInput = vi.spyOn(cuemeshClient, 'submitRunInput');
+      const onAborted = vi.fn();
+      const readyState = policyState(codexPolicy(2, false, 'effective'));
+      vi.spyOn(useSessionPolicyStore.getState(), 'load').mockImplementationOnce(async () => {
+        if (mutation === 'edit') {
+          store.getState().setComposerText('newer steer draft');
+        } else if (mutation === 'clear') {
+          store.getState().setComposerText('');
+        } else if (mutation === 'navigate') {
+          store.setState((s) => ({
+            activeThreadId: 'thread-other',
+            draftGeneration: s.draftGeneration + 1,
+            composerText: 'other thread text',
+          }));
+        } else {
+          store.setState({ pendingFiles: [newFile] });
+        }
+        useSessionPolicyStore.setState({ state: readyState });
+        return readyState;
+      });
+      store.setState({
+        threads: [thread(), otherThread],
+        composerText: 'old steer draft',
+        draftsByThreadId: { [thread().id]: 'old steer draft' },
+        pendingFiles: [],
+      });
+
+      await store.getState().steerActiveTurn(undefined, 'steer', { onAborted });
+
+      expect(submitInput).not.toHaveBeenCalled();
+      expect(store.getState().queuedPrompts).toEqual([]);
+      expect(onAborted).toHaveBeenCalledOnce();
+      if (mutation === 'edit') {
+        expect(store.getState().composerText).toBe('newer steer draft');
+        expect(store.getState().draftsByThreadId[thread().id]).toBe('newer steer draft');
+      } else if (mutation === 'clear') {
+        expect(store.getState().composerText).toBe('');
+        expect(store.getState().draftsByThreadId[thread().id]).toBeUndefined();
+      } else if (mutation === 'navigate') {
+        expect(store.getState().activeThreadId).toBe('thread-other');
+        expect(store.getState().composerText).toBe('other thread text');
+      } else {
+        expect(store.getState().composerText).toBe('old steer draft');
+        expect(store.getState().pendingFiles).toEqual([newFile]);
+      }
+    },
+  );
+
+  it('recovers unavailable personal steer on ready while keeping edited draft untouched', async () => {
+    const personalId = `personal_${owner.agentId}`;
+    const scope = sessionPolicyScope(personalId, owner.agentId)!;
+    const personalPolicy: SessionPolicy = { ...codexPolicy(2, false, 'effective'), session_id: personalId };
+    setup(false, personalPolicy);
+    const personalThread: WorkbenchThread = {
+      id: personalId, cuemeshSessionId: personalId, agentId: owner.agentId,
+      title: 'Personal', running: true, activeRunId: run.id, eventCursor: 1, updatedAt: '',
+      turns: [{ ...inputTurn(), inputOwner: { sessionId: personalId, agentId: owner.agentId, connection: cuemeshClient.getConnectionRevision() } }],
+    };
+    const readyState: SessionPolicyState = {
+      scope, status: 'ready', policy: personalPolicy, choices: ['approval', 'plan'], canSave: true, error: null,
+    };
+    store.setState({
+      activeThreadId: personalId,
+      threads: [personalThread],
+      composerText: 'recover personal steer',
+      draftsByThreadId: { [personalId]: 'recover personal steer' },
+    });
+    useSessionPolicyStore.setState({
+      state: { scope, status: 'unavailable', policy: null, choices: [], canSave: false, error: 'unavailable' },
+      reviewRequest: null,
+    });
+    const steerPersonal = vi.spyOn(cuemeshClient, 'steerPersonalRun').mockResolvedValue({ ...run, session_id: personalId, status: 'running' });
+    vi.spyOn(cuemeshClient, 'watchSessionRun').mockResolvedValue({ ...run, session_id: personalId, status: 'completed' });
+    vi.spyOn(cuemeshClient, 'getSessionPolicy').mockResolvedValue(personalPolicy);
+    vi.spyOn(useSessionPolicyStore.getState(), 'load').mockImplementationOnce(async () => {
+      useSessionPolicyStore.setState({ state: readyState });
+      return readyState;
+    });
+
+    await store.getState().steerActiveTurn();
+
+    expect(steerPersonal).toHaveBeenCalledOnce();
+    expect(useSessionPolicyStore.getState().state.status).toBe('ready');
+  });
+
+  it.each([
     ['workspace-write', 'never'],
     ['read-only', 'on-request'],
   ] as const)(
