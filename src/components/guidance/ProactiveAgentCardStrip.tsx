@@ -24,11 +24,16 @@ export function ContextualDccQuestion({ thread, busy }: { thread?: WorkbenchThre
       thread.activeRunId || thread.runReview || !turn || turn.streaming || turn.localUnsent ||
       turn.kind === 'fresh-start' || isProactiveTurn(turn) || !turn.userText.trim()) return null;
 
-  // Only an explicitly scoped DCC can surface in this conversation.
-  const relevant = new Set([
-    ...turn.dccRefs.filter(ref => ref.startsWith('dcc-target:')).map(ref => normalizeDccKey(ref.slice('dcc-target:'.length))),
-    ...(thread.boundDccId ? [normalizeDccKey(thread.boundDccId)] : []),
-  ]);
+  // The captured intent, rather than the display labels in dccRefs, owns
+  // the current turn's scope. An unavailable, instance-specific or unbound
+  // intention must not be upgraded into general app setup.
+  const target = turn.dccRun?.target;
+  const relevant = turn.dccRun
+    ? new Set(target?.kind === 'app' ? [target.app] : [])
+    : new Set([
+        ...turn.dccRefs.filter(ref => ref.startsWith('dcc-target:')).map(ref => normalizeDccKey(ref.slice('dcc-target:'.length))),
+        ...(thread.boundDccId ? [normalizeDccKey(thread.boundDccId)] : []),
+      ]);
   if (relevant.size !== 1) return null;
   const nudge = evaluateConversationNudges({
     preferences: { ...preferences, enableDailyReflectionPrompt: false },
