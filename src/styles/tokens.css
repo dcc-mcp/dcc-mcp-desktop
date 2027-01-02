@@ -100,6 +100,39 @@ html.dcc-theme-switching *::after {
   --av-agent-range-fill: var(--dcc-brand-cyan);
 }
 
+/* Agent UI session-tree uses the compact av-* vocabulary, not av-agent-*.
+   Bind it to the host palette at both tree entry points, including live theme switches. */
+.av-tree-root {
+  --av-text: var(--dcc-text);
+  --av-text-secondary: var(--dcc-secondary);
+  --av-text-muted: var(--dcc-secondary);
+  --av-surface-subtle: var(--dcc-card);
+  --av-hover: var(--dcc-hover);
+  --av-active: var(--dcc-active);
+  --av-border: var(--dcc-border-strong);
+  --av-accent: var(--dcc-link);
+  --av-font-mono: var(--dcc-font-mono);
+}
+
+/* Preserve the project identity tint, but replace the upstream inline dark-only foreground. */
+.av-tree-root .av-tree-monogram {
+  color: var(--av-text) !important;
+}
+
+.av-tree-root .av-tree-row.is-active {
+  border-color: var(--dcc-secondary);
+}
+
+.av-tree-root button:focus-visible {
+  outline: 2px solid var(--dcc-link);
+  outline-offset: 2px;
+}
+
+.av-tree-root .av-tree-row:focus-within .av-tree-row-actions,
+.av-tree-root .av-tree-child-row:focus-within .av-tree-row-actions {
+  opacity: 1;
+}
+
 /* The shared diagram component uses its own token names for SVG and source views. */
 [data-mermaid-block] .av-diagram-card {
   --av-text: var(--dcc-text);

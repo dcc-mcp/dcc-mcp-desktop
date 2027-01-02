@@ -43,6 +43,7 @@ coverage-baseline: install
 test-ai-ui-audit out=".audit-output": build-frontend
     vx node scripts/ai-ui-audit.mjs --serve-dist --fail-on-error --out "{{out}}"
     vx node scripts/tests/composer-draft-preview.mjs
+    vx node scripts/tests/session-tree-theme-preview.mjs
     vx node scripts/bombadil-chaos-verify.mjs --serve-dist --ci --seed 20261217 --steps 30 --fault-rate 0.08 --out "{{out}}/bombadil-report.json"
     # Recorded regression: responsive layout and live-call retry overlap.
     vx node scripts/bombadil-chaos-verify.mjs --serve-dist --ci --seed 1062679136 --steps 7 --resize --fail-fast --out "{{out}}/bombadil-retry-regression.json"
