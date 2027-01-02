@@ -2241,6 +2241,9 @@
       "remindLater": "Remind later"
     },
     "newDcc": {
+      "contextLabel": "DCC setup suggestion",
+      "contextRunning": "I noticed {{dcc}} is open. Would you like to set up a connection to it?",
+      "contextAvailable": "Would you like to connect {{dcc}} for this task?",
       "badge": "New local DCC detected",
       "promptSingle": "Detected {{dcc}} installed locally without a dccmcp adapter. Would you like me to install and connect it with one click?",
       "promptMultiple": "Detected {{dcc}} (plus {{extra}} more local DCC apps) without adapters. Would you like me to authorize installation and setup now?",

@@ -106,7 +106,7 @@ import { ComposerSnow } from './ComposerSnow';
 import type { ChatLayout } from './useChatLayout';
 import { formatSourceBadge } from '../../vendor/conversation/sourceBadge';
 import { HybridComposer } from './HybridComposer';
-import { ProactiveAgentCardStrip } from '../../components/guidance/ProactiveAgentCardStrip';
+import { ContextualDccQuestion, ProactiveAgentCardStrip } from '../../components/guidance/ProactiveAgentCardStrip';
 import { DurableHandoffList } from '../../components/handoffs/DurableHandoffList';
 import { SubagentsHeaderControl } from '../../components/subagents/SubagentSessionSplitSurface';
 import {
@@ -2213,6 +2213,12 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
           {turnWindow.virtualized && turnWindow.bottomSpacerPx > 0 && (
             <div style={{ height: turnWindow.bottomSpacerPx }} aria-hidden="true" />
           )}
+
+          {!chat?.minimal && activeThread?.id === activeThreadId && <ContextualDccQuestion thread={activeThread}
+            busy={Boolean(composerText || voiceListening || callActive || isAgentActive || pendingApprovals.length ||
+              workbench.composerVoiceMeta || workbench.pendingFiles?.length || workbench.pendingImages?.length ||
+              workbench.pendingDccRefs?.length || workbench.pendingSkillIds?.length ||
+              workbench.pendingFeedRefs?.length || workbench.queuedPrompts?.some(item => item.threadId === activeThreadId))} />}
 
           {pendingApprovals.length > 0 && activeSessionId && (
             <div id="pending-approvals-anchor" className="space-y-2.5 pt-1">
