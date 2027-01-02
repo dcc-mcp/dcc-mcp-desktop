@@ -1034,7 +1034,9 @@
       "runtimeTransportHint": "运行时传输连接已断开。请刷新连接并重试本轮，不会替换当前对话。",
       "runtimeModelHint": "所选模型或配额无法完成本轮。请切换有效模型或稍候后重试本轮。",
       "runtimeDiscoveryHint": "运行时发现仍在进行。请刷新连接并等待验证完成后重试本轮。",
-      "runtimeTurnHint": "运行时未能返回可验证的回复。请查看脱敏诊断信息并重试本轮，无需新建上下文。"
+      "runtimeTurnHint": "运行时未能返回可验证的回复。请查看脱敏诊断信息并重试本轮，无需新建上下文。",
+      "workspaceRootDeniedTitle": "不允许使用额外可写根目录",
+      "workspaceRootDeniedHint": "请先从原生会话配置中移除工作区外的额外可写根目录，再重新读取权限后发送；无需扩大访问权限。"
     },
     "fold": {
       "expandAll": "展开本轮详情",

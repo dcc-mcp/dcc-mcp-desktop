@@ -672,4 +672,22 @@ describe('mobile conversation and live author', () => {
     expect(find({ 'data-testid': 'failed-turn-recovery-card' })).toHaveLength(0);
     expect(find({ 'data-testid': 'muse-typing-indicator' })).toHaveLength(1);
   });
+
+  it.each([
+    ['hidden', 'workspace_root_denied'],
+    ['hidden', 'Codex broadened workspace-write sandbox with an extra writable root outside the session workspace'],
+    ['expanded', 'workspace_root_denied'],
+    ['expanded', 'Codex returned an unverifiable writable root on sandbox workspace-write'],
+  ] as const)('shows root-denial guidance instead of a blind retry in %s mode for %s', (mode, errorText) => {
+    const failure = { ...turn('root-denied'), errorText };
+    update({ reasoningDisplayMode: mode, showToast: vi.fn(), threads: [thread([failure])] });
+    mount();
+    const card = view.root.findByProps({ 'data-testid': 'failed-turn-recovery-card' });
+    expect(card.findAllByType('button')).toHaveLength(0);
+    const text = JSON.stringify(view.toJSON());
+    expect(text).toContain('chat.failure.workspaceRootDeniedTitle');
+    expect(text).toContain('chat.failure.workspaceRootDeniedHint');
+    expect(text).not.toContain('chat.failure.genericHint');
+    expect(text).not.toContain('Codex');
+  });
 });

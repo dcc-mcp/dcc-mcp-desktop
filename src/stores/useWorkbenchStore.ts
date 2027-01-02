@@ -81,11 +81,12 @@ import { bindModelChangeRun, confirmedModelChange, type ModelChange } from './mo
 import type { SessionSwitch } from '../api/sessionSwitchQueue';
 import { captureSkill, resolveSkills, type ScopedSkill } from '../lib/skillSelection';
 import { homeSkillApi } from '../api/homeSkillPreferences';
-import { SessionPolicyError } from '../api/sessionPolicy';
+import { nativePolicyIssue, SessionPolicyError } from '../api/sessionPolicy';
+import { isWorkspaceRootDenial, WORKSPACE_ROOT_DENIED_CODE } from '../lib/turnDiagnostic';
 import { EngineSelectionError } from '../api/engineOptions';
 import { beginEngineDraftHandoff, engineOwner, ownerKey, pendingFor, type EngineSelection, type PendingModel } from './engineSelection';
 import { engineBlocker, EngineTurn, selectedEngine } from './engineTurn';
-import { resolveSessionPolicyForDispatch, useSessionPolicyStore } from './sessionPolicy';
+import { resolveSessionPolicyForDispatch, sameSessionPolicyScope, sessionPolicyScope, useSessionPolicyStore } from './sessionPolicy';
 import {
   blockedFullAccessMessage, displayedFullAccess, includesFullAccess, invalidateForegroundPolicy,
   takeForegroundSend, withBoundedPersonalPolicy,
@@ -936,6 +937,9 @@ export function resolveAgentDisplayName(state: {
 const activeRunControllers = new Map<string, AbortController>();
 const pendingStops = new Set<string>();
 const activeRetries = new Set<string>();
+// A rapid double-click before the first retry reaches its policy refresh must
+// not queue two identical sends for the same failed turn.
+const startingRetries = new Set<string>();
 // The composer can show Stop before CueMesh assigns a run ID. Keep each
 // request separate, including two personal turns started in the same tick.
 let nextLocalTurn = 0;
@@ -3177,7 +3181,16 @@ async function prepareEmptyTimeline(
   pendingDraftSubmissions.add(sessionId);
   try {
     const timeline = await cuemeshClient.getPersonalTimeline(agentId, { limit: 1 }).catch(() => null);
-    if (!current() || useSessionPolicyStore.getState().state !== prior) return false;
+    // The shield's cold-start policy read (loading -> ready at revision 0) can
+    // replace the store snapshot while this timeline request is in flight. The
+    // editor, session, and run state are unchanged, so keep the first click.
+    const policy = useSessionPolicyStore.getState().state;
+    const coldShieldRead = sameSessionPolicyScope({ sessionId, agentId, connectionRevision: connection }, policy.scope) &&
+      policy.status === 'ready' && policy.policy?.revision === 0 &&
+      policy.policy.session_id === sessionId &&
+      (policy.policy.sync_state === 'declared' || policy.policy.sync_state === 'effective') &&
+      !policy.policy.configured && !policy.policy.desired;
+    if (!current() || policy !== prior && !coldShieldRead) return false;
     if (!timeline || timeline.session?.id !== sessionId || timeline.session.agent_id !== agentId ||
         timeline.session.status !== 'open' || timeline.total_messages !== 0 || timeline.has_more !== false ||
         !Array.isArray(timeline.messages) || timeline.messages.length) return true;
@@ -5239,11 +5252,10 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   })),
 
   retryFailedTurn: async (turnId) => {
+    const connection = cuemeshClient.getConnectionRevision();
     const activeId = get().activeThreadId;
     const thread = get().threads.find((t) => t.id === activeId);
     if (!thread || thread.running) return;
-    if (displayedFullAccess(thread.cuemeshSessionId)) return get().showToast(blockedFullAccessMessage());
-    if (currentRunReview(thread) || !dispatchCatalog(get(), thread)) return;
     const [failedTurn, duplicate] = thread.turns.filter(turn => turn.id === turnId);
     if (duplicate || !failedTurn || panelSendFailure(failedTurn) || failedTurn.streaming ||
         failedTurn.agentId !== thread.agentId ||
@@ -5262,12 +5274,54 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
           failedTurn.steps.some(step => Boolean(step.generatedImage))),
       });
     if (!effectiveFailure) return;
+    const retryStartKey = JSON.stringify([connection, activeId,
+      thread.cuemeshSessionId, thread.agentId, turnId]);
+    if (startingRetries.has(retryStartKey)) return;
+    startingRetries.add(retryStartKey);
+    try {
+      // Retry must never create an optimistic turn while this session's policy
+      // is rejected, revoked, unverified, or elevated. Read the bound policy
+      // once (cold start included) before clearing the original failure card.
+      const scope = sessionPolicyScope(thread.cuemeshSessionId, thread.agentId);
+      const sessionPolicy = useSessionPolicyStore.getState();
+      const ready = sessionPolicy.state.scope && sameSessionPolicyScope(scope, sessionPolicy.state.scope) &&
+        sessionPolicy.state.status === 'ready';
+      const refreshed = scope
+        ? ready ? (await sessionPolicy.load(scope)).policy : await cuemeshClient.getSessionPolicy(scope)
+        : null;
+      const policy = refreshed;
+      if (connection !== cuemeshClient.getConnectionRevision() ||
+          get().threads.find(t => t.id === activeId)?.cuemeshSessionId !== thread.cuemeshSessionId) return;
+      if (policy) {
+        if (policy.sync_state === 'rejected' || policy.sync_state === 'revoked' ||
+            policy.revoked || (policy.revision > 0 && nativePolicyIssue(policy) === 'unverified')) {
+          get().showToast(policy.rejection_reason
+            ? i18n.t('chat.failure.workspaceRootDeniedHint')
+            : i18n.t('executionPolicy.status.unverified', 'Could not confirm session permissions.'));
+          return;
+        }
+        if (includesFullAccess(policy)) {
+          get().showToast(blockedFullAccessMessage());
+          return;
+        }
+      }
+    } catch (err) {
+      // Legacy sessions without a policy route fall back to the dispatch check;
+      // a read failure on a policy-enabled session must still fail closed.
+      if (!(err instanceof SessionPolicyError && err.code === 'legacy')) {
+        get().showToast(i18n.t('executionPolicy.status.unavailable', 'Could not confirm session permissions.'));
+        return;
+      }
+    } finally {
+      startingRetries.delete(retryStartKey);
+    }
+    if (get().threads.find(t => t.id === activeId)?.cuemeshSessionId !== thread.cuemeshSessionId ||
+        currentRunReview(thread) || !dispatchCatalog(get(), thread)) return;
     const panel = linkedDcc();
     if (!currentPanelRun(panel, failedTurn.dccRun)) {
       get().showToast(i18n.t('chat.dccTargetUnavailable'));
       return;
     }
-    const connection = cuemeshClient.getConnectionRevision();
     const retryKey = JSON.stringify([connection, activeId, thread.cuemeshSessionId, thread.agentId, turnId]);
     if (activeRetries.has(retryKey)) return;
     const currentFailure = () => {
@@ -7525,7 +7579,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       // The response body can echo a prompt or a private path. Keep only the status.
       const status = unconfirmed && err instanceof Error && /^CueMesh HTTP [45]\d{2}\b/.exec(err.message)?.[0];
       const notice = refused ? i18n.t('runtimePicker.sendDenied') : localSendNotice(err);
-      const message = unconfirmed ? [i18n.t('chat.failure.panelUnconfirmedTitle'), status].filter(Boolean).join(' · ')
+      // A native workspace-root denial must keep its closed cause code, even
+      // if the transport wraps or classifies the rejected HTTP status as unconfirmed.
+      const rootDenied = err instanceof Error && isWorkspaceRootDenial(err.message);
+      const message = rootDenied ? WORKSPACE_ROOT_DENIED_CODE
+        : unconfirmed ? [i18n.t('chat.failure.panelUnconfirmedTitle'), status].filter(Boolean).join(' · ')
         : notice || storedTurnFailure(err instanceof Error ? err.message : err);
       // The native host returns cancelled only before it routes the request.
       // An ambiguous transport failure must still remain visible.
@@ -7534,7 +7592,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         ((!admission.submitted && err.code === 'unsafe') || (err.code === 'cancelled' && !!foreground));
       // A provider may echo user input in a rejected response. Preserve only
       // the failure category and the same closed detail shown in the chat.
-      const failure = classifyTurnFailure(message);
+      const failure = classifyTurnFailure(rootDenied ? WORKSPACE_ROOT_DENIED_CODE : message);
       endSpan(turnSpan.spanId, withdrawn ? { status: 'ok', meta: { withdrawn: true } } : {
         status: 'error',
         ttftMs: firstTokenMs,

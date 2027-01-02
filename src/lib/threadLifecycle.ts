@@ -251,6 +251,19 @@ export function classifyTurnFailure(
     };
   }
 
+  if (kind === 'workspace_root_denied') {
+    return {
+      kind,
+      titleKey: 'chat.failure.workspaceRootDeniedTitle',
+      defaultTitle: 'Extra writable root is not allowed',
+      hintKey: 'chat.failure.workspaceRootDeniedHint',
+      defaultHint: 'Remove the extra writable root from the native session configuration, then read the policy again and send without granting broader access.',
+      rawDetail: '',
+      canRetry: false,
+      suggestFreshStart: false,
+    };
+  }
+
   if (kind === 'model_rejected') {
     return {
       kind: 'model_rejected',

@@ -42,6 +42,7 @@ function empty(scope: SessionPolicyScope | null, status: SessionPolicyState['sta
 function snapshot(scope: SessionPolicyScope, policy: SessionPolicy): SessionPolicyState {
   if (policy.revoked || policy.sync_state === 'revoked') return { ...empty(scope, 'revoked', 'revoked'), policy };
   if (!isManagedPolicy(policy)) return { ...empty(scope, 'unsupported', 'unsupported'), policy };
+  if (policy.rejection_reason) return { ...empty(scope, 'ready', 'unverified'), policy };
   const choices = policyChoices(policy);
   const canSave = policy.can_write === true && choices.length > 0;
   const issue = nativePolicyIssue(policy);

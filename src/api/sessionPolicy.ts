@@ -5,6 +5,7 @@ import { isDraftThreadId } from '../lib/threadLifecycle';
 import { foregroundPolicyClient } from './foregroundPolicyClient';
 import { rememberReviewBlock, reviewBlock, type AccessReviewBlock } from './accessReview';
 import { inheritedChoice, nativePermission, supportsNativeAsk, type NativeAsk, type NativePermission } from './nativePermission';
+import { isWorkspaceRootDenial, WORKSPACE_ROOT_DENIED_CODE } from '../lib/turnDiagnostic';
 
 export interface SessionPolicyScope {
   readonly sessionId: string;
@@ -46,6 +47,8 @@ export interface SessionPolicy {
   readbackProvider?: PolicyProvider;
   revoked: boolean;
   proven_callable: boolean;
+  /** Closed reason code when a native readback was rejected for an extra writable root. */
+  rejection_reason?: 'workspace_root_denied';
   /** Derived from the current principal, never accepted from a policy payload. */
   can_write?: boolean;
   last_source?: 'native_readback' | 'http' | 'session_reset';
@@ -185,6 +188,15 @@ function supported(value: unknown, allowed: string[]): string[] {
   return Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string' && allowed.includes(v)) : [];
 }
 
+/** A rejected native readback may carry a redacted root-denial reason. Project only
+ * the closed code: never store upstream prose or paths in the policy store. */
+export function rootDenialReceiptCode(raw: unknown): string | null {
+  if (!record(raw) || raw.sync_state !== 'rejected') return null;
+  const receipt = raw.last_receipt;
+  if (!record(receipt) || receipt.sync_state !== 'rejected' || typeof receipt.reason !== 'string') return null;
+  return isWorkspaceRootDenial(receipt.reason) ? WORKSPACE_ROOT_DENIED_CODE : null;
+}
+
 /** Project only policy fields. Diagnostics, actor metadata and raw grants never enter the store. */
 function parsePolicy(raw: unknown, scope: SessionPolicyScope, account: string): SessionPolicy {
   if (!record(raw) || raw.session_id !== scope.sessionId || raw.account_id !== account) {
@@ -209,6 +221,7 @@ function parsePolicy(raw: unknown, scope: SessionPolicyScope, account: string): 
   return {
     provider, session_id: scope.sessionId, account_id: account, revision: raw.revision,
     ...(preference && { native_default: preference }),
+    ...(rootDenialReceiptCode(raw) && { rejection_reason: WORKSPACE_ROOT_DENIED_CODE }),
     sync_state: sync, revoked: raw.revoked, proven_callable: raw.proven_callable,
     ...(executionClass && { execution_class: executionClass }),
     ...(raw.last_source === 'native_readback' || raw.last_source === 'http' || raw.last_source === 'session_reset'
@@ -529,6 +542,7 @@ function requestsElevatedAccess(value: PolicyValues | null) {
 }
 
 export function policyRequiresElevation(policy: SessionPolicy): boolean {
+  if (policy.sync_state === 'rejected' || policy.revoked) return false;
   return policy.execution_class === 'elevated_bypass' ||
     ([policy.desired, policy.configured, policy.effective].some(value =>
       requestsElevatedAccess(value) && !(managedAcp(policy.provider) && value?.permission_mode === 'auto' &&

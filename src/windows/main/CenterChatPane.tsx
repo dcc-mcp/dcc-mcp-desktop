@@ -351,6 +351,8 @@ const TurnItem = memo(function TurnItem({
     ? (!sendFailure && runtimeFailure?.stage
       ? runtimeFailure?.rawDetail || classifiedFailure?.rawDetail
       : classifiedFailure?.rawDetail) : undefined;
+  const isWorkspaceRootDenied = runtimeFailure?.kind === 'workspace_root_denied' ||
+    classifiedFailure?.kind === 'workspace_root_denied';
   const requiresRunReview = Boolean(
     failedTurnError &&
       !turn.runReviewResolved &&
@@ -779,55 +781,64 @@ const TurnItem = memo(function TurnItem({
                 <AlertCircle size={15} className="mt-0.5 shrink-0 text-[var(--dcc-failed)]" />
                 <div className="min-w-0 flex-1 space-y-1">
                   <div className="font-medium leading-snug text-[var(--dcc-text)]">
-                    {t('chat.failure.runtimeTitle', t('chat.runFailedCompact', '执行失败，请重试'))}
+                    {isWorkspaceRootDenied
+                      ? t('chat.failure.workspaceRootDeniedTitle', 'Extra writable root is not allowed')
+                      : t('chat.failure.runtimeTitle', t('chat.runFailedCompact', '执行失败，请重试'))}
                   </div>
                   <div className="text-[11.5px] leading-relaxed text-[var(--dcc-secondary)]">
-                    {t(runtimeFailure?.hintKey ?? 'chat.failure.runtimeHiddenHint', t('chat.failure.genericHint'))}
+                    {t(
+                      isWorkspaceRootDenied
+                        ? 'chat.failure.workspaceRootDeniedHint'
+                        : (runtimeFailure?.hintKey ?? 'chat.failure.runtimeHiddenHint'),
+                      t('chat.failure.genericHint'),
+                    )}
                   </div>
-                  <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                    {requiresRunReview ? (
-                      <button
-                        type="button"
-                        data-testid="review-run-status"
-                        onClick={() => void reviewRun(turn.id)}
-                        className="inline-flex h-[26px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-[var(--dcc-ink-btn)] px-2.5 text-[11.5px] font-medium text-[var(--dcc-ink-btn-fg)] transition-opacity hover:opacity-90"
-                      >
-                        <ShieldCheck size={11.5} className="shrink-0" />
-                        <span>{t('chat.failure.reviewBtn', 'Review task status')}</span>
-                      </button>
-                    ) : (
-                      Boolean(failedTurnError) && (runtimeFailure?.canRetry !== false || Boolean(turn.errorText)) && (
+                  {!isWorkspaceRootDenied && (
+                    <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                      {requiresRunReview ? (
                         <button
                           type="button"
-                          onClick={() => void retryFailedTurn(turn.id)}
+                          data-testid="review-run-status"
+                          onClick={() => void reviewRun(turn.id)}
                           className="inline-flex h-[26px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-[var(--dcc-ink-btn)] px-2.5 text-[11.5px] font-medium text-[var(--dcc-ink-btn-fg)] transition-opacity hover:opacity-90"
                         >
-                          <RotateCcw size={11.5} className="shrink-0" />
-                          <span>{t('chat.failure.retryBtn', 'Retry')}</span>
+                          <ShieldCheck size={11.5} className="shrink-0" />
+                          <span>{t('chat.failure.reviewBtn', 'Review task status')}</span>
                         </button>
-                      )
-                    )}
-                    {Boolean(failedTurnError) && !requiresRunReview && (
-                      <button
-                        type="button"
-                        data-testid="copy-failure-diagnostics"
-                        onClick={copyFailureDiagnostics}
-                        className="inline-flex h-[26px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 text-[11.5px] text-[var(--dcc-secondary)] transition-colors hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]"
-                      >
-                        <Copy size={11.5} className="shrink-0" />
-                        <span>{t('chat.failure.copyDiagnostics', 'Copy diagnostics')}</span>
-                      </button>
-                    )}
-                    {Boolean(failedTurnError) && !turn.errorText && runtimeFailure?.suggestFreshStart !== false && (
-                      <button
-                        type="button"
-                        onClick={() => void startFreshSession()}
-                        className="inline-flex h-[26px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 text-[11.5px] text-[var(--dcc-secondary)] transition-colors hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]"
-                      >
-                        <span>{t('chat.startFreshBtn', 'Start Fresh')}</span>
-                      </button>
-                    )}
-                  </div>
+                      ) : (
+                        Boolean(failedTurnError) && (runtimeFailure?.canRetry !== false || Boolean(turn.errorText)) && (
+                          <button
+                            type="button"
+                            onClick={() => void retryFailedTurn(turn.id)}
+                            className="inline-flex h-[26px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-[var(--dcc-ink-btn)] px-2.5 text-[11.5px] font-medium text-[var(--dcc-ink-btn-fg)] transition-opacity hover:opacity-90"
+                          >
+                            <RotateCcw size={11.5} className="shrink-0" />
+                            <span>{t('chat.failure.retryBtn', 'Retry')}</span>
+                          </button>
+                        )
+                      )}
+                      {Boolean(failedTurnError) && !requiresRunReview && (
+                        <button
+                          type="button"
+                          data-testid="copy-failure-diagnostics"
+                          onClick={copyFailureDiagnostics}
+                          className="inline-flex h-[26px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 text-[11.5px] text-[var(--dcc-secondary)] transition-colors hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]"
+                        >
+                          <Copy size={11.5} className="shrink-0" />
+                          <span>{t('chat.failure.copyDiagnostics', 'Copy diagnostics')}</span>
+                        </button>
+                      )}
+                      {Boolean(failedTurnError) && !turn.errorText && runtimeFailure?.suggestFreshStart !== false && (
+                        <button
+                          type="button"
+                          onClick={() => void startFreshSession()}
+                          className="inline-flex h-[26px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 text-[11.5px] text-[var(--dcc-secondary)] transition-colors hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]"
+                        >
+                          <span>{t('chat.startFreshBtn', 'Start Fresh')}</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
               </div>
             </div>
@@ -997,7 +1008,7 @@ const TurnItem = memo(function TurnItem({
                           <span>{t('chat.failure.retryBtn', 'Retry')}</span>
                         </button>
                       )}
-                      {!sendFailure && failedTurnError && Boolean(effectiveRuntimeError) &&
+                      {!sendFailure && !isWorkspaceRootDenied && failedTurnError && Boolean(effectiveRuntimeError) &&
                         (runtimeFailure?.stage || !classifiedFailure) && (
                         <button
                           type="button"

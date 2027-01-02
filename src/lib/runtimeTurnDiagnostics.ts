@@ -58,7 +58,7 @@ export interface RuntimeTurnDiagnostic {
 
 /** Legacy failure kinds whose existing recovery contract must stay intact. */
 const RUNTIME_AGNOSTIC_FAILURE_KINDS = new Set<TurnFailureKind>([
-  'input_rejected', 'dcc_target_changed', 'policy_changed',
+  'input_rejected', 'dcc_target_changed', 'policy_changed', 'workspace_root_denied',
   'cancelled', 'timeout', 'reconciliation', 'predecessor_blocked', 'dcc_cua',
 ]);
 
@@ -80,6 +80,7 @@ export function redactedRuntimeDetail(raw: unknown): string {
   const message = typeof raw === 'string' ? raw : '';
   const { kind, technicalDetail } = turnDiagnostic(message);
   const low = message.toLowerCase();
+  if (kind === 'workspace_root_denied') return 'workspace_root_denied';
   if (kind === 'auth') return 'auth_failed';
   if (kind === 'rate_limit') return 'rate_limited';
   if (kind === 'reconciliation') return 'needs_reconciliation';
@@ -145,6 +146,13 @@ export function classifyRuntimeTurn(evidence: RuntimeTurnEvidence): RuntimeTurnD
   if (evidence.errorText) {
     const low = evidence.errorText.toLowerCase();
     const kind = turnDiagnostic(evidence.errorText).kind;
+    if (kind === 'workspace_root_denied') {
+      return {
+        stage: 'permission_denied', detail: 'workspace_root_denied',
+        hintKey: 'chat.failure.workspaceRootDeniedHint', recovery: 'none',
+        canRetrySameTurn: false, verified: false,
+      };
+    }
     const failure = fromFailureKind(kind);
     if (RUNTIME_AGNOSTIC_FAILURE_KINDS.has(kind)) return failure;
     const detail = redactedRuntimeDetail(evidence.errorText);
@@ -370,6 +378,16 @@ export function runtimeFailurePayload(input: {
 } {
   const effectiveError = selectEffectiveRuntimeError(input);
   const effectiveKind = effectiveError ? turnDiagnostic(effectiveError).kind : undefined;
+  if (effectiveKind === 'workspace_root_denied') {
+    return {
+      outcome: 'failed',
+      reason: 'workspace_root_denied',
+      stage: 'permission_denied',
+      agent_id: input.agentId || '',
+      request_id: input.requestId || '',
+      recovered_by_new_context: false,
+    };
+  }
   if (effectiveKind && RUNTIME_AGNOSTIC_FAILURE_KINDS.has(effectiveKind)) {
     const classified = classifyTurnFailure(effectiveError);
     return {

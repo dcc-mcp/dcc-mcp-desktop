@@ -6,6 +6,7 @@ import * as commands from '../api/workbenchCommands';
 import { parsePersistedMessagesToTurns, useWorkbenchStore as store } from './useWorkbenchStore';
 import { mergeTimelinePages, updateLiveHistory } from '../lib/personalTimeline';
 import { policyOnlyFetch } from './sessionPolicy.fixture';
+import { SessionPolicyError } from '../api/sessionPolicy'; // legacy fixture
 import { selectWorkbenchAppearance } from '../components/WorkbenchAvatar';
 import { publishedCatalog } from './modelCatalog.fixture';
 
@@ -56,6 +57,7 @@ function setup() {
     threads: [{ id, cuemeshSessionId: id, title: 'chat', agentId: lead, updatedAt: '',
       turns: parse(current), running: false, eventCursor: 500 }],
   });
+  vi.spyOn(cuemeshClient, 'getSessionPolicy').mockRejectedValue(new SessionPolicyError('legacy'));
   vi.spyOn(cuemeshClient, 'listPersonalLanes').mockResolvedValue({ active: [], recent: [] });
   vi.spyOn(cuemeshClient, 'listSessionApprovals').mockResolvedValue([]);
   return vi.spyOn(cuemeshClient, 'getPersonalTimeline').mockImplementation(async (_, opts) =>

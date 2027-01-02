@@ -1,9 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import i18n from '../i18n';
 import { RunInputUnsupportedError } from '../api/cuemeshClient';
-import { policyOnlyFetch } from './sessionPolicy.fixture';
+import { policyFixtureResponse, policyOnlyFetch } from './sessionPolicy.fixture';
 import { publishedCatalog } from './modelCatalog.fixture';
 import type { ChatTurn, WorkbenchThread } from '../types/workbench';
 import { useWorkbenchStore as store } from './useWorkbenchStore';
+import { sessionPolicyScope, useSessionPolicyStore, type SessionPolicy, type SessionPolicyState } from './sessionPolicy';
+import { submitDirectText } from './directText';
+import { cuemeshClient } from '../api/cuemeshClient';
+import * as platform from '../platform/platformAdapter';
 
 vi.mock('../api/workbenchCommands', async load => ({
   ...await load<typeof import('../api/workbenchCommands')>(),
@@ -26,7 +31,10 @@ const thread = (): WorkbenchThread => ({
   eventCursor: 12, updatedAt: '', turns: [inputTurn()],
 });
 
-beforeEach(() => {
+const initialLocale = i18n.language;
+
+beforeEach(async () => {
+  await i18n.changeLanguage('zh-CN');
   vi.stubGlobal('fetch', vi.fn(policyOnlyFetch));
   vi.spyOn(store.getState(), 'showToast').mockImplementation(() => {});
   vi.spyOn(store.getState(), 'refreshActiveLanes').mockImplementation(async () => {});
@@ -39,10 +47,11 @@ beforeEach(() => {
     cuemeshOnline: true, liveRosterRevision: 7, bootstrapPhase: 'ready',
   });
 });
-afterEach(() => {
+afterEach(async () => {
   store.setState(initial, true);
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  await i18n.changeLanguage(initialLocale);
 });
 
 describe('standard follow-up delivery #341', () => {
@@ -314,5 +323,129 @@ describe('standard follow-up delivery #341', () => {
 
     expect(store.getState().queuedPrompts).toHaveLength(1);
     expect(client.startSessionRun).toHaveBeenCalledOnce();
+  });
+});
+
+describe('cold-start retry policy reconciliation', () => {
+  const session = owner.sessionId;
+  const failedTurn = () => ({
+    ...inputTurn(), inputOwner: { ...owner, connection: 0 }, streaming: false, errorText: 'workspace_root_denied',
+  });
+  const codexPolicy = (revision: number, extraRoots: boolean, sync: SessionPolicy['sync_state'] = 'configured'): SessionPolicy => ({
+    account_id: 'fixture', session_id: session, provider: 'codex-app-server', revision,
+    sync_state: sync, desired: null,
+    ...(sync === 'rejected' && { rejection_reason: 'workspace_root_denied' as const }),
+    configured: extraRoots ? { sandbox: 'danger-full-access' as const, approval_policy: 'never' as const }
+      : { sandbox: 'workspace-write' as const, approval_policy: 'on-request' as const },
+    effective: null, revoked: false, proven_callable: false, last_source: 'http',
+    capabilities: { provider: 'codex-app-server' as const, full_access_per_run: true, can_apply_permission_mode: true,
+      can_readback_native: true, can_apply_sandbox: true, can_apply_approval_policy: true,
+      supported_permission_aliases: ['plan', 'approval'],
+      supported_permission_modes: ['read-only', 'workspace-write', 'danger-full-access'] as const,
+      supported_sandboxes: ['read-only', 'workspace-write', 'danger-full-access'] as const,
+      supported_approval_policies: ['on-request', 'never'] as const },
+  });
+  const policyState = (policy: ReturnType<typeof codexPolicy>): SessionPolicyState => ({
+    scope: sessionPolicyScope(session, owner.agentId)!,
+    status: 'ready' as const, policy, choices: ['approval', 'plan'] as const,
+    canSave: true, error: null,
+  });
+
+  function setup(preloaded: boolean, afterLoad: ReturnType<typeof codexPolicy>) {
+    let reads = 0;
+    const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method && init.method !== 'GET') throw new Error('Unexpected write');
+      if (url.endsWith('/policy')) {
+        reads++;
+        return Response.json({ session_id: session, account_id: 'fixture', ...afterLoad,
+          last_receipt: { sync_state: 'rejected', reason: 'Codex broadened workspace-write sandbox with an extra writable root' },
+          can_write: true });
+      }
+      return policyFixtureResponse(url, init)
+        ?? Response.json(url.endsWith('/accounts/me')
+          ? { account_id: 'fixture', subject_id: 'operator', roles: ['owner'] }
+          : { sessions: [{ id: session, agent_id: owner.agentId, status: 'open' }] });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    useSessionPolicyStore.setState({
+      state: preloaded ? policyState(codexPolicy(1, true)) : {
+        scope: null, status: 'idle', policy: null, choices: [], canSave: false, error: null,
+      },
+      reviewRequest: null,
+    });
+    store.setState({
+      threads: [{ ...thread(), running: false, activeRunId: undefined,
+        turns: [failedTurn()] }],
+    });
+    return { reads: () => reads };
+  }
+
+  afterEach(() => {
+    useSessionPolicyStore.getState().clear();
+  });
+
+  it('reloads a preloaded full-access policy before blocking Retry, avoiding a false full-access warning', async () => {
+    const { reads } = setup(true, codexPolicy(2, false));
+    const toast = vi.fn();
+    vi.spyOn(store.getState(), 'showToast').mockImplementation(toast);
+    const send = vi.spyOn(store.getState(), 'sendPrompt').mockResolvedValue(undefined);
+    vi.spyOn(cuemeshClient, 'getUnresolvedRuns').mockResolvedValue([]);
+    vi.spyOn(cuemeshClient, 'getRun')
+      .mockResolvedValue({ id: run.id, session_id: session, status: 'failed' });
+
+    await store.getState().retryFailedTurn('turn-341');
+
+    expect(reads()).toBe(1);
+    expect(toast).not.toHaveBeenCalledWith(expect.stringContaining('full access'));
+    expect(send).toHaveBeenCalledOnce();
+  });
+
+  it('guards concurrent Retry calls while the policy store is idle so only one prompt is dispatched', async () => {
+    setup(false, codexPolicy(2, false));
+    expect(useSessionPolicyStore.getState().state.status).toBe('idle');
+    const send = vi.spyOn(store.getState(), 'sendPrompt').mockResolvedValue(undefined);
+    vi.spyOn(cuemeshClient, 'getUnresolvedRuns').mockResolvedValue([]);
+    vi.spyOn(cuemeshClient, 'getRun')
+      .mockResolvedValue({ id: run.id, session_id: session, status: 'failed' });
+
+    await Promise.all([
+      store.getState().retryFailedTurn('turn-341'),
+      store.getState().retryFailedTurn('turn-341'),
+    ]);
+
+    expect(send).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the failed turn and root-denial guidance without an optimistic turn when ready policy is rejected', async () => {
+    const { reads } = setup(true, codexPolicy(3, true, 'rejected'));
+    const toast = vi.fn();
+    vi.spyOn(store.getState(), 'showToast').mockImplementation(toast);
+    const send = vi.spyOn(store.getState(), 'sendPrompt').mockResolvedValue(undefined);
+    vi.spyOn(cuemeshClient, 'getUnresolvedRuns').mockResolvedValue([]);
+    vi.spyOn(cuemeshClient, 'getRun')
+      .mockResolvedValue({ id: run.id, session_id: session, status: 'failed' });
+
+    await store.getState().retryFailedTurn('turn-341');
+
+    expect(reads()).toBe(1);
+    expect(send).not.toHaveBeenCalled();
+    expect(store.getState().threads[0].turns.map(turn => turn.errorText)).toEqual(['workspace_root_denied']);
+    expect(toast).toHaveBeenCalledWith(expect.stringContaining('额外可写根目录'));
+    expect(toast).not.toHaveBeenCalledWith(expect.stringContaining('full access'));
+  });
+
+  it('preflights a rejected policy in a single read when the policy store is idle', async () => {
+    const { reads } = setup(false, codexPolicy(3, true, 'rejected'));
+    const send = vi.spyOn(store.getState(), 'sendPrompt').mockResolvedValue(undefined);
+    vi.spyOn(cuemeshClient, 'getUnresolvedRuns').mockResolvedValue([]);
+    vi.spyOn(cuemeshClient, 'getRun')
+      .mockResolvedValue({ id: run.id, session_id: session, status: 'failed' });
+
+    await store.getState().retryFailedTurn('turn-341');
+
+    expect(reads()).toBe(1);
+    expect(send).not.toHaveBeenCalled();
+    expect(store.getState().threads[0].turns.map(turn => turn.errorText)).toEqual(['workspace_root_denied']);
   });
 });

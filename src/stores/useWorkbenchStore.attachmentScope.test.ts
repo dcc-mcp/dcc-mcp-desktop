@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cuemeshClient as client } from '../api/cuemeshClient';
+import { SessionPolicyError } from '../api/sessionPolicy'; // legacy fixture
 import { attachmentLimit } from '../lib/chatAttachments';
 import type { AttachedImageRef, WorkbenchThread, WorkspaceFileItem } from '../types/workbench';
 import { publishedCatalog } from './modelCatalog.fixture';
@@ -312,7 +313,12 @@ describe('retrying a persisted turn', () => {
     }], owner.agentId);
     owner.turns = [{ ...turn, errorText: 'Interrupted' }];
     store.setState({ threads: [owner, thread('b')], sendPrompt: vi.fn(), composerText: 'Unsent draft' });
+    vi.spyOn(client, 'getSessionPolicy').mockRejectedValue(new SessionPolicyError('legacy'));
+    vi.spyOn(client, 'getSessionImage').mockImplementation(async () => ({
+      id: ids[0], name: 'renders/front.png', data: screenshot.base64Data, mime_type: 'image/png',
+    }));
     vi.spyOn(client, 'getUnresolvedRuns').mockResolvedValue([]);
+    vi.spyOn(client, 'getRun').mockResolvedValue({ id: 'run', session_id: owner.cuemeshSessionId, status: 'failed' });
   }
 
   it('requires every image to be readable before retrying an image-only prompt in source order', async () => {
@@ -382,10 +388,17 @@ describe('retrying a persisted turn', () => {
 
   it('rejects a reconciliation result after the same thread is rebound to another session', async () => {
     loadFailedTurn('Retry', []);
+    let releaseReconciliation!: () => void;
+    const reconciled = new Promise<void>(resolve => { releaseReconciliation = resolve; });
+    vi.mocked(client.getUnresolvedRuns).mockImplementationOnce(async () => {
+      await reconciled;
+      return [];
+    });
     const retry = get().retryFailedTurn('failed');
-    expect(client.getUnresolvedRuns).toHaveBeenCalledOnce();
+    await vi.waitFor(() => expect(client.getUnresolvedRuns).toHaveBeenCalledOnce());
     const replacement = { ...get().threads[0], cuemeshSessionId: 'replacement' };
     store.setState({ threads: [replacement] });
+    releaseReconciliation();
     await retry;
     expect(get().sendPrompt).not.toHaveBeenCalled();
     expect(get().threads[0].turns[0].errorText).toBe('Interrupted');
