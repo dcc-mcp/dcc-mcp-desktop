@@ -45,8 +45,7 @@ try {
   };
   const type = async text => {
     await click(selector);
-    await cdp.send('Input.dispatchKeyEvent', { type:'keyDown', key:'a', code:'KeyA', modifiers:2, windowsVirtualKeyCode:65 });
-    await cdp.send('Input.dispatchKeyEvent', { type:'keyUp', key:'a', code:'KeyA', modifiers:2, windowsVirtualKeyCode:65 });
+    await cdp.evalJs(`(${visible(selector)}).select()`);
     await cdp.send('Input.insertText', { text });
     await expectText(text);
   };

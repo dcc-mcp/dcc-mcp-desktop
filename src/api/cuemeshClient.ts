@@ -1200,31 +1200,38 @@ export class CueMeshClient {
     };
   }
 
-  async cleanupEmptySessions(sessionIdsFallback?: string[]): Promise<{ deletedCount: number }> {
-    try {
-      const { data } = await this.requestJson<{ deleted_count?: number }>(
-        '/api/v1/sessions/cleanup',
-        {
-          method: 'POST',
-          jsonBody: {},
-        },
-      );
-      if (typeof data?.deleted_count === 'number') {
-        return { deletedCount: data.deleted_count };
-      }
-    } catch {
-      // Graceful fallback: delete candidate empty sessions one by one.
-    }
-    let deletedCount = 0;
-    for (const id of sessionIdsFallback ?? []) {
+  async cleanupEmptySessions(sessionIdsFallback: string[], allowBulk = true): Promise<{ deletedCount: number; deletedIds?: string[] }> {
+    // The bulk endpoint acts on the entire account; it cannot exclude local drafts.
+    if (allowBulk) {
       try {
-        await this.deleteSession(id);
-        deletedCount++;
+        const { data } = await this.requestJson<{ deleted_count?: number; deleted_ids?: string[] }>(
+          '/api/v1/sessions/cleanup',
+          { method: 'POST', jsonBody: {} },
+        );
+        if (typeof data?.deleted_count === 'number') {
+          const deletedIds = Array.isArray(data.deleted_ids) ? data.deleted_ids.filter(id => typeof id === 'string') : undefined;
+          return { deletedCount: data.deleted_count, deletedIds };
+        }
       } catch {
-        // Ignore locked/missing sessions.
+        // Graceful fallback: delete candidate empty sessions one by one.
       }
     }
-    return { deletedCount };
+    const deletedIds: string[] = [];
+    for (const id of sessionIdsFallback) {
+      try {
+        // An unloaded conversation can look empty locally. Check its actual history
+        // before using the individual DELETE endpoint rather than the bulk safeguard.
+        const { data } = await this.requestJson<{ messages?: unknown[] }>(
+          `/api/v1/sessions/${encodeURIComponent(id)}/messages`,
+        );
+        if (!Array.isArray(data?.messages) || data.messages.length !== 0) continue;
+        await this.deleteSession(id);
+        deletedIds.push(id);
+      } catch {
+        // Ignore unavailable histories and locked/missing sessions.
+      }
+    }
+    return { deletedCount: deletedIds.length, deletedIds };
   }
 
   async forkSession(params: {

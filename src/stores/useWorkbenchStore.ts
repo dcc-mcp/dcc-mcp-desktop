@@ -5716,12 +5716,16 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   },
 
   cleanupEmptyThreads: async () => {
-    const { threads, activeThreadId } = get();
+    const state = get();
+    const { threads, activeThreadId } = state;
+    const savedDrafts = savedDraftThreadIds(state);
+    const activeDraft = Boolean(state.composerText || state.composerVoiceMeta || hasDraftInputs(state));
     const candidates = threads.filter(
       (t) =>
         !t.pinned &&
         !t.running &&
         t.id !== activeThreadId &&
+        !savedDrafts.has(t.id) &&
         !t.cuemeshSessionId?.startsWith('personal_') &&
         (t.turns.length === 0 &&
           (/^ses_[0-9a-f]{8,}/i.test(t.title.trim()) ||
@@ -5730,15 +5734,17 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
             t.title.trim() === 'New chat')),
     );
     const ids = candidates.map((t) => t.cuemeshSessionId);
-    const { deletedCount } = await cuemeshClient.cleanupEmptySessions(ids);
-    if (deletedCount > 0 || ids.length > 0) {
-      const removedSet = new Set(ids);
-      set((s) => ({
-        threads: s.threads.filter((t) => !removedSet.has(t.cuemeshSessionId)),
-      }));
+    const { deletedCount, deletedIds } = await cuemeshClient.cleanupEmptySessions(ids, !savedDrafts.size && !activeDraft);
+    if (deletedCount > 0) {
+      if (deletedIds?.length) {
+        const removedSet = new Set(deletedIds.filter(id => ids.includes(id)));
+        set((s) => ({
+          threads: s.threads.filter((t) => !removedSet.has(t.cuemeshSessionId)),
+        }));
+      }
       await get().refreshSessionsList();
     }
-    const count = Math.max(deletedCount, ids.length);
+    const count = deletedCount;
     get().showToast(
       count > 0
         ? i18n.t('threadMenu.cleanedCount', {
