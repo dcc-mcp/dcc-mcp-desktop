@@ -78,18 +78,14 @@ describe('ExternalSession rich rendering & project/sub-agent tree', () => {
     expect(html).toContain('Excel');
   });
 
-  it('normalizes local paths, file URIs, and data URLs into deduplicated gallery pictures', () => {
+  it('only accepts inline image bytes from an external transcript, not local paths or remote URLs', () => {
     const pics = normalizeExternalImagePictures([
       { src: 'file:///C:/Users/demo/render.png', alt: 'Viewport render' },
       { src: 'C:/Users/demo/render.png', alt: 'Duplicate path' },
       { src: 'data:image/png;base64,iVBORw0KGgo=', alt: 'Inline snapshot' },
       { src: 'https://example.com/shot.webp', alt: 'Remote shot' },
     ]);
-    expect(pics).toHaveLength(3);
-    expect(pics[0]?.src).toContain('/api/media?path=C%3A%2FUsers%2Fdemo%2Frender.png');
-    expect(pics[0]?.alt).toBe('Viewport render');
-    expect(pics[1]?.src).toBe('data:image/png;base64,iVBORw0KGgo=');
-    expect(pics[2]?.src).toBe('https://example.com/shot.webp');
+    expect(pics).toEqual([{ src: 'data:image/png;base64,iVBORw0KGgo=', alt: 'Inline snapshot' }]);
   });
 
   it('rejects malformed or spoofed data URL image bytes and formats accepted receipts', () => {

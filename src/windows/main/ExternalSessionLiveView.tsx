@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { listen } from '@tauri-apps/api/event';
 import { DockRightIcon, FitViewIcon, TimelineBranchIcon } from '@auroraview/icons/ui';
@@ -48,7 +48,6 @@ import {
 } from '../../api/externalSessionsClient';
 import {
   isTauriRuntime,
-  LIVE_BRIDGE_HTTP,
   pickProjectFolderNative,
   revealPathInExplorer,
 } from '../../api/workbenchCommands';
@@ -79,6 +78,48 @@ import type {
   UncertainContinuationAttempt,
 } from '../../types/externalSessions';
 import type { Picture } from '../../vendor/conversation/images';
+import './externalSessionTranscript.css';
+
+const StudioFilePreview = lazy(() => import('./cuemesh/StudioFilePreview'));
+
+type ExternalFileReference = {
+  ownerId: string;
+  session: LiveExternalSessionSummary;
+  path: string;
+};
+
+function ExternalFileReferencePreview({ reference, onClose, chinese }: {
+  reference: ExternalFileReference; onClose: () => void; chinese?: boolean;
+}) {
+  const closeRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => { closeRef.current?.focus(); }, []);
+  return <section data-testid="external-file-reference-preview" className="external-file-reference flex min-w-0 flex-col gap-1 border-b border-[var(--dcc-divider)] bg-[var(--dcc-pane)] px-4 py-2"
+    aria-label={chinese ? '文件引用预览' : 'File reference preview'}
+    onKeyDown={event => { if (event.key === 'Escape') onClose(); }}>
+    <div className="flex min-w-0 items-start justify-between gap-2">
+      <div className="min-w-0 text-[12px] font-medium [overflow-wrap:anywhere]">
+        {reference.path}
+      </div>
+      <button ref={closeRef} type="button" aria-label={chinese ? '关闭文件预览' : 'Close file preview'}
+        onClick={onClose} className="grid h-7 w-7 shrink-0 place-items-center rounded-md hover:bg-[var(--dcc-hover)]">
+        <X size={13} />
+      </button>
+    </div>
+    <p className="text-[11px] text-[var(--dcc-secondary)] [overflow-wrap:anywhere]">
+      {externalSourceLabel(reference.session.source)} · {reference.session.title} · {reference.session.external_id}
+      {reference.session.project_dir && ' · ' + reference.session.project_dir}
+    </p>
+    <p role="status" className="text-[12px] text-[var(--dcc-muted)] [overflow-wrap:anywhere]">
+      {chinese ? '来源设备未确认，当前没有经过授权的文件预览能力。选择本机副本可只读查看，不会与原端文件自动关联。'
+        : 'Source device unverified; no authorized file preview is available. Select a local copy for read-only viewing. It is not automatically associated with the original.'}
+    </p>
+    <div className="external-local-copy min-w-0 max-h-[30vh] overflow-auto">
+      <Suspense fallback={<span role="status">{chinese ? '正在加载文件查看器…' : 'Loading file viewer…'}</span>}>
+        <StudioFilePreview active textOnly pickLabel={chinese ? '选择本机代码 / 日志副本' : 'Choose local code / log copy'} />
+      </Suspense>
+    </div>
+  </section>;
+}
 
 export function buildExternalContinuationRunContext(params: {
   session: LiveExternalSessionSummary;
@@ -408,20 +449,9 @@ export function normalizeExternalImagePictures(
   for (let i = 0; i < images.length; i += 1) {
     const raw = (images[i]?.src || '').trim();
     if (!raw) continue;
-    if (/^data:/i.test(raw) && !isValidImageDataUrl(raw)) continue;
-    let resolved = raw;
-    if (/^file:\/\//i.test(raw)) {
-      let localPath = decodeURIComponent(raw.replace(/^file:\/\//i, ''));
-      if (/^\/[A-Za-z]:[\\/]/.test(localPath)) {
-        localPath = localPath.slice(1);
-      }
-      resolved = `${LIVE_BRIDGE_HTTP}/api/media?path=${encodeURIComponent(localPath)}`;
-    } else if (
-      !/^(?:data:|https?:\/\/|blob:|\/api\/)/i.test(raw) &&
-      (/^[A-Za-z]:[\\/]/.test(raw) || raw.startsWith('/'))
-    ) {
-      resolved = `${LIVE_BRIDGE_HTTP}/api/media?path=${encodeURIComponent(raw)}`;
-    }
+    // A path or URL in a foreign transcript is not an authorized local image source.
+    if (!isValidImageDataUrl(raw)) continue;
+    const resolved = raw;
     if (seen.has(resolved)) continue;
     seen.add(resolved);
     out.push({
@@ -678,6 +708,7 @@ export function ExternalSessionLiveView({
   const [spaceDirInput, setSpaceDirInput] = useState('');
   const [copiedCmd, setCopiedCmd] = useState(false);
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
+  const [fileReference, setFileReference] = useState<ExternalFileReference | null>(null);
   const [inspectorOverride, setInspectorOverride] = useState<boolean | null>(null);
   const [activeTurnId, setActiveTurnId] = useState<string | null>(null);
   const [splitTabs, setSplitTabs] = useState<SplitSubagentTabState[]>([]);
@@ -687,7 +718,8 @@ export function ExternalSessionLiveView({
   >({});
 
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
-  const scrollEndRef = useRef<HTMLDivElement | null>(null);
+  const followTranscriptTail = useRef(true);
+  const fileReferenceTrigger = useRef<HTMLElement | null>(null);
   const activeRunWatchersRef = useRef<
     Record<
       string,
@@ -736,7 +768,15 @@ export function ExternalSessionLiveView({
     setSpaceEditing(false);
     setInspectorOverride(null);
     setActiveTurnId(null);
+    setFileReference(null);
+    fileReferenceTrigger.current = null;
+    followTranscriptTail.current = true;
   }, [activeSession?.id]);
+
+  useEffect(() => {
+    setFileReference(previous => previous && previous.session.id !== previous.ownerId &&
+      previous.session.id !== activeSplitId ? null : previous);
+  }, [activeSplitId]);
 
   // Listen for real native CLI bidirectional resume progress events (Codex / Claude / CodeBuddy).
   useEffect(() => {
@@ -864,32 +904,28 @@ export function ExternalSessionLiveView({
   const continuations = activeSession ? (localContinuations[activeSession.id] ?? []) : [];
 
   useEffect(() => {
-    scrollEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
-  }, [continuations.length, activeSession?.id]);
+    const scroll = scrollContainerRef.current;
+    if (scroll && followTranscriptTail.current) scroll.scrollTop = scroll.scrollHeight;
+  }, [activeMessages, continuations, activeSession?.id]);
 
-  const handleOpenFile = useCallback(
-    async (filePath: string) => {
-      const media = resolvePreviewableMediaUrl(filePath);
-      if (media) {
-        openMediaInRightPane(media.url, filePath.split(/[/\\]/).pop() || 'Media', media.kind);
-        return;
-      }
-      await openFileInRightPane(filePath);
-    },
-    [openFileInRightPane, openMediaInRightPane],
-  );
+  const handleOpenFile = useCallback((session: LiveExternalSessionSummary, path: string) => {
+    const owner = useExternalSessionsStore.getState().activeSession;
+    if (!owner || owner.id !== activeSession?.id) return;
+    const focused = typeof document === 'undefined' ? null : document.activeElement;
+    if (focused && focused instanceof HTMLElement) fileReferenceTrigger.current = focused;
+    setFileReference({ ownerId: owner.id, session, path });
+  }, [activeSession?.id]);
 
   const handleOpenWebLink = useCallback(
-    (url: string, label?: string) => {
-      const media = resolvePreviewableMediaUrl(url);
-      if (media) {
-        openMediaInRightPane(media.url, label || url.split('/').pop(), media.kind);
+    (session: LiveExternalSessionSummary, url: string, label?: string) => {
+      if (resolvePreviewableMediaUrl(url)) {
+        handleOpenFile(session, url);
         return;
       }
       const title = (label || url).replace(/^https?:\/\//i, '').slice(0, 32);
       openBrowserTab(url, title);
     },
-    [openBrowserTab, openMediaInRightPane],
+    [handleOpenFile, openBrowserTab],
   );
 
   const handleOpenSubagentSplit = useCallback(
@@ -1413,6 +1449,9 @@ export function ExternalSessionLiveView({
   const activeSplitTab = activeSplitId
     ? (splitTabs.find((t) => t.session.id === activeSplitId) ?? null)
     : null;
+  const visibleFileReference = fileReference?.ownerId === activeSession.id &&
+    (fileReference.session.id === activeSession.id || fileReference.session.id === activeSplitTab?.session.id)
+    ? fileReference : null;
 
   const openSpaceEditor = () => {
     setSpaceNameInput(effectiveSpace.spaceName);
@@ -1800,7 +1839,7 @@ export function ExternalSessionLiveView({
       data-testid="external-session-live-view"
       data-source={normalizeExternalSourceId(activeSession.source)}
       data-continue-mode={readOnly ? 'read-only' : continuePlan.mode}
-      className="flex h-full min-h-0 flex-1 flex-col bg-[var(--dcc-canvas)] text-[var(--dcc-text)]"
+      className="flex h-full min-h-0 min-w-0 flex-1 flex-col bg-[var(--dcc-canvas)] text-[var(--dcc-text)]"
     >
       {/* Minimal Header with Official Brand Icon, Sub-agent Badge, and Inspector Toggle */}
       <header className="flex h-[48px] shrink-0 items-center justify-between gap-3 border-b border-[var(--dcc-divider)] px-5">
@@ -1957,7 +1996,13 @@ export function ExternalSessionLiveView({
       <div className="flex min-h-0 flex-1 overflow-hidden">
         {/* Primary Thread Column */}
         <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-          <div className="relative flex min-h-0 flex-1 overflow-hidden">
+          {visibleFileReference && <ExternalFileReferencePreview
+            key={JSON.stringify([visibleFileReference.session.id, visibleFileReference.path])}
+            reference={visibleFileReference} chinese={chinese} onClose={() => {
+              setFileReference(null);
+              if (fileReferenceTrigger.current?.isConnected) fileReferenceTrigger.current.focus();
+            }} />}
+          <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
             {/* Subtle Left-Margin Turn Scrubber Rail */}
             {scrubberTurns.length >= 2 && (
               <div className="pointer-events-auto absolute left-2.5 top-1/2 z-10 hidden -translate-y-1/2 lg:flex">
@@ -1972,9 +2017,14 @@ export function ExternalSessionLiveView({
             {/* Conversation History Stream */}
             <div
               ref={scrollContainerRef}
-              className="min-h-0 flex-1 overflow-y-auto px-5 py-6 sm:px-10"
+              data-testid="external-transcript-scroll"
+              onScroll={event => {
+                const scroll = event.currentTarget;
+                followTranscriptTail.current = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight <= 32;
+              }}
+              className="external-transcript min-h-0 min-w-0 flex-1 overflow-y-auto px-4 py-6 sm:px-6 lg:px-10"
             >
-              <div className="mx-auto max-w-[780px] space-y-6">
+              <div className="mx-auto w-full min-w-0 max-w-[780px] space-y-6">
                 {detailLoading && activeMessages.length === 0 ? (
                   <div className="flex items-center justify-center gap-2 py-16 text-[13px] text-[var(--dcc-muted)]">
                     <Loader2 size={15} className="animate-spin" />
@@ -2019,14 +2069,20 @@ export function ExternalSessionLiveView({
                           data-ext-turn-id={msg.id}
                           data-testid={`ext-msg-${msg.role}`}
                           className={
-                            msg.role === 'user' ? 'flex flex-col items-end gap-2' : 'group space-y-2'
+                            msg.role === 'user' ? 'flex min-w-0 flex-col items-end gap-2' : 'group min-w-0 space-y-2'
                           }
                         >
+                          {msg.images?.some(image => !isValidImageDataUrl(image.src.trim())) && (
+                            <p className="text-[11px] text-[var(--dcc-muted)]">
+                              {chinese ? '部分图片引用不可预览：来源设备或文件权限未确认。' : 'Some image references are unavailable: source device or file permission is unverified.'}
+                            </p>
+                          )}
                           {msg.role === 'user' ? (
                             <>
                               {pictures.length > 0 && (
-                                <div className="max-w-[82%]">
+                                <div className="min-w-0 max-w-[82%]">
                                   <RichMarkdown
+                                    referenceOnlyFiles
                                     content=""
                                     pictures={pictures}
                                     variant="user"
@@ -2043,10 +2099,11 @@ export function ExternalSessionLiveView({
                               {msg.text.trim() && (
                                 <div className="max-w-[82%] min-w-0 rounded-[15px] border border-[var(--dcc-card-border)] bg-[var(--dcc-user)] px-4 py-2.5 text-[14px] leading-[1.6] text-[var(--dcc-text)]">
                                   <RichMarkdown
+                                    referenceOnlyFiles
                                     content={msg.text}
                                     variant="user"
-                                    onOpenFile={(filePath) => void handleOpenFile(filePath)}
-                                    onOpenWebLink={handleOpenWebLink}
+                                    onOpenFile={(filePath) => handleOpenFile(activeSession, filePath)}
+                                    onOpenWebLink={(url, label) => handleOpenWebLink(activeSession, url, label)}
                                     onDccDeepLink={(uri) => void triggerDccDeepLink(uri)}
                                   />
                                 </div>
@@ -2059,12 +2116,13 @@ export function ExternalSessionLiveView({
 
                               {/* Rich Markdown: Mermaid Studio Flowcharts, Embedded Images, File Artifact Cards, Action Links */}
                               <RichMarkdown
+                                referenceOnlyFiles
                                 content={msg.text}
                                 actionScope={sessionKey + ':' + msg.id}
                                 pictures={pictures}
                                 variant="assistant"
-                                onOpenFile={(filePath) => void handleOpenFile(filePath)}
-                                onOpenWebLink={handleOpenWebLink}
+                                onOpenFile={(filePath) => handleOpenFile(activeSession, filePath)}
+                                onOpenWebLink={(url, label) => handleOpenWebLink(activeSession, url, label)}
                                 onDccDeepLink={(uri) => void triggerDccDeepLink(uri)}
                                 onZoomImage={(url) => setLightboxImageUrl(url)}
                                 onPinImageToBrowser={(url, title) => {
@@ -2081,7 +2139,7 @@ export function ExternalSessionLiveView({
                               />
 
                               {/* Compact Calm Message Footer (no repetitive per-message provider logo) */}
-                              <div className="flex items-center gap-1.5 pt-0.5 text-[11px] text-[var(--dcc-muted)] opacity-65 transition-opacity group-hover:opacity-100">
+                              <div className="flex min-w-0 flex-wrap items-center gap-1.5 pt-0.5 text-[11px] text-[var(--dcc-muted)] opacity-65 transition-opacity group-hover:opacity-100">
                                 <button
                                   type="button"
                                   onClick={() => void copyMessageText(msg)}
@@ -2108,7 +2166,7 @@ export function ExternalSessionLiveView({
                                   </span>
                                 )}
                                 {msg.model && (
-                                  <span className="ml-1 font-mono-tabular text-[10px] opacity-75">
+                                  <span className="ml-1 min-w-0 font-mono-tabular text-[10px] [overflow-wrap:anywhere] opacity-75">
                                     · {msg.model}
                                   </span>
                                 )}
@@ -2131,10 +2189,11 @@ export function ExternalSessionLiveView({
                             <div className="flex justify-end">
                               <div className="max-w-[82%] min-w-0 rounded-[15px] border border-[var(--dcc-card-border)] bg-[var(--dcc-user)] px-4 py-2.5 text-[13px] leading-[1.6] text-[var(--dcc-text)]">
                                 <RichMarkdown
+                                  referenceOnlyFiles
                                   content={activeNativeSync.pendingUserText}
                                   variant="user"
-                                  onOpenFile={(filePath) => void handleOpenFile(filePath)}
-                                  onOpenWebLink={handleOpenWebLink}
+                                  onOpenFile={(filePath) => handleOpenFile(activeSession, filePath)}
+                                  onOpenWebLink={(url, label) => handleOpenWebLink(activeSession, url, label)}
                                   onDccDeepLink={(uri) => void triggerDccDeepLink(uri)}
                                 />
                               </div>
@@ -2184,10 +2243,11 @@ export function ExternalSessionLiveView({
                             {c.role === 'user' ? (
                               <div className="max-w-[82%] min-w-0 rounded-[15px] border border-[var(--dcc-card-border)] bg-[var(--dcc-user)] px-4 py-2.5 text-[13px] leading-[1.6] text-[var(--dcc-text)]">
                                 <RichMarkdown
+                                  referenceOnlyFiles
                                   content={c.text}
                                   variant="user"
-                                  onOpenFile={(filePath) => void handleOpenFile(filePath)}
-                                  onOpenWebLink={handleOpenWebLink}
+                                  onOpenFile={(filePath) => handleOpenFile(activeSession, filePath)}
+                                  onOpenWebLink={(url, label) => handleOpenWebLink(activeSession, url, label)}
                                   onDccDeepLink={(uri) => void triggerDccDeepLink(uri)}
                                 />
                               </div>
@@ -2209,10 +2269,11 @@ export function ExternalSessionLiveView({
                                   </div>
                                 )}
                                 <RichMarkdown
+                                  referenceOnlyFiles
                                   content={c.text}
                                   variant="assistant"
-                                  onOpenFile={(filePath) => void handleOpenFile(filePath)}
-                                  onOpenWebLink={handleOpenWebLink}
+                                  onOpenFile={(filePath) => handleOpenFile(activeSession, filePath)}
+                                  onOpenWebLink={(url, label) => handleOpenWebLink(activeSession, url, label)}
                                   onDccDeepLink={(uri) => void triggerDccDeepLink(uri)}
                                   onZoomImage={(url) => setLightboxImageUrl(url)}
                                 />
@@ -2242,7 +2303,6 @@ export function ExternalSessionLiveView({
                     )}
                   </>
                 )}
-                <div ref={scrollEndRef} />
               </div>
             </div>
           </div>
@@ -2555,7 +2615,7 @@ export function ExternalSessionLiveView({
             </div>
 
             {/* Split Sub-Agent Transcript */}
-            <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
+            <div className="external-transcript min-h-0 min-w-0 flex-1 overflow-y-auto px-4 py-4">
               {activeSplitTab.loading ? (
                 <div className="flex items-center justify-center gap-2 py-12 text-[12px] text-[var(--dcc-muted)]">
                   <Loader2 size={14} className="animate-spin" />
@@ -2586,19 +2646,25 @@ export function ExternalSessionLiveView({
                         className={msg.role === 'user' ? 'flex justify-end' : 'space-y-1.5'}
                       >
                         {msg.role === 'user' ? (
-                          <div className="max-w-[90%] rounded-[13px] border border-[var(--dcc-card-border)] bg-[var(--dcc-user)] px-3.5 py-2 text-[12px] leading-[1.55] text-[var(--dcc-text)] whitespace-pre-wrap">
+                          <div className="min-w-0 max-w-[90%] rounded-[13px] border border-[var(--dcc-card-border)] bg-[var(--dcc-user)] px-3.5 py-2 text-[12px] leading-[1.55] text-[var(--dcc-text)] whitespace-pre-wrap">
                             {msg.text}
                           </div>
                         ) : (
                           <div className="space-y-1.5">
                             <ExternalActivityTrace sessionId={activeSplitTab.session.id} messageId={msg.id}
                               tools={msg.tools} duration={durationLabel} />
+                            {msg.images?.some(image => !isValidImageDataUrl(image.src.trim())) && (
+                              <p className="text-[11px] text-[var(--dcc-muted)]">
+                                {chinese ? '部分图片引用不可预览：来源设备或文件权限未确认。' : 'Some image references are unavailable: source device or file permission is unverified.'}
+                              </p>
+                            )}
                             <RichMarkdown
+                              referenceOnlyFiles
                               content={msg.text}
                               pictures={pictures}
                               variant="assistant"
-                              onOpenFile={(filePath) => void handleOpenFile(filePath)}
-                              onOpenWebLink={handleOpenWebLink}
+                              onOpenFile={(filePath) => handleOpenFile(activeSplitTab.session, filePath)}
+                              onOpenWebLink={(url, label) => handleOpenWebLink(activeSplitTab.session, url, label)}
                               onDccDeepLink={(uri) => void triggerDccDeepLink(uri)}
                               onZoomImage={(url) => setLightboxImageUrl(url)}
                             />

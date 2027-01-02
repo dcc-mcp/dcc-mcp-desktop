@@ -1,0 +1,69 @@
+/* External transcripts reuse the shared rich message renderer inside a constrained pane. */
+.external-transcript,
+.external-transcript .dcc-prose,
+.external-transcript .dcc-prose > * {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.external-transcript .dcc-prose :is(p, li, blockquote, a) {
+  overflow-wrap: anywhere;
+}
+.external-transcript .dcc-prose :not(pre) > code {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.external-transcript .dcc-prose :is(pre, .dc-code, .dc-table),
+.external-transcript .dcc-prose > .overflow-x-auto {
+  max-width: 100%;
+  box-sizing: border-box;
+  overscroll-behavior-inline: contain;
+}
+.external-transcript .dcc-prose pre {
+  overflow-x: auto;
+}
+.external-transcript .dcc-prose :is(p, li) :is(button, a) {
+  max-width: 100%;
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.external-transcript .dcc-prose :is(p, li) :is(button, a) span {
+  min-width: 0;
+  white-space: normal;
+  overflow: visible;
+  overflow-wrap: anywhere;
+}
+.external-local-copy .cm-file-pick {
+  color: var(--dcc-secondary);
+  border-color: var(--dcc-border-strong);
+}
+.external-local-copy .cm-preview-body {
+  padding: 0;
+}
+.external-local-copy .cm-file-text {
+  max-height: 24vh;
+  padding: 0.5rem;
+  border: 1px solid var(--dcc-divider);
+  background: var(--dcc-canvas);
+  color: var(--dcc-text);
+}
+
+.external-local-copy .cm-file-pick {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  cursor: pointer;
+  border: 1px dashed var(--dcc-border-strong);
+  border-radius: 0.5rem;
+  padding: 0.5rem;
+}
+.external-local-copy .cm-file-pick input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+}
+.external-local-copy .cm-file-pick:focus-within {
+  outline: 2px solid var(--dcc-focus-border);
+}
