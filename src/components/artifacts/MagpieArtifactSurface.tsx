@@ -1,5 +1,5 @@
 import { useMountedLesson } from '../../lib/useFirstUseLessons';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { LayersIcon } from '@auroraview/icons/ui';
 import {
@@ -40,10 +40,22 @@ interface MagpieArtifactSurfaceProps {
   initialArtifactId?: string;
   initialGatewayReviewId?: string;
   agentDisplayName?: string;
-  onSendFeedbackToAgent?: (promptText: string) => void;
+  captureFeedbackRecipient?: () => ((promptText: string) => void) | undefined;
+  pendingSubmissions?: Map<string, Promise<ArtifactViewerComment>>;
   onOpenTopLevelUrl?: (url: string, title: string) => void;
   onOpenAssetUrl?: (url: string, title: string) => void;
 }
+
+type CommentStatus = 'open' | 'approved' | 'changes_requested';
+type ArtifactView = {
+  key: string;
+  versions: MagpieArtifactSummary[];
+  comments: ArtifactViewerComment[];
+  dbDocs: Array<{ id: string; data: unknown; updated_at: string }>;
+  manifest: GatewayReviewManifest | null;
+};
+const emptyView: ArtifactView = { key: '', versions: [], comments: [], dbDocs: [], manifest: null };
+const emptyDraft = { key: '', revision: 0, text: '', status: 'open' as CommentStatus, notify: false };
 
 const DEMO_DCC_PANEL_HTML = `<!doctype html>
 <html lang="zh-CN">
@@ -114,7 +126,8 @@ export function MagpieArtifactSurface({
   initialArtifactId,
   initialGatewayReviewId,
   agentDisplayName = 'DCC Buddy',
-  onSendFeedbackToAgent,
+  captureFeedbackRecipient,
+  pendingSubmissions,
   onOpenTopLevelUrl,
   onOpenAssetUrl,
 }: MagpieArtifactSurfaceProps) {
@@ -126,25 +139,21 @@ export function MagpieArtifactSurface({
   const [artifacts, setArtifacts] = useState<MagpieArtifactSummary[]>([]);
   const [selectedArtifactId, setSelectedArtifactId] = useState<string>(initialArtifactId || '');
   const [selectedVersion, setSelectedVersion] = useState<number | null>(null);
-  const [versions, setVersions] = useState<MagpieArtifactSummary[]>([]);
-  const [dbDocs, setDbDocs] = useState<Array<{ id: string; data: unknown; updated_at: string }>>(
-    [],
-  );
   const [showDbDrawer, setShowDbDrawer] = useState(false);
 
   const [gatewayAvailable, setGatewayAvailable] = useState(false);
   const [gatewayReviews, setGatewayReviews] = useState<GatewayReviewSummary[]>([]);
   const [selectedReviewId, setSelectedReviewId] = useState<string>(initialGatewayReviewId || '');
-  const [activeReviewManifest, setActiveReviewManifest] = useState<GatewayReviewManifest | null>(
-    null,
-  );
-
-  const [comments, setComments] = useState<ArtifactViewerComment[]>([]);
-  const [commentText, setCommentText] = useState('');
-  const [commentStatus, setCommentStatus] = useState<
-    'open' | 'approved' | 'changes_requested'
-  >('open');
-  const [alsoNotifyAgent, setAlsoNotifyAgent] = useState(true);
+  const [view, setView] = useState<ArtifactView>(emptyView);
+  const [draft, setDraft] = useState(emptyDraft);
+  const currentView = useRef<{ key: string } | null>(null);
+  const catalogRequest = useRef(0);
+  const commentReadRevision = useRef(0);
+  const drawerReadRevision = useRef(0);
+  const localSubmissions = useRef(new Map<string, Promise<ArtifactViewerComment>>());
+  const submissions = pendingSubmissions ?? localSubmissions.current;
+  const [commentRefresh, setCommentRefresh] = useState(0);
+  const [submitError, setSubmitError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [catalogFailed, setCatalogFailed] = useState(false);
   const [publishingDemo, setPublishingDemo] = useState(false);
@@ -153,6 +162,7 @@ export function MagpieArtifactSurface({
   const caps = useMemo(() => detectPlatformCapabilities(), []);
 
   const refreshCatalogs = useCallback(async () => {
+    const request = ++catalogRequest.current;
     setLoading(true);
     try {
       const [artList, gwResp] = await Promise.all([
@@ -163,25 +173,22 @@ export function MagpieArtifactSurface({
           publications: [],
         })),
       ]);
+      if (catalogRequest.current !== request) return;
       setCatalogFailed(!artList);
       if (artList) setArtifacts(artList);
       setGatewayAvailable(gwResp.available);
       setGatewayReviews(gwResp.publications || []);
 
-      if (!selectedArtifactId && artList?.[0]) {
-        setSelectedArtifactId(artList[0].id);
-      }
-      if (!selectedReviewId && gwResp.publications?.[0]) {
-        setSelectedReviewId(gwResp.publications[0].id);
-      }
+      setSelectedArtifactId(id => id || artList?.[0]?.id || '');
+      setSelectedReviewId(id => id || gwResp.publications?.[0]?.id || '');
     } finally {
-      setLoading(false);
+      if (catalogRequest.current === request) setLoading(false);
     }
-  }, [selectedArtifactId, selectedReviewId]);
+  }, []);
 
   useEffect(() => {
     void refreshCatalogs();
-    return subscribeArtifactWorkspaceEvents((evt) => {
+    const unsubscribe = subscribeArtifactWorkspaceEvents((evt) => {
       if (evt.kind === 'artifact_published' || evt.kind === 'artifact_open_requested') {
         void refreshCatalogs();
         if (evt.artifact_id) {
@@ -196,6 +203,10 @@ export function MagpieArtifactSurface({
         void refreshCatalogs();
       }
     });
+    return () => {
+      ++catalogRequest.current;
+      unsubscribe();
+    };
   }, [refreshCatalogs]);
 
   useEffect(() => {
@@ -214,48 +225,113 @@ export function MagpieArtifactSurface({
   }, [initialGatewayReviewId]);
 
   const activeArtifact = useMemo(
-    () => artifacts.find((a) => a.id === selectedArtifactId) || artifacts[0] || null,
+    () => selectedArtifactId
+      ? artifacts.find(artifact => artifact.id === selectedArtifactId) ?? null
+      : artifacts[0] ?? null,
     [artifacts, selectedArtifactId],
   );
+  const selectedReview = gatewayReviews.find(review => review.id === selectedReviewId);
+  const artifactVersion = selectedVersion ?? activeArtifact?.version;
+  const viewKey = sourceTab === 'magpie' && activeArtifact
+    ? JSON.stringify(['artifact', activeArtifact.id, artifactVersion])
+    : sourceTab === 'gateway' && selectedReview
+      ? JSON.stringify(['gateway_review', selectedReview.id, selectedReview.version])
+      : '';
+  const { versions, comments, dbDocs, manifest: activeReviewManifest } =
+    view.key === viewKey ? view : emptyView;
+  const currentDraft = draft.key === viewKey ? draft : emptyDraft;
+  const { text: commentText, status: commentStatus, notify: alsoNotifyAgent } = currentDraft;
+  const updateDraft = (patch: Partial<Pick<typeof emptyDraft, 'text' | 'status' | 'notify'>>) =>
+    setDraft(previous => ({
+      ...(previous.key === viewKey ? previous : emptyDraft), ...patch,
+      key: viewKey, revision: previous.revision + 1,
+    }));
+
+  useLayoutEffect(() => {
+    const owner = { key: viewKey };
+    currentView.current = owner;
+    setSubmitError(null);
+    return () => {
+      if (currentView.current === owner) currentView.current = null;
+    };
+  }, [viewKey]);
+
+  // The workspace owns outstanding writes, even while an artifact tab is unmounted.
+  // On return, read the actual ledger again after that write settles; never
+  // deliver its former view's opt-in callback or clear the new draft.
+  useEffect(() => {
+    const owner = currentView.current;
+    const pending = submissions.get(viewKey);
+    if (!owner || !pending) return;
+    const settled = () => {
+      if (currentView.current === owner) {
+        ++commentReadRevision.current;
+        setCommentRefresh(value => value + 1);
+        void refreshCatalogs();
+      }
+    };
+    void pending.then(settled, settled);
+  }, [viewKey, submissions, refreshCatalogs]);
 
   useEffect(() => {
-    if (sourceTab !== 'magpie' || !activeArtifact) {
-      setVersions([]);
-      setComments([]);
-      return;
-    }
-    void listMagpieArtifactVersions(activeArtifact.id)
-      .then(setVersions)
-      .catch(() => setVersions([]));
-    void listArtifactComments(activeArtifact.id)
-      .then(setComments)
-      .catch(() => setComments([]));
-    if (showDbDrawer) {
-      void listArtifactDataCollection(activeArtifact.id, 'rig')
-        .then(async (rigDocs) => {
-          const defDocs = await listArtifactDataCollection(activeArtifact.id, 'default').catch(
-            () => [],
-          );
-          setDbDocs([...rigDocs, ...defDocs]);
+    const owner = currentView.current;
+    if (!viewKey || !owner) return;
+    let disposed = false;
+    const current = () => !disposed && currentView.current === owner;
+    const readRevision = commentReadRevision.current;
+    const drawerRevision = drawerReadRevision.current;
+    const update = (patch: Partial<Omit<ArtifactView, 'key'>>) => {
+      if (current()) setView(previous => ({
+        ...(previous.key === viewKey ? previous : emptyView), ...patch, key: viewKey,
+      }));
+    };
+    update({ dbDocs: [] });
+    if (sourceTab === 'magpie' && activeArtifact) {
+      const id = activeArtifact.id;
+      void listMagpieArtifactVersions(id)
+        .then(values => update({ versions: values.filter(value => value.id === id) }))
+        .catch(() => update({ versions: [] }));
+      void listArtifactComments(id)
+        .then(values => {
+          if (commentReadRevision.current === readRevision) {
+            update({ comments: values.filter(value => value.target_kind === 'artifact' && value.target_id === id) });
+          }
         })
-        .catch(() => setDbDocs([]));
+        .catch(() => {
+          if (commentReadRevision.current === readRevision) update({ comments: [] });
+        });
+      if (showDbDrawer) {
+        void Promise.all([
+          listArtifactDataCollection(id, 'rig'),
+          listArtifactDataCollection(id, 'default').catch(() => []),
+        ]).then(([rigDocs, defaultDocs]) => {
+          if (drawerReadRevision.current === drawerRevision) update({ dbDocs: [...rigDocs, ...defaultDocs] });
+        }).catch(() => {
+          if (drawerReadRevision.current === drawerRevision) update({ dbDocs: [] });
+        });
+      }
+    } else if (sourceTab === 'gateway' && selectedReview) {
+      void readGatewayReview(selectedReview.id, selectedReview.version)
+        .then(manifest => {
+          if (manifest.id !== selectedReview.id || manifest.version !== selectedReview.version) return;
+          update({
+            manifest,
+            ...(commentReadRevision.current === readRevision && {
+              comments: (manifest.comments || []).filter(value =>
+                value.target_kind === 'gateway_review' && value.target_id === selectedReview.id),
+            }),
+          });
+        })
+        .catch(() => {
+          update({ manifest: null });
+          if (commentReadRevision.current === readRevision) update({ comments: [] });
+        });
     }
-  }, [sourceTab, activeArtifact, showDbDrawer]);
-
-  useEffect(() => {
-    if (sourceTab !== 'gateway' || !selectedReviewId) {
-      setActiveReviewManifest(null);
-      return;
-    }
-    void readGatewayReview(selectedReviewId)
-      .then((manifest) => {
-        setActiveReviewManifest(manifest);
-        setComments(manifest.comments || []);
-      })
-      .catch(() => setActiveReviewManifest(null));
-  }, [sourceTab, selectedReviewId]);
+    return () => { disposed = true; };
+  }, [viewKey, sourceTab, activeArtifact, selectedReview, showDbDrawer, commentRefresh]);
 
   const handlePublishStarterPanel = async () => {
+    const owner = currentView.current;
     setPublishingDemo(true);
     try {
       const created = await publishMagpieArtifact({
@@ -266,6 +342,7 @@ export function MagpieArtifactSurface({
         capabilities: { db: {}, comments: {}, user: {} },
       });
       await refreshCatalogs();
+      if (currentView.current !== owner) return;
       setSourceTab('magpie');
       setSelectedArtifactId(created.id);
       setSelectedVersion(created.version);
@@ -276,45 +353,56 @@ export function MagpieArtifactSurface({
 
   const handleSubmitComment = async () => {
     const trimmed = commentText.trim();
-    if (!trimmed) return;
-    const surfaceName = caps.isMobileWeb ? 'mobile' : caps.isAuroraDock ? 'dcc' : 'desktop';
-
-    if (sourceTab === 'magpie' && activeArtifact) {
-      const ver = selectedVersion || activeArtifact.version;
-      const created = await postArtifactComment(activeArtifact.id, {
-        body: trimmed,
-        version: ver,
-        status: commentStatus,
-        surface: surfaceName,
-      });
-      setComments((prev) => [...prev, created]);
-      setCommentText('');
-      if (alsoNotifyAgent && onSendFeedbackToAgent) {
-        onSendFeedbackToAgent(
-          `[Artifact 评审反馈 · ${activeArtifact.title} (${activeArtifact.id} v${ver}) · 状态:${commentStatus}] ${trimmed}`,
-        );
+    const owner = currentView.current;
+    if (!trimmed || !viewKey || !owner || submissions.has(viewKey)) return;
+    const target = sourceTab === 'magpie' && activeArtifact && artifactVersion != null
+      ? { kind: 'artifact', id: activeArtifact.id, version: artifactVersion, title: activeArtifact.title } as const
+      : sourceTab === 'gateway' && activeReviewManifest
+        ? { kind: 'gateway_review', id: activeReviewManifest.id,
+          version: activeReviewManifest.version, title: activeReviewManifest.title } as const
+        : null;
+    if (!target) return;
+    setSubmitError(null);
+    const draftRevision = currentDraft.revision;
+    const recipient = alsoNotifyAgent ? captureFeedbackRecipient?.() : undefined;
+    const surface = caps.isMobileWeb ? 'mobile' : caps.isAuroraDock ? 'dcc' : 'desktop';
+    const payload = { body: trimmed, version: target.version, status: commentStatus, surface };
+    try {
+      const pending = target.kind === 'artifact'
+        ? postArtifactComment(target.id, payload)
+        : postGatewayReviewComment(target.id, payload);
+      submissions.set(viewKey, pending);
+      const created = await pending;
+      if (currentView.current !== owner) return;
+      if (created.target_id !== target.id || created.target_kind !== target.kind ||
+          created.version !== target.version) {
+        setSubmitError(viewKey);
+        return;
       }
-    } else if (sourceTab === 'gateway' && activeReviewManifest) {
-      const created = await postGatewayReviewComment(activeReviewManifest.id, {
-        body: trimmed,
-        version: activeReviewManifest.version,
-        status: commentStatus,
-        surface: surfaceName,
+      ++commentReadRevision.current;
+      setView(previous => {
+        const existing = previous.key === viewKey ? previous : { ...emptyView, key: viewKey };
+        return { ...existing, comments: [...existing.comments.filter(comment => comment.id !== created.id), created] };
       });
-      setComments((prev) => [...prev, created]);
-      setCommentText('');
-      if (alsoNotifyAgent && onSendFeedbackToAgent) {
-        onSendFeedbackToAgent(
-          `[Gateway 生产评审反馈 · ${activeReviewManifest.title} (review:${activeReviewManifest.id} v${activeReviewManifest.version}) · 状态:${commentStatus}] ${trimmed}`,
-        );
+      setDraft(previous => previous.key === viewKey && previous.revision === draftRevision
+        ? { ...previous, text: '', revision: previous.revision + 1 } : previous);
+      // The receipt is already visible. Refresh the catalog so a pre-submit
+      // comment read cannot be the last snapshot of the ledger.
+      void refreshCatalogs();
+      if (recipient) {
+        const label = target.kind === 'artifact' ? 'Artifact' : 'Gateway';
+        const id = target.kind === 'artifact' ? target.id : 'review:' + target.id;
+        recipient(`[${label} 评审反馈 · ${target.title} (${id} v${target.version}) · 状态:${commentStatus}] ${trimmed}`);
       }
+    } catch {
+      if (currentView.current === owner) setSubmitError(viewKey);
+    } finally {
+      submissions.delete(viewKey);
     }
   };
 
   const iframeSrc = activeArtifact
-    ? `${origin}/a/${encodeURIComponent(activeArtifact.id)}/v/${
-        selectedVersion || activeArtifact.version
-      }/?embed=1`
+    ? `${origin}/a/${encodeURIComponent(activeArtifact.id)}/v/${artifactVersion}/?embed=1`
     : '';
 
   return (
@@ -379,6 +467,20 @@ export function MagpieArtifactSurface({
             {!loading && <button type="button" onClick={() => void refreshCatalogs()}
               className="shrink-0 whitespace-nowrap rounded-lg border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] px-3 py-1.5 text-[var(--dcc-text)] hover:bg-[var(--dcc-hover)]">{t('spacesStatus.retry')}</button>}
           </div>
+        ) : !activeArtifact && selectedArtifactId ? (
+          <div role="status" data-testid="artifact-unavailable"
+            className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 overflow-auto bg-[var(--dcc-canvas)] p-4 text-center text-sm text-[var(--dcc-secondary)]">
+            所选 Artifact 不可用
+            <select value={selectedArtifactId} onChange={e => {
+              setSelectedArtifactId(e.target.value);
+              setSelectedVersion(null);
+            }} className="h-[27px] max-w-[220px] truncate rounded-md border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2">
+              <option value={selectedArtifactId}>{selectedArtifactId}</option>
+              {artifacts.map(artifact => <option key={artifact.id} value={artifact.id}>{artifact.title}</option>)}
+            </select>
+            <button type="button" onClick={() => void refreshCatalogs()}
+              className="shrink-0 whitespace-nowrap rounded-lg border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] px-3 py-1.5 text-[var(--dcc-text)]">{t('spacesStatus.retry')}</button>
+          </div>
         ) : activeArtifact ? (
           <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-[var(--dcc-divider)] bg-[var(--dcc-canvas)] px-3 py-1.5 text-[11.5px]">
             <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
@@ -398,10 +500,12 @@ export function MagpieArtifactSurface({
               </select>
 
               <select
-                value={selectedVersion || activeArtifact.version}
+                value={artifactVersion}
                 onChange={(e) => setSelectedVersion(Number(e.target.value))}
                 className="h-[27px] max-w-[140px] truncate rounded-md border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 font-mono-tabular text-[11px] text-[var(--dcc-secondary)]"
               >
+                {artifactVersion != null && !versions.some(value => value.version === artifactVersion) &&
+                  artifactVersion !== activeArtifact.version && <option value={artifactVersion}>v{artifactVersion}</option>}
                 {(versions.length > 0 ? versions : [activeArtifact]).map((v) => (
                   <option key={v.version} value={v.version}>
                     v{v.version}
@@ -415,7 +519,11 @@ export function MagpieArtifactSurface({
             <div className="flex shrink-0 items-center gap-1.5">
               <button
                 type="button"
-                onClick={() => setShowDbDrawer((v) => !v)}
+                onClick={() => {
+                  ++drawerReadRevision.current;
+                  setView(previous => previous.key === viewKey ? { ...previous, dbDocs: [] } : previous);
+                  setShowDbDrawer(v => !v);
+                }}
                 className={`inline-flex h-[26px] items-center gap-1 rounded-md border px-2 text-[11px] ${
                   showDbDrawer
                     ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] text-[var(--dcc-text)]'
@@ -634,14 +742,13 @@ export function MagpieArtifactSurface({
             </div>
           )}
 
+          {submitError === viewKey && <p role="status" className="mb-1 text-[11px] text-[var(--dcc-secondary)]">
+            无法确认批注回执，请刷新查看结果后再提交。
+          </p>}
           <div className="flex flex-wrap items-center gap-1.5">
             <select
               value={commentStatus}
-              onChange={(e) =>
-                setCommentStatus(
-                  e.target.value as 'open' | 'approved' | 'changes_requested',
-                )
-              }
+              onChange={e => updateDraft({ status: e.target.value as CommentStatus })}
               className="h-[31px] rounded-lg border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 text-[11.5px]"
             >
               <option value="open">批注建议</option>
@@ -651,7 +758,7 @@ export function MagpieArtifactSurface({
             <input
               type="text"
               value={commentText}
-              onChange={(e) => setCommentText(e.target.value)}
+              onChange={e => updateDraft({ text: e.target.value })}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && !e.shiftKey) {
                   e.preventDefault();
@@ -665,7 +772,7 @@ export function MagpieArtifactSurface({
               <input
                 type="checkbox"
                 checked={alsoNotifyAgent}
-                onChange={(e) => setAlsoNotifyAgent(e.target.checked)}
+                onChange={e => updateDraft({ notify: e.target.checked })}
               />
               <span>回流主脑</span>
             </label>
