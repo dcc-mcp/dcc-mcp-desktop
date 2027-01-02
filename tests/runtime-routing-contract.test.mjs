@@ -58,3 +58,26 @@ test('Magpie opens in the embedded artifact surface and AI provider entries stay
   assert.doesNotMatch(instanceSidebar, /customize-nav-runtimes/);
   assert.doesNotMatch(magpie, /target="_blank"/);
 });
+
+test('first-turn failure card reports a localized reason and copyable diagnostics', () => {
+  const pane = readFileSync(join(root, 'src', 'windows', 'main', 'CenterChatPane.tsx'), 'utf8');
+  for (const pattern of [
+    /runtimeFailureCard\(/,
+    /runtimeFailurePayload\(/,
+    /chat\.failure\.runtimeTitle/,
+    /chat\.failure\.runtimeHiddenHint/,
+    /copy-failure-diagnostics/,
+    /copyFailureDiagnostics/,
+  ]) assert.match(pane, pattern);
+  const diagnostics = readFileSync(join(root, 'src', 'lib', 'runtimeTurnDiagnostics.ts'), 'utf8');
+  assert.match(diagnostics, /recovered_by_new_context: false/);
+  for (const locale of ['en-US', 'zh-CN', 'ja-JP']) {
+    const catalog = JSON.parse(readFileSync(join(root, 'src', 'locales', locale + '.json'), 'utf8'));
+    for (const key of [
+      'runtimeTitle', 'runtimeHiddenHint', 'copyDiagnostics', 'runtimeConfigHint',
+      'runtimeAuthHint', 'runtimePermissionHint', 'runtimeTransportHint',
+      'runtimeModelHint', 'runtimeDiscoveryHint', 'runtimeTurnHint',
+    ]) assert.ok(catalog.chat.failure[key], `${locale} must define chat.failure.${key}`);
+    if (locale === 'ja-JP') assert.doesNotMatch(catalog.chat.failure.runtimeTurnHint, /redacted/);
+  }
+});

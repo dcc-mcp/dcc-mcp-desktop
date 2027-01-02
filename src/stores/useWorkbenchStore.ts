@@ -3,7 +3,9 @@ import { isWorkspaceDocument, previewDocumentForPane } from './workspaceDocument
 import { RunAdmissionDenied, RunInputError } from '../api/runAdmission';
 import { RunInputUnsupportedError } from '../api/cuemeshClient';
 import { mergePublicProgressSteps } from '../lib/publicProgress';
+import { actionableFailedStepTexts, confirmedTurnFailure, selectEffectiveRuntimeError } from '../lib/runtimeTurnDiagnostics';
 import { RunReviewRequired } from '../api/runReview';
+import { turnDiagnostic } from '../lib/turnDiagnostic';
 import { failedPanelTurn, panelSendFailure } from './panelSendFailure';
 import { startupAgents, type AssistantInventory } from '../lib/assistantReadiness';
 import {
@@ -344,6 +346,10 @@ import type {
 
 const RUN_TRACE_CACHE_KEY = 'dcc_buddy_run_traces_v1';
 
+function terminalRunStatus(status: string): ChatTurn['runStatus'] {
+  return status === 'completed' || status === 'failed' || status === 'cancelled' ? status : undefined;
+}
+
 interface CachedRunTrace {
   agentRequestId?: string;
   sessionId?: string;
@@ -353,6 +359,7 @@ interface CachedRunTrace {
   effortUsed?: string;
   errorText?: string;
   failedAtMs?: number;
+  runStatus?: 'completed' | 'failed' | 'cancelled';
 }
 
 function loadRunTraceMap(): Record<string, CachedRunTrace> {
@@ -402,6 +409,7 @@ function persistRunTrace(runId: string | undefined, trace: CachedRunTrace): void
       effortUsed: trace.effortUsed,
       ...(sanitizedError ? { errorText: sanitizedError } : {}),
       ...(validFailedAtMs !== undefined ? { failedAtMs: validFailedAtMs } : {}),
+      ...(trace.runStatus ? { runStatus: trace.runStatus } : {}),
     };
     localStorage.setItem(RUN_TRACE_CACHE_KEY, JSON.stringify(current));
   } catch {
@@ -415,8 +423,8 @@ function clearCachedRunFailure(runId: string | undefined, sessionId: string): vo
     const current = loadRunTraceMap();
     const entry = current[runId];
     if (!entry || entry.sessionId !== sessionId) return;
-    if (entry.errorText === undefined && entry.failedAtMs === undefined) return;
-    const { errorText: _error, failedAtMs: _failedAt, ...rest } = entry;
+    if (entry.errorText === undefined && entry.failedAtMs === undefined && entry.runStatus === undefined) return;
+    const { errorText: _error, failedAtMs: _failedAt, runStatus: _runStatus, ...rest } = entry;
     current[runId] = rest;
     localStorage.setItem(RUN_TRACE_CACHE_KEY, JSON.stringify(current));
   } catch {
@@ -799,6 +807,7 @@ export function parsePersistedMessagesToTurns(
         modelUsed: cached?.modelUsed,
         effortUsed: cached?.effortUsed,
         ...(cached?.errorText ? { errorText: storedTurnFailure(cached.errorText) } : {}),
+        ...(cached?.runStatus ? { runStatus: cached.runStatus } : {}),
         ...(typeof cached?.failedAtMs === 'number' && Number.isFinite(cached.failedAtMs) && cached.failedAtMs > 0
           ? { failedAtMs: cached.failedAtMs }
           : {}),
@@ -844,6 +853,7 @@ export function parsePersistedMessagesToTurns(
           modelUsed: cached?.modelUsed,
           effortUsed: cached?.effortUsed,
           ...(cached?.errorText ? { errorText: storedTurnFailure(cached.errorText) } : {}),
+          ...(cached?.runStatus ? { runStatus: cached.runStatus } : {}),
           ...(typeof cached?.failedAtMs === 'number' && Number.isFinite(cached.failedAtMs) && cached.failedAtMs > 0
             ? { failedAtMs: cached.failedAtMs }
             : {}),
@@ -2655,7 +2665,7 @@ function sameFailedTurn(before: ChatTurn, after: ChatTurn) {
     shallow(before.inputOwner, after.inputOwner) &&
     before.agentId === after.agentId && before.replySource?.attempt === after.replySource?.attempt &&
     before.errorText === after.errorText && before.failedAtMs === after.failedAtMs &&
-    before.runReviewResolved === after.runReviewResolved &&
+    before.runStatus === after.runStatus && before.runReviewResolved === after.runReviewResolved &&
     hasReadError(before) === hasReadError(after) && before.userText === after.userText &&
     before.quotedText === after.quotedText && before.dccRun === after.dccRun &&
     sameRetryItems(before.referenceImageIds, after.referenceImageIds) &&
@@ -5135,8 +5145,19 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     const thread = get().threads.find((t) => t.id === activeId);
     if (!thread || thread.running || thread.isDraft) return;
     const failedTurn = thread.turns.find((turn) => turn.id === turnId);
-    if (!failedTurn || !failedTurn.errorText || failedTurn.streaming || failedTurn.agentId !== thread.agentId ||
+    if (!failedTurn || failedTurn.streaming || failedTurn.agentId !== thread.agentId ||
         !matchesInputOwner(failedTurn.inputOwner, thread)) return;
+    const failureEvidence = confirmedTurnFailure({
+      errorText: failedTurn.errorText,
+      failedStepTexts: actionableFailedStepTexts(failedTurn),
+      runStatus: failedTurn.runStatus,
+      streaming: failedTurn.streaming,
+      hasAssistantContent: Boolean(failedTurn.replyMarkdown?.trim() || failedTurn.replyPictures?.length ||
+        failedTurn.steps.some(step => Boolean(step.generatedImage))),
+    });
+    if (!failureEvidence) return;
+    const requiresReview = turnDiagnostic(failureEvidence).kind === 'reconciliation';
+    const runId = failedTurn.runId;
     const connection = cuemeshClient.getConnectionRevision();
     const current = () => {
       const state = get();
@@ -5148,20 +5169,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     try {
       const pending = await cuemeshClient.getUnresolvedRuns(thread.cuemeshSessionId, thread.agentId);
       if (!current()) return;
-      if (pending.length === 0) {
-        set((s) => ({
-          threads: s.threads.map((t) => t.id !== activeId ? t : {
-            ...t,
-            runReview: undefined,
-            turns: t.turns.map((turn) => turn.id === turnId ? { ...turn, runReviewResolved: true } : turn),
-          }),
-        }));
-        get().showToast(
-          i18n.t('chat.runReview.statusConfirmed', 'Task status confirmed. You can retry manually.'),
-        );
-        return;
-      }
-      if (pending.length !== 1) {
+      if (pending.length > 1) {
         set((s) => ({ threads: s.threads.map((t) => t.id !== activeId ? t : { ...t, runReview: inputOwner(t) }) }));
         get().showToast(
           i18n.t(
@@ -5171,17 +5179,33 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         );
         return;
       }
-      const remaining = await cuemeshClient.confirmRunReview(thread.cuemeshSessionId, thread.agentId, pending[0], current);
-      if (!current()) return;
-      if (remaining.length > 0) {
-        set((s) => ({ threads: s.threads.map((t) => t.id !== activeId ? t : { ...t, runReview: inputOwner(t) }) }));
-        get().showToast(
-          i18n.t(
-            'chat.runReview.remainingPending',
-            'Unresolved tasks still need review. Retry is blocked for now.',
-          ),
-        );
+      // An empty session review alone cannot prove that this prompt was not executed.
+      if (requiresReview && (!runId || (pending.length === 1 && pending[0] !== runId))) {
+        get().showToast(i18n.t('chat.runReview.unavailable'));
         return;
+      }
+      if (pending.length === 1) {
+        const remaining = await cuemeshClient.confirmRunReview(thread.cuemeshSessionId, thread.agentId, pending[0], current);
+        if (!current()) return;
+        if (remaining.length > 0) {
+          set((s) => ({ threads: s.threads.map((t) => t.id !== activeId ? t : { ...t, runReview: inputOwner(t) }) }));
+          get().showToast(
+            i18n.t(
+              'chat.runReview.remainingPending',
+              'Unresolved tasks still need review. Retry is blocked for now.',
+            ),
+          );
+          return;
+        }
+      }
+      if (requiresReview && runId) {
+        const run = await cuemeshClient.getRun(runId, AbortSignal.timeout(10_000));
+        if (!current()) return;
+        if (!run || run.id !== runId || run.session_id !== thread.cuemeshSessionId ||
+            (run.status !== 'failed' && run.status !== 'cancelled')) {
+          get().showToast(i18n.t('chat.runReview.unavailable'));
+          return;
+        }
       }
       set((s) => ({
         threads: s.threads.map((t) => t.id !== activeId ? t : {
@@ -5191,7 +5215,9 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         }),
       }));
       get().showToast(
-        i18n.t('chat.runReview.previousConfirmed', 'Previous task status reviewed. You can retry manually.'),
+        pending.length === 0
+          ? i18n.t('chat.runReview.statusConfirmed', 'Task status confirmed. You can retry manually.')
+          : i18n.t('chat.runReview.previousConfirmed', 'Previous task status reviewed. You can retry manually.'),
       );
     } catch (error) {
       if (current()) {
@@ -5219,9 +5245,23 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     if (displayedFullAccess(thread.cuemeshSessionId)) return get().showToast(blockedFullAccessMessage());
     if (currentRunReview(thread) || !dispatchCatalog(get(), thread)) return;
     const [failedTurn, duplicate] = thread.turns.filter(turn => turn.id === turnId);
-    if (duplicate || !failedTurn?.errorText || panelSendFailure(failedTurn) || failedTurn.streaming ||
+    if (duplicate || !failedTurn || panelSendFailure(failedTurn) || failedTurn.streaming ||
         failedTurn.agentId !== thread.agentId ||
         !matchesInputOwner(failedTurn.inputOwner, thread)) return;
+    // A stored turn error is sufficient for the manual retry guard (it may be
+    // a legacy display label without a terminal runStatus). Step-only failures
+    // additionally require confirmed terminal failure evidence.
+    const failedStepTexts = actionableFailedStepTexts(failedTurn);
+    const effectiveFailure = failedTurn.errorText
+      ? selectEffectiveRuntimeError({ errorText: failedTurn.errorText, failedStepTexts })
+      : confirmedTurnFailure({
+        failedStepTexts,
+        runStatus: failedTurn.runStatus,
+        streaming: failedTurn.streaming,
+        hasAssistantContent: Boolean(failedTurn.replyMarkdown?.trim() || failedTurn.replyPictures?.length ||
+          failedTurn.steps.some(step => Boolean(step.generatedImage))),
+      });
+    if (!effectiveFailure) return;
     const panel = linkedDcc();
     if (!currentPanelRun(panel, failedTurn.dccRun)) {
       get().showToast(i18n.t('chat.dccTargetUnavailable'));
@@ -5281,6 +5321,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       const promptText = failedTurn.userText?.trim() || images.map(image => attachmentName(image.name)).join(', ') ||
         failedTurn.fileRefs?.map(file => attachmentName(file.name)).join(', ');
       if (!promptText || !currentFailure()) return;
+      if (thread.isDraft && turnDiagnostic(effectiveFailure).kind === 'reconciliation') return;
       if (!thread.isDraft) {
         try {
           const pending = await cuemeshClient.getUnresolvedRuns(thread.cuemeshSessionId, thread.agentId);
@@ -5290,6 +5331,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
             return;
           }
         } catch {
+          if (currentFailure()) get().showToast(i18n.t('chat.runReview.unavailable'));
+          return;
+        }
+        if (turnDiagnostic(effectiveFailure).kind === 'reconciliation' &&
+            (!failedTurn.runId || !failedTurn.runReviewResolved)) {
           if (currentFailure()) get().showToast(i18n.t('chat.runReview.unavailable'));
           return;
         }
@@ -5315,6 +5361,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
                                 errorText: undefined,
                                 failedAtMs: undefined,
                                 interrupted: false,
+                                runStatus: 'completed',
                                 runReviewResolved: undefined,
                               }
                             : tr,
@@ -5348,7 +5395,9 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
             ? {
                 ...t,
                 turns: t.turns.map((tr) =>
-                  tr.id === turnId ? { ...tr, errorText: undefined, runReviewResolved: undefined } : tr,
+                  tr.id === turnId
+                    ? { ...tr, errorText: undefined, runStatus: undefined, runReviewResolved: undefined }
+                    : tr,
                 ),
               }
             : t,
@@ -6087,6 +6136,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
                     replyMarkdown: finalReply(finalRun, turn.replyMarkdown, turn.replySource),
                     interrupted: finalRun.status === 'cancelled',
                     errorText: finalRun.status === 'failed' ? storedTurnFailure(finalRun.error) : undefined,
+                    runStatus: terminalRunStatus(finalRun.status),
                     failedAtMs: finalRun.status === 'failed' || finalRun.status === 'cancelled'
                       ? Date.now()
                       : undefined,
@@ -7330,12 +7380,14 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
               effortUsed,
               errorText,
               failedAtMs: terminalAtMs,
+              runStatus: terminalRunStatus(finalRun.status),
             });
             return {
               ...tr,
               modelUsed,
               effortUsed,
               streaming: false,
+              runStatus: terminalRunStatus(finalRun.status),
               runStage: undefined,
               lastProgressSummary: undefined,
               interrupted: finalRun.status === 'cancelled',
@@ -8037,6 +8089,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
                   interrupted: finalRun.status === 'cancelled',
                   steps: settledSteps(tr.steps, finalRun.status),
                   errorText: finalRun.status === 'failed' ? storedTurnFailure(finalRun.error) : undefined,
+                  runStatus: terminalRunStatus(finalRun.status),
                 }
               : tr,
           );
@@ -9900,6 +9953,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
               exactPrev.seq === lt.seq && sameTimelinePrompt(exactPrev, lt) &&
               exactPrev.replySource?.assistantMessageId === lt.replySource?.assistantMessageId &&
               exactPrev.errorText === lt.errorText &&
+              exactPrev.runStatus === lt.runStatus &&
               exactPrev.failedAtMs === lt.failedAtMs &&
               exactPrev.interrupted === lt.interrupted &&
               !exactPrev.fileRefs.length && !lt.fileRefs.length && !exactPrev.imageRefs.length &&
@@ -9935,6 +9989,12 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
               : authoritativeFailed
                 ? lt.errorText
                 : lt.errorText ?? existing.errorText;
+            const resolvedRunStatus: ChatTurn['runStatus'] = isLaneActive || recovered
+              ? undefined
+              : authoritativeFailed ? 'failed'
+                : authoritativeCancelled ? 'cancelled'
+                  : authoritativeCompleted ? 'completed'
+                    : existing.runStatus;
             const resolvedFailedAtMs = isLaneActive || recovered
               ? undefined
               : authoritativeFailed || authoritativeCancelled
@@ -9948,6 +10008,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
               ...timelineReply(existing, lt),
               interrupted: resolvedInterrupted,
               errorText: resolvedErrorText,
+              runStatus: resolvedRunStatus,
               failedAtMs: resolvedFailedAtMs,
               runReviewResolved:
                 isLaneActive ||
@@ -10070,12 +10131,14 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
                     effortUsed: tr.effortUsed,
                     errorText,
                     failedAtMs: terminalAtMs,
+                    runStatus: terminalRunStatus(finalRun.status),
                   });
                   return {
                     ...tr,
                     streaming: false,
                     replyMarkdown: resolvedReply,
                     errorText,
+                    runStatus: terminalRunStatus(finalRun.status),
                     failedAtMs: terminalAtMs,
                     thoughtDurationSec: totalSec,
                     interrupted: finalRun.status === 'cancelled',
@@ -10931,6 +10994,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
                       replyMarkdown: finalReply(finalRun, tr.replyMarkdown, tr.replySource),
                       interrupted: finalRun.status === 'cancelled',
                       steps: settledSteps(tr.steps, finalRun.status),
+                      runStatus: terminalRunStatus(finalRun.status),
                     }
                   : tr,
                 ))

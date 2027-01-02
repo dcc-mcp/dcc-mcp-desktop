@@ -1024,7 +1024,17 @@
       "cancelledTitle": "已取消本轮 Agent 执行",
       "cancelledHint": "本轮已在工具重放前停止，未自动重试任何动作。",
       "genericTitle": "本轮对话未能完成",
-      "genericHint": "可点击重试，或若会话状态异常请使用全新上下文重置。"
+      "genericHint": "可点击重试，或若会话状态异常请使用全新上下文重置。",
+      "runtimeTitle": "本轮运行时回复未通过验证",
+      "runtimeHiddenHint": "请检查运行时连接、所选模型与权限设置，然后重试本轮对话，无需开启全新上下文。",
+      "copyDiagnostics": "复制诊断信息",
+      "runtimeConfigHint": "仅安装或显示已连接并不代表可对话。请选择已配置的运行时和有效模型，然后重试本轮，无需新建上下文。",
+      "runtimeAuthHint": "仅安装或显示已连接并不代表登录有效。请刷新连接并确认登录状态，然后重试本轮。",
+      "runtimePermissionHint": "运行时拒绝了该步骤的权限。请检查权限设置后重试本轮，无需新建上下文。",
+      "runtimeTransportHint": "运行时传输连接已断开。请刷新连接并重试本轮，不会替换当前对话。",
+      "runtimeModelHint": "所选模型或配额无法完成本轮。请切换有效模型或稍候后重试本轮。",
+      "runtimeDiscoveryHint": "运行时发现仍在进行。请刷新连接并等待验证完成后重试本轮。",
+      "runtimeTurnHint": "运行时未能返回可验证的回复。请查看脱敏诊断信息并重试本轮，无需新建上下文。"
     },
     "fold": {
       "expandAll": "展开本轮详情",
