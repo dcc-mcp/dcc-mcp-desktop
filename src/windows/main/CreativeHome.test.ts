@@ -70,8 +70,9 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it('prepares reviewed, deduplicated drafts and never sends, navigates or creates sessions', () => {
+it('replaces the text with the chosen preset and never sends, navigates or creates sessions', () => {
   const focus = vi.fn();
+  useWorkbenchStore.setState({ pendingSkillIds: ['attached-skill'], quotedSelection: 'Keep the selection' });
   vi.stubGlobal('document', { querySelector: () => ({ focus }) });
   act(() => { view = create(h(HomeActions)); });
   const inspiration = { 'data-testid': 'home-inspiration' };
@@ -87,15 +88,17 @@ it('prepares reviewed, deduplicated drafts and never sends, navigates or creates
   const inspect = { 'data-home-shortcut': 'inspect' };
   click(inspect);
   click(inspect);
-  expect(useWorkbenchStore.getState().composerText).toBe('Keep this note\n' + en.homeIdeas.inspectDraft);
+  expect(useWorkbenchStore.getState().composerText).toBe(en.homeIdeas.inspectDraft);
   for (const id of workflowIds) {
     click(inspiration);
     click({ 'data-home-workflow': id });
     expect(gallery().props.hidden).toBe(true);
-    expect(useWorkbenchStore.getState().composerText.endsWith(en.chatLayout[id + 'Draft'])).toBe(true);
+    expect(useWorkbenchStore.getState().composerText).toBe(en.chatLayout[id + 'Draft']);
   }
   expect(focus).toHaveBeenCalledTimes(5);
   const state = useWorkbenchStore.getState();
+  expect(state.pendingSkillIds).toEqual(['attached-skill']);
+  expect(state.quotedSelection).toBe('Keep the selection');
   expect(state.sendPrompt).not.toHaveBeenCalled();
   expect(state.selectThread).not.toHaveBeenCalled();
   expect(state.createNewThread).not.toHaveBeenCalled();

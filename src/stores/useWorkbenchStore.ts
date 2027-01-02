@@ -2579,6 +2579,12 @@ function hasDraftInputs(s: WorkbenchState) {
     s.pendingFeedRefs.length || s.pendingSkillIds.length || s.pendingDccRefs.length || s.quotedSelection);
 }
 
+/** A bounded history index must not hide locally edited conversations. */
+function savedDraftThreadIds(state: WorkbenchState) {
+  return new Set([...Object.keys(state.draftsByThreadId), ...Object.keys(state.attachmentDrafts),
+    ...Object.keys(state.voiceDraftsByThreadId)]);
+}
+
 function withSourceDraft(state: WorkbenchState) {
   return preserveAnonymousComposer(state, { hasInputs: hasDraftInputs, newTitle: () => i18n.t('sidebar.newConversation') });
 }
@@ -4085,7 +4091,9 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
       // Keep any extra sessions accessible behind the scenes without cluttering default Personal view
       // Filter out background `personal_*` sessions for other agents (e.g. proactive heartbeat lanes).
-      const extraThreads: WorkbenchThread[] = sidebarSessions(rawSessions, 24).map((sess) => {
+      const preserveDrafts = previousRoster === undefined || previousRoster === rosterRevision;
+      const extraThreads: WorkbenchThread[] = sidebarSessions(rawSessions, 24, undefined,
+        preserveDrafts ? get().activeThreadId : undefined, preserveDrafts ? savedDraftThreadIds(get()) : undefined).map((sess) => {
         const rawWasSessionId = isRawSessionIdTitle(sess.title);
         const cleanTitle =
           sess.title && !rawWasSessionId
@@ -4112,7 +4120,6 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       });
 
       const hydratedThreads = personalProject.archived ? extraThreads : [personalThread, ...extraThreads];
-      const preserveDrafts = previousRoster === undefined || previousRoster === rosterRevision;
       const selectedDraft = () => preserveDrafts
         ? get().threads.find(t => t.id === get().activeThreadId && isLocalDraft(t)) : undefined;
       const selectedSession = extraThreads.find(thread => thread.agentId === preferredActive) ??
@@ -4612,7 +4619,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         if (request !== sessionRefreshEpoch || revision !== cuemeshClient.getConnectionRevision() ||
             s.liveRosterRevision !== revision || s.leadAgentId !== before.leadAgentId || !sameThreads(s.threads)) return s;
         const existingById = new Map(s.threads.map((t) => [t.id, t]));
-        const merged: WorkbenchThread[] = sidebarSessions(rawSessions, 32, leadPersonalId, s.activeThreadId).map((sess) => {
+        const merged: WorkbenchThread[] = sidebarSessions(rawSessions, 32, leadPersonalId, s.activeThreadId, savedDraftThreadIds(s)).map((sess) => {
           const prior = existingById.get(sess.id);
           const prev = prior?.agentId === sess.agent_id && prior.cuemeshSessionId === sess.id ? prior : undefined;
           const serverRawWasId = isRawSessionIdTitle(sess.title);

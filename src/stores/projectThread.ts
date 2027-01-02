@@ -66,11 +66,12 @@ export function captureThreadOwners(threads: readonly WorkbenchThread[]) {
 }
 
 /** Bound recent history independently of project membership. Never cache full histories here. */
-export function sidebarSessions(rows: Session[], limit: number, personalId?: string, activeId?: string | null) {
+export function sidebarSessions(rows: Session[], limit: number, personalId?: string, activeId?: string | null,
+  draftIds?: ReadonlySet<string>) {
   return rows.filter(row => !row.archived &&
     (!row.id.startsWith('personal_') || row.id === personalId))
     .sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at))
-    .filter((row, index) => index < limit || row.id === personalId || row.id === activeId || !!row.project_dir?.trim());
+    .filter((row, index) => index < limit || row.id === personalId || row.id === activeId || draftIds?.has(row.id) || !!row.project_dir?.trim());
 }
 
 /** Missing fields on older responses are distinct from explicit null or empty clears. */
