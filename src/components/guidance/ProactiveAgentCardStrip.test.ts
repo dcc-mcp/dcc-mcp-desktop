@@ -158,6 +158,23 @@ describe('quiet contextual DCC discovery', () => {
     expect(view.toJSON()).toBeNull();
   });
 
+  it.each([
+    ['ambiguous', { refs: ['dcc-target:maya', 'dcc-target:blender'], target: { kind: 'unavailable' } }],
+    ['no target', { refs: [] }],
+    ['exact instance', { refs: ['instance-one'], target: { kind: 'instance', binding: { id: 'instance-one', app: 'maya' } } }],
+    ['unrelated app', { refs: ['dcc-target:houdini'], target: { kind: 'app', app: 'houdini' } }],
+  ] as const)('respects authoritative %s even if a legacy label or binding names Maya', (_name, dccRun) => {
+    const base = thread();
+    const owner = thread(undefined, {
+      boundDccId: 'maya',
+      turns: [{ ...base.turns[0], dccRefs: ['dcc-target:maya'], dccRun }],
+    });
+    act(() => { view = create(question(owner)); });
+    expect(view.toJSON()).toBeNull();
+    expect(workbench.openDccSetupDrawer).not.toHaveBeenCalled();
+    expect(workbench.sendPrompt).not.toHaveBeenCalled();
+  });
+
   it('follows preferences and connected state, then recovers after disconnection', () => {
     workbench.instances = [{ dccApp: 'maya', online: true }];
     act(() => { view = create(question()); });
