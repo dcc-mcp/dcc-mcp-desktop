@@ -58,7 +58,7 @@ export function executeGuidanceAction(action: GuidanceAction): void {
         if (!prompt) return;
         if (isFirstTaskPrompt(prompt)) {
           const admission = firstTaskAdmission(wb);
-          if (!admission.ready) {
+          if (admission.ready === false) {
             gd.openWizard(admission.step);
             return;
           }

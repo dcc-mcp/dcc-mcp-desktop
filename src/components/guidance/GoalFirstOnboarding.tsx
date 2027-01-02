@@ -204,7 +204,7 @@ export function FirstTaskPanel({
           {running ? t('guidance.wizard.firstTaskRunning') : t('guidance.wizard.firstTaskButton')}
         </button>
         <button type="button" data-testid="onboarding-first-task-recovery" className={pill}
-          onClick={() => executeGuidanceAction({ type: 'open_wizard', step: admission.ready ? 3 : admission.step })}>
+          onClick={() => executeGuidanceAction({ type: 'open_wizard', step: admission.ready === false ? admission.step : 3 })}>
           {pickLocalized(FIRST_TASK_STATUS_COPY.recovery, i18n.language)}
         </button>
       </div>
