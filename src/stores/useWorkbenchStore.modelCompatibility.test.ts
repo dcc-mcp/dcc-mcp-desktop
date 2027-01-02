@@ -337,7 +337,7 @@ describe('workbench model/backend compatibility guards', () => {
         installedCommands: [],
         inventory: { probes: [], installed: [], pending: false },
       });
-      vi.spyOn(cuemeshClient, 'discoverModelCatalog').mockResolvedValue(publishedCatalog('sonnet'));
+      const discover = vi.spyOn(cuemeshClient, 'discoverModelCatalog').mockResolvedValue(publishedCatalog('sonnet'));
       vi.spyOn(useWorkbenchStore.getState(), 'refreshTraceLogs').mockResolvedValue();
       vi.spyOn(useWorkbenchStore.getState(), 'showToast').mockImplementation(() => {});
       useWorkbenchStore.setState({
@@ -351,6 +351,7 @@ describe('workbench model/backend compatibility guards', () => {
       await switching;
 
       expect(update).toHaveBeenCalledWith({ backend: 'claude-code', selectedRuntimeId: 'claude-code' });
+      expect(discover).toHaveBeenCalledWith('voxy-lead', 'personal_voxy-lead', 'claude-code', true);
     } finally {
       vi.useRealTimers();
     }
@@ -711,7 +712,7 @@ describe('workbench model/backend compatibility guards', () => {
       expect(toast).not.toHaveBeenCalledWith(i18n.t('composer.modelBackendMismatch'));
 
       await useWorkbenchStore.getState().selectThread('personal_voxy-lead');
-      expect(discover).toHaveBeenLastCalledWith('voxy-lead', 'personal_voxy-lead', 'claude-code');
+      expect(discover).toHaveBeenLastCalledWith('voxy-lead', 'personal_voxy-lead', 'claude-code', false);
     } finally {
       vi.useRealTimers();
     }
@@ -787,7 +788,7 @@ describe('workbench model/backend compatibility guards', () => {
         'codex-app-server',
       );
       await useWorkbenchStore.getState().selectThread('personal_voxy-lead');
-      expect(discover).toHaveBeenLastCalledWith('voxy-lead', 'personal_voxy-lead', 'codex');
+      expect(discover).toHaveBeenLastCalledWith('voxy-lead', 'personal_voxy-lead', 'codex', false);
 
       // Even if a stale sonnet catalog leaks back in, codex runtime protocol must block dispatch.
       useWorkbenchStore.setState({

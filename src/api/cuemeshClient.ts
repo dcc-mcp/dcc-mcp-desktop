@@ -466,6 +466,7 @@ export class CueMeshClient {
   private readonly modelRuntimes = new Map<string, CueMeshRuntimeEntry>();
   private readonly catalogReads = new Map<string, {
     identity: string;
+    refresh: boolean;
     request: Promise<SessionModelCatalog>;
   }>();
   private runtimeOrder = 0;
@@ -1275,14 +1276,15 @@ export class CueMeshClient {
     if (!sessionId || !usesSessionModels(agentId, runtime)) {
       return this.queryModelCatalog(agentId, sessionId, backendOverride, refresh);
     }
-    // A warm-up may take seconds. Share only concurrent reads, never results
-    // from a different account, runtime or an earlier point in a write.
-    const identity = JSON.stringify([agentId, backendOverride, refresh, runtime?.provider,
+    // A warm-up may take seconds. Share only concurrent reads with the same
+    // provider scope and refresh intent, never results from a different
+    // account, runtime, earlier point in a write, or non-forced background read.
+    const identity = JSON.stringify([agentId, backendOverride, runtime?.provider,
       runtime?.access_mode, runtime?.type, runtime?.entrypoints?.acp]);
     const existing = this.catalogReads.get(sessionId);
-    if (existing?.identity === identity) return existing.request;
+    if (existing?.identity === identity && (existing.refresh || !refresh)) return existing.request;
     const request = this.queryModelCatalog(agentId, sessionId, backendOverride, refresh);
-    this.catalogReads.set(sessionId, { identity, request });
+    this.catalogReads.set(sessionId, { identity, refresh, request });
     try {
       return await request;
     } finally {
