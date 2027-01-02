@@ -82,8 +82,8 @@ export function AgUiInteractiveCard({
   onOpenWebLink?: (url: string, label?: string) => void;
 }) {
   const { t } = useTranslation();
-  const send = spec.mode === 'send';
-  const canSubmit = send ? !!onSend : !!onDraftIntent;
+  const canSend = spec.mode === 'send' && Boolean(onSend);
+  const canSubmit = canSend || Boolean(onDraftIntent);
   const mounted = useRef(true);
   useLayoutEffect(() => {
     mounted.current = true;
@@ -120,15 +120,15 @@ export function AgUiInteractiveCard({
       onSelect={(option) => {
         if (!mounted.current || !canSubmit) return;
         setSelectedChoice(option.id);
-        if (!send) onDraftIntent?.({ edit: 'replace', text: option.id });
+        if (!canSend) onDraftIntent?.({ edit: 'replace', text: option.id });
       }}
       className="my-3"
     />;
-    if (!send) return card;
+    if (!canSend) return card;
     return <div>
       {card}
       <AgentSurfaceActionPill type="button" data-testid="ag-ui-choice-submit" label={t('composer.send')}
-        disabled={!canSubmit || !selectedChoice}
+        disabled={!selectedChoice}
         onClick={() => { if (mounted.current && selectedChoice) onSend?.(selectedChoice); }} />
     </div>;
   }
@@ -166,10 +166,10 @@ export function AgUiInteractiveCard({
             .map((f) => `${f.label}=${submitted[f.key]}`)
             .join('，');
           const text = `${spec.title ? `[${spec.title}] ` : ''}按以下参数执行：${summary}`;
-          if (send) onSend?.(text);
+          if (canSend) onSend?.(text);
           else onDraftIntent?.({ edit: 'replace', text });
         }}
-        labels={{ submit: send ? t('composer.send') : spec.submitLabel || '确认参数至对话框' }}
+        labels={{ submit: canSend ? t('composer.send') : spec.submitLabel || '确认参数至对话框' }}
         className="my-3"
       />
     );

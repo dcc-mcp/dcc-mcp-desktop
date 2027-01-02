@@ -938,13 +938,12 @@ const TurnItem = memo(function TurnItem({
                   openMediaInRightPane(url, title, media?.kind || 'image');
                 }}
                 onQuoteImageToChat={(url, label) => void captureBrowserImageToChat(url, label)}
-                onSelectAgUiChoice={(choiceText, mode) => {
-                  if (mode === 'send') {
-                    void sendPrompt(choiceText, undefined, { preservePendingInputs: true });
-                  } else {
-                    setComposerText(choiceText);
-                    showToast('已将选项填入对话框，可补充说明后发送');
-                  }
+                onSelectAgUiChoice={(choiceText) => {
+                  setComposerText(choiceText);
+                  showToast('已将选项填入对话框，可补充说明后发送');
+                }}
+                onSendAgUiChoice={(choiceText) => {
+                  void sendPrompt(choiceText, undefined, { preservePendingInputs: true });
                 }}
               />
             )}

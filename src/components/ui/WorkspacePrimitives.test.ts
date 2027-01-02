@@ -104,11 +104,52 @@ describe('released workspace controls', () => {
         type: 'form', mode: 'send', fields: [{ key: 'count', label: 'Count', type: 'number', defaultValue: 1 }],
       } })));
       const form = () => view!.root.findByType(AgentParameterForm).props;
+      expect(form().labels?.submit).toBe('composer.send');
       act(() => form().onChange('count', 3));
       expect(onSend).toHaveBeenCalledTimes(1);
       act(() => form().onSubmit(form().values));
       expect(onSend).toHaveBeenLastCalledWith(expect.stringContaining('Count=3'));
       expect(onDraftIntent).not.toHaveBeenCalled();
+    } finally { act(() => view?.unmount()); vi.unstubAllGlobals(); }
+  });
+
+  it('uses draft wording and draft staging when the host cannot send', () => {
+    const onDraftIntent = vi.fn();
+    const onSend = vi.fn();
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    let view: ReactTestRenderer | undefined;
+    try {
+      act(() => { view = create(h(AgUiInteractiveCard, { onDraftIntent, spec: {
+        type: 'choices', mode: 'send', options: [{ label: 'Large', value: 'large' }],
+      } })); });
+      expect(view!.root.findAllByProps({ 'data-testid': 'ag-ui-choice-submit' })).toHaveLength(0);
+      const choice = view!.root.findByType(AgentChoiceCard).props;
+      expect(choice.disabled).toBe(false);
+      act(() => choice.onSelect(choice.options[0]));
+      expect(onDraftIntent).toHaveBeenCalledExactlyOnceWith({ edit: 'replace', text: 'large' });
+
+      act(() => view!.update(h(AgUiInteractiveCard, { onDraftIntent, key: 'draft-only-form', spec: {
+        type: 'form', mode: 'send', fields: [{ key: 'count', label: 'Count', type: 'number', defaultValue: 1 }],
+      } })));
+      const form = () => view!.root.findByType(AgentParameterForm).props;
+      expect(form().disabled).toBe(false);
+      expect(form().labels?.submit).toBe('确认参数至对话框');
+      act(() => form().onSubmit(form().values));
+      expect(onDraftIntent).toHaveBeenLastCalledWith({ edit: 'replace', text: expect.stringContaining('Count=1') });
+
+      act(() => view!.update(h(AgUiInteractiveCard, { onSend, key: 'draft-spec-no-draft-handler', spec: {
+        type: 'form', mode: 'draft', fields: [{ key: 'count', label: 'Count', type: 'number', defaultValue: 1 }],
+      } })));
+      expect(form().disabled).toBe(true);
+      expect(form().labels?.submit).toBe('确认参数至对话框');
+      act(() => form().onSubmit(form().values));
+      expect(onSend).not.toHaveBeenCalled();
+
+      act(() => view!.update(h(AgUiInteractiveCard, { key: 'readonly-send-choice', spec: {
+        type: 'choices', mode: 'send', options: [{ label: 'Large', value: 'large' }],
+      } })));
+      expect(view!.root.findAllByProps({ 'data-testid': 'ag-ui-choice-submit' })).toHaveLength(0);
+      expect(view!.root.findByType(AgentChoiceCard).props.disabled).toBe(true);
     } finally { act(() => view?.unmount()); vi.unstubAllGlobals(); }
   });
 
