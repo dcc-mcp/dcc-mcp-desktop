@@ -3,6 +3,7 @@ import { create } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MobileConversationBar } from '../../components/mobile/MobileConversationBar';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
+import { sessionPolicyScope, useSessionPolicyStore, type SessionPolicy } from '../../stores/sessionPolicy';
 import { failedPanelTurn } from '../../stores/panelSendFailure';
 import type { ChatTurn, WorkbenchThread } from '../../types/workbench';
 import { RightMultiTabPane } from './RightMultiTabPane';
@@ -63,6 +64,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   act(() => { view?.unmount(); });
+  useSessionPolicyStore.getState().clear();
   useWorkbenchStore.setState(initial, true);
   vi.unstubAllGlobals();
 });
@@ -689,5 +691,100 @@ describe('mobile conversation and live author', () => {
     expect(text).toContain('chat.failure.workspaceRootDeniedHint');
     expect(text).not.toContain('chat.failure.genericHint');
     expect(text).not.toContain('Codex');
+  });
+
+  it.each(['hidden', 'expanded'] as const)(
+    'reclassifies generic failed turns as workspace_root_denied from same-scope policy readback on fresh and cold-start reload (%s mode)',
+    (mode) => {
+      const scope = sessionPolicyScope(id, lead)!;
+      const rejectedPolicy: SessionPolicy = {
+        account_id: 'account-1', session_id: id, provider: 'codex-app-server', revision: 2,
+        sync_state: 'rejected', desired: null, configured: null, effective: null,
+        revoked: false, proven_callable: false, rejection_reason: 'workspace_root_denied',
+        last_source: 'native_readback',
+        capabilities: {
+          provider: 'codex-app-server', can_readback_native: true, can_apply_permission_mode: true,
+          can_apply_sandbox: true, can_apply_approval_policy: true,
+          supported_permission_modes: ['read-only', 'workspace-write'],
+          supported_permission_aliases: [], supported_approval_policies: ['on-request', 'never'],
+          supported_sandboxes: ['read-only', 'workspace-write'],
+        },
+      };
+      // Real CueMesh + Codex rejects extra writable roots asynchronously with a
+      // generic run failure; only GET /policy carries rejection_reason.
+      const genericFailure = { ...turn('root-reloaded'), runStatus: 'failed' as const, errorText: 'Failed' };
+      useSessionPolicyStore.setState({
+        state: { scope, status: 'ready', policy: rejectedPolicy, choices: [], canSave: false, error: 'unverified' },
+        reviewRequest: null,
+      });
+      update({ reasoningDisplayMode: mode, showToast: vi.fn(), threads: [thread([genericFailure])] });
+      mount();
+
+      const card = view.root.findByProps({ 'data-testid': 'failed-turn-recovery-card' });
+      expect(card.findAllByType('button')).toHaveLength(0);
+      const text = JSON.stringify(view.toJSON());
+      expect(text).toContain('chat.failure.workspaceRootDeniedTitle');
+      expect(text).toContain('chat.failure.workspaceRootDeniedHint');
+      expect(text).not.toContain('chat.failure.genericHint');
+      expect(text).not.toContain('chat.failure.retryBtn');
+      expect(text).not.toContain('chat.startFreshBtn');
+      expect(text).not.toContain('chat.failure.copyDiagnostics');
+    },
+  );
+
+  it('does not leak another session or older failed turn into workspace_root_denied classification', () => {
+    const otherScope = sessionPolicyScope('other-session', lead)!;
+    const otherRejectedPolicy: SessionPolicy = {
+      account_id: 'account-1', session_id: 'other-session', provider: 'codex-app-server', revision: 2,
+      sync_state: 'rejected', desired: null, configured: null, effective: null,
+      revoked: false, proven_callable: false, rejection_reason: 'workspace_root_denied',
+      last_source: 'native_readback',
+      capabilities: {
+        provider: 'codex-app-server', can_readback_native: true, can_apply_permission_mode: true,
+        can_apply_sandbox: true, can_apply_approval_policy: true,
+        supported_permission_modes: ['read-only', 'workspace-write'],
+        supported_permission_aliases: [], supported_approval_policies: ['on-request', 'never'],
+        supported_sandboxes: ['read-only', 'workspace-write'],
+      },
+    };
+    const genericFailure = { ...turn('other-scope-failure'), runStatus: 'failed' as const, errorText: 'Failed' };
+    useSessionPolicyStore.setState({
+      state: { scope: otherScope, status: 'ready', policy: otherRejectedPolicy, choices: [], canSave: false, error: 'unverified' },
+      reviewRequest: null,
+    });
+    update({ reasoningDisplayMode: 'expanded', showToast: vi.fn(), threads: [thread([genericFailure])] });
+    mount();
+    expect(JSON.stringify(view.toJSON())).not.toContain('chat.failure.workspaceRootDeniedTitle');
+    expect(JSON.stringify(view.toJSON())).toContain('chat.failure.retryBtn');
+    act(() => { view.unmount(); });
+
+    // Even within the same session, an older failed turn before a newer turn keeps its own error.
+    const sameScope = sessionPolicyScope(id, lead)!;
+    useSessionPolicyStore.setState({
+      state: {
+        scope: sameScope,
+        status: 'ready',
+        policy: { ...otherRejectedPolicy, session_id: id },
+        choices: [],
+        canSave: false,
+        error: 'unverified',
+      },
+      reviewRequest: null,
+    });
+    const olderFailed = { ...turn('older-failed'), runStatus: 'failed' as const, errorText: 'HTTP 504 timeout' };
+    const latestFailed = { ...turn('latest-failed'), runStatus: 'failed' as const, errorText: 'Failed' };
+    update({ reasoningDisplayMode: 'expanded', showToast: vi.fn(), threads: [thread([olderFailed, latestFailed])] });
+    mount();
+    const cards = find({ 'data-testid': 'failed-turn-recovery-card' });
+    expect(cards).toHaveLength(2);
+    const collectText = (node: unknown): string => {
+      if (typeof node === 'string' || typeof node === 'number') return String(node);
+      if (!node || typeof node !== 'object') return '';
+      const children = (node as { children?: unknown[] }).children;
+      return Array.isArray(children) ? children.map(collectText).join(' ') : '';
+    };
+    expect(collectText(cards[0])).not.toContain('chat.failure.workspaceRootDeniedTitle');
+    expect(collectText(cards[1])).toContain('chat.failure.workspaceRootDeniedTitle');
+    expect(cards[1].findAllByType('button')).toHaveLength(0);
   });
 });

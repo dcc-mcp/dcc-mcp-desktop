@@ -573,4 +573,355 @@ describe('cold-start retry policy reconciliation', () => {
     expect(useSessionPolicyStore.getState().state.status).toBe('ready');
     expect(start).toHaveBeenCalledOnce();
   });
+
+  it('preserves the original failure card when refreshing a preloaded policy returns conflict', async () => {
+    setup(true, codexPolicy(2, false));
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith('/policy')) return new Response('{}', { status: 409 });
+      return policyFixtureResponse(url, init)
+        ?? Response.json(url.endsWith('/accounts/me')
+          ? { account_id: 'fixture', subject_id: 'operator', roles: ['owner'] }
+          : { sessions: [{ id: session, agent_id: owner.agentId, status: 'open' }] });
+    }));
+    const toast = vi.fn();
+    vi.spyOn(store.getState(), 'showToast').mockImplementation(toast);
+    const send = vi.spyOn(store.getState(), 'sendPrompt').mockResolvedValue(undefined);
+
+    await store.getState().retryFailedTurn('turn-341');
+
+    expect(send).not.toHaveBeenCalled();
+    expect(store.getState().threads[0].turns.map(turn => turn.errorText)).toEqual(['workspace_root_denied']);
+    expect(useSessionPolicyStore.getState().state.status).toBe('conflict');
+    expect(toast).toHaveBeenCalledOnce();
+  });
+
+  it('upgrades an async generic run failure to workspace_root_denied from post-turn policy readback', async () => {
+    const scope = sessionPolicyScope(session, owner.agentId)!;
+    let phase: 'before' | 'after' = 'before';
+    const initialPolicy = codexPolicy(1, false, 'effective');
+    const rejectedPolicy = codexPolicy(2, false, 'rejected');
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith('/policy')) {
+        const body = phase === 'before'
+          ? { ...initialPolicy, can_write: true }
+          : {
+              ...rejectedPolicy,
+              can_write: true,
+              last_receipt: {
+                sync_state: 'rejected',
+                reason: 'Codex broadened workspace-write sandbox with an extra writable root outside workspace',
+              },
+            };
+        return Response.json(body);
+      }
+      return policyFixtureResponse(url, init)
+        ?? Response.json(url.endsWith('/accounts/me')
+          ? { account_id: 'fixture', subject_id: 'operator', roles: ['owner'] }
+          : { sessions: [{ id: session, agent_id: owner.agentId, status: 'open' }] });
+    }));
+    await useSessionPolicyStore.getState().load(scope);
+    expect(useSessionPolicyStore.getState().state.status).toBe('ready');
+    vi.spyOn(cuemeshClient, 'startSessionRun').mockImplementation(async () => {
+      phase = 'after';
+      return { ...run, status: 'running' };
+    });
+    // Real CueMesh returns a generic terminal error without any root-denial phrase.
+    vi.spyOn(cuemeshClient, 'watchSessionRun').mockResolvedValue({
+      ...run, status: 'failed', error: 'Run failed',
+    });
+    store.setState({
+      threads: [{ ...thread(), running: false, activeRunId: undefined, turns: [] }],
+      composerText: 'first async denial',
+      draftsByThreadId: { [thread().id]: 'first async denial' },
+    });
+
+    await store.getState().sendPrompt();
+
+    expect(store.getState().threads[0].turns.at(-1)?.errorText).toBe('workspace_root_denied');
+    expect(useSessionPolicyStore.getState().state.policy?.rejection_reason).toBe('workspace_root_denied');
+  });
+
+  it.each([
+    ['workspace-write', 'never'],
+    ['read-only', 'on-request'],
+  ] as const)(
+    'guards sendPrompt on an existing %s/%s session while policy is loading without creating a failure row or auto-replaying, vs ready control',
+    async (sandbox, approval) => {
+      const scope = sessionPolicyScope(session, owner.agentId)!;
+      const values = { sandbox, permission_mode: sandbox, approval_policy: approval } as const;
+      const existingPolicy: SessionPolicy = {
+        ...codexPolicy(3, false, 'effective'),
+        desired: approval === 'never' ? values : null,
+        configured: approval === 'never' ? values : null,
+        effective: values,
+        execution_class: approval === 'never' ? 'scoped_non_interactive' : 'interactive_bounded',
+        capabilities: {
+          ...codexPolicy(3, false, 'effective').capabilities,
+          can_apply_scoped_non_interactive: true,
+          supported_scoped_non_interactive_sandboxes: ['read-only', 'workspace-write'],
+        },
+      };
+      const { reads } = setup(false, existingPolicy);
+      const historyTurns = [
+        { ...inputTurn(), id: 'hist-1', runId: 'run-h1', streaming: false, replyMarkdown: 'done 1' },
+        { ...inputTurn(), id: 'hist-2', runId: 'run-h2', streaming: false, replyMarkdown: 'done 2' },
+      ];
+      const start = vi.spyOn(cuemeshClient, 'startSessionRun').mockResolvedValue(run);
+      vi.spyOn(cuemeshClient, 'watchSessionRun').mockResolvedValue({ ...run, status: 'completed' });
+      const toast = vi.fn();
+      vi.spyOn(store.getState(), 'showToast').mockImplementation(toast);
+
+      useSessionPolicyStore.setState({
+        state: { scope, status: 'loading', policy: null, choices: [], canSave: false, error: null },
+        reviewRequest: null,
+      });
+      store.setState({
+        threads: [{ ...thread(), running: false, activeRunId: undefined, turns: historyTurns }],
+        composerText: 'wait for policy',
+        draftsByThreadId: { [thread().id]: 'wait for policy' },
+      });
+
+      await store.getState().sendPrompt();
+
+      expect(reads()).toBe(0);
+      expect(start).not.toHaveBeenCalled();
+      expect(toast).not.toHaveBeenCalled();
+      expect(store.getState().composerText).toBe('wait for policy');
+      expect(store.getState().threads[0].turns).toHaveLength(2);
+      expect(store.getState().threads[0].turns.some(t => Boolean(t.errorText))).toBe(false);
+
+      // Settling to ready never auto-replays the blocked attempt.
+      await useSessionPolicyStore.getState().load(scope);
+      expect(useSessionPolicyStore.getState().state.status).toBe('ready');
+      expect(start).not.toHaveBeenCalled();
+      expect(store.getState().composerText).toBe('wait for policy');
+
+      // Ready control dispatches once.
+      const beforeReadySend = reads();
+      await store.getState().sendPrompt();
+      expect(reads()).toBeGreaterThanOrEqual(beforeReadySend + 1);
+      expect(start).toHaveBeenCalledOnce();
+    },
+  );
+});
+
+describe('prepareEmptyTimeline cold-start timing and guards', () => {
+  const agentId = 'voxy-lead';
+  const sessionId = `personal_${agentId}`;
+  const personalThread = (): WorkbenchThread => ({
+    id: sessionId, cuemeshSessionId: sessionId, agentId, title: 'Personal',
+    running: false, eventCursor: 0, updatedAt: '', turns: [],
+  });
+  const managedRuntime = {
+    agent_id: agentId, name: 'Codex', provider: 'codex', type: 'codex', available: true,
+    entrypoints: { acp: { protocol: 'codex-app-server', permission_provider: 'codex-app-server', transport: 'command', available: true, configured: true } },
+  };
+  const managedAgent = { id: agentId, name: 'Voxy', can_chat: true, available: true };
+  const rev0Policy = (): SessionPolicy => ({
+    account_id: 'default', session_id: sessionId, provider: 'codex-app-server', revision: 0,
+    sync_state: 'declared', desired: null, configured: null, effective: null,
+    revoked: false, proven_callable: false, can_write: true,
+    capabilities: {
+      provider: 'codex-app-server', can_readback_native: true, can_apply_permission_mode: true,
+      can_apply_sandbox: true, can_apply_approval_policy: true, can_apply_scoped_non_interactive: true,
+      supported_permission_modes: ['read-only', 'workspace-write'],
+      supported_permission_aliases: ['plan', 'approval'],
+      supported_approval_policies: ['on-request', 'never'],
+      supported_scoped_non_interactive_sandboxes: ['read-only', 'workspace-write'],
+      supported_sandboxes: ['read-only', 'workspace-write'],
+    },
+  });
+  const rev1Policy = (): SessionPolicy => ({
+    ...rev0Policy(), revision: 1, sync_state: 'configured', last_source: 'http',
+    desired: { permission_mode: 'approval' },
+    configured: { permission_mode: 'workspace-write', sandbox: 'workspace-write', approval_policy: 'on-request' },
+  });
+
+  function setupPersonal(policyResponse?: { status: number; body?: unknown }) {
+    const connection = cuemeshClient.getConnectionRevision();
+    const scope = { sessionId, agentId, connectionRevision: connection };
+    let rev = 0;
+    let puts = 0;
+    vi.spyOn(platform, 'usesManagedCueMeshOrigin').mockReturnValue(true);
+    vi.spyOn(cuemeshClient, 'getBaseUrl').mockReturnValue('http://127.0.0.1:4100');
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith('/policy')) {
+        if (policyResponse) {
+          return new Response(JSON.stringify(policyResponse.body ?? {}), { status: policyResponse.status });
+        }
+        if (init?.method === 'PUT') {
+          puts++;
+          rev = 1;
+          return Response.json(rev1Policy());
+        }
+        return Response.json(rev === 0 ? rev0Policy() : rev1Policy());
+      }
+      if (url.endsWith('/accounts/me')) {
+        return Response.json({
+          account_id: 'default', subject_id: 'local-owner', roles: ['owner'],
+          auth_method: 'loopback', scopes: ['*'],
+        });
+      }
+      if (url.endsWith('/sessions')) {
+        return Response.json({ sessions: [{ id: sessionId, agent_id: agentId, status: 'open' }] });
+      }
+      return policyFixtureResponse(url, init) ?? new Response('{}', { status: 404 });
+    }));
+    store.setState({
+      activeThreadId: sessionId, activeAgentId: agentId, leadAgentId: agentId,
+      threads: [personalThread()], composerText: 'hello first turn', composerVoiceMeta: null,
+      draftsByThreadId: { [sessionId]: 'hello first turn' }, draftGeneration: 1,
+      cuemeshAgents: [managedAgent as never], cuemeshRuntimes: [managedRuntime as never],
+      modelCatalog: publishedCatalog('qa'), cuemeshOnline: true,
+      liveRosterRevision: connection, bootstrapPhase: 'ready', runtimeChangePending: false,
+      pendingModelWrite: null, pendingApprovalsBySession: {}, permissionMode: 'approval',
+    });
+    return { scope, connection, puts: () => puts };
+  }
+
+  afterEach(() => {
+    useSessionPolicyStore.getState().clear();
+  });
+
+  it('admits the first send both when the shield read settles before timeline(limit=1) returns and when it stays pending', async () => {
+    for (const settleBeforeTimeline of [true, false]) {
+      const { scope, puts } = setupPersonal();
+      useSessionPolicyStore.setState({
+        state: { scope, status: 'loading', policy: null, choices: [], canSave: false, error: null },
+        reviewRequest: null,
+      });
+      let resolveTimeline!: (val: unknown) => void;
+      vi.spyOn(cuemeshClient, 'getPersonalTimeline').mockImplementation(() => new Promise(resolve => {
+        resolveTimeline = resolve;
+      }) as never);
+      const start = vi.spyOn(cuemeshClient, 'startPersonalRun').mockResolvedValue({ ...run, session_id: sessionId });
+      vi.spyOn(cuemeshClient, 'watchSessionRun').mockResolvedValue({ ...run, session_id: sessionId, status: 'completed' });
+
+      const pending = submitDirectText(store.getState().sendPrompt);
+      await vi.waitFor(() => expect(cuemeshClient.getPersonalTimeline).toHaveBeenCalledOnce());
+      if (settleBeforeTimeline) {
+        useSessionPolicyStore.setState({
+          state: { scope, status: 'ready', policy: rev0Policy(), choices: ['approval', 'plan'], canSave: true, error: null },
+          reviewRequest: null,
+        });
+      }
+      resolveTimeline({
+        session: { id: sessionId, agent_id: agentId, status: 'open' },
+        total_messages: 0, has_more: false, messages: [],
+      });
+      await pending;
+
+      expect(puts()).toBe(1);
+      expect(start).toHaveBeenCalledOnce();
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('admits the first send when a legacy 404 shield read settles during timeline(limit=1)', async () => {
+    const { scope, puts } = setupPersonal({ status: 404 });
+    useSessionPolicyStore.setState({
+      state: { scope, status: 'loading', policy: null, choices: [], canSave: false, error: null },
+      reviewRequest: null,
+    });
+    let resolveTimeline!: (val: unknown) => void;
+    vi.spyOn(cuemeshClient, 'getPersonalTimeline').mockImplementation(() => new Promise(resolve => {
+      resolveTimeline = resolve;
+    }) as never);
+    const start = vi.spyOn(cuemeshClient, 'startPersonalRun').mockResolvedValue({ ...run, session_id: sessionId });
+    vi.spyOn(cuemeshClient, 'watchSessionRun').mockResolvedValue({ ...run, session_id: sessionId, status: 'completed' });
+
+    const pending = submitDirectText(store.getState().sendPrompt);
+    await vi.waitFor(() => expect(cuemeshClient.getPersonalTimeline).toHaveBeenCalledOnce());
+    useSessionPolicyStore.setState({
+      state: { scope, status: 'unsupported', policy: null, choices: [], canSave: false, error: 'legacy' },
+      reviewRequest: null,
+    });
+    resolveTimeline({
+      session: { id: sessionId, agent_id: agentId, status: 'open' },
+      total_messages: 0, has_more: false, messages: [],
+    });
+    await pending;
+
+    expect(puts()).toBe(0);
+    expect(start).toHaveBeenCalledOnce();
+  });
+
+  it.each(['unavailable', 'revoked', 'conflict'] as const)(
+    'does not relax prepareEmptyTimeline when prior policy state was %s',
+    async (priorStatus) => {
+      const { scope } = setupPersonal();
+      useSessionPolicyStore.setState({
+        state: { scope, status: priorStatus, policy: null, choices: [], canSave: false, error: priorStatus },
+        reviewRequest: null,
+      });
+      let resolveTimeline!: (val: unknown) => void;
+      vi.spyOn(cuemeshClient, 'getPersonalTimeline').mockImplementation(() => new Promise(resolve => {
+        resolveTimeline = resolve;
+      }) as never);
+      const start = vi.spyOn(cuemeshClient, 'startPersonalRun').mockResolvedValue({ ...run, session_id: sessionId });
+
+      const pending = submitDirectText(store.getState().sendPrompt);
+      await vi.waitFor(() => expect(cuemeshClient.getPersonalTimeline).toHaveBeenCalledOnce());
+      // Even if another observer writes rev-0 ready mid-flight, an error prior must stay blocked.
+      useSessionPolicyStore.setState({
+        state: { scope, status: 'ready', policy: rev0Policy(), choices: ['approval', 'plan'], canSave: true, error: null },
+        reviewRequest: null,
+      });
+      resolveTimeline({
+        session: { id: sessionId, agent_id: agentId, status: 'open' },
+        total_messages: 0, has_more: false, messages: [],
+      });
+      await pending;
+
+      expect(start).not.toHaveBeenCalled();
+    },
+  );
+
+  it('aborts prepareEmptyTimeline on draft edits, session switch, permission update, and duplicate send', async () => {
+    for (const mutation of ['edit', 'session', 'permission', 'duplicate'] as const) {
+      const { scope } = setupPersonal();
+      useSessionPolicyStore.setState({
+        state: { scope, status: 'loading', policy: null, choices: [], canSave: false, error: null },
+        reviewRequest: null,
+      });
+      let resolveTimeline!: (val: unknown) => void;
+      vi.spyOn(cuemeshClient, 'getPersonalTimeline').mockImplementation(() => new Promise(resolve => {
+        resolveTimeline = resolve;
+      }) as never);
+      const start = vi.spyOn(cuemeshClient, 'startPersonalRun').mockResolvedValue({ ...run, session_id: sessionId });
+      vi.spyOn(cuemeshClient, 'watchSessionRun').mockResolvedValue({ ...run, session_id: sessionId, status: 'completed' });
+
+      const first = submitDirectText(store.getState().sendPrompt);
+      await vi.waitFor(() => expect(cuemeshClient.getPersonalTimeline).toHaveBeenCalledOnce());
+      let second: Promise<void> | undefined;
+      if (mutation === 'edit') {
+        store.setState({ composerText: 'edited draft' });
+      } else if (mutation === 'session') {
+        store.setState({ activeThreadId: 'other-thread' });
+      } else if (mutation === 'permission') {
+        useSessionPolicyStore.setState({
+          state: { scope, status: 'ready', policy: rev1Policy(), choices: ['approval', 'plan'], canSave: true, error: null },
+          reviewRequest: null,
+        });
+      } else {
+        second = submitDirectText(store.getState().sendPrompt);
+      }
+      resolveTimeline({
+        session: { id: sessionId, agent_id: agentId, status: 'open' },
+        total_messages: 0, has_more: false, messages: [],
+      });
+      await first;
+      if (second) await second;
+
+      if (mutation === 'duplicate') {
+        expect(start).toHaveBeenCalledOnce();
+      } else {
+        expect(start).not.toHaveBeenCalled();
+      }
+      vi.restoreAllMocks();
+    }
+  });
 });

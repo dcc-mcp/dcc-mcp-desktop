@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import test from 'node:test';
-import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import esbuild from 'esbuild';
@@ -56,9 +55,9 @@ const bundlePromise = esbuild.build({
   }],
 }).then(result => import(`data:text/javascript;base64,${Buffer.from(result.outputFiles[0].text).toString('base64')}`));
 
-function policyPayload(sessionId, revision) {
+function policyPayload(sessionId, revision, accountId = 'account-1') {
   return {
-    session_id: sessionId, account_id: 'account-1', provider: 'codex-app-server', revision,
+    session_id: sessionId, account_id: accountId, provider: 'codex-app-server', revision,
     sync_state: 'effective', desired: null, configured: null,
     effective: { sandbox: 'read-only', permission_mode: 'read-only', approval_policy: 'on-request' },
     revoked: false, proven_callable: true, last_source: 'native_readback',
@@ -73,7 +72,9 @@ function policyPayload(sessionId, revision) {
 }
 
 test('a transient policy outage recovers on a real local service without leaking across sessions', async () => {
-  const states = new Map([['session-a', 503], ['session-b', 200]]);
+  const states = new Map([['session-a', 503], ['session-b', 200], ['session-legacy', 404]]);
+  let activeAccount = 'account-1';
+  let payloadAccountOverride = null;
   const requests = [];
   const server = http.createServer((req, res) => {
     const pathname = new URL(req.url || '/', 'http://127.0.0.1').pathname;
@@ -85,7 +86,7 @@ test('a transient policy outage recovers on a real local service without leaking
     }
     if (pathname === '/api/v1/accounts/me') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ account_id: 'account-1', subject_id: 'operator', roles: ['owner'] }));
+      res.end(JSON.stringify({ account_id: activeAccount, subject_id: 'operator', roles: ['owner'] }));
       return;
     }
     if (pathname === '/api/v1/sessions') {
@@ -94,6 +95,7 @@ test('a transient policy outage recovers on a real local service without leaking
         sessions: [
           { id: 'session-a', agent_id: 'lead', status: 'open' },
           { id: 'session-b', agent_id: 'lead', status: 'open' },
+          { id: 'session-legacy', agent_id: 'lead', status: 'open' },
         ],
       }));
       return;
@@ -103,7 +105,9 @@ test('a transient policy outage recovers on a real local service without leaking
       const id = decodeURIComponent(match[1]);
       const status = states.get(id) ?? 200;
       res.writeHead(status, { 'Content-Type': 'application/json' });
-      res.end(status === 200 ? JSON.stringify(policyPayload(id, status === 200 && id === 'session-a' ? 2 : 1)) : '{}');
+      res.end(status === 200
+        ? JSON.stringify(policyPayload(id, id === 'session-a' ? 2 : 1, payloadAccountOverride ?? activeAccount))
+        : '{}');
       return;
     }
     res.writeHead(404);
@@ -117,16 +121,25 @@ test('a transient policy outage recovers on a real local service without leaking
     const revision = cuemeshClient.getConnectionRevision();
     const scopeA = { sessionId: 'session-a', agentId: 'lead', connectionRevision: revision };
     const scopeB = { sessionId: 'session-b', agentId: 'lead', connectionRevision: revision };
+    const scopeLegacy = { sessionId: 'session-legacy', agentId: 'lead', connectionRevision: revision };
 
+    // 503 is a transient outage (unavailable), distinct from a verified 404 legacy host.
     const outage = await useSessionPolicyStore.getState().load(scopeA);
     assert.equal(outage.status, 'unavailable');
     assert.equal(outage.error, 'unavailable');
 
+    const legacy = await useSessionPolicyStore.getState().load(scopeLegacy);
+    assert.equal(legacy.status, 'unsupported');
+    assert.equal(legacy.error, 'legacy');
+    assert.equal(legacy.policy, null);
+
+    // Other sessions remain unaffected while session-a is unavailable.
     const other = await useSessionPolicyStore.getState().load(scopeB);
     assert.equal(other.status, 'ready');
     assert.equal(other.error, null);
     assert.equal(other.policy.session_id, 'session-b');
 
+    // Once the local service recovers, session-a loads cleanly.
     states.set('session-a', 200);
     const recovered = await useSessionPolicyStore.getState().load(scopeA);
     assert.equal(recovered.status, 'ready');
@@ -134,9 +147,23 @@ test('a transient policy outage recovers on a real local service without leaking
     assert.equal(recovered.policy.session_id, 'session-a');
     assert.equal(recovered.policy.revision, 2);
 
+    // Cross-account isolation: a policy payload for a different account must fail closed.
+    activeAccount = 'account-2';
+    payloadAccountOverride = 'account-1';
+    const mismatched = await useSessionPolicyStore.getState().load(scopeB);
+    assert.equal(mismatched.status, 'stale');
+    assert.equal(mismatched.error, 'stale');
+    assert.equal(mismatched.policy, null);
+
+    // Once account-2 reads its own payload, it succeeds without leaking account-1 state.
+    payloadAccountOverride = null;
+    const secondAccount = await useSessionPolicyStore.getState().load(scopeB);
+    assert.equal(secondAccount.status, 'ready');
+    assert.equal(secondAccount.policy.account_id, 'account-2');
+
     assert.ok(requests.length > 0);
     assert.ok(requests.every(([method]) => method === 'GET'));
-    assert.equal(requests.filter(([, p]) => p.includes('/policy')).length, 3);
+    assert.equal(requests.filter(([, p]) => p.includes('/policy')).length, 6);
     useSessionPolicyStore.getState().clear();
   } finally {
     await new Promise(resolve => server.close(resolve));

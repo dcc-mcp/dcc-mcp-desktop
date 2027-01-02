@@ -59,6 +59,7 @@ import {
   resolvePersonalSessionId,
 } from '../../config/workspaceModes';
 import {
+  canInitializeEmptyPersonalTimeline,
   captureDraftGuard,
   queuedForThread,
   currentRunReview,
@@ -119,7 +120,7 @@ import { FocusComposer, FocusToolbar } from '../../vendor/conversation/FocusComp
 import '../../vendor/conversation/focus-composer.css';
 import { ComposerBuddy } from './composer/ComposerBuddy';
 import { usePermissionStatus } from './composer/PermissionStatus';
-import { useSessionPolicyStore } from '../../stores/sessionPolicy';
+import { sameSessionPolicyScope, sessionPolicyScope, useSessionPolicyStore } from '../../stores/sessionPolicy';
 import { sendForegroundPrompt } from '../../stores/foregroundPolicy';
 import { currentLinkedDcc, linkedDcc } from '../../platform/linkedDcc';
 import { cuemeshClient } from '../../api/cuemeshClient';
@@ -955,10 +956,25 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
     cuemeshRuntimes.find(runtime => runtime.agent_id === (activeThread?.agentId ?? activeAgentId)) as AgentRuntime | undefined,
   );
   const review = currentRunReview(activeThread);
+  const policySession = activeThread?.isDraft || activeThread?.id !== activeThreadId
+    ? null : activeThread?.cuemeshSessionId ?? null;
+  const policyScope = sessionPolicyScope(policySession, pickerAgent);
+  const sessionPolicyState = useSessionPolicyStore(state => state.state);
+  // While an idle existing session's cold-start policy read is in flight,
+  // disable sending so a click cannot manufacture a persistent local failure row.
+  const policyLoadingBlocksSend = Boolean(
+    !isRunning &&
+    !liveControls.ownsChat &&
+    policyScope &&
+    sameSessionPolicyScope(policyScope, sessionPolicyState.scope) &&
+    sessionPolicyState.status === 'loading' &&
+    !canInitializeEmptyPersonalTimeline(workbench, activeThread, policyScope.connectionRevision),
+  );
   const canSend =
     !pendingChoice &&
     !review && !pendingFiles.some(file => file.readState) && !pendingImages.some(image => image.uploadState === 'uploading') &&
     !chatUnsupported &&
+    !policyLoadingBlocksSend &&
     !externalRefsLoading &&
     !externalRefsFailed &&
     (inputText.trim().length > 0 ||
@@ -1001,7 +1017,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
   );
 
   const handleSubmitWithExternalRefs = useCallback(async () => {
-    if (chatUnsupported) return;
+    if (chatUnsupported || policyLoadingBlocksSend) return;
     const draftKey = resolveExternalRefDraftKey(useWorkbenchStore.getState().activeThreadId);
     const prepared = preparePromptWithExternalRefs(draftKey);
     if (!prepared.ready) return;
@@ -1011,7 +1027,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
       return;
     }
     await sendForegroundPrompt();
-  }, [chatUnsupported, preparePromptWithExternalRefs, setComposerText, sendPrompt]);
+  }, [chatUnsupported, policyLoadingBlocksSend, preparePromptWithExternalRefs, setComposerText, sendPrompt]);
 
   const handleQueueWithExternalRefs = useCallback(() => {
     if (chatUnsupported) return;
@@ -1336,11 +1352,11 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
   const displayedTone = effortTone(effortScale(modelCatalog.efforts).levels, modelCatalog.currentEffort);
   const modelTriggerName = t('runtimePicker.open', { model: [runtimeLabel, displayedModel, displayedEffort].filter(Boolean).join(' · ') })
     + (modelStatus ? ' · ' + modelStatus : '');
-  const sendTitle = submitMode
-    ? `${t(isRunning ? 'composer.parallel' : 'composer.send')} (${submitShortcut(submitMode)})`
-    : isRunning ? t('composer.parallel') : t('composer.sendTooltip');
-  const policySession = activeThread?.isDraft || activeThread?.id !== activeThreadId
-    ? null : activeThread?.cuemeshSessionId ?? null;
+  const sendTitle = policyLoadingBlocksSend
+    ? t('executionPolicy.status.loading')
+    : submitMode
+      ? `${t(isRunning ? 'composer.parallel' : 'composer.send')} (${submitShortcut(submitMode)})`
+      : isRunning ? t('composer.parallel') : t('composer.sendTooltip');
   const permission = usePermissionStatus(policySession, pickerAgent, liveControls.ownsChat || !!selectedPlan,
     liveControls.activePermission);
   const permissionTitle = [permission.title, permission.label].filter(Boolean).join(' · ');
@@ -2963,6 +2979,8 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
                 <button
                   type="button"
                   disabled={!canSend}
+                  aria-busy={policyLoadingBlocksSend || undefined}
+                  data-policy-loading={policyLoadingBlocksSend ? 'true' : undefined}
                   onClick={() => {
                     if (!dictation.readyToSubmit(activeThreadId, composerText)) return;
                     const directSlash = matchExactSlashCommand(composerText);
@@ -2986,7 +3004,14 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
                   }`}
                   title={sendTitle}
                 >
-                  {isRunning && canSend ? (
+                  {policyLoadingBlocksSend ? (
+                    <>
+                      {chatSkin === 'antigravity-studio' && (
+                        <span className="hidden text-[11.5px] font-semibold sm:inline">{t('composer.send')}</span>
+                      )}
+                      <LoaderCircle size={14} className="animate-spin motion-reduce:animate-none" />
+                    </>
+                  ) : isRunning && canSend ? (
                     <>
                       <span className="text-[11px] font-semibold">{t('composer.parallel')}</span>
                       <ArrowUp size={13.5} strokeWidth={2.3} />

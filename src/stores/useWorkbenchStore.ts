@@ -3135,6 +3135,24 @@ function localChatProvider(state: WorkbenchState, agentId: string, connection: n
   return policyProviderForRuntime(state.cuemeshAgents.find(agent => agent.id === agentId) as Agent | undefined, runtime);
 }
 
+/** True when an empty personal timeline on a local managed provider can run
+ * first-send policy initialization even while the shield's initial read is in flight. */
+export function canInitializeEmptyPersonalTimeline(
+  state: Pick<WorkbenchState, 'leadAgentId' | 'cuemeshAgents' | 'cuemeshRuntimes' | 'liveRosterRevision' | 'cuemeshOnline' | 'runtimeChangePending'>,
+  thread: Pick<WorkbenchThread, 'isDraft' | 'agentId' | 'cuemeshSessionId' | 'turns' | 'running' | 'activeRunId'> | null | undefined,
+  connection: number,
+): boolean {
+  if (!thread || thread.isDraft || thread.turns.length > 0 || thread.running || thread.activeRunId) return false;
+  const { agentId, cuemeshSessionId: sessionId } = thread;
+  return Boolean(
+    sessionId &&
+    agentId &&
+    sessionId === personalProjectSession(agentId) &&
+    agentId === state.leadAgentId &&
+    localChatProvider(state as WorkbenchState, agentId, connection),
+  );
+}
+
 async function initializeLocalChatPolicy(
   get: () => WorkbenchState, sessionId: string, agentId: string, connection: number, ownerCurrent = () => true,
 ) {
@@ -3181,19 +3199,26 @@ async function prepareEmptyTimeline(
   pendingDraftSubmissions.add(sessionId);
   try {
     const timeline = await cuemeshClient.getPersonalTimeline(agentId, { limit: 1 }).catch(() => null);
-    // The shield's cold-start policy read (loading -> ready at revision 0) can
-    // replace the store snapshot while this timeline request is in flight. The
-    // editor, session, and run state are unchanged, so keep the first click.
+    // The shield's cold-start policy read (idle/loading -> ready at revision 0,
+    // or idle/loading -> verified legacy 404) can replace the store snapshot
+    // while this timeline request is in flight. Never relax transitions from
+    // unavailable, revoked, conflict, or other error states.
+    const scope = { sessionId, agentId, connectionRevision: connection };
+    const priorCold = prior.status === 'idle' ||
+      (prior.status === 'loading' && sameSessionPolicyScope(scope, prior.scope));
     const policy = useSessionPolicyStore.getState().state;
-    const coldShieldRead = sameSessionPolicyScope({ sessionId, agentId, connectionRevision: connection }, policy.scope) &&
-      policy.status === 'ready' && policy.policy?.revision === 0 &&
-      policy.policy.session_id === sessionId &&
-      (policy.policy.sync_state === 'declared' || policy.policy.sync_state === 'effective') &&
-      !policy.policy.configured && !policy.policy.desired;
-    if (!current() || policy !== prior && !coldShieldRead) return false;
+    const coldShieldRead = priorCold && sameSessionPolicyScope(scope, policy.scope) && (
+      (policy.status === 'ready' && policy.policy?.revision === 0 &&
+        policy.policy.session_id === sessionId &&
+        (policy.policy.sync_state === 'declared' || policy.policy.sync_state === 'effective') &&
+        !policy.policy.configured && !policy.policy.desired) ||
+      (policy.status === 'unsupported' && policy.error === 'legacy' && !policy.policy)
+    );
+    if (!current() || (policy !== prior && !coldShieldRead)) return false;
     if (!timeline || timeline.session?.id !== sessionId || timeline.session.agent_id !== agentId ||
         timeline.session.status !== 'open' || timeline.total_messages !== 0 || timeline.has_more !== false ||
         !Array.isArray(timeline.messages) || timeline.messages.length) return true;
+    if (policy.status === 'unsupported' && policy.error === 'legacy' && !policy.policy) return current();
     await initializeLocalChatPolicy(get, sessionId, agentId, connection, current);
     const initialized = useSessionPolicyStore.getState().state;
     return current() && initialized.scope?.sessionId === sessionId && initialized.scope.agentId === agentId &&
@@ -3231,10 +3256,28 @@ function captureDispatchPolicy(
   };
   return {
     isCurrent,
-    async refreshAfterTurn() {
+    async refreshAfterTurn(forceForFailure = false) {
       // Native readback advances the revision even when the saved choice is unchanged.
       if (scoped && selected.status === 'ready' && useWorkbenchStore.getState().activeThreadId === id && isCurrent()) {
         await useSessionPolicyStore.getState().load(selected.scope);
+        return;
+      }
+      // A newly materialized draft or cold-start turn can fail asynchronously
+      // after native readback rejects an extra writable root. Read the bound
+      // policy once on failure so the card can classify the closed denial code.
+      if (forceForFailure) {
+        const scope = sessionPolicyScope(sessionId, agentId);
+        const now = useWorkbenchStore.getState();
+        const active = now.threads.find(t => t.id === id);
+        const nowPolicy = useSessionPolicyStore.getState().state;
+        const alreadyScopedReady = Boolean(
+          scope && sameSessionPolicyScope(nowPolicy.scope, scope) && nowPolicy.status === 'ready',
+        );
+        if (scope && scope.connectionRevision === connection && now.activeThreadId === id &&
+            active?.agentId === agentId && active.cuemeshSessionId === sessionId &&
+            (alreadyScopedReady || localChatProvider(now, agentId, connection))) {
+          await useSessionPolicyStore.getState().load(scope);
+        }
       }
     },
     async resolve(engineChange = false) {
@@ -3260,6 +3303,51 @@ function captureDispatchPolicy(
       return result.permission_mode;
     },
   };
+}
+
+function applyScopedRootDenialToFailedTurn(
+  set: (fn: (s: WorkbenchState) => Partial<WorkbenchState>) => void,
+  threadId: string,
+  sessionId: string,
+  agentId: string,
+  turnId: string,
+  connection: number,
+) {
+  const refreshed = useSessionPolicyStore.getState().state;
+  const scope = { sessionId, agentId, connectionRevision: connection };
+  if (
+    !sameSessionPolicyScope(refreshed.scope, scope) ||
+    refreshed.policy?.session_id !== sessionId ||
+    refreshed.policy.sync_state !== 'rejected' ||
+    refreshed.policy.rejection_reason !== WORKSPACE_ROOT_DENIED_CODE
+  ) return;
+  set((s) => ({
+    threads: s.threads.map((t) => {
+      if (t.id !== threadId || t.cuemeshSessionId !== sessionId || t.agentId !== agentId) return t;
+      let changed = false;
+      const turns = t.turns.map((tr) => {
+        if (tr.id !== turnId || tr.streaming || tr.runStatus !== 'failed' || tr.errorText === WORKSPACE_ROOT_DENIED_CODE) {
+          return tr;
+        }
+        changed = true;
+        if (tr.runId) {
+          persistRunTrace(tr.runId, {
+            agentRequestId: tr.agentRequestId,
+            sessionId: t.cuemeshSessionId,
+            thoughtDurationSec: tr.thoughtDurationSec,
+            steps: tr.steps,
+            modelUsed: tr.modelUsed,
+            effortUsed: tr.effortUsed,
+            errorText: WORKSPACE_ROOT_DENIED_CODE,
+            failedAtMs: tr.failedAtMs,
+            runStatus: tr.runStatus,
+          });
+        }
+        return { ...tr, errorText: WORKSPACE_ROOT_DENIED_CODE };
+      });
+      return changed ? { ...t, turns } : t;
+    }),
+  }));
 }
 
 function dccInventoryFailedMessage() {
@@ -6706,14 +6794,20 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     // A permission choice is preflight, not a conversation turn. Preserve
     // every pending input and the original title until the operator decides.
     const reviewScope = { sessionId, agentId, connectionRevision: connection };
-    if (direct && !foreground && !draft && !panel && !plan && !useOwnInputs && overrideText === undefined &&
-        !state.composerVoiceMeta && !dccRun.target && !dccRefs.length && !thread.turns.length && !thread.running &&
-        sessionId === personalProjectSession(agentId) && agentId === state.leadAgentId &&
-        localChatProvider(state, agentId, connection) &&
-        !(await prepareEmptyTimeline(get, state, thread, connection))) return;
+    const shouldPrepareEmptyTimeline = direct && !foreground && !draft && !panel && !plan && !useOwnInputs &&
+      overrideText === undefined && !state.composerVoiceMeta && !dccRun.target && !dccRefs.length &&
+      canInitializeEmptyPersonalTimeline(state, thread, connection);
+    if (shouldPrepareEmptyTimeline && !(await prepareEmptyTimeline(get, state, thread, connection))) return;
+    // Block direct sends while an existing session's cold-start policy read
+    // is still in flight: retain the draft, emit no local failure row, and
+    // do not auto-replay once the policy settles.
+    const cachedPolicy = useSessionPolicyStore.getState().state;
+    if (!draft && !shouldPrepareEmptyTimeline && cachedPolicy.status === 'loading' &&
+        sameSessionPolicyScope(cachedPolicy.scope, reviewScope)) {
+      return;
+    }
     // Recover a transient cold-start read outage on explicit Send before
     // capturing the dispatch policy; keep revoked, rejected, and forbidden states blocked.
-    const cachedPolicy = useSessionPolicyStore.getState().state;
     if (!draft && cachedPolicy.status === 'unavailable' && cachedPolicy.error === 'unavailable' &&
         sameSessionPolicyScope(cachedPolicy.scope, reviewScope)) {
       await useSessionPolicyStore.getState().load(reviewScope);
@@ -7561,7 +7655,10 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       const heldWrite = applyRequested && !get().pendingModelWrite;
       if (heldWrite) set({ pendingModelWrite: agentId });
       try {
-        await policy.refreshAfterTurn();
+        await policy.refreshAfterTurn(finalRun.status === 'failed');
+        if (finalRun.status === 'failed') {
+          applyScopedRootDenialToFailedTurn(set, thread.id, sessionId, agentId, turnId, connection);
+        }
       } finally {
         if (heldWrite && get().pendingModelWrite === agentId) set({ pendingModelWrite: null });
       }
@@ -7865,6 +7962,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     }
     const steerScope = sessionPolicyScope(activeThread.cuemeshSessionId, activeThread.agentId);
     const cachedSteerPolicy = useSessionPolicyStore.getState().state;
+    if (steerScope && cachedSteerPolicy.status === 'loading' &&
+        sameSessionPolicyScope(cachedSteerPolicy.scope, steerScope)) {
+      restoreOriginatingDraft();
+      return;
+    }
     if (steerScope && cachedSteerPolicy.status === 'unavailable' && cachedSteerPolicy.error === 'unavailable' &&
         sameSessionPolicyScope(cachedSteerPolicy.scope, steerScope)) {
       await useSessionPolicyStore.getState().load(steerScope);
@@ -8225,7 +8327,17 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       }));
       void get().refreshActiveLanes();
       void get().syncPersonalTimeline();
-      await policy.refreshAfterTurn();
+      await policy.refreshAfterTurn(finalRun.status === 'failed');
+      if (finalRun.status === 'failed') {
+        applyScopedRootDenialToFailedTurn(
+          set,
+          personalId,
+          personalSession,
+          activeThread.agentId,
+          turnId,
+          connection,
+        );
+      }
     } catch (err) {
       if (!accepted) {
         if (effectiveMode === 'preempt') pendingStops.delete(targetRunId);

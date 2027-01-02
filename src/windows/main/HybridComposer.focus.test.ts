@@ -721,3 +721,102 @@ it('translates the verified read-only badge across inline text, title and aria-l
   await i18n.changeLanguage('zh-CN');
   expect(update).not.toHaveBeenCalled();
 });
+
+it.each([
+  ['workspace-write', 'never'],
+  ['read-only', 'on-request'],
+] as const)(
+  'disables Send with loading feedback while an existing %s/%s session policy is loading, preserves draft, and never auto-replays on ready',
+  async (sandbox, approval) => {
+    const { default: i18n } = await import('../../i18n');
+    const initialLocale = i18n.language;
+    const sendPrompt = vi.fn().mockResolvedValue(undefined);
+    const sessionId = `existing-${sandbox}`;
+    const scope = sessionPolicyScope(sessionId, 'fixture')!;
+    const completedTurns = [
+      {
+        id: 't1', runId: 'r1', agentId: 'fixture', userText: 'turn 1', replyMarkdown: 'ok 1',
+        streaming: false, thoughtText: '', thoughtDurationSec: '0.1', steps: [], timestamp: '',
+        fileRefs: [], imageRefs: [], dccRefs: [], skillChips: [], steeredNotes: [],
+      },
+      {
+        id: 't2', runId: 'r2', agentId: 'fixture', userText: 'turn 2', replyMarkdown: 'ok 2',
+        streaming: false, thoughtText: '', thoughtDurationSec: '0.1', steps: [], timestamp: '',
+        fileRefs: [], imageRefs: [], dccRefs: [], skillChips: [], steeredNotes: [],
+      },
+    ];
+    const readyPolicy: SessionPolicy = {
+      provider: 'codex-app-server', account_id: 'profile', session_id: sessionId,
+      sync_state: 'effective', revision: 3, revoked: false, proven_callable: true, can_write: true,
+      desired: null, configured: null,
+      effective: { sandbox, permission_mode: sandbox, approval_policy: approval },
+      execution_class: approval === 'never' ? 'scoped_non_interactive' : 'interactive_bounded',
+      last_source: 'native_readback',
+      capabilities: {
+        provider: 'codex-app-server', can_readback_native: true, can_apply_permission_mode: true,
+        can_apply_approval_policy: true, can_apply_sandbox: true, can_apply_scoped_non_interactive: true,
+        supported_permission_modes: ['read-only', 'workspace-write'],
+        supported_permission_aliases: [], supported_approval_policies: ['on-request', 'never'],
+        supported_scoped_non_interactive_sandboxes: ['read-only', 'workspace-write'],
+        supported_sandboxes: ['read-only', 'workspace-write'],
+      },
+    };
+    try {
+      await i18n.changeLanguage('en-US');
+      useWorkbenchStore.setState({
+        activeThreadId: sessionId,
+        activeAgentId: 'fixture',
+        leadAgentId: 'fixture',
+        threads: [{ ...makeThread(sessionId, false), turns: completedTurns }],
+        composerText: 'Keep this draft while policy loads',
+        sendPrompt,
+      });
+      useSessionPolicyStore.setState({
+        state: { scope, status: 'loading', policy: null, choices: [], canSave: false, error: null },
+        reviewRequest: null,
+      });
+      mountComposer(vi.fn());
+
+      const sendBtn = () => view!.root.findByProps({ 'data-dcc-slot': 'send' });
+      expect(sendBtn().props.disabled).toBe(true);
+      expect(sendBtn().props['aria-busy']).toBe(true);
+      expect(sendBtn().props['data-policy-loading']).toBe('true');
+      expect(sendBtn().props.title).toBe(i18n.t('executionPolicy.status.loading'));
+
+      // Pressing Enter during policy loading must not dispatch or drop the draft.
+      const input = view!.root.findByProps({ 'data-testid': 'composer-input' }).props;
+      await act(async () => {
+        input.onKeyDown({
+          key: 'Enter',
+          nativeEvent: { key: 'Enter', timeStamp: 100, isComposing: false },
+          preventDefault: vi.fn(),
+          stopPropagation: vi.fn(),
+        });
+      });
+      expect(sendPrompt).not.toHaveBeenCalled();
+      expect(useWorkbenchStore.getState().composerText).toBe('Keep this draft while policy loads');
+      expect(useWorkbenchStore.getState().threads[0].turns).toHaveLength(2);
+
+      // Once policy settles to ready, Send becomes enabled without auto-replaying.
+      act(() => {
+        useSessionPolicyStore.setState({
+          state: { scope, status: 'ready', policy: readyPolicy, choices: ['scoped-read', 'scoped'], canSave: true, error: null },
+          reviewRequest: null,
+        });
+      });
+      expect(sendBtn().props.disabled).toBe(false);
+      expect(sendBtn().props['aria-busy']).toBeUndefined();
+      expect(sendPrompt).not.toHaveBeenCalled();
+      expect(useWorkbenchStore.getState().composerText).toBe('Keep this draft while policy loads');
+
+      // Explicit click after ready submits once.
+      await act(async () => {
+        sendBtn().props.onClick();
+      });
+      expect(sendPrompt).toHaveBeenCalledOnce();
+    } finally {
+      useSessionPolicyStore.getState().clear();
+      await i18n.changeLanguage(initialLocale);
+    }
+  },
+);
