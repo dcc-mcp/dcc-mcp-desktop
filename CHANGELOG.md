@@ -2,6 +2,48 @@
 
 All notable changes to `dcc-mcp-desktop` (**DCC Buddy**) are documented in this file.
 
+## [0.1.21](https://github.com/dcc-mcp/dcc-mcp-desktop/compare/v0.1.20...v0.1.21) (2027-01-02)
+
+
+### Features
+
+* **automation:** add read-only readiness diagnostics to agent-session ([677d9b5](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/677d9b5c8984f83c57be4854cdbe26b93f0bdf21))
+* **automation:** add read-only readiness diagnostics to agent-session ([a7172fd](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/a7172fd86e55ba6ae3f8485b74a145a0ea4b1a4f))
+* enforce static sidecar delivery across platforms ([463de4c](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/463de4c540eeb215eba5a6084bf3ef890b4e593a))
+* enforce static sidecar delivery and bind session permissions ([9a0f251](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/9a0f25148ff85772e58353917c32e8272db97942))
+* expose conversation display receipts and local permission diagnostics ([#415](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/415)) ([6e6eaf7](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/6e6eaf7ae09aaac75788de5aac66d0a85e3b4c24))
+* **onboarding:** guide first-time users to a verified read-only task ([#443](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/443)) ([e33061c](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/e33061c95fe6d7bab54dd0f2c2dff5967304899a))
+* use shared AuroraView workspace controls and icons ([#425](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/425)) ([8f30cb0](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/8f30cb0cddb309ad2d2132cbfa076dbfa2009a71))
+* verify temporary chats and reconcile session changes and voice approvals ([#410](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/410)) ([4a135d4](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/4a135d4533a609441d2447323240bbeab52f1f8d))
+* **voice:** share personal-agent-core voice kernel and improve live-call rejection & effort recovery ([#426](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/426)) ([de04dea](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/de04deafdbd4dc0885d95027aede2efd45ea0c1b))
+* **workspace:** quote exact selected document text ([#465](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/465)) ([ac57dce](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/ac57dce103a10355960d6f48ed7c6184ec6777af))
+* **workspace:** scope contextual prompt card actions ([#466](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/466)) ([c7d69ab](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/c7d69ab98add39d4c5e1c9a3f165dbbcac0e055a))
+
+
+### Bug Fixes
+
+* address static sidecar validation and updater recovery review findings ([8c54428](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/8c544285300264fa2c65e9e017cc17cfb58b56be))
+* **chat:** preserve root-denial guidance and harden cold-start retry ([#447](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/447)) ([3b8c1e6](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/3b8c1e6eda5ddc1267fd24e19a43c21bc4d6a408))
+* **chat:** reconcile timeline receipts and block duplicate retry of completed runs ([#431](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/431)) ([da7a8fd](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/da7a8fd05222aa66577db5956ab26ed690dcb003))
+* establish companion IPC readiness before smoke emission ([#456](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/456)) ([765ab76](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/765ab76829740d07b80c0bb23676e4c44b87479d))
+* harden shared workspace integrations ([#433](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/433)) ([2b6bc34](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/2b6bc3458babe6287ec25aaf4d5fa9ec7b37a7d5))
+* isolate portable preview from installed updater ([#468](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/468)) ([a288f73](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/a288f73015bd17f398e09d6a30f96e8664e75153))
+* keep DCC discovery quiet and contextual ([41596db](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/41596db3a89e82bbb8fc41474e6ea2ad982e725a))
+* keep first-task replies separate from DCC verification ([#459](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/459)) ([4a89308](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/4a89308b91bb9a56402caaceafe0dca0488bae7e))
+* **live-call:** preserve null effort receipt and show effective effort ([#436](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/436)) ([3abf6ac](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/3abf6acaab7bc5ca8015bb288e9df9c121150c54))
+* **live-call:** preserve voice verification and fail closed on unconfirmed model routing ([ca3ff7b](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/ca3ff7b4c62df17d0d2559689e343206e94d6a64))
+* make tauri build environment reproducible ([fa85f04](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/fa85f04d4bdceab3706d4d4f954ca27a8c31491b))
+* **permissions:** verify native readback before showing read-only status ([#446](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/446)) ([63eaefa](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/63eaefa6e5a4f7d3f6f5552e5a19dab0815e4852))
+* recover stale client installs and bind session permissions ([9c06def](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/9c06def77281204af0f7ac30953b63caad84e9a8))
+* refresh model catalogs across runtime switches ([7c6623b](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/7c6623be11758632942ed5a62aea3f3952eb159c))
+* replace composer presets and retain unsent drafts ([#452](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/452)) ([80b4c5c](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/80b4c5c89f1c5d91d29a2776ebd3a39b1135ea9f))
+* restore redacted failed turn state from run receipts and session cache ([d087093](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/d08709393f1f378a420ac95e84e403a009f2fb4e))
+* **runtime:** wire first-turn diagnostics into failure cards ([#444](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/444)) ([1168ee9](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/1168ee9e7dcf198e0b01221c26ca74c1bbf286f7))
+* **test:** distinguish native E2E skips from executed release qualification ([#423](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/423)) ([0a3dc99](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/0a3dc99b9c992e8b1134989cd5a06dc102f8d12b))
+* **ui:** bind session trees to desktop theme tokens ([#471](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/471)) ([18dbe1d](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/18dbe1d42e513f8bf68b885e046c82a8ac271f83))
+* use captured DCC intent for contextual setup ([4e27670](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/4e2767034110d5d9d8e21a59026775ba0fa911e8))
+* **workspace:** keep artifact review and feedback scoped ([#460](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/460)) ([329ce42](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/329ce4285ecfa1a349b2683b7e8843e0ad28b177))
+
 ## [0.1.20](https://github.com/dcc-mcp/dcc-mcp-desktop/compare/v0.1.19...v0.1.20) (2026-12-31)
 
 
