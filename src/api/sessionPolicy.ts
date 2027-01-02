@@ -49,6 +49,8 @@ export interface SessionPolicy {
   proven_callable: boolean;
   /** Closed reason code when a native readback was rejected for an extra writable root. */
   rejection_reason?: 'workspace_root_denied';
+  /** Authenticated run ID from the rejected native readback receipt, when bound to the current policy revision. */
+  rejection_run_id?: string;
   /** Derived from the current principal, never accepted from a policy payload. */
   can_write?: boolean;
   last_source?: 'native_readback' | 'http' | 'session_reset';
@@ -200,6 +202,37 @@ export function rootDenialReceiptCode(raw: unknown): string | null {
   return isWorkspaceRootDenial(receipt.reason) ? WORKSPACE_ROOT_DENIED_CODE : null;
 }
 
+/** Authenticated run ID from a rejected root-denial receipt, when valid and
+ * bound to the current policy revision. Missing or mismatched IDs remain
+ * unattributed at the turn level while preserving the session-level denial. */
+export function rootDenialReceiptRunId(raw: unknown): string | undefined {
+  if (!rootDenialReceiptCode(raw) || !record(raw)) return undefined;
+  const receipt = raw.last_receipt;
+  if (!record(receipt) || !identifier(receipt.run_id)) return undefined;
+  if (receipt.revision !== undefined && receipt.revision !== raw.revision) return undefined;
+  if (receipt.source !== undefined && receipt.source !== 'native_readback') return undefined;
+  if (raw.last_source !== undefined && raw.last_source !== 'native_readback') return undefined;
+  return receipt.run_id;
+}
+
+/** Attribute a rejected session policy's root-denial receipt to a specific failed
+ * turn only when session scope and authenticated receipt run ID both match. */
+export function policyMatchesRootDenialRun(
+  policy: SessionPolicy | null | undefined,
+  sessionId: string | undefined,
+  runId: string | undefined,
+): boolean {
+  return Boolean(
+    sessionId &&
+    identifier(runId) &&
+    policy &&
+    policy.session_id === sessionId &&
+    policy.sync_state === 'rejected' &&
+    policy.rejection_reason === WORKSPACE_ROOT_DENIED_CODE &&
+    policy.rejection_run_id === runId,
+  );
+}
+
 /** Project only policy fields. Diagnostics, actor metadata and raw grants never enter the store. */
 function parsePolicy(raw: unknown, scope: SessionPolicyScope, account: string): SessionPolicy {
   if (!record(raw) || raw.session_id !== scope.sessionId || raw.account_id !== account) {
@@ -221,10 +254,13 @@ function parsePolicy(raw: unknown, scope: SessionPolicyScope, account: string): 
     receipt.sync_state === sync && receipt.source === 'native_readback' && identifier(receipt.run_id) &&
     record(receipt.effective) && JSON.stringify(values(receipt.effective)) === JSON.stringify(effective)
     ? providers.find(p => p !== provider && p === receipt.provider) : undefined;
+  const rejectionReason = rootDenialReceiptCode(raw);
+  const rejectionRunId = rejectionReason ? rootDenialReceiptRunId(raw) : undefined;
   return {
     provider, session_id: scope.sessionId, account_id: account, revision: raw.revision,
     ...(preference && { native_default: preference }),
-    ...(rootDenialReceiptCode(raw) && { rejection_reason: WORKSPACE_ROOT_DENIED_CODE }),
+    ...(rejectionReason && { rejection_reason: WORKSPACE_ROOT_DENIED_CODE }),
+    ...(rejectionRunId && { rejection_run_id: rejectionRunId }),
     sync_state: sync, revoked: raw.revoked, proven_callable: raw.proven_callable,
     ...(executionClass && { execution_class: executionClass }),
     ...(raw.last_source === 'native_readback' || raw.last_source === 'http' || raw.last_source === 'session_reset'

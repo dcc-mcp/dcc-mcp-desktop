@@ -56,6 +56,7 @@ import { useOverlayOcclusion } from '../../lib/useOverlayOcclusion';
 import { isDraftThreadId } from '../../lib/threadLifecycle';
 import { WORKSPACE_ROOT_DENIED_CODE } from '../../lib/turnDiagnostic';
 import { actionableFailedStepTexts, canAdoptScopedRootDenial, effectiveFailedTurnError, runtimeFailureCard, runtimeFailurePayload, selectEffectiveRuntimeError } from '../../lib/runtimeTurnDiagnostics';
+import { policyMatchesRootDenialRun } from '../../api/sessionPolicy';
 import { sameSessionPolicyScope, sessionPolicyScope, useSessionPolicyStore } from '../../stores/sessionPolicy';
 import { extractTurnEditedFiles } from '../../lib/workbenchNavigation';
 import { playUiSound } from '../../lib/uiSounds';
@@ -337,9 +338,7 @@ const TurnItem = memo(function TurnItem({
     return Boolean(
       scope &&
       sameSessionPolicyScope(scope, state.state.scope) &&
-      state.state.policy?.session_id === sessionId &&
-      state.state.policy.sync_state === 'rejected' &&
-      state.state.policy.rejection_reason === WORKSPACE_ROOT_DENIED_CODE,
+      policyMatchesRootDenialRun(state.state.policy, sessionId, turn.runId),
     );
   });
   const cardErrorText = sessionRootDenied ? WORKSPACE_ROOT_DENIED_CODE : turn.errorText;

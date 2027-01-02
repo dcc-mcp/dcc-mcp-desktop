@@ -81,7 +81,7 @@ import { bindModelChangeRun, confirmedModelChange, type ModelChange } from './mo
 import type { SessionSwitch } from '../api/sessionSwitchQueue';
 import { captureSkill, resolveSkills, type ScopedSkill } from '../lib/skillSelection';
 import { homeSkillApi } from '../api/homeSkillPreferences';
-import { nativePolicyIssue, SessionPolicyError, type SessionPolicy } from '../api/sessionPolicy';
+import { nativePolicyIssue, policyMatchesRootDenialRun, SessionPolicyError, type SessionPolicy } from '../api/sessionPolicy';
 import { isWorkspaceRootDenial, WORKSPACE_ROOT_DENIED_CODE } from '../lib/turnDiagnostic';
 import { EngineSelectionError } from '../api/engineOptions';
 import { beginEngineDraftHandoff, engineOwner, ownerKey, pendingFor, type EngineSelection, type PendingModel } from './engineSelection';
@@ -3317,15 +3317,14 @@ function applyScopedRootDenialToFailedTurn(
   sessionId: string,
   agentId: string,
   turnId: string,
+  runId: string,
   connection: number,
 ) {
   const refreshed = useSessionPolicyStore.getState().state;
   const scope = { sessionId, agentId, connectionRevision: connection };
   if (
     !sameSessionPolicyScope(refreshed.scope, scope) ||
-    refreshed.policy?.session_id !== sessionId ||
-    refreshed.policy.sync_state !== 'rejected' ||
-    refreshed.policy.rejection_reason !== WORKSPACE_ROOT_DENIED_CODE
+    !policyMatchesRootDenialRun(refreshed.policy, sessionId, runId)
   ) return;
   set((s) => ({
     threads: s.threads.map((t) => {
@@ -3335,6 +3334,7 @@ function applyScopedRootDenialToFailedTurn(
       const turns = t.turns.map((tr) => {
         if (
           tr.id !== turnId ||
+          tr.runId !== runId ||
           tr.streaming ||
           tr.runStatus !== 'failed' ||
           tr.errorText === WORKSPACE_ROOT_DENIED_CODE ||
@@ -3346,19 +3346,17 @@ function applyScopedRootDenialToFailedTurn(
           return tr;
         }
         changed = true;
-        if (tr.runId) {
-          persistRunTrace(tr.runId, {
-            agentRequestId: tr.agentRequestId,
-            sessionId: t.cuemeshSessionId,
-            thoughtDurationSec: tr.thoughtDurationSec,
-            steps: tr.steps,
-            modelUsed: tr.modelUsed,
-            effortUsed: tr.effortUsed,
-            errorText: WORKSPACE_ROOT_DENIED_CODE,
-            failedAtMs: tr.failedAtMs,
-            runStatus: tr.runStatus,
-          });
-        }
+        persistRunTrace(tr.runId, {
+          agentRequestId: tr.agentRequestId,
+          sessionId: t.cuemeshSessionId,
+          thoughtDurationSec: tr.thoughtDurationSec,
+          steps: tr.steps,
+          modelUsed: tr.modelUsed,
+          effortUsed: tr.effortUsed,
+          errorText: WORKSPACE_ROOT_DENIED_CODE,
+          failedAtMs: tr.failedAtMs,
+          runStatus: tr.runStatus,
+        });
         return { ...tr, errorText: WORKSPACE_ROOT_DENIED_CODE };
       });
       return changed ? { ...t, turns } : t;
@@ -6817,11 +6815,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       overrideText === undefined && !state.composerVoiceMeta && !dccRun.target && !dccRefs.length &&
       canInitializeEmptyPersonalTimeline(state, thread, connection);
     if (shouldPrepareEmptyTimeline && !(await prepareEmptyTimeline(get, state, thread, connection))) return;
-    // Block direct sends while an existing session's cold-start policy read
-    // is still in flight: retain the draft, emit no local failure row, and
-    // do not auto-replay once the policy settles.
+    // Block direct sends while a session's cold-start policy read is still in
+    // flight (including when empty-timeline probing exited early): retain the
+    // draft, emit no local failure row, and do not auto-replay once it settles.
     const cachedPolicy = useSessionPolicyStore.getState().state;
-    if (!draft && !shouldPrepareEmptyTimeline && cachedPolicy.status === 'loading' &&
+    if (!draft && cachedPolicy.status === 'loading' &&
         sameSessionPolicyScope(cachedPolicy.scope, reviewScope)) {
       return;
     }
@@ -7714,7 +7712,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       try {
         await policy.refreshAfterTurn(finalRun.status === 'failed');
         if (finalRun.status === 'failed') {
-          applyScopedRootDenialToFailedTurn(set, thread.id, sessionId, agentId, turnId, connection);
+          applyScopedRootDenialToFailedTurn(set, thread.id, sessionId, agentId, turnId, run.id, connection);
         }
       } finally {
         if (heldWrite && get().pendingModelWrite === agentId) set({ pendingModelWrite: null });
@@ -8032,7 +8030,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       const latestThread = current.threads.find(t => t.id === activeThread.id);
       const draftChangedDuringRefresh = !isCurrent(current) ||
         current.activeThreadId !== beforeRefresh.activeThreadId ||
-        (note === undefined && (
+        ((note === undefined || Boolean(opts?.fallbackComposerText)) && (
           current.composerText !== beforeRefresh.composerText ||
           current.composerRevision[activeThread.id] !== beforeRefresh.composerRevision[activeThread.id] ||
           current.composerVoiceMeta !== beforeRefresh.composerVoiceMeta ||
@@ -8435,6 +8433,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
           personalSession,
           activeThread.agentId,
           turnId,
+          steeredRun.id,
           connection,
         );
       }

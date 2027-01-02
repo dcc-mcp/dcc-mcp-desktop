@@ -694,13 +694,14 @@ describe('mobile conversation and live author', () => {
   });
 
   it.each(['hidden', 'expanded'] as const)(
-    'reclassifies generic failed turns as workspace_root_denied from same-scope policy readback on fresh and cold-start reload (%s mode)',
+    'reclassifies generic failed turns as workspace_root_denied only when same-scope policy readback matches turn runId (%s mode)',
     (mode) => {
       const scope = sessionPolicyScope(id, lead)!;
       const rejectedPolicy: SessionPolicy = {
         account_id: 'account-1', session_id: id, provider: 'codex-app-server', revision: 2,
         sync_state: 'rejected', desired: null, configured: null, effective: null,
         revoked: false, proven_callable: false, rejection_reason: 'workspace_root_denied',
+        rejection_run_id: 'root-reloaded',
         last_source: 'native_readback',
         capabilities: {
           provider: 'codex-app-server', can_readback_native: true, can_apply_permission_mode: true,
@@ -711,7 +712,7 @@ describe('mobile conversation and live author', () => {
         },
       };
       // Real CueMesh + Codex rejects extra writable roots asynchronously with a
-      // generic run failure; only GET /policy carries rejection_reason.
+      // generic run failure; only GET /policy carries rejection_reason + last_receipt.run_id.
       const genericFailure = { ...turn('root-reloaded'), runStatus: 'failed' as const, errorText: 'Failed' };
       useSessionPolicyStore.setState({
         state: { scope, status: 'ready', policy: rejectedPolicy, choices: [], canSave: false, error: 'unverified' },
@@ -729,6 +730,27 @@ describe('mobile conversation and live author', () => {
       expect(text).not.toContain('chat.failure.retryBtn');
       expect(text).not.toContain('chat.startFreshBtn');
       expect(text).not.toContain('chat.failure.copyDiagnostics');
+      act(() => { view.unmount(); });
+
+      // A mismatched or missing receipt run_id, or a turn without runId, must stay
+      // a generic failed card rather than misattributing an unrelated root denial.
+      for (const variant of [
+        { policy: { ...rejectedPolicy, rejection_run_id: 'other-run-id' }, failedTurn: genericFailure },
+        { policy: { ...rejectedPolicy, rejection_run_id: undefined }, failedTurn: genericFailure },
+        { policy: rejectedPolicy, failedTurn: { ...genericFailure, runId: undefined } },
+      ]) {
+        useSessionPolicyStore.setState({
+          state: { scope, status: 'ready', policy: variant.policy, choices: [], canSave: false, error: 'unverified' },
+          reviewRequest: null,
+        });
+        update({ reasoningDisplayMode: mode, showToast: vi.fn(), threads: [thread([variant.failedTurn])] });
+        mount();
+        const mismatchText = JSON.stringify(view.toJSON());
+        expect(mismatchText).not.toContain('chat.failure.workspaceRootDeniedTitle');
+        expect(mismatchText).not.toContain('chat.failure.workspaceRootDeniedHint');
+        expect(mismatchText).toContain('chat.failure.retryBtn');
+        act(() => { view.unmount(); });
+      }
     },
   );
 
@@ -738,6 +760,7 @@ describe('mobile conversation and live author', () => {
       account_id: 'account-1', session_id: 'other-session', provider: 'codex-app-server', revision: 2,
       sync_state: 'rejected', desired: null, configured: null, effective: null,
       revoked: false, proven_callable: false, rejection_reason: 'workspace_root_denied',
+      rejection_run_id: 'other-scope-failure',
       last_source: 'native_readback',
       capabilities: {
         provider: 'codex-app-server', can_readback_native: true, can_apply_permission_mode: true,
@@ -764,7 +787,7 @@ describe('mobile conversation and live author', () => {
       state: {
         scope: sameScope,
         status: 'ready',
-        policy: { ...otherRejectedPolicy, session_id: id },
+        policy: { ...otherRejectedPolicy, session_id: id, rejection_run_id: 'latest-failed' },
         choices: [],
         canSave: false,
         error: 'unverified',
@@ -796,6 +819,7 @@ describe('mobile conversation and live author', () => {
         account_id: 'account-1', session_id: id, provider: 'codex-app-server', revision: 3,
         sync_state: 'rejected', desired: null, configured: null, effective: null,
         revoked: false, proven_callable: false, rejection_reason: 'workspace_root_denied',
+        rejection_run_id: 'recon-direct',
         last_source: 'native_readback',
         capabilities: {
           provider: 'codex-app-server', can_readback_native: true, can_apply_permission_mode: true,
@@ -820,6 +844,17 @@ describe('mobile conversation and live author', () => {
         },
       ];
       for (const failedTurn of reconciliationCases) {
+        useSessionPolicyStore.setState({
+          state: {
+            scope,
+            status: 'ready',
+            policy: { ...rejectedPolicy, rejection_run_id: failedTurn.runId },
+            choices: [],
+            canSave: false,
+            error: 'unverified',
+          },
+          reviewRequest: null,
+        });
         update({ reasoningDisplayMode: mode, showToast: vi.fn(), threads: [thread([failedTurn])] });
         mount();
         const card = view.root.findByProps({ 'data-testid': 'failed-turn-recovery-card' });

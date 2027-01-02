@@ -596,7 +596,7 @@ describe('cold-start retry policy reconciliation', () => {
     expect(toast).toHaveBeenCalledOnce();
   });
 
-  it('upgrades an async generic run failure to workspace_root_denied from post-turn policy readback', async () => {
+  it('upgrades an async generic run failure to workspace_root_denied from post-turn policy readback when receipt run_id matches', async () => {
     const scope = sessionPolicyScope(session, owner.agentId)!;
     let phase: 'before' | 'after' = 'before';
     const initialPolicy = codexPolicy(1, false, 'effective');
@@ -608,9 +608,13 @@ describe('cold-start retry policy reconciliation', () => {
           ? { ...initialPolicy, can_write: true }
           : {
               ...rejectedPolicy,
+              last_source: 'native_readback',
               can_write: true,
               last_receipt: {
+                revision: 2,
                 sync_state: 'rejected',
+                source: 'native_readback',
+                run_id: run.id,
                 reason: 'Codex broadened workspace-write sandbox with an extra writable root outside workspace',
               },
             };
@@ -641,7 +645,75 @@ describe('cold-start retry policy reconciliation', () => {
 
     expect(store.getState().threads[0].turns.at(-1)?.errorText).toBe('workspace_root_denied');
     expect(useSessionPolicyStore.getState().state.policy?.rejection_reason).toBe('workspace_root_denied');
+    expect(useSessionPolicyStore.getState().state.policy?.rejection_run_id).toBe(run.id);
   });
+
+  it.each([
+    ['mismatched-run-id', 'run-other-turn'],
+    ['missing-run-id', undefined],
+  ] as const)(
+    'does not rewrite a generic failed turn on %s receipt while keeping session denial and blocking retry',
+    async (_label, receiptRunId) => {
+      const scope = sessionPolicyScope(session, owner.agentId)!;
+      let phase: 'before' | 'after' = 'before';
+      const initialPolicy = codexPolicy(1, false, 'effective');
+      const rejectedPolicy = codexPolicy(2, false, 'rejected');
+      vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+        const url = String(input);
+        if (url.endsWith('/policy')) {
+          return Response.json(phase === 'before'
+            ? { ...initialPolicy, can_write: true }
+            : {
+                ...rejectedPolicy,
+                last_source: 'native_readback',
+                can_write: true,
+                last_receipt: {
+                  revision: 2,
+                  sync_state: 'rejected',
+                  source: 'native_readback',
+                  ...(receiptRunId ? { run_id: receiptRunId } : {}),
+                  reason: 'Codex broadened workspace-write sandbox with an extra writable root outside workspace',
+                },
+              });
+        }
+        return policyFixtureResponse(url, init)
+          ?? Response.json(url.endsWith('/accounts/me')
+            ? { account_id: 'fixture', subject_id: 'operator', roles: ['owner'] }
+            : { sessions: [{ id: session, agent_id: owner.agentId, status: 'open' }] });
+      }));
+      await useSessionPolicyStore.getState().load(scope);
+      vi.spyOn(cuemeshClient, 'startSessionRun').mockImplementation(async () => {
+        phase = 'after';
+        return { ...run, status: 'running' };
+      });
+      vi.spyOn(cuemeshClient, 'watchSessionRun').mockResolvedValue({
+        ...run, status: 'failed', error: 'Run failed',
+      });
+      store.setState({
+        threads: [{ ...thread(), running: false, activeRunId: undefined, turns: [] }],
+        composerText: 'unattributed failed turn',
+        draftsByThreadId: { [thread().id]: 'unattributed failed turn' },
+      });
+
+      await store.getState().sendPrompt();
+
+      const failed = store.getState().threads[0].turns.at(-1);
+      expect(failed?.runId).toBe(run.id);
+      expect(failed?.errorText).not.toBe('workspace_root_denied');
+      expect(useSessionPolicyStore.getState().state.policy?.sync_state).toBe('rejected');
+      expect(useSessionPolicyStore.getState().state.policy?.rejection_reason).toBe('workspace_root_denied');
+      expect(useSessionPolicyStore.getState().state.policy?.rejection_run_id).toBe(receiptRunId);
+
+      // Session-level denial remains enforced on manual Retry via fresh policy preflight.
+      const toast = vi.fn();
+      vi.spyOn(store.getState(), 'showToast').mockImplementation(toast);
+      const sendSpy = vi.spyOn(store.getState(), 'sendPrompt').mockResolvedValue(undefined);
+      await store.getState().retryFailedTurn(failed!.id);
+      expect(sendSpy).not.toHaveBeenCalled();
+      expect(toast).toHaveBeenCalledWith(i18n.t('chat.failure.workspaceRootDeniedHint'));
+      expect(store.getState().threads[0].turns.at(-1)?.errorText).toBe(failed?.errorText);
+    },
+  );
 
   it.each([
     ['direct-reconciliation', 'needs_reconciliation', []],
@@ -661,9 +733,13 @@ describe('cold-start retry policy reconciliation', () => {
             ? { ...initialPolicy, can_write: true }
             : {
                 ...rejectedPolicy,
+                last_source: 'native_readback',
                 can_write: true,
                 last_receipt: {
+                  revision: 2,
                   sync_state: 'rejected',
+                  source: 'native_readback',
+                  run_id: run.id,
                   reason: 'Codex broadened workspace-write sandbox with an extra writable root outside workspace',
                 },
               });
@@ -1013,6 +1089,62 @@ describe('cold-start retry policy reconciliation', () => {
       expect(start).toHaveBeenCalledOnce();
     },
   );
+
+  it('guards steerActiveTurn while policy is loading without capturing a loading snapshot or losing the draft', async () => {
+    const scope = sessionPolicyScope(session, owner.agentId)!;
+    setup(false, codexPolicy(2, false, 'effective'));
+    const submitInput = vi.spyOn(cuemeshClient, 'submitRunInput');
+    const onAborted = vi.fn();
+    useSessionPolicyStore.setState({
+      state: { scope, status: 'loading', policy: null, choices: [], canSave: false, error: null },
+      reviewRequest: null,
+    });
+    store.setState({
+      threads: [thread()],
+      composerText: 'steer while loading',
+      draftsByThreadId: { [thread().id]: 'steer while loading' },
+    });
+
+    await store.getState().steerActiveTurn(undefined, 'steer', { onAborted });
+
+    expect(submitInput).not.toHaveBeenCalled();
+    expect(store.getState().queuedPrompts).toEqual([]);
+    expect(onAborted).toHaveBeenCalledOnce();
+    expect(store.getState().composerText).toBe('steer while loading');
+    expect(store.getState().draftsByThreadId[thread().id]).toBe('steer while loading');
+  });
+
+  it('aborts unavailable steerActiveTurn with fallbackComposerText without overwriting newer composer edits', async () => {
+    const scope = sessionPolicyScope(session, owner.agentId)!;
+    setup(false, codexPolicy(2, false, 'effective'));
+    useSessionPolicyStore.setState({
+      state: { scope, status: 'unavailable', policy: null, choices: [], canSave: false, error: 'unavailable' },
+      reviewRequest: null,
+    });
+    const submitInput = vi.spyOn(cuemeshClient, 'submitRunInput');
+    const onAborted = vi.fn();
+    const readyState = policyState(codexPolicy(2, false, 'effective'));
+    vi.spyOn(useSessionPolicyStore.getState(), 'load').mockImplementationOnce(async () => {
+      store.getState().setComposerText('typed while recovering');
+      useSessionPolicyStore.setState({ state: readyState });
+      return readyState;
+    });
+    store.setState({
+      threads: [thread()],
+      composerText: 'initial text',
+      draftsByThreadId: { [thread().id]: 'initial text' },
+    });
+
+    await store.getState().steerActiveTurn('explicit note', 'steer', {
+      fallbackComposerText: 'stale fallback',
+      onAborted,
+    });
+
+    expect(submitInput).not.toHaveBeenCalled();
+    expect(onAborted).toHaveBeenCalledOnce();
+    expect(store.getState().composerText).toBe('typed while recovering');
+    expect(store.getState().draftsByThreadId[thread().id]).toBe('typed while recovering');
+  });
 });
 
 describe('prepareEmptyTimeline cold-start timing and guards', () => {
@@ -1231,5 +1363,28 @@ describe('prepareEmptyTimeline cold-start timing and guards', () => {
       }
       vi.restoreAllMocks();
     }
+  });
+
+  it('still blocks sendPrompt when prepareEmptyTimeline exits early on a non-empty timeline while policy remains loading', async () => {
+    const { scope, puts } = setupPersonal();
+    useSessionPolicyStore.setState({
+      state: { scope, status: 'loading', policy: null, choices: [], canSave: false, error: null },
+      reviewRequest: null,
+    });
+    vi.spyOn(cuemeshClient, 'getPersonalTimeline').mockResolvedValue({
+      session: { id: sessionId, agent_id: agentId, status: 'open' },
+      total_messages: 2, has_more: false, messages: [{ id: 'm1' }],
+    } as never);
+    const start = vi.spyOn(cuemeshClient, 'startPersonalRun').mockResolvedValue({ ...run, session_id: sessionId });
+    const toast = vi.fn();
+    vi.spyOn(store.getState(), 'showToast').mockImplementation(toast);
+
+    await submitDirectText(store.getState().sendPrompt);
+
+    expect(puts()).toBe(0);
+    expect(start).not.toHaveBeenCalled();
+    expect(toast).not.toHaveBeenCalled();
+    expect(store.getState().composerText).toBe('hello first turn');
+    expect(store.getState().threads[0].turns).toEqual([]);
   });
 });
