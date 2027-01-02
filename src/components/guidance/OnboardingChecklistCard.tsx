@@ -50,7 +50,8 @@ export function useDerivedChecklistMilestones(): {
       {
         id: 'first-task',
         label: t('guidance.checklist.firstTask'),
-        complete: Boolean(checklistFlags.verifiedFirstTask),
+        // A legacy boolean records a reply, not an authoritative scene receipt.
+        complete: false,
         actionLabel: t('guidance.checklist.actFirstTask'),
         action: {
           type: 'prefill_prompt',

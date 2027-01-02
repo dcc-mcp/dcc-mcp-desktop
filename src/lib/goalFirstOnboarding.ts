@@ -87,6 +87,31 @@ export const CREATIVE_GOALS: CreativeGoal[] = [
   },
 ];
 
+
+// The initial reply is useful conversation evidence, not a linked scene receipt.
+export const FIRST_TASK_STATUS_COPY = {
+  replied: {
+    'en-US': 'First reply received',
+    'zh-CN': '已收到首次任务回复',
+    'ja-JP': '最初のタスクへの返信を受信しました',
+  },
+  unverified: {
+    'en-US': 'A reply does not prove the scene was read. DCC verification is still pending.',
+    'zh-CN': '收到回复不代表已读取场景，DCC 验证仍待确认。',
+    'ja-JP': '返信だけではシーンを読み取った証拠になりません。DCC の確認は保留中です。',
+  },
+  pending: {
+    'en-US': 'Check your conversation for the result. Scene verification is pending.',
+    'zh-CN': '请在对话中查看结果，场景验证仍待确认。',
+    'ja-JP': '会話で結果を確認してください。シーンの確認は保留中です。',
+  },
+  recovery: {
+    'en-US': 'Check assistant or editor connection',
+    'zh-CN': '检查助手或编辑器连接',
+    'ja-JP': 'アシスタントまたはエディター接続を確認',
+  },
+} satisfies Record<string, LocalizedCopy>;
+
 export function pickLocalized(value: LocalizedCopy, locale: string): string {
   const lang = locale.startsWith('en') ? 'en-US' : locale.startsWith('ja') ? 'ja-JP' : 'zh-CN';
   return value[lang] || value['en-US'];
