@@ -8,6 +8,8 @@ import { useGuidanceStore } from '../../stores/useGuidanceStore';
 import { useProactiveAgentStore } from '../../stores/useProactiveAgentStore';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
 import { homeDraftKey, homeSuggestions, type HomeAction } from './homeSuggestions';
+import { captureHomePromptScope, homePromptScope } from './homePromptScope';
+import { applyPromptCardIntent } from '../../lib/promptCardIntent';
 import { useHomePreferences } from './homePreferences';
 import { HomeIllustration } from './occasion/HomeIllustration';
 
@@ -139,7 +141,8 @@ export function HomeQuestions({ portrait, landing }: {
   const [, refresh] = useState(0);
   // Keep suggestions reactive to live CueMesh roster, connection, sensor, and wizard changes.
   const threads = useWorkbenchStore((state) => state.threads);
-  useWorkbenchStore((state) => state.activeThreadId);
+  useWorkbenchStore(homePromptScope);
+  const sameScope = captureHomePromptScope(useWorkbenchStore.getState());
   useWorkbenchStore((state) => state.leadAgentId);
   useWorkbenchStore((state) => state.bootstrapPhase);
   useWorkbenchStore((state) => state.cuemeshOnline);
@@ -164,6 +167,7 @@ export function HomeQuestions({ portrait, landing }: {
 
   const activate = (action: HomeAction) => {
     const state = useWorkbenchStore.getState();
+    if (!sameScope(state)) return;
     if ('threadId' in action) {
       const target = state.threads.find(
         (thread) => thread.id === action.threadId || thread.cuemeshSessionId === action.threadId,
@@ -172,6 +176,7 @@ export function HomeQuestions({ portrait, landing }: {
         state.showToast(t('homeIdeas.sessionUnavailable', { defaultValue: 'The selected session is no longer available in the live roster.' }));
         return;
       }
+      if (!currentIdeas().actions.some((candidate) => keyOf(candidate) === keyOf(action))) return;
       useExternalSessionsStore.getState().closeExternalSession();
       void state.selectThread(target.id, { focusComposer: true });
       return;
@@ -182,7 +187,9 @@ export function HomeQuestions({ portrait, landing }: {
     } else if (action.kind === 'connection') {
       state.setRailView('plugins');
     } else {
-      state.setComposerText(t(homeDraftKey(action.kind, state.activeBoundDccId)));
+      state.setComposerText(applyPromptCardIntent(state.composerText, {
+        edit: 'replace', text: t(homeDraftKey(action.kind, state.activeBoundDccId)),
+      }));
       document.querySelector<HTMLTextAreaElement>('.dcc-composer-box textarea')?.focus();
     }
   };

@@ -6,6 +6,7 @@ import { isProactiveThread } from '../../lib/autonomy';
 import { isDeciding } from '../../lib/approvalDecision';
 import { normalizeProjectKey } from '../../lib/projectAliases';
 import { linkedDcc } from '../../platform/linkedDcc.js';
+import { applyPromptCardIntent } from '../../lib/promptCardIntent';
 
 export type HomeAction =
   | { kind: 'setup'; id: string; name: string }
@@ -82,8 +83,7 @@ export function homeDraftKey(action: string, boundId?: string | null) {
 }
 
 export function withSuggestion(draft: string, question: string) {
-  if (!draft) return question;
-  return draft.includes(question) ? draft : draft + (draft.endsWith('\n') ? '' : '\n') + question;
+  return applyPromptCardIntent(draft, { edit: 'append', text: question });
 }
 
 export function inSnowSeason(date: Date) {

@@ -5,6 +5,8 @@ import { FocusShortcuts, type FocusShortcut } from '../../vendor/conversation/Fo
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
 import { useHomePreferences, visibleItems, type HomeItem } from './homePreferences';
 import { homeDraftKey } from './homeSuggestions';
+import { captureHomePromptScope, homePromptScope } from './homePromptScope';
+import { applyPromptCardIntent } from '../../lib/promptCardIntent';
 import { isNewChat } from './useChatLayout';
 import { useSkillLabels } from './stageSkills/labels.js';
 import type { StageAction } from './stageSkills/rules.js';
@@ -29,7 +31,8 @@ export function HomeActions() {
   const regionId = useId();
   const toggle = useRef<HTMLButtonElement>(null);
   const [expanded, setExpanded] = useState(false);
-  const threadId = useWorkbenchStore(state => state.activeThreadId);
+  useWorkbenchStore(homePromptScope);
+  const sameScope = captureHomePromptScope(useWorkbenchStore.getState());
   const shortcuts = visibleItems(preferences.shortcuts);
   const workflows = visibleItems(preferences.gallery);
   function focusDraft() {
@@ -42,10 +45,13 @@ export function HomeActions() {
   }
   function prepare(id: HomeItem) {
     const state = useWorkbenchStore.getState();
-    if (state.railView !== 'home' || state.activeThreadId !== threadId || !isNewChat(state)) return;
+    if (state.railView !== 'home' || !sameScope(state) || !isNewChat(state)) return;
+    const current = useHomePreferences.getState();
+    if (![...visibleItems(current.shortcuts), ...visibleItems(current.gallery)].includes(id)) return;
     const existing = id === 'plan' || id === 'inspect' || id === 'review';
     const prompt = t(existing ? homeDraftKey(id, state.activeBoundDccId) : 'chatLayout.' + id + 'Draft');
-    if (prompt !== state.composerText) state.setComposerText(prompt);
+    const text = applyPromptCardIntent(state.composerText, { edit: 'replace', text: prompt });
+    if (text !== state.composerText) state.setComposerText(text);
     focusDraft();
   }
   const cards = [

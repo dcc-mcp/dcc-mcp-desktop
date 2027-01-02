@@ -743,7 +743,9 @@ function CodeBlockCard({
         return <ChatFileCard path={parsed.path} name={parsed.name} sizeBytes={parsed.sizeBytes} />;
       }
       if (safeWidget(parsed, cleanType)) return (
-        <AgUiInteractiveCard key={code} spec={parsed} onSelectChoice={onSelectAgUiChoice}
+        <AgUiInteractiveCard key={JSON.stringify([actionScope ?? surface, code])} spec={parsed}
+          onDraftIntent={onSelectAgUiChoice && (intent => onSelectAgUiChoice(intent.text, 'draft'))}
+          onSend={onSelectAgUiChoice && (text => onSelectAgUiChoice(text, 'send'))}
           onOpenFile={onOpenFile} onOpenWebLink={onOpenWebLink} />
       );
     } catch {
@@ -1195,7 +1197,9 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
               foldCode={variant === 'assistant' && props.surface !== 'report'}
               surface={props.surface ?? 'chat'}
               actionScope={props.actionScope}
-              onSelectAgUiChoice={canDraftAction ? (v, m) => cbRef.current.onSelectAgUiChoice?.(v, m) : undefined}
+              onSelectAgUiChoice={canDraftAction ? (value, mode) => {
+                if (cbRef.current.actionScope === props.actionScope) cbRef.current.onSelectAgUiChoice?.(value, mode);
+              } : undefined}
               onOpenFile={(fp) => cbRef.current.onOpenFile?.(fp)}
               onOpenWebLink={(u, l) => cbRef.current.onOpenWebLink?.(u, l)}
             />

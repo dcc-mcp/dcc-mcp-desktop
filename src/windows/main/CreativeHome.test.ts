@@ -2,6 +2,7 @@ import { act, createElement as h } from 'react';
 import { create } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import en from '../../locales/en-US.json';
+import { cuemeshClient } from '../../api/cuemeshClient';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
 import { HomeActions } from './HomeActions';
 import { homeDraftKey } from './homeSuggestions';
@@ -107,6 +108,29 @@ it('replaces the text with the chosen preset and never sends, navigates or creat
   act(() => { useWorkbenchStore.setState({ activeThreadId: 'other', composerText: 'Other draft' }); });
   act(() => { stale(); });
   expect(useWorkbenchStore.getState().composerText).toBe('Other draft');
+});
+
+it.each(['generation', 'agent', 'project', 'target', 'capability', 'connection'] as const)('rejects a home prompt card after its %s changes', kind => {
+  const connection = vi.spyOn(cuemeshClient, 'getConnectionRevision').mockReturnValue(1);
+  try {
+    if (kind === 'capability') useWorkbenchStore.setState({ activeBoundDccId: 'selected', instances: [{
+      id: 'selected', name: 'Host', dccApp: 'maya', online: true, launchId: 'first', hostPid: 17,
+      version: '', scene: '', protocol: 'mcp', port: '0', nodes: [], loadedSkills: [],
+    }] });
+    act(() => { view = create(h(HomeActions)); });
+    const stale = view.root.findByProps({ 'data-home-shortcut': 'inspect' }).props.onClick;
+    act(() => {
+      if (kind === 'generation') useWorkbenchStore.setState(state => ({ draftGeneration: state.draftGeneration + 1 }));
+      if (kind === 'agent') useWorkbenchStore.setState({ activeAgentId: 'another-agent' });
+      if (kind === 'project') useWorkbenchStore.setState({ draftProjectDir: '/another-project' });
+      if (kind === 'target') useWorkbenchStore.setState({ activeBoundDccId: 'another-instance' });
+      if (kind === 'capability') useWorkbenchStore.setState(state => ({ instances: state.instances.map(row => ({ ...row, online: false })) }));
+      if (kind === 'connection') connection.mockReturnValue(2);
+    });
+    act(() => stale());
+    expect(useWorkbenchStore.getState().composerText).toBe('Keep this note');
+    expect(useWorkbenchStore.getState().sendPrompt).not.toHaveBeenCalled();
+  } finally { connection.mockRestore(); }
 });
 
 it('reserves the thumbnail frame on a failed asset and retains functional text actions', () => {

@@ -3,6 +3,7 @@ import { act, createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { create } from 'react-test-renderer';
 import { createInstance } from 'i18next';
+import { AgentParameterForm } from '@auroraview/agent-ui';
 import { I18nextProvider, initReactI18next } from 'react-i18next';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RichMarkdown, resolvePreviewableMediaUrl, type RichMarkdownProps } from './RichMarkdown';
@@ -115,6 +116,28 @@ describe('RichMarkdown stream', () => {
     });
     render(fence + '\n~~~', { streaming: false });
     expect(tree.root.findByType('button').props.disabled).toBe(true);
+  });
+
+  it('keeps explicit form submission, resets scope and rejects stale submission', () => {
+    const a = vi.fn();
+    const b = vi.fn();
+    const fence = '~~~ag-ui\n' + JSON.stringify({ type: 'form', mode: 'send', fields: [
+      { key: 'count', label: 'Count', type: 'number', defaultValue: 1 },
+    ] });
+    render(fence, { actionScope: 'session-a', onSelectAgUiChoice: a });
+    expect(tree.root.findAllByType(AgentParameterForm)).toHaveLength(0);
+    render(fence + '\n~~~', { streaming: false, actionScope: 'session-a', onSelectAgUiChoice: a });
+    const form = () => tree.root.findByType(AgentParameterForm).props;
+    act(() => form().onChange('count', 3));
+    expect(a).not.toHaveBeenCalled();
+    const stale = form().onSubmit;
+    render(fence + '\n~~~', { streaming: false, actionScope: 'session-b', onSelectAgUiChoice: b });
+    expect(form().values.count).toBe(1);
+    act(() => stale({ count: 3 }));
+    expect(a).not.toHaveBeenCalled();
+    expect(b).not.toHaveBeenCalled();
+    act(() => form().onSubmit(form().values));
+    expect(b).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('Count=1'), 'send');
   });
 
   it('resets editable A2UI fields when the host scope changes', () => {
