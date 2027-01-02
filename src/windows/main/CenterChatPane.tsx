@@ -54,7 +54,7 @@ import { liveChatOptions } from './liveCallControls';
 import { captureCallBinding } from '../../lib/liveCallBinding';
 import { useOverlayOcclusion } from '../../lib/useOverlayOcclusion';
 import { isDraftThreadId } from '../../lib/threadLifecycle';
-import { effectiveFailedTurnError, runtimeFailureCard, runtimeFailurePayload, selectEffectiveRuntimeError } from '../../lib/runtimeTurnDiagnostics';
+import { actionableFailedStepTexts, effectiveFailedTurnError, runtimeFailureCard, runtimeFailurePayload, selectEffectiveRuntimeError } from '../../lib/runtimeTurnDiagnostics';
 import { extractTurnEditedFiles } from '../../lib/workbenchNavigation';
 import { playUiSound } from '../../lib/uiSounds';
 import { AttachedFileCardList } from '../../components/AgUiWidgets';
@@ -302,27 +302,31 @@ const TurnItem = memo(function TurnItem({
       : null),
     [turn.errorText, failureStageContext],
   );
-  const failedStepText = useMemo(
-    () => turn.steps.find((step) => step.status === 'failed')?.text || '',
+  const failedStepTexts = useMemo(
+    () => actionableFailedStepTexts(turn),
     [turn.steps],
   );
   const failureDiagnostics = useMemo(() => runtimeFailurePayload({
     agentId: turn.agentId,
     requestId: turn.runId || turn.id,
     errorText: turn.errorText,
-    failedStepText,
-  }), [turn.agentId, turn.runId, turn.id, turn.errorText, failedStepText]);
-  // Failure presence comes from the original failure evidence, never the
-  // payload's fallback reason; a completed turn with a recovered tool failure
-  // stays a normal reply. The card classifies the selected raw error so timeout
-  // and reconciliation stages are not reduced to generic HTTP codes.
-  const failedTurnError = useMemo(
-    () => effectiveFailedTurnError({ errorText: turn.errorText, failedStepText, completed: outcome === 'success' }),
-    [turn.errorText, failedStepText, outcome],
-  );
+    failedStepTexts,
+  }), [turn.agentId, turn.runId, turn.id, turn.errorText, failedStepTexts]);
+  // Failure presence comes from confirmed terminal-failure evidence, never the
+  // payload's fallback reason; a completed, streaming or content-bearing turn
+  // with a recovered tool failure stays a normal reply. The card classifies the
+  // selected raw error so timeout and reconciliation keep their stages.
+  const failedTurnError = useMemo(() => effectiveFailedTurnError({
+    errorText: turn.errorText,
+    failedStepTexts,
+    runStatus: outcome === 'failed' ? 'failed' : outcome || turn.runStatus,
+    streaming: turn.streaming,
+    hasAssistantContent: Boolean(turn.replyMarkdown?.trim() || turn.replyPictures?.length ||
+      turn.steps.some(step => Boolean(step.generatedImage))),
+  }), [turn.errorText, failedStepTexts, outcome, turn.runStatus, turn.streaming, turn.replyMarkdown, turn.replyPictures, turn.steps]);
   const effectiveRuntimeError = useMemo(
-    () => selectEffectiveRuntimeError({ errorText: turn.errorText, failedStepText }),
-    [turn.errorText, failedStepText],
+    () => selectEffectiveRuntimeError({ errorText: turn.errorText, failedStepTexts }),
+    [turn.errorText, failedStepTexts],
   );
   const runtimeFailure = useMemo(
     () => (failedTurnError
@@ -828,7 +832,7 @@ const TurnItem = memo(function TurnItem({
               </div>
             </div>
           ) : null
-        ) : presentation.showTrace && !failedTurnError ? (
+        ) : presentation.showTrace ? (
           <ActivityTraceDisclosure
             sessionId={sessionId}
             runKey={turn.runId || turn.id}
@@ -945,7 +949,7 @@ const TurnItem = memo(function TurnItem({
               />
             )}
 
-            {(presentation.showReply || failedTurnError) && failedTurnError && (classifiedFailure || runtimeFailure) && (
+            {(presentation.showReply || presentation.showTrace) && failedTurnError && (classifiedFailure || runtimeFailure) && (
               <div
                 data-testid="failed-turn-recovery-card"
                 role="alert"
@@ -983,7 +987,7 @@ const TurnItem = memo(function TurnItem({
                           <ShieldCheck size={11.5} className="shrink-0" />
                           <span>{t('chat.failure.reviewBtn', '核对任务状态')}</span>
                         </button>
-                      ) : runtimeFailure?.canRetry && !requiresRunReview && Boolean(turn.errorText) && (
+                      ) : runtimeFailure?.canRetry && !requiresRunReview && Boolean(failedTurnError) && (
                         <button
                           type="button"
                           onClick={() => void retryFailedTurn(turn.id)}

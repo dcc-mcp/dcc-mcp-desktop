@@ -34,6 +34,7 @@ const inputArb = fc.record({
     [{ src: 'fixture://preview.png', alt: 'Fixture preview' }],
   ),
   errorText: fc.constantFrom(undefined, '', 'Disconnected'),
+  runStatus: fc.constantFrom<'completed' | 'failed' | undefined>(undefined, 'completed', 'failed'),
   thoughtText: fc.constantFrom('', '   ', 'Runtime confirmed: internal', 'Analyzing mesh data.'),
   steps: fc.array(stepArb, { maxLength: 4 }),
 });
@@ -46,6 +47,7 @@ interface TurnPropertyInput {
   replyMarkdown: string;
   replyPictures: ChatTurn['replyPictures'];
   errorText: string | undefined;
+  runStatus?: 'completed' | 'failed';
   thoughtText: string;
   steps: ChatTurn['steps'];
 }
@@ -68,6 +70,7 @@ function turnFrom(input: TurnPropertyInput): ChatTurn {
     replyPictures: input.replyPictures,
     streaming: input.streaming,
     errorText: input.errorText,
+    runStatus: input.runStatus,
     timestamp: '',
   };
 }
@@ -196,5 +199,53 @@ describe('assistant turn presentation properties', () => {
     expect(presentation.showFailureCard).toBe(false);
     expect(presentation.showTrace).toBe(false);
     expect(presentation.hasAssistantBody).toBe(false);
+  });
+
+  it.each(['completed', undefined] as const)(
+    'suppresses recovered tool failures in history with runStatus %s', runStatus => {
+      const turn = turnFrom({
+        streaming: false,
+        appearanceState: 'idle',
+        outcome: undefined,
+        reasoningDisplayMode: 'expanded',
+        replyMarkdown: 'Verified reply',
+        replyPictures: undefined,
+        errorText: undefined,
+        thoughtText: '',
+        steps: [
+          { id: 'step_cuemesh_run_1', status: 'failed', text: 'CueMesh Run · codex (run_1)' },
+          { id: 'tool-1', status: 'failed', text: 'HTTP 504 timeout' },
+        ],
+      });
+      turn.runStatus = runStatus;
+      const presentation = resolveAssistantTurnPresentation({
+        turn, appearanceState: 'idle', outcome: undefined, reasoningDisplayMode: 'expanded',
+      });
+      expect(presentation.phase).not.toBe('failed');
+      expect(presentation.showReply).toBe(true);
+      expect(presentation.hasAssistantBody).toBe(true);
+    },
+  );
+
+  it('does not treat a streaming recovery as a terminal failure', () => {
+    const turn = turnFrom({
+      streaming: true,
+      appearanceState: 'thinking',
+      outcome: undefined,
+      reasoningDisplayMode: 'expanded',
+      replyMarkdown: '',
+      replyPictures: undefined,
+      errorText: undefined,
+      thoughtText: '',
+      steps: [
+        { id: 'step_cuemesh_run_1', status: 'running', text: 'CueMesh Run · codex (run_1)' },
+        { id: 'tool-1', status: 'failed', text: 'HTTP 504 timeout' },
+      ],
+    });
+    const presentation = resolveAssistantTurnPresentation({
+      turn, appearanceState: 'thinking', outcome: undefined, reasoningDisplayMode: 'expanded',
+    });
+    expect(presentation.phase).not.toBe('failed');
+    expect(presentation.busy).toBe(true);
   });
 });

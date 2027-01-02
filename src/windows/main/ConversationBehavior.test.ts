@@ -328,7 +328,7 @@ describe('mobile conversation and live author', () => {
   it.each(['hidden', 'minimal', 'expanded', 'steps_only'] as const)(
     'renders exactly one recovery card for a failed step without a reply in %s mode', mode => {
       const stepOnly = {
-        ...turn('step-fail'),
+        ...turn('step-fail'), runStatus: 'failed' as const,
         steps: [{ id: 'tool', status: 'failed' as const, text: 'HTTP 504 timeout' }],
       };
       update({ reasoningDisplayMode: mode, threads: [thread([stepOnly])] });
@@ -574,5 +574,102 @@ describe('mobile conversation and live author', () => {
       expect(JSON.stringify(payload)).not.toMatch(/SECRET_9|\/synthetic\/private/);
       act(() => { view.unmount(); });
     }
+  });
+
+  it.each(['hidden', 'expanded'] as const)(
+    'keeps the activity trace available on failed turns in %s mode', mode => {
+      const failedTurn = {
+        ...turn('trace-fail'), runStatus: 'failed' as const, errorText: 'Failed',
+        steps: [{ id: 'tool', status: 'failed' as const, text: 'HTTP 504 timeout' }],
+      };
+      update({ reasoningDisplayMode: mode, threads: [thread([failedTurn])] });
+      mount();
+      expect(find({ 'data-testid': 'failed-turn-recovery-card' })).toHaveLength(1);
+      expect(find({ 'data-testid': 'muse-failed-indicator' })).toHaveLength(0);
+      if (mode === 'expanded') {
+        expect(find({ 'data-testid': 'activity-trace-disclosure' })).toHaveLength(1);
+      }
+    },
+  );
+
+  it('shows a recovery card and copy action for step-only permission and transport failures', () => {
+    for (const [step, hintKey] of [
+      ['permission denied: read /synthetic/private/fixture', 'chat.failure.runtimePermissionHint'],
+      ['connection lost while contacting CueMesh', 'chat.failure.runtimeTransportHint'],
+    ] as const) {
+      const failedTurn = {
+        ...turn('step-runtime'), runStatus: 'failed' as const,
+        steps: [{ id: 'tool', status: 'failed' as const, text: step }],
+      };
+      update({ reasoningDisplayMode: 'hidden', threads: [thread([failedTurn])] });
+      mount();
+      expect(find({ 'data-testid': 'failed-turn-recovery-card' })).toHaveLength(1);
+      expect(JSON.stringify(view.toJSON())).toContain(hintKey);
+      expect(find({ 'data-testid': 'copy-failure-diagnostics' })).toHaveLength(1);
+      act(() => { view.unmount(); });
+    }
+  });
+
+  it.each(['hidden', 'expanded'] as const)(
+    'gates retry on an unconfirmed step in any position in %s mode', mode => {
+      for (const ordered of [false, true]) {
+        const steps = ordered
+          ? [
+              { id: 'step_cuemesh_run_1', status: 'failed' as const, text: 'CueMesh Run · codex (run_1)' },
+              { id: 'tool-1', status: 'failed' as const, text: 'HTTP 504 timeout' },
+              { id: 'tool-2', status: 'failed' as const, text: 'HTTP 409 unconfirmed prompt outcome' },
+            ]
+          : [
+              { id: 'step_cuemesh_run_1', status: 'failed' as const, text: 'CueMesh Run · codex (run_1)' },
+              { id: 'tool-1', status: 'failed' as const, text: 'HTTP 409 unconfirmed prompt outcome' },
+              { id: 'tool-2', status: 'failed' as const, text: 'HTTP 504 timeout' },
+            ];
+        const failedTurn = { ...turn('multi-step'), errorText: 'Failed', steps };
+        update({ reasoningDisplayMode: mode, threads: [thread([failedTurn])] });
+        mount();
+        const card = find({ 'data-testid': 'failed-turn-recovery-card' })[0];
+        expect(card.findAllByProps({ 'data-testid': 'review-run-status' })).toHaveLength(1);
+        expect(JSON.stringify(view.toJSON())).toContain('chat.failure.reconciliationHint');
+        expect(JSON.stringify(view.toJSON())).not.toContain('chat.failure.retryBtn');
+        act(() => { view.unmount(); });
+      }
+    },
+  );
+
+  it('does not show a failure card for recovered tool failures outside the latest result marker', () => {
+    const recovered = {
+      ...turn('recovered'), runStatus: 'completed' as const, replyMarkdown: 'Verified reply',
+      steps: [
+        { id: 'step_cuemesh_run_1', status: 'failed' as const, text: 'CueMesh Run · codex (run_1)' },
+        { id: 'tool-1', status: 'failed' as const, text: 'HTTP 504 timeout' },
+      ],
+    };
+    for (const turns of [
+      [recovered, turn('newer')],
+      [recovered],
+    ]) {
+      for (const mode of ['hidden', 'expanded'] as const) {
+        update({ reasoningDisplayMode: mode, threads: [thread(turns)], lastResult: undefined });
+        mount();
+        expect(find({ 'data-testid': 'failed-turn-recovery-card' })).toHaveLength(0);
+        expect(find({ 'data-testid': 'muse-failed-indicator' })).toHaveLength(0);
+        expect(find({ 'data-turn-id': 'recovered' })).toHaveLength(1);
+        act(() => { view.unmount(); });
+      }
+    }
+  });
+
+  it('keeps a streaming recovering turn free of failure cards', () => {
+    const streaming = {
+      ...turn('streaming-recover', true),
+      steps: [
+        { id: 'step_cuemesh_run_1', status: 'running' as const, text: 'CueMesh Run · codex (run_1)' },
+        { id: 'tool-1', status: 'failed' as const, text: 'HTTP 504 timeout' },
+      ],
+    };
+    update({ reasoningDisplayMode: 'hidden', threads: [thread([streaming])] });
+    mount();
+    expect(find({ 'data-testid': 'failed-turn-recovery-card' })).toHaveLength(0);
+    expect(find({ 'data-testid': 'muse-typing-indicator' })).toHaveLength(1);
   });
 });

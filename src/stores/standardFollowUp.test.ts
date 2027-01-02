@@ -162,6 +162,69 @@ describe('standard follow-up delivery #341', () => {
     expect(store.getState().threads[0].turns[0].runReviewResolved).toBe(true);
   });
 
+  it.each([
+    [
+      'first',
+      [
+        { id: 'step_cuemesh_run_1', status: 'failed' as const, text: 'CueMesh Run · codex (run_1)' },
+        { id: 'tool-1', status: 'failed' as const, text: 'HTTP 504 timeout' },
+        { id: 'tool-2', status: 'failed' as const, text: 'HTTP 409 unconfirmed prompt outcome' },
+      ],
+    ],
+    [
+      'last',
+      [
+        { id: 'step_cuemesh_run_1', status: 'failed' as const, text: 'CueMesh Run · codex (run_1)' },
+        { id: 'tool-1', status: 'failed' as const, text: 'HTTP 409 unconfirmed prompt outcome' },
+        { id: 'tool-2', status: 'failed' as const, text: 'HTTP 504 timeout' },
+      ],
+    ],
+  ])('blocks retry regardless of unconfirmed step order (%s) and lets reviewRun succeed on step-only evidence', async (_order, steps) => {
+    const client = (await import('../api/cuemeshClient')).cuemeshClient;
+    const currentOwner = { ...owner, connection: client.getConnectionRevision() };
+    const unresolved = vi.spyOn(client, 'getUnresolvedRuns').mockResolvedValue([]);
+    const send = vi.spyOn(store.getState(), 'sendPrompt').mockResolvedValue(undefined);
+    store.setState({
+      threads: [{ ...thread(), running: false, activeRunId: undefined,
+        turns: [{ ...inputTurn(), inputOwner: currentOwner, streaming: false, runStatus: 'failed', steps }] }],
+    });
+
+    await store.getState().retryFailedTurn('turn-341');
+    expect(send).not.toHaveBeenCalled();
+    expect(unresolved).toHaveBeenCalledTimes(1);
+
+    await store.getState().reviewRun('turn-341');
+    expect(unresolved).toHaveBeenCalledTimes(2);
+    expect(store.getState().threads[0].turns[0].runReviewResolved).toBe(true);
+  });
+
+  it('allows retry of a step-only terminal timeout and rejects a completed or streaming turn', async () => {
+    const client = (await import('../api/cuemeshClient')).cuemeshClient;
+    const currentOwner = { ...owner, connection: client.getConnectionRevision() };
+    vi.spyOn(client, 'getUnresolvedRuns').mockResolvedValue([]);
+    const getRun = vi.spyOn(client, 'getRun').mockResolvedValue({
+      id: run.id, session_id: owner.sessionId, status: 'failed',
+    });
+    const send = vi.spyOn(store.getState(), 'sendPrompt').mockResolvedValue(undefined);
+    const steps = [
+      { id: 'step_cuemesh_run_1', status: 'failed' as const, text: 'CueMesh Run · codex (run_1)' },
+      { id: 'tool-1', status: 'failed' as const, text: 'HTTP 504 timeout' },
+    ];
+    for (const [runStatus, streaming, allowed] of [
+      ['completed', false, false],
+      ['failed', true, false],
+      ['failed', false, true],
+    ] as const) {
+      store.setState({
+        threads: [{ ...thread(), running: false, activeRunId: undefined,
+          turns: [{ ...inputTurn(), inputOwner: currentOwner, streaming, runStatus, steps }] }],
+      });
+      await store.getState().retryFailedTurn('turn-341');
+      expect(send).toHaveBeenCalledTimes(allowed ? 1 : 0);
+    }
+    expect(getRun).toHaveBeenCalledOnce();
+  });
+
   it('does not drain a queued follow-up after a failed predecessor', async () => {
     const client = (await import('../api/cuemeshClient')).cuemeshClient;
     vi.spyOn(client, 'startSessionRun').mockResolvedValue({ ...run, status: 'queued' });

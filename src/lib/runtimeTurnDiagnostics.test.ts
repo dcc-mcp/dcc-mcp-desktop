@@ -3,6 +3,7 @@ import en from '../locales/en-US.json';
 import { classifyTurnFailure } from './threadLifecycle';
 import { storedTurnFailure } from './turnDiagnostic';
 import {
+  actionableFailedStepTexts,
   canonicalRuntimeId,
   classifyRuntimeTurn,
   effectiveFailedTurnError,
@@ -161,7 +162,7 @@ describe('runtime diagnostic regressions on preserved failure contracts', () => 
   it('separates normal completed replies from failure evidence', () => {
     expect(effectiveFailedTurnError({})).toBe('');
     expect(effectiveFailedTurnError({
-      failedStepText: 'HTTP 504 timeout after a recovered tool call', completed: true,
+      failedStepText: 'HTTP 504 timeout after a recovered tool call', runStatus: 'completed',
     })).toBe('');
     expect(effectiveFailedTurnError({ errorText: 'Run failed', failedStepText: 'HTTP 504 timeout' })).toBe('HTTP 504 timeout');
     expect(runtimeFailurePayload({})).toMatchObject({ reason: 'turn_failed', outcome: 'failed' });
@@ -278,4 +279,54 @@ describe('runtime diagnostic regressions on preserved failure contracts', () => 
       });
     },
   );
+
+  it('recognizes stable permission and transport failures in step-only evidence', () => {
+    for (const [step, hintKey, reason] of [
+      ['permission denied: read /synthetic/private/fixture', 'chat.failure.runtimePermissionHint', 'permission_denied'],
+      ['connection lost while contacting CueMesh', 'chat.failure.runtimeTransportHint', 'transport_disconnected'],
+    ] as const) {
+      const error = effectiveFailedTurnError({ failedStepText: step, runStatus: 'failed' });
+      expect(error).toBe(step);
+      expect(runtimeFailureCard(selectEffectiveRuntimeError({ failedStepText: error }))).toMatchObject({
+        hintKey, canRetry: false,
+      });
+      expect(runtimeFailurePayload({ failedStepText: error })).toMatchObject({ reason, stage: reason });
+    }
+    expect(effectiveFailedTurnError({ failedStepText: 'unrecognized private step', runStatus: 'failed' })).toBe('');
+  });
+
+  it('skips internal markers and selects actionable failed-step evidence across all steps', () => {
+    const steps = [
+      { id: 'step_cuemesh_run_1', status: 'failed' as const, text: 'CueMesh Run · codex (run_1)' },
+      { id: 'tool-1', status: 'failed' as const, text: 'HTTP 504 timeout' },
+      { id: 'tool-2', status: 'failed' as const, text: 'HTTP 409 unconfirmed prompt outcome' },
+      { id: 'tool-3', status: 'failed' as const, text: 'cancelled' },
+    ];
+    expect(actionableFailedStepTexts({ steps })).toEqual([
+      'HTTP 504 timeout', 'HTTP 409 unconfirmed prompt outcome',
+    ]);
+    const payload = runtimeFailurePayload({ errorText: 'Failed', failedStepTexts: actionableFailedStepTexts({ steps }) });
+    expect(payload).toMatchObject({ reason: 'needs_reconciliation', stage: 'turn_failed' });
+    expect(runtimeFailureCard(selectEffectiveRuntimeError({
+      errorText: 'Failed', failedStepTexts: actionableFailedStepTexts({ steps }),
+    }))).toMatchObject({ hintKey: 'chat.failure.reconciliationHint' });
+    expect(actionableFailedStepTexts({
+      steps: [{ id: 'step_cuemesh_run_1', status: 'failed' as const, text: 'CueMesh Run · codex (run_1)' }],
+    })).toEqual([]);
+  });
+
+  it('accepts step-only failure evidence only for terminal failed runs without assistant content', () => {
+    const step = 'HTTP 504 timeout';
+    expect(effectiveFailedTurnError({ failedStepText: step, runStatus: 'failed' })).toBe(step);
+    for (const input of [
+      { runStatus: 'completed' },
+      { runStatus: undefined },
+      { runStatus: 'failed', streaming: true },
+      { runStatus: 'failed', hasAssistantContent: true },
+    ]) {
+      expect(effectiveFailedTurnError({ failedStepText: step, ...input })).toBe('');
+    }
+    expect(effectiveFailedTurnError({ errorText: 'Failed', runStatus: 'completed' })).toBe('');
+    expect(effectiveFailedTurnError({ errorText: 'Failed', failedStepText: step })).toBe(step);
+  });
 });

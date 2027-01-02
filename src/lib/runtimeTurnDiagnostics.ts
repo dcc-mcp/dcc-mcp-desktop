@@ -8,6 +8,7 @@
 
 import { classifyTurnFailure, storedTurnFailure, type ClassifiedTurnFailure, type TimeoutStageContext } from './threadLifecycle';
 import { PUBLIC_FAILURE_CODES, STABLE_RUNTIME_FAILURE_CODES, isStablePermissionDenial, isStableTransportDisconnect, turnDiagnostic, type TurnFailureKind } from './turnDiagnostic';
+import type { ChatTurn } from '../types/workbench';
 
 export type RuntimeId = 'codex' | 'antigravity';
 
@@ -276,27 +277,81 @@ export function runtimeFailureCard(
 export function selectEffectiveRuntimeError(input: {
   errorText?: string | null;
   failedStepText?: string | null;
+  failedStepTexts?: ReadonlyArray<string>;
 }): string {
   const turnKind = input.errorText ? turnDiagnostic(input.errorText).kind : undefined;
   const turnDetail = input.errorText ? redactedRuntimeDetail(input.errorText) : '';
   const isGenericTurnError = Boolean(input.errorText) && (
     (!turnKind || turnKind === 'generic') && (!turnDetail || turnDetail === 'provider_failed' || turnDetail === 'turn_failed')
   );
-  return isGenericTurnError && input.failedStepText
-    ? input.failedStepText
-    : input.errorText || input.failedStepText || '';
+  if (!isGenericTurnError && input.errorText) return input.errorText;
+  const steps = input.failedStepTexts ?? (input.failedStepText ? [input.failedStepText] : []);
+  // An unconfirmed or needs-reconciliation step takes precedence over any other
+  // failed step in the same turn, regardless of step ordering.
+  const uncertain = steps.find(step => turnDiagnostic(step).kind === 'reconciliation');
+  return uncertain || steps.find(step => Boolean(step.trim())) || input.errorText || '';
+}
+
+/**
+ * Internal progress markers are settled as failed when a run terminates, but
+ * they never carry actionable failure evidence. Select recognized failed steps
+ * in order so a later timeout/reconciliation step is not masked by `CueMesh Run`.
+ */
+export function actionableFailedStepTexts(turn: Pick<ChatTurn, 'steps'>): string[] {
+  return turn.steps
+    .filter(step => step.status === 'failed' && !step.cancelled)
+    .map(step => step.text || '')
+    .filter(text => Boolean(text.trim()))
+    .filter(text => {
+      if (isInternalProgressMarker(text)) return false;
+      const { kind } = turnDiagnostic(text);
+      return (kind !== 'generic' && kind !== 'dcc_cua') || Boolean(redactedRuntimeDetail(text));
+    });
+}
+
+function isInternalProgressMarker(text: string): boolean {
+  return /^(?:5-Layer Personal Context|CueMesh Run\b)/i.test(text.trim());
+}
+
+/**
+ * Confirmed terminal-failure evidence shared by the failure card, Review and
+ * Retry paths. Step-only failures count only when the run is terminally failed
+ * and carries a stable runtime classification.
+ */
+export function confirmedTurnFailure(input: {
+  errorText?: string | null;
+  failedStepTexts?: ReadonlyArray<string>;
+  failedStepText?: string | null;
+  runStatus?: string | null;
+  streaming?: boolean;
+  hasAssistantContent?: boolean;
+}): string {
+  if (input.streaming || input.runStatus === 'completed') return '';
+  // Explicit turn errors (including stored legacy errors without runStatus)
+  // always evidence a terminal failure; assistant content only disambiguates
+  // recovered tool steps inside an otherwise successful turn.
+  if (input.errorText) return selectEffectiveRuntimeError(input);
+  if (input.runStatus !== 'failed' || input.hasAssistantContent) return '';
+  const steps = input.failedStepTexts ?? (input.failedStepText ? [input.failedStepText] : []);
+  for (const stepText of steps) {
+    const { kind } = turnDiagnostic(stepText);
+    if ((kind !== 'generic' && kind !== 'dcc_cua') || Boolean(redactedRuntimeDetail(stepText))) {
+      return stepText;
+    }
+  }
+  return '';
 }
 
 /** Return the raw error text that actually evidences a failed turn, or '' for a normal reply. */
 export function effectiveFailedTurnError(input: {
   errorText?: string | null;
   failedStepText?: string | null;
-  completed?: boolean;
+  failedStepTexts?: ReadonlyArray<string>;
+  runStatus?: string | null;
+  streaming?: boolean;
+  hasAssistantContent?: boolean;
 }): string {
-  if (input.completed) return '';
-  if (input.errorText) return selectEffectiveRuntimeError(input);
-  const { kind } = input.failedStepText ? turnDiagnostic(input.failedStepText) : { kind: undefined };
-  return kind && kind !== 'generic' ? input.failedStepText || '' : '';
+  return confirmedTurnFailure(input);
 }
 
 /** Build the closed, copyable diagnostic payload for a failed turn. */
@@ -305,6 +360,7 @@ export function runtimeFailurePayload(input: {
   requestId?: string | null;
   errorText?: string | null;
   failedStepText?: string | null;
+  failedStepTexts?: ReadonlyArray<string>;
 }): {
   outcome: 'failed';
   reason: string;
