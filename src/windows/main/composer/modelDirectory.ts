@@ -56,10 +56,15 @@ function cachedPreview(key: string, agent: string, engine: string) {
   } catch { /* Storage can be unavailable or contain a truncated snapshot. */ }
 }
 
+interface Task {
+  refresh: boolean;
+  done: Promise<void>;
+}
+
 /** Share one in-flight catalog per connection and registration. Only display data can be reused. */
 export class ModelDirectory {
   private readonly rows = new Map<string, Preview>();
-  private readonly tasks = new Map<string, Promise<void>>();
+  private readonly tasks = new Map<string, Task>();
   private readonly observers = new Set<() => void>();
 
   constructor(private readonly client: Reader) {}
@@ -98,16 +103,22 @@ export class ModelDirectory {
     if (!agent || !engine || this.client.getConnectionRevision() !== revision) return Promise.resolve();
     const key = identity(revision, agent, engine);
     const active = this.tasks.get(key);
-    if (active) return active;
+    // An existing non-forced read can satisfy a normal viewer. A manual refresh
+    // must never silently reuse a warm-up or background read: it needs its own
+    // provider request, while a concurrent forced read is already sufficient.
+    if (active && (active.refresh || !refresh)) return active.done;
     const previous = this.rows.get(key);
     if (!refresh && previous?.fetchedAt && Date.now() - previous.fetchedAt < (previous.error ? 2000 : 60000)) return Promise.resolve();
-    const task = this.fetch(key, revision, agent, engine, refresh).finally(() => this.tasks.delete(key));
-    this.tasks.set(key, task);
-    return task;
+    const entry: Task = { refresh, done: Promise.resolve() };
+    this.tasks.set(key, entry);
+    entry.done = this.fetch(key, revision, agent, engine, entry).finally(() => {
+      if (this.tasks.get(key) === entry) this.tasks.delete(key);
+    });
+    return entry.done;
   }
 
-  private async fetch(key: string, revision: number, agent: string, engine: string, refresh: boolean) {
-    const current = () => this.client.getConnectionRevision() === revision;
+  private async fetch(key: string, revision: number, agent: string, engine: string, entry: Task) {
+    const current = () => this.client.getConnectionRevision() === revision && this.tasks.get(key) === entry;
     const last = this.rows.get(key);
     this.publish(key, { ...last, models: last?.models ?? [], pending: true, error: false });
     try {
@@ -118,7 +129,8 @@ export class ModelDirectory {
         const view = cachedPreview(storageKey, agent, engine);
         if (view) this.publish(key, { ...view, pending: true, cached: true });
       }
-      const raw = await this.client.browseModels(agent, refresh);
+      const raw = await this.client.browseModels(agent, entry.refresh);
+      // A late background read must never overwrite a newer manual refresh.
       if (!current()) return;
       const view = modelPreview(raw, agent, engine);
       if (!view) throw new Error('Invalid model list');

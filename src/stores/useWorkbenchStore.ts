@@ -2897,7 +2897,8 @@ async function refreshDraftModels(draft: WorkbenchThread, previousAgentId: strin
   const requestId = modelCatalogRequestId + 1;
   write({ modelCatalogRequestId: requestId, modelCatalog: pendingCatalog() });
   const catalog = await cuemeshClient
-    .discoverModelCatalog(draft.agentId, undefined, wrapperBackendOverride(state, draft.agentId))
+    .discoverModelCatalog(draft.agentId, undefined, wrapperBackendOverride(state, draft.agentId),
+      draft.agentId !== previousAgentId)
     .catch(() => null);
   if (catalog && read().activeThreadId === draft.id && read().modelCatalogRequestId === requestId) {
     write({ modelCatalog: catalog });
@@ -4412,7 +4413,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     const previous = before.modelCatalog;
     const retain = (refresh || (previous.sessionManaged && !previous.unconfirmed)) && previous.models.length > 0 &&
       cuemeshClient.isCurrentModelCatalog(previous, agentId, sessionId);
-    const failed = () => retain ? { ...previous, unconfirmed: true } : previous.sessionManaged
+    const failed = () => retain ? { ...previous, refreshing: false, unconfirmed: true } : previous.sessionManaged
       ? unavailableSessionModels() : { ...pendingCatalog(), unconfirmed: true };
     set({ modelCatalogRequestId: request, modelCatalog: retain
       ? { ...previous, refreshing: true, modelReadOnly: true, effortReadOnly: true }
@@ -4675,8 +4676,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     closeExternal: () => useExternalSessionsStore.getState().closeExternalSession(),
     newTitle: () => i18n.t('sidebar.newConversation'),
     initializePermissions: (agent, session, revision) => initializeLocalChatPolicy(get, session, agent, revision),
-    models: (agent, session) => cuemeshClient.discoverModelCatalog(
-      agent, session, isWrapperAgentId(agent) ? wrapperBackendOverride(get(), agent) : runtimeIdForAgent(agent),
+    models: (agent, session, refresh) => cuemeshClient.discoverModelCatalog(
+      agent, session, isWrapperAgentId(agent) ? wrapperBackendOverride(get(), agent) : runtimeIdForAgent(agent), refresh,
     ),
   }),
 
@@ -5434,7 +5435,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       connection === cuemeshClient.getConnectionRevision() && get().modelCatalogRequestId === threadCatalogRequestId &&
       matchesInputOwner(modelOwner, get().threads.find(row => row.id === resolvedId));
     const readModels = () => cuemeshClient.discoverModelCatalog(thread.agentId, thread.cuemeshSessionId,
-      isWrapperAgentId(thread.agentId) ? wrapperBackendOverride(get(), thread.agentId) : runtimeIdForAgent(thread.agentId));
+      isWrapperAgentId(thread.agentId) ? wrapperBackendOverride(get(), thread.agentId) : runtimeIdForAgent(thread.agentId),
+      prevState.activeAgentId !== thread.agentId);
     // Start the destination's process while its history is loading. Only the
     // selected session may publish the result, even on an away-and-back visit.
     const opening = managed && selected() ? readModels().catch(() => unavailableSessionModels()) : null;
@@ -10725,7 +10727,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         cuemeshClient.listAgents().catch(() => get().cuemeshAgents),
         legacyBackend ? cuemeshClient.listRuntimes(true).catch(() => null) : Promise.resolve(null),
         legacyBackend
-          ? cuemeshClient.discoverModelCatalog('voxy-lead', 'personal_voxy-lead', legacyBackend)
+          ? cuemeshClient.discoverModelCatalog('voxy-lead', 'personal_voxy-lead', legacyBackend, true)
           : Promise.resolve(null),
       ]);
       const effectiveBackend = legacyBackend ?? runtimeId;
@@ -10788,7 +10790,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         const runtimeCatalogRequestId = get().modelCatalogRequestId + 1;
         set({ modelCatalogRequestId: runtimeCatalogRequestId });
         const runtimeCatalog = await cuemeshClient
-          .discoverModelCatalog(plan.agentId, activeDraft?.cuemeshSessionId, runtimeId)
+          .discoverModelCatalog(plan.agentId, activeDraft?.cuemeshSessionId, runtimeId, true)
           .catch(() => null);
         if (runtimeCatalog && get().modelCatalogRequestId === runtimeCatalogRequestId) {
           set({ modelCatalog: runtimeCatalog });

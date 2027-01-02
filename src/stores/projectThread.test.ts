@@ -126,7 +126,7 @@ describe('verified runtime conversation', () => {
     expect(read().threads.some(t => t.id === before.activeThreadId)).toBe(true);
     expect(read().draftsByThreadId[before.activeThreadId!]).toBe(before.composerText);
     expect(read().attachmentDrafts[before.activeThreadId!].files).toEqual(before.pendingFiles);
-    expect(client.discoverModelCatalog).toHaveBeenCalledWith('codex', fresh.id, 'codex');
+    expect(client.discoverModelCatalog).toHaveBeenCalledWith('codex', fresh.id, 'codex', true);
   });
 
   it.each(['rejected','different-owner','unrequested-project','stale','reconnected','late-draft'])(
@@ -284,7 +284,7 @@ describe('registered project chat', () => {
       references: { pendingThreadRefs: before.pendingThreadRefs, pendingFeedRefs: before.pendingFeedRefs,
         pendingDccRefs: ['sample'], pendingSkillIds: ['review'], quotedSelection: 'excerpt' },
     });
-    expect(client.discoverModelCatalog).toHaveBeenCalledWith(recipient, created.id, undefined);
+    expect(client.discoverModelCatalog).toHaveBeenCalledWith(recipient, created.id, undefined, recipient !== 'artist');
     expect(external.getState().closeExternalSession).toHaveBeenCalledOnce();
   });
 
