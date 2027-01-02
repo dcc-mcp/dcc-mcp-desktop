@@ -26,6 +26,146 @@ const host = {
 const local = () => new CueMeshClient(origin, origin);
 const studio = () => new CueMeshClient(origin, 'http://127.0.0.1:17475');
 
+describe('personal schedule revisions', () => {
+  const schedule = {
+    id: 'daily', name: 'Daily report', prompt: 'Review render receipts', target_dcc: 'fixture',
+    schedule_expr: '0 9 * * *', enabled: true, revision: 3,
+  };
+  const result = {
+    ok: true, session_id: 'personal_artist', run_id: 'render-run',
+    schedules: [{ ...schedule, last_run_id: 'render-run' }],
+  };
+  const mock = (row: object = schedule) => {
+    const request = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({ schedules: [row] }));
+    vi.stubGlobal('fetch', request);
+    return request;
+  };
+  afterEach(() => vi.unstubAllGlobals());
+
+  it.each([schedule, { ...schedule, prompt: '[Target DCC: fixture]\nDraft', target_dcc: null }])(
+    'preserves the wire prompt and target while pausing and resuming $prompt', async row => {
+      const request = mock(row);
+      const client = studio();
+      const [job] = await client.listAutomations('artist');
+      expect(job.source).toMatchObject({ kind: 'cuemesh', revision: 3 });
+      request.mockResolvedValueOnce(Response.json({ ok: true, schedules: [{ ...row, enabled: false, revision: 4 }] }))
+        .mockResolvedValueOnce(Response.json({ ok: true, schedules: [{ ...row, revision: 5 }] }));
+      const [paused] = await client.toggleAutomation(job, false);
+      const [resumed] = await client.toggleAutomation(paused, true);
+      expect(resumed.source).toMatchObject({ revision: 5 });
+      expect(request.mock.calls.slice(1).map(([, init]) => JSON.parse(String(init?.body)))).toEqual(
+        [false, true].map((enabled, index) => ({
+          id: row.id, name: row.name, prompt: row.prompt, schedule_expr: row.schedule_expr,
+          target_dcc: row.target_dcc, expected_revision: 3 + index, enabled,
+        })),
+      );
+    },
+  );
+
+  it('accepts only the session and run from the requested schedule revision', async () => {
+    const request = mock();
+    const client = studio();
+    const [job] = await client.listAutomations('artist');
+    request.mockResolvedValueOnce(Response.json(result));
+    expect((await client.runAutomationNow(job)).triggered).toEqual({
+      automationId: 'daily', sessionId: 'personal_artist', runId: 'render-run',
+    });
+    expect(request).toHaveBeenLastCalledWith(origin + '/api/v1/personal/artist/schedules/daily/run',
+      expect.objectContaining({ method: 'POST', body: JSON.stringify({ expected_revision: 3 }) }));
+  });
+
+  it.each([undefined, null, 0, -1, '3', 1.5, Number.MAX_SAFE_INTEGER + 1])(
+    'refuses an unverified revision %s without writing', async revision => {
+      const request = mock({ ...schedule, revision });
+      const client = studio();
+      const [job] = await client.listAutomations('artist');
+      await expect(client.runAutomationNow(job)).rejects.toThrow('Unverified schedule');
+      await expect(client.toggleAutomation(job, false)).rejects.toThrow('Unverified schedule');
+      expect(request).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each([401, 403, 404, 409, 500])('never retries a bound action through Studio on HTTP %i', async status => {
+    const request = mock();
+    const client = studio();
+    const [job] = await client.listAutomations('artist');
+    request.mockImplementation(async () => Response.json({ revision: 4 }, { status }));
+    await expect(client.runAutomationNow(job)).rejects.toThrow(`CueMesh HTTP ${status}`);
+    await expect(client.toggleAutomation(job, false)).rejects.toThrow(`CueMesh HTTP ${status}`);
+    expect(request).toHaveBeenCalledTimes(3);
+    expect(request.mock.calls.every(([url]) => String(url).startsWith(origin + '/api/v1/personal/artist/'))).toBe(true);
+  });
+
+  it.each([
+    { session_id: 'personal_other' }, { run_id: '' }, { schedules: [] },
+    { schedules: [{ ...result.schedules[0], revision: 4 }] },
+    { schedules: [{ ...result.schedules[0], last_run_id: 'other' }] },
+  ])('leaves mismatched admission evidence unconfirmed (%j)', async patch => {
+    const request = mock();
+    const client = local();
+    const [job] = await client.listAutomations('artist');
+    request.mockResolvedValueOnce(Response.json({ ...result, ...patch }));
+    await expect(client.runAutomationNow(job)).rejects.toThrow('not confirmed');
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
+  it('rejects a late response and the previous connection even if the job ID is identical', async () => {
+    const request = mock();
+    const client = studio();
+    const [job] = await client.listAutomations('artist');
+    request.mockResolvedValueOnce(Response.json(result));
+    const pending = client.runAutomationNow(job);
+    client.setEndpoint(origin, 'fixture-account');
+    await expect(pending).rejects.toThrow('Schedule connection changed');
+    await expect(client.toggleAutomation(job, false)).rejects.toThrow('Unverified schedule');
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([[schedule, schedule], [{ ...schedule, agent_id: 'another' }], [{ ...schedule, id: '..' }]].map(
+    schedules => ({ schedules }),
+  ))('rejects ambiguous or out-of-scope rows (%j)', async data => {
+    const request = vi.fn(async () => Response.json(data));
+    vi.stubGlobal('fetch', request);
+    await expect(studio().listAutomations('artist')).rejects.toThrow('Unverified schedule list');
+    expect(request).toHaveBeenCalledOnce();
+  });
+
+  it('does not convert a denial into a Studio connection', async () => {
+    const request = vi.fn(async () => Response.json({ error: 'CueMesh HTTP 404' }, { status: 403 }));
+    vi.stubGlobal('fetch', request);
+    await expect(studio().listAutomations('artist')).rejects.toThrow('CueMesh HTTP 403');
+    expect(request).toHaveBeenCalledOnce();
+  });
+
+  it('keeps legacy Studio actions on the bridge that listed the job', async () => {
+    const request = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(null, { status: 404 }))
+      .mockResolvedValueOnce(Response.json({ automations: [{ id: 'legacy', agentId: 'artist' }] }))
+      .mockResolvedValueOnce(Response.json({ automations: [] }));
+    vi.stubGlobal('fetch', request);
+    const client = studio();
+    const [job] = await client.listAutomations('artist');
+    await expect(client.toggleAutomation(job, false)).resolves.toEqual([]);
+    expect(request.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual([
+      '/api/v1/personal/artist/schedules', '/api/automations', '/api/automations/legacy/toggle',
+    ]);
+    client.setEndpoint(origin, undefined, origin);
+    await expect(client.runAutomationNow(job)).rejects.toThrow('Unverified schedule');
+    expect(request).toHaveBeenCalledTimes(3);
+  });
+
+  it('does not confirm or resubmit a pause that changed the target', async () => {
+    const request = mock();
+    const client = studio();
+    const [job] = await client.listAutomations('artist');
+    request.mockResolvedValueOnce(Response.json({
+      ok: true, schedules: [{ ...schedule, enabled: false, revision: 4, target_dcc: null }],
+    }));
+    await expect(client.toggleAutomation(job, false)).rejects.toThrow('not confirmed');
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe('CueMeshClient DCC setup fallback', () => {
   const originalFetch = globalThis.fetch;
   const originalWindow = (globalThis as Record<string, unknown>).window;

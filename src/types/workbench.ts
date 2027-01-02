@@ -811,6 +811,10 @@ export interface AutomationHistoryEvent {
 
 export interface StudioAutomationJob {
   id: string;
+  /** Bound to the authority that supplied this row. Display labels are not wire values. */
+  source?:
+    | { kind: 'cuemesh'; connection: number; revision: number; prompt: string; targetDcc: string | null }
+    | { kind: 'studio'; connection: number; origin: string };
   name: string;
   agentId: string;
   targetDcc: string | null;

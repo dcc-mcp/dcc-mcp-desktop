@@ -359,7 +359,7 @@ describe('recovering an interrupted voice conversation', () => {
       if (reason === 'disconnected') await vi.advanceTimersByTimeAsync(4001);
       expect(state()).toMatchObject({
         phase: ['service', 'expired'].includes(reason) ? 'ended' : 'error', activeSessionId: null,
-        retrySessionId: sessionId, muted: false, speakerMuted: false, expanded: false, audioStream: null,
+        retrySessionId: sessionId, muted: true, speakerMuted: true, expanded: false, audioStream: null,
         activeModel: null, transcriptTurns: [], playbackReady: false,
       });
       expect(state().caption).toBeTruthy();
@@ -369,6 +369,9 @@ describe('recovering an interrupted voice conversation', () => {
       expect(old.remove).toHaveBeenCalledTimes(['service', 'expired'].includes(reason) ? 0 : 1);
       const fresh = fixture();
       fresh.start.mockResolvedValueOnce(receipt('call_b'));
+      vi.mocked(fresh.peer.addTrack).mockImplementation(track => {
+        expect(track.enabled).toBe(false);
+      });
       await Promise.all([state().retryCall(), state().retryCall(), state().toggleCall(dial)]);
       await state().retryCall();
       expect(fresh.getUserMedia).toHaveBeenCalledOnce();
@@ -380,6 +383,11 @@ describe('recovering an interrupted voice conversation', () => {
       oldState();
       expect(state()).toMatchObject({ phase: 'live', activeSessionId: sessionId, caption: '', heard: '' });
       expect(fresh.track.stop).not.toHaveBeenCalled();
+      expect(fresh.track.enabled).toBe(false);
+      expect(state()).toMatchObject({ muted: true, speakerMuted: true });
+      // New speech is a deliberate action only after the user unmutes.
+      state().toggleMute();
+      expect(fresh.track.enabled).toBe(true);
       fresh.speak('new private greeting');
       fresh.event('live.reply.done', { text: 'new private result', spokenText: 'new spoken reply' });
       expect(fresh.post).toHaveBeenCalledExactlyOnceWith('call_b',
@@ -396,7 +404,22 @@ describe('recovering an interrupted voice conversation', () => {
     },
   );
 
-  it('detaches old playback and routes the replacement response to a fresh audio element', async () => {
+  it('resets silence on a deliberate fresh call after dismissing the old retry', async () => {
+    const old = fixture();
+    await state().toggleCall(dial);
+    state().toggleMute();
+    state().toggleSpeakerMute();
+    old.change('failed');
+    expect(state()).toMatchObject({ muted: true, speakerMuted: true, retrySessionId: sessionId });
+    state().dismissDisconnect();
+    const fresh = fixture();
+    fresh.start.mockResolvedValueOnce(receipt('call_b'));
+    await state().toggleCall(dial);
+    expect(state()).toMatchObject({ phase: 'live', muted: false, speakerMuted: false });
+    expect(fresh.track.enabled).toBe(true);
+  });
+
+  it.each([false, true])('detaches old playback and preserves speaker mute (%s) on the replacement audio element', async speakerMuted => {
     const blocked = deferred<void>();
     const outputs: Array<{
       autoplay: boolean; srcObject: unknown; muted: boolean;
@@ -422,6 +445,7 @@ describe('recovering an interrupted voice conversation', () => {
     old.peer.ontrack?.({ track: first });
     old.speak('greeting');
     old.event('live.reply.done', { text: 'hello' });
+    if (speakerMuted) state().toggleSpeakerMute();
     old.change('failed');
     expect(first.stop).toHaveBeenCalledOnce();
     expect(outputs[0].pause).toHaveBeenCalledOnce();
@@ -439,7 +463,7 @@ describe('recovering an interrupted voice conversation', () => {
     fresh.event('live.reply.done', { text: 'hello again' });
     await vi.advanceTimersByTimeAsync(0);
     expect(outputs).toHaveLength(2);
-    expect(outputs[1]).toMatchObject({ autoplay: true, muted: false, srcObject: { tracks: [remote] } });
+    expect(outputs[1]).toMatchObject({ autoplay: true, muted: speakerMuted, srcObject: { tracks: [remote] } });
     expect(outputs[1].play).toHaveBeenCalledOnce();
     expect(state().playbackReady).toBe(true);
     expect(state().audioStream).toBe(fresh.stream);

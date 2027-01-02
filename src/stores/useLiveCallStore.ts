@@ -291,12 +291,14 @@ function disconnect(reason: DisconnectReason, remoteClosed = false, message?: st
   retry = !callId && previous
     ? { ...previous, connection: previous.connection ?? connection }
     : { options: saved, connection, callId, cleanup, recovery, resume };
+  const retrySessionId = blocksLiveCallRetry(mediaIssue) ? null : sessionId || null;
   useLiveCallStore.setState({
     ...idleCall,
+    ...(retrySessionId && { muted: state.muted, speakerMuted: state.speakerMuted }),
     phase: remoteClosed ? 'ended' : 'error',
     mediaIssue,
     caption: mediaIssue ? liveCallMediaMessage(mediaIssue, i18n.t) : message || i18n.t(`liveCall.disconnect.${reason}`),
-    retrySessionId: blocksLiveCallRetry(mediaIssue) ? null : sessionId || null,
+    retrySessionId,
   });
 }
 
@@ -1094,7 +1096,10 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
     const customTone = readCustomRingtone();
     const style = get().ringbackStyle;
     const input = createLiveInput();
-    set({ ...idleCall, phase: 'connecting', activeDccTarget: dccTarget ?? null });
+    // Retry is a continuation of the same call intention, not a fresh dial.
+    const silence = previous && previous.options.sessionId
+      ? { muted: get().muted, speakerMuted: get().speakerMuted } : {};
+    set({ ...idleCall, ...silence, phase: 'connecting', activeDccTarget: dccTarget ?? null });
     logTelemetry({ category: 'live-call', action: previous ? 'live.retry' : 'live.dial' });
 
     const connected = () => {
@@ -1137,6 +1142,7 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
       if (!owner.policy && requestedPerm !== 'read-only') throw new SessionPolicyError('unverified');
       const dialed = await withLiveDeadline(dialVoiceCall(liveCallVoiceDeps(voiceDeps), {
         signal,
+        inputMuted: () => get().muted,
         onMediaEnded: () => fail(liveCallMediaAvailable(voiceDeps) ? 'media' : 'unavailable'),
         onEventsChannelClosed: () => fail('channel'),
         onEventsChannelOpen: () => clearTimeout(owner.channelTimer),

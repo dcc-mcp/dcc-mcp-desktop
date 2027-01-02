@@ -41,9 +41,11 @@ for (const entry of uniquePathEntries) {
 }
 const nextPath = boundedPathEntries.join(pathSeparator);
 if (process.platform === 'win32') {
-  // Windows environment names are case-insensitive. Preserve the original
-  // casing so PATHEXT, ComSpec and the rest of the inherited shell contract
-  // remain available to npm's nested command resolution.
+  // Node sorts duplicate Windows keys before spawning. An inherited PATH
+  // would win over Path and discard the selected runtime and local tools.
+  for (const key of Object.keys(inheritedEnv)) {
+    if (/^path$/i.test(key)) delete inheritedEnv[key];
+  }
   inheritedEnv.Path = nextPath;
 } else {
   inheritedEnv.PATH = nextPath;
