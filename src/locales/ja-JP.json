@@ -2241,6 +2241,9 @@
       "remindLater": "あとで通知"
     },
     "newDcc": {
+      "contextLabel": "DCC 接続の提案",
+      "contextRunning": "{{dcc}} が開いています。接続を設定しますか？",
+      "contextAvailable": "このタスクで {{dcc}} に接続しますか？",
       "badge": "新しいローカル DCC を検出",
       "promptSingle": "ローカルに {{dcc}} がインストールされていますが dccmcp アダプターが未接続です。ワンクリックで導入して接続しますか？",
       "promptMultiple": "ローカルに {{dcc}}（ほか {{extra}} 件の DCC）を検出しました。アダプターの導入と接続を承認して実行しますか？",

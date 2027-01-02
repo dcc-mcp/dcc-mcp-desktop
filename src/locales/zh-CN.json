@@ -2241,6 +2241,9 @@
       "remindLater": "稍后提醒"
     },
     "newDcc": {
+      "contextLabel": "DCC 连接建议",
+      "contextRunning": "我注意到 {{dcc}} 已打开。需要我帮你设置连接吗？",
+      "contextAvailable": "需要为当前任务连接 {{dcc}} 吗？",
       "badge": "发现本机新装 DCC 软件",
       "promptSingle": "检测到本机已安装 {{dcc}} 但尚未接入 dccmcp 适配器，需要我帮你一键授权安装并接入吗？",
       "promptMultiple": "检测到本机新安装了 {{dcc}}（及另外 {{extra}} 款 DCC 软件）但尚未接入，需要我帮你一键授权安装适配器吗？",
