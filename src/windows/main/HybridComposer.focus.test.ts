@@ -3,8 +3,10 @@ import { create } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useLiveCallStore } from '../../stores/useLiveCallStore';
 import { cuemeshClient } from '../../api/cuemeshClient';
+import type { SessionPolicy } from '../../api/sessionPolicy';
 import { engineOwner, ownerKey } from '../../stores/engineSelection';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
+import { sessionPolicyScope, useSessionPolicyStore } from '../../stores/sessionPolicy';
 import { HybridComposer } from './HybridComposer';
 import * as clipboard from '../../api/clipboardClient';
 
@@ -662,4 +664,60 @@ it('invokes stop action while active turn is running and exposes dictation/popov
     textarea.props.onFocus?.();
     textarea.props.onBlur?.();
   });
+});
+
+it('translates the verified read-only badge across inline text, title and aria-label without writing policy', async () => {
+  const { default: i18n } = await import('../../i18n');
+  const readOnlyValues = { sandbox: 'read-only', permission_mode: 'read-only', approval_policy: 'on-request' };
+  const policy: SessionPolicy = {
+    provider: 'codex-app-server' as const, account_id: 'profile', session_id: 'shot',
+    sync_state: 'effective' as const, revision: 4, revoked: false, proven_callable: true, can_write: true,
+    desired: null, configured: null, effective: readOnlyValues, execution_class: 'interactive_bounded' as const,
+    last_source: 'native_readback' as const,
+    capabilities: {
+      provider: 'codex-app-server' as const, can_readback_native: true, can_apply_permission_mode: true,
+      can_apply_approval_policy: true, can_apply_sandbox: true, can_apply_scoped_non_interactive: true,
+      supported_permission_modes: ['read-only', 'workspace-write'],
+      supported_permission_aliases: [], supported_approval_policies: ['on-request', 'never'],
+      supported_scoped_non_interactive_sandboxes: ['read-only', 'workspace-write'],
+      supported_sandboxes: ['read-only', 'workspace-write'],
+    },
+  };
+  useWorkbenchStore.setState({
+    activeThreadId: 'shot',
+    threads: [{ ...makeThread('shot', false), agentId: 'fixture', cuemeshSessionId: 'shot' }],
+    activeAgentId: 'fixture',
+    leadAgentId: 'fixture',
+  });
+  vi.spyOn(cuemeshClient, 'getSessionPolicy').mockResolvedValue(policy);
+  const update = vi.spyOn(cuemeshClient, 'updateSessionPolicy');
+  useSessionPolicyStore.setState({
+    state: { scope: sessionPolicyScope('shot', 'fixture'), status: 'ready', policy,
+      choices: ['scoped-read', 'scoped', 'approval'], canSave: true, error: null },
+  });
+
+  const badges: Record<string, string> = {
+    'en-US': 'Read only, may ask',
+    'zh-CN': '只读，可能询问',
+    'ja-JP': '読み取り専用・確認あり',
+  };
+  for (const locale of ['en-US', 'zh-CN', 'ja-JP']) {
+    await i18n.changeLanguage(locale);
+    act(() => { view = create(createElement(HybridComposer, { home: true })); });
+    const button = view!.root.findByProps({ 'data-testid': 'unified-execution-mode-toggle' });
+    const expected = badges[locale];
+    const title = `${i18n.t('executionPolicy.title')} · ${expected}`;
+    expect(button.props.title).toBe(title);
+    expect(button.props['aria-label']).toBe(title);
+    const inline = button.findAllByType('span')
+      .find(node => node.props.className?.includes('dcc-toolbar-secondary-label'))
+      ?.children.join('') ?? '';
+    expect(inline).toBe(expected);
+    expect(inline).not.toContain('executionPolicy.');
+    expect(button.props['data-elevated']).toBeUndefined();
+    act(() => { view?.unmount(); });
+    view = undefined;
+  }
+  await i18n.changeLanguage('zh-CN');
+  expect(update).not.toHaveBeenCalled();
 });

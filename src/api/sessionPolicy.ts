@@ -14,6 +14,9 @@ export interface SessionPolicyScope {
 
 type InteractiveChoice = 'plan' | 'approval' | 'workspace-write' | 'native-auto' | 'preapproved';
 export type SessionPolicyChoice = InteractiveChoice | 'scoped' | 'scoped-read' | 'inherit';
+/** Display-only status for an unconfigured session with a verified
+ * read-only / on-request native readback; never an actionable policy choice. */
+export type ObservedReadOnly = 'effectiveReadOnly' | null;
 type BoundedSandbox = 'read-only' | 'workspace-write';
 type ExecutionClass = 'scoped_non_interactive' | 'interactive_bounded' | 'elevated_bypass' | 'unsupported';
 export type PolicyProvider = 'codex-app-server' | 'claude-cli' | 'antigravity-acp' | 'workbuddy-code' | 'generic-acp' | 'model-api';
