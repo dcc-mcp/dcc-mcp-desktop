@@ -93,4 +93,6 @@ Keep both copies and compare handoff IDs before recovering older work. Never
 replace a newer handoff database with the older copy.
 
 This is a portable local preview. The build manifest records each executable's
-SHA-256 and the bundled CueMesh version.
+SHA-256 and the bundled CueMesh version. Public Stable/Nightly installer updates
+are disabled for this preview; obtain a new verified portable archive from your
+preview distribution and quit the current preview before replacing it.

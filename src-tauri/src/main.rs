@@ -1318,13 +1318,20 @@ fn run() {
     let was_minimized = Arc::new(AtomicBool::new(false));
     let was_minimized_for_events = Arc::clone(&was_minimized);
 
-    let app = builder
+    let builder = builder
         .manage(Arc::clone(&lifecycle_state))
         .manage(dcc_mcp_desktop::voice_manager())
         .manage(browser_webview::EmbeddedBrowserState::new(browser_root))
         .plugin(tauri_plugin_process::init())
-        .plugin(tauri_plugin_shell::init())
-        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_shell::init());
+    // The portable preview is replaced by its verified distribution, never by
+    // a public stable/nightly installer. Do not expose the direct updater plugin.
+    let builder = if app_updater::is_managed_preview(&context.config().identifier) {
+        builder
+    } else {
+        builder.plugin(tauri_plugin_updater::Builder::new().build())
+    };
+    let app = builder
         .on_page_load(|webview, payload| {
             if webview.label() == "main" {
                 #[cfg(windows)]
