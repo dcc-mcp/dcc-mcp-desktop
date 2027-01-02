@@ -196,6 +196,7 @@ try {
   // 4. 1-to-1: Packaged `agent-buddy-daemon` headless lifecycle, Protocol v2 emit, and HTTP /v1/snapshot
   const buddyPort = await findFreePort();
   const buddyHttpAddr = `127.0.0.1:${buddyPort}`;
+  const buddySession = `packaged-1to1-session-${process.pid}-${buddyPort}`;
   const buddyEndpoint = isWindows
     ? `\\\\.\\pipe\\agent-buddy-ci-1to1-${process.pid}-${buddyPort}`
     : path.join(stagedRoot, 'buddy.sock');
@@ -220,24 +221,8 @@ try {
     );
     assert.ok(initialSnap, 'agent-buddy-daemon /v1/snapshot must respond');
 
-    execFileSync(
-      packagedBuddy,
-      [
-        'emit',
-        '--endpoint',
-        buddyEndpoint,
-        '--status',
-        'busy',
-        '--session',
-        'packaged-1to1-session',
-        '--role',
-        'lead',
-        '--detail',
-        'Verifying packaged companion protocol',
-      ],
-      { encoding: 'utf8', timeout: 10_000, env: baseEnv },
-    );
-
+    // HTTP readiness does not prove the named pipe is accepting clients.
+    // Establish IPC readiness before the single emit, whose CLI may silently no-op.
     // Windows named-pipe probes can transiently report running:false when the
     // daemon is between accept() and recreating the next pipe instance, or
     // when the single 150ms ping probe runs under heavy CI load.
@@ -249,9 +234,28 @@ try {
     );
     assert.equal(buddyStatus.protocol_version, 2, `expected protocol_version 2, got ${statusRaw}`);
 
+    execFileSync(
+      packagedBuddy,
+      [
+        'emit',
+        '--endpoint',
+        buddyEndpoint,
+        '--status',
+        'busy',
+        '--session',
+        buddySession,
+        '--role',
+        'lead',
+        '--detail',
+        'Verifying packaged companion protocol',
+      ],
+      { encoding: 'utf8', timeout: 10_000, env: baseEnv },
+    );
+
     const updatedSnap = await waitForJson(
       `http://${buddyHttpAddr}/v1/snapshot`,
-      (body) => JSON.stringify(body).includes('packaged-1to1-session'),
+      (body) => Array.isArray(body?.sessions) &&
+        body.sessions.some((session) => session.session === buddySession && session.status === 'busy'),
       10_000,
     );
     assert.ok(updatedSnap, 'emitted session must appear in /v1/snapshot');

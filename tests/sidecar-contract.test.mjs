@@ -130,3 +130,18 @@ test('desktop integrates sidecarkit 0.3.0 for single-instance takeover, ProcessT
   assert.match(trayRs, /perform_graceful_app_exit/);
   assert.match(exitPromptTsx, /彻底退出并关闭托管服务/);
 });
+
+// The companion CLI may return success without delivering a frame. Keep the
+// smoke gate ordered by actual channel readiness and exact HTTP readback.
+test('companion smoke establishes IPC before one emission and requires the busy session receipt', async () => {
+  const smoke = await read('scripts/ci/smoke-sidecars.mjs');
+  const stage = smoke.slice(smoke.indexOf('// 4. 1-to-1:'), smoke.indexOf('// 5. 1-to-1:'));
+  const http = stage.indexOf('const initialSnap = await waitForJson(');
+  const ipc = stage.indexOf('await waitForBuddyStatus(');
+  const emit = stage.indexOf("'emit',");
+  const receipt = stage.indexOf('const updatedSnap = await waitForJson(');
+  assert.ok(http >= 0 && http < ipc && ipc < emit && emit < receipt, 'HTTP and IPC must precede emission and receipt');
+  assert.equal([...stage.matchAll(/'emit',/g)].length, 1, 'no blind repeated emission');
+  assert.match(stage, /buddySession = `packaged-1to1-session-\$\{process\.pid\}-\$\{buddyPort\}`/);
+  assert.match(stage, /body\.sessions\.some\(\(session\) => session\.session === buddySession && session\.status === 'busy'\)/);
+});
