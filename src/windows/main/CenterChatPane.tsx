@@ -796,7 +796,7 @@ const TurnItem = memo(function TurnItem({
                         <span>{t('chat.failure.reviewBtn', 'Review task status')}</span>
                       </button>
                     ) : (
-                      (runtimeFailure?.canRetry !== false || Boolean(turn.errorText)) && (
+                      Boolean(failedTurnError) && (runtimeFailure?.canRetry !== false || Boolean(turn.errorText)) && (
                         <button
                           type="button"
                           onClick={() => void retryFailedTurn(turn.id)}

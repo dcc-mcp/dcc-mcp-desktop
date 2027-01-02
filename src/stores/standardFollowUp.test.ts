@@ -95,6 +95,7 @@ describe('standard follow-up delivery #341', () => {
 
   it('requires one verified unresolved run before enabling retry', async () => {
     const client = (await import('../api/cuemeshClient')).cuemeshClient;
+    vi.spyOn(client, 'getRun').mockResolvedValue({ ...run, status: 'failed' });
     const currentOwner = { ...owner, connection: client.getConnectionRevision() };
     const confirm = vi.spyOn(client, 'confirmRunReview').mockResolvedValue([]);
     vi.spyOn(client, 'getUnresolvedRuns').mockResolvedValue([run.id]);
@@ -145,6 +146,7 @@ describe('standard follow-up delivery #341', () => {
 
   it('marks the failed turn reviewed for retry when no unresolved runs remain', async () => {
     const client = (await import('../api/cuemeshClient')).cuemeshClient;
+    vi.spyOn(client, 'getRun').mockResolvedValue({ ...run, status: 'failed' });
     const currentOwner = { ...owner, connection: client.getConnectionRevision() };
     const confirm = vi.spyOn(client, 'confirmRunReview').mockResolvedValue([]);
     vi.spyOn(client, 'getUnresolvedRuns').mockResolvedValue([]);
@@ -181,6 +183,7 @@ describe('standard follow-up delivery #341', () => {
     ],
   ])('blocks retry regardless of unconfirmed step order (%s) and lets reviewRun succeed on step-only evidence', async (_order, steps) => {
     const client = (await import('../api/cuemeshClient')).cuemeshClient;
+    vi.spyOn(client, 'getRun').mockResolvedValue({ ...run, status: 'failed' });
     const currentOwner = { ...owner, connection: client.getConnectionRevision() };
     const unresolved = vi.spyOn(client, 'getUnresolvedRuns').mockResolvedValue([]);
     const send = vi.spyOn(store.getState(), 'sendPrompt').mockResolvedValue(undefined);
@@ -196,6 +199,73 @@ describe('standard follow-up delivery #341', () => {
     await store.getState().reviewRun('turn-341');
     expect(unresolved).toHaveBeenCalledTimes(2);
     expect(store.getState().threads[0].turns[0].runReviewResolved).toBe(true);
+  });
+
+  it.each([
+    ['needs_reconciliation', []],
+    ['timeout', [{ id: 'uncertain', status: 'failed' as const, text: 'HTTP 409 unconfirmed prompt outcome' }]],
+    [undefined, [{ id: 'uncertain', status: 'failed' as const, text: 'HTTP 409 unconfirmed prompt outcome' }]],
+  ] as const)('preserves uncertain admission without a run receipt (%s)', async (errorText, steps) => {
+    const client = (await import('../api/cuemeshClient')).cuemeshClient;
+    const currentOwner = { ...owner, connection: client.getConnectionRevision() };
+    vi.spyOn(client, 'getUnresolvedRuns').mockResolvedValue([]);
+    const getRun = vi.spyOn(client, 'getRun').mockResolvedValue({ ...run, status: 'failed' });
+    const send = vi.spyOn(store.getState(), 'sendPrompt').mockResolvedValue(undefined);
+    store.setState({
+      threads: [{ ...thread(), running: false, activeRunId: undefined,
+        turns: [{ ...inputTurn(), runId: undefined, inputOwner: currentOwner, streaming: false,
+          runStatus: 'failed', errorText, steps: [...steps] }] }],
+    });
+    await store.getState().retryFailedTurn('turn-341');
+    await store.getState().reviewRun('turn-341');
+    await store.getState().retryFailedTurn('turn-341');
+    expect(send).not.toHaveBeenCalled();
+    expect(getRun).not.toHaveBeenCalled();
+    expect(store.getState().threads[0].turns[0]).toMatchObject({
+      errorText, runStatus: 'failed', steps,
+    });
+    expect(store.getState().threads[0].turns[0].runReviewResolved).toBeUndefined();
+  });
+
+  it('requires review before retry even with a known terminal failed run', async () => {
+    const client = (await import('../api/cuemeshClient')).cuemeshClient;
+    const currentOwner = { ...owner, connection: client.getConnectionRevision() };
+    vi.spyOn(client, 'getUnresolvedRuns').mockResolvedValue([]);
+    vi.spyOn(client, 'getRun').mockResolvedValue({ ...run, status: 'failed' });
+    const send = vi.spyOn(store.getState(), 'sendPrompt').mockResolvedValue(undefined);
+    store.setState({
+      threads: [{ ...thread(), running: false, activeRunId: undefined,
+        turns: [{ ...inputTurn(), inputOwner: currentOwner, streaming: false,
+          errorText: 'needs_reconciliation', runStatus: 'failed' }] }],
+    });
+    await store.getState().retryFailedTurn('turn-341');
+    expect(send).not.toHaveBeenCalled();
+    await store.getState().reviewRun('turn-341');
+    expect(store.getState().threads[0].turns[0].runReviewResolved).toBe(true);
+    await store.getState().retryFailedTurn('turn-341');
+    expect(send).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { ...run, status: 'running' },
+    { ...run, id: 'other-run', status: 'failed' },
+    { ...run, session_id: 'other-session', status: 'failed' },
+  ])('does not resolve an empty review without the matching terminal receipt (%j)', async (receipt) => {
+    const client = (await import('../api/cuemeshClient')).cuemeshClient;
+    const currentOwner = { ...owner, connection: client.getConnectionRevision() };
+    vi.spyOn(client, 'getUnresolvedRuns').mockResolvedValue([]);
+    vi.spyOn(client, 'getRun').mockResolvedValue(receipt);
+    const send = vi.spyOn(store.getState(), 'sendPrompt').mockResolvedValue(undefined);
+    store.setState({
+      threads: [{ ...thread(), running: false, activeRunId: undefined,
+        turns: [{ ...inputTurn(), inputOwner: currentOwner, streaming: false,
+          errorText: 'needs_reconciliation', runStatus: 'failed' }] }],
+    });
+    await store.getState().reviewRun('turn-341');
+    expect(store.getState().threads[0].turns[0].runReviewResolved).toBeUndefined();
+    await store.getState().retryFailedTurn('turn-341');
+    expect(send).not.toHaveBeenCalled();
+    expect(store.getState().threads[0].turns[0].errorText).toBe('needs_reconciliation');
   });
 
   it('allows retry of a step-only terminal timeout and rejects a completed or streaming turn', async () => {

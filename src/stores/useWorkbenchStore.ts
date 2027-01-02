@@ -5,6 +5,7 @@ import { RunInputUnsupportedError } from '../api/cuemeshClient';
 import { mergePublicProgressSteps } from '../lib/publicProgress';
 import { actionableFailedStepTexts, confirmedTurnFailure, selectEffectiveRuntimeError } from '../lib/runtimeTurnDiagnostics';
 import { RunReviewRequired } from '../api/runReview';
+import { turnDiagnostic } from '../lib/turnDiagnostic';
 import { failedPanelTurn, panelSendFailure } from './panelSendFailure';
 import { startupAgents, type AssistantInventory } from '../lib/assistantReadiness';
 import {
@@ -5154,6 +5155,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         failedTurn.steps.some(step => Boolean(step.generatedImage))),
     });
     if (!failureEvidence) return;
+    const requiresReview = turnDiagnostic(failureEvidence).kind === 'reconciliation';
+    const runId = failedTurn.runId;
     const connection = cuemeshClient.getConnectionRevision();
     const current = () => {
       const state = get();
@@ -5165,20 +5168,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     try {
       const pending = await cuemeshClient.getUnresolvedRuns(thread.cuemeshSessionId, thread.agentId);
       if (!current()) return;
-      if (pending.length === 0) {
-        set((s) => ({
-          threads: s.threads.map((t) => t.id !== activeId ? t : {
-            ...t,
-            runReview: undefined,
-            turns: t.turns.map((turn) => turn.id === turnId ? { ...turn, runReviewResolved: true } : turn),
-          }),
-        }));
-        get().showToast(
-          i18n.t('chat.runReview.statusConfirmed', 'Task status confirmed. You can retry manually.'),
-        );
-        return;
-      }
-      if (pending.length !== 1) {
+      if (pending.length > 1) {
         set((s) => ({ threads: s.threads.map((t) => t.id !== activeId ? t : { ...t, runReview: inputOwner(t) }) }));
         get().showToast(
           i18n.t(
@@ -5188,17 +5178,33 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         );
         return;
       }
-      const remaining = await cuemeshClient.confirmRunReview(thread.cuemeshSessionId, thread.agentId, pending[0], current);
-      if (!current()) return;
-      if (remaining.length > 0) {
-        set((s) => ({ threads: s.threads.map((t) => t.id !== activeId ? t : { ...t, runReview: inputOwner(t) }) }));
-        get().showToast(
-          i18n.t(
-            'chat.runReview.remainingPending',
-            'Unresolved tasks still need review. Retry is blocked for now.',
-          ),
-        );
+      // An empty session review alone cannot prove that this prompt was not executed.
+      if (requiresReview && (!runId || (pending.length === 1 && pending[0] !== runId))) {
+        get().showToast(i18n.t('chat.runReview.unavailable'));
         return;
+      }
+      if (pending.length === 1) {
+        const remaining = await cuemeshClient.confirmRunReview(thread.cuemeshSessionId, thread.agentId, pending[0], current);
+        if (!current()) return;
+        if (remaining.length > 0) {
+          set((s) => ({ threads: s.threads.map((t) => t.id !== activeId ? t : { ...t, runReview: inputOwner(t) }) }));
+          get().showToast(
+            i18n.t(
+              'chat.runReview.remainingPending',
+              'Unresolved tasks still need review. Retry is blocked for now.',
+            ),
+          );
+          return;
+        }
+      }
+      if (requiresReview && runId) {
+        const run = await cuemeshClient.getRun(runId, AbortSignal.timeout(10_000));
+        if (!current()) return;
+        if (!run || run.id !== runId || run.session_id !== thread.cuemeshSessionId ||
+            (run.status !== 'failed' && run.status !== 'cancelled')) {
+          get().showToast(i18n.t('chat.runReview.unavailable'));
+          return;
+        }
       }
       set((s) => ({
         threads: s.threads.map((t) => t.id !== activeId ? t : {
@@ -5208,7 +5214,9 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         }),
       }));
       get().showToast(
-        i18n.t('chat.runReview.previousConfirmed', 'Previous task status reviewed. You can retry manually.'),
+        pending.length === 0
+          ? i18n.t('chat.runReview.statusConfirmed', 'Task status confirmed. You can retry manually.')
+          : i18n.t('chat.runReview.previousConfirmed', 'Previous task status reviewed. You can retry manually.'),
       );
     } catch (error) {
       if (current()) {
@@ -5312,6 +5320,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       const promptText = failedTurn.userText?.trim() || images.map(image => attachmentName(image.name)).join(', ') ||
         failedTurn.fileRefs?.map(file => attachmentName(file.name)).join(', ');
       if (!promptText || !currentFailure()) return;
+      if (thread.isDraft && turnDiagnostic(effectiveFailure).kind === 'reconciliation') return;
       if (!thread.isDraft) {
         try {
           const pending = await cuemeshClient.getUnresolvedRuns(thread.cuemeshSessionId, thread.agentId);
@@ -5321,6 +5330,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
             return;
           }
         } catch {
+          if (currentFailure()) get().showToast(i18n.t('chat.runReview.unavailable'));
+          return;
+        }
+        if (turnDiagnostic(effectiveFailure).kind === 'reconciliation' &&
+            (!failedTurn.runId || !failedTurn.runReviewResolved)) {
           if (currentFailure()) get().showToast(i18n.t('chat.runReview.unavailable'));
           return;
         }

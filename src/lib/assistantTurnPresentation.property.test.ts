@@ -175,6 +175,16 @@ describe('assistant turn presentation properties', () => {
     expect(presentation.hasAssistantBody).toBe(true);
   });
 
+  it.each(['completed', 'cancelled'] as const)('does not fabricate a hidden-mode failure for %s', runStatus => {
+    const turn = turnFrom({
+      streaming: false, appearanceState: 'idle', outcome: undefined, reasoningDisplayMode: 'hidden',
+      replyMarkdown: '', replyPictures: undefined, errorText: undefined, thoughtText: '',
+      steps: [{ id: 'step_cuemesh_internal', status: 'failed', text: 'CueMesh Run finished' }],
+    });
+    turn.runStatus = runStatus;
+    expect(resolveAssistantTurnPresentation({ turn, appearanceState: 'idle', reasoningDisplayMode: 'hidden' }).showFailureCard).toBe(false);
+  });
+
   it('keeps internal-only failure evidence from creating a ghost header in trace mode', () => {
     const turn = turnFrom({
       streaming: false,

@@ -71,6 +71,8 @@ export function resolveAssistantTurnPresentation({
     !hasReplyText &&
     !hasReplyPictures &&
     !turn.errorText &&
+    turn.runStatus !== 'completed' && turn.runStatus !== 'cancelled' &&
+    outcome !== 'success' &&
     (phase === 'failed' || turn.steps.some(step => step.status === 'failed' && !step.cancelled));
   const hasAssistantBody =
     showStatusPill || (turn.streaming && (busy || phase !== 'idle')) ||

@@ -284,12 +284,13 @@ export function selectEffectiveRuntimeError(input: {
   const isGenericTurnError = Boolean(input.errorText) && (
     (!turnKind || turnKind === 'generic') && (!turnDetail || turnDetail === 'provider_failed' || turnDetail === 'turn_failed')
   );
-  if (!isGenericTurnError && input.errorText) return input.errorText;
   const steps = input.failedStepTexts ?? (input.failedStepText ? [input.failedStepText] : []);
-  // An unconfirmed or needs-reconciliation step takes precedence over any other
-  // failed step in the same turn, regardless of step ordering.
+  // Unconfirmed admission takes precedence over other failure evidence.
+  if (turnKind === 'reconciliation' && input.errorText) return input.errorText;
   const uncertain = steps.find(step => turnDiagnostic(step).kind === 'reconciliation');
-  return uncertain || steps.find(step => Boolean(step.trim())) || input.errorText || '';
+  if (uncertain) return uncertain;
+  if (!isGenericTurnError && input.errorText) return input.errorText;
+  return steps.find(step => Boolean(step.trim())) || input.errorText || '';
 }
 
 /**
@@ -333,13 +334,11 @@ export function confirmedTurnFailure(input: {
   if (input.errorText) return selectEffectiveRuntimeError(input);
   if (input.runStatus !== 'failed' || input.hasAssistantContent) return '';
   const steps = input.failedStepTexts ?? (input.failedStepText ? [input.failedStepText] : []);
-  for (const stepText of steps) {
+  const actionable = steps.filter(stepText => {
     const { kind } = turnDiagnostic(stepText);
-    if ((kind !== 'generic' && kind !== 'dcc_cua') || Boolean(redactedRuntimeDetail(stepText))) {
-      return stepText;
-    }
-  }
-  return '';
+    return (kind !== 'generic' && kind !== 'dcc_cua') || Boolean(redactedRuntimeDetail(stepText));
+  });
+  return selectEffectiveRuntimeError({ failedStepTexts: actionable });
 }
 
 /** Return the raw error text that actually evidences a failed turn, or '' for a normal reply. */

@@ -315,6 +315,13 @@ describe('runtime diagnostic regressions on preserved failure contracts', () => 
     })).toEqual([]);
   });
 
+  it.each([undefined, 'timeout'])('prioritizes uncertain admission over timeout (%s)', errorText => {
+    const input = { errorText, runStatus: 'failed',
+      failedStepTexts: ['HTTP 504 timeout', 'HTTP 409 unconfirmed prompt outcome'] };
+    expect(effectiveFailedTurnError(input)).toBe('HTTP 409 unconfirmed prompt outcome');
+    expect(runtimeFailurePayload(input).reason).toBe('needs_reconciliation');
+  });
+
   it('accepts step-only failure evidence only for terminal failed runs without assistant content', () => {
     const step = 'HTTP 504 timeout';
     expect(effectiveFailedTurnError({ failedStepText: step, runStatus: 'failed' })).toBe(step);
