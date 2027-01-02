@@ -35,6 +35,7 @@ import {
 } from '../../components/RichMarkdown';
 import { captureDraftGuard, useWorkbenchStore } from '../../stores/useWorkbenchStore';
 import type { WorkspaceFileItem } from '../../types/workbench';
+import type { ArtifactViewerComment } from '../../types/artifacts';
 
 const LazyUniversalAssetViewport = lazy(() =>
   import('../../components/UniversalAssetViewport').then((m) => ({
@@ -156,6 +157,7 @@ export function RightMultiTabPane({
   const [videoSpeed, setVideoSpeed] = useState<number>(1);
   const [videoFrameReport, setVideoFrameReport] = useState<MediaFrameReport>({ time: 0 });
   const mediaVideoRef = useRef<HTMLVideoElement | null>(null);
+  const pendingArtifactSubmissions = useRef(new Map<string, Promise<ArtifactViewerComment>>());
 
   const activeTab = rightTabs.find((tab) => tab.id === activeRightTabId) ?? rightTabs[0];
   const videoSourceFps = resolveSourceFrameRate(activeTab?.sourceFps);
@@ -1136,6 +1138,7 @@ export function RightMultiTabPane({
         <Suspense fallback={<RightPanelLoadingFallback label="正在加载交互式 Artifact 面板…" />}>
           <LazyMagpieArtifactSurface
             key={JSON.stringify([activeTab.id, activeTab.artifactId, activeTab.gatewayReviewId])}
+            pendingSubmissions={pendingArtifactSubmissions.current}
             initialArtifactId={activeTab.artifactId}
             initialGatewayReviewId={activeTab.gatewayReviewId}
             agentDisplayName={runtimeConfig?.agentName || 'DCC Buddy'}

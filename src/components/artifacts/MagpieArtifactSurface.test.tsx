@@ -4,10 +4,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as client from '../../api/artifactsClient';
 import type { ArtifactViewerComment, GatewayReviewManifest, MagpieArtifactSummary } from '../../types/artifacts';
 import { MagpieArtifactSurface } from './MagpieArtifactSurface';
+import { RightMultiTabPane } from '../../windows/main/RightMultiTabPane';
+import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
 
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock('react-i18next', async load => ({ ...await load<typeof import('react-i18next')>(), useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('../../lib/useFirstUseLessons', () => ({ useMountedLesson: vi.fn() }));
-vi.mock('../../platform/platformAdapter', () => ({
+vi.mock('../../platform/platformAdapter', async load => ({
+  ...await load<typeof import('../../platform/platformAdapter')>(),
   resolveCueMeshOrigin: () => 'http://127.0.0.1:17475',
   detectPlatformCapabilities: () => ({ isMobileWeb: false, isAuroraDock: false }),
 }));
@@ -186,6 +189,55 @@ describe('Magpie artifact selection and review ownership #458', () => {
     expect(textInput().props.value).toBe('B unsent note');
     expect(displayed()).not.toContain('A note');
     expect(recipient).not.toHaveBeenCalled();
+  });
+
+  it('keeps an in-flight submission across actual workspace tab remounts and reads back its receipt', async () => {
+    const initial = useWorkbenchStore.getState();
+    const tabA = { id: 'tab-a', title: 'A', kind: 'artifact' as const, artifactId: 'a', fav: '', favBg: '' };
+    const tabB = { id: 'tab-b', title: 'B', kind: 'artifact' as const, artifactId: 'b', fav: '', favBg: '' };
+    const threadA = { id: 'a', agentId: 'lead', cuemeshSessionId: 'session-a',
+      title: 'A', turns: [], running: false, eventCursor: 0, updatedAt: '' };
+    const threadB = { ...threadA, id: 'b', cuemeshSessionId: 'session-b', title: 'B' };
+    const receipt = deferred<ArtifactViewerComment>();
+    const submission = comment('a-r', 'a', 'First A note');
+    let committed = false;
+    vi.mocked(client.postArtifactComment).mockReturnValue(receipt.promise);
+    vi.mocked(client.listArtifactComments).mockImplementation(async id =>
+      id === 'a' && committed ? [submission] : []);
+    try {
+      useWorkbenchStore.setState({
+        threads: [threadA, threadB], activeThreadId: 'a', rightPaneCollapsed: false,
+        rightTabs: [tabA, tabB], activeRightTabId: tabA.id,
+        composerText: 'A draft', composerRevision: { a: 1, b: 1 },
+      });
+      await act(async () => { view = create(h(RightMultiTabPane, {})); });
+      await typeComment('First A note');
+      await optIn();
+      await enter();
+      await act(async () => useWorkbenchStore.setState({ activeRightTabId: tabB.id,
+        activeThreadId: 'b', composerText: 'B draft' }));
+      expect(view!.root.findByType('iframe').props.title).toBe('Review b');
+      await act(async () => useWorkbenchStore.setState({ activeRightTabId: tabA.id }));
+      expect(view!.root.findByType('iframe').props.title).toBe('Review a');
+      await typeComment('New A draft');
+      await enter();
+      expect(client.postArtifactComment).toHaveBeenCalledOnce();
+      committed = true;
+      await act(async () => receipt.resolve(submission));
+      expect(displayed()).toContain('First A note');
+      expect(textInput().props.value).toBe('New A draft');
+      expect(useWorkbenchStore.getState().composerText).toBe('B draft');
+      vi.mocked(client.postArtifactComment).mockResolvedValue(comment('a-r2', 'a', 'New A draft'));
+      await enter();
+      expect(client.postArtifactComment).toHaveBeenCalledTimes(2);
+      expect(textInput().props.value).toBe('');
+      await act(async () => useWorkbenchStore.setState({ activeRightTabId: tabB.id }));
+      expect(displayed()).not.toContain('First A note');
+    } finally {
+      if (view) act(() => view!.unmount());
+      view = undefined;
+      useWorkbenchStore.setState(initial, true);
+    }
   });
 
   it('clears only the exact submitted draft and passes confirmed opt-in feedback to its captured recipient', async () => {

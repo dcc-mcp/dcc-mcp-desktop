@@ -41,6 +41,7 @@ interface MagpieArtifactSurfaceProps {
   initialGatewayReviewId?: string;
   agentDisplayName?: string;
   captureFeedbackRecipient?: () => ((promptText: string) => void) | undefined;
+  pendingSubmissions?: Map<string, Promise<ArtifactViewerComment>>;
   onOpenTopLevelUrl?: (url: string, title: string) => void;
   onOpenAssetUrl?: (url: string, title: string) => void;
 }
@@ -126,6 +127,7 @@ export function MagpieArtifactSurface({
   initialGatewayReviewId,
   agentDisplayName = 'DCC Buddy',
   captureFeedbackRecipient,
+  pendingSubmissions,
   onOpenTopLevelUrl,
   onOpenAssetUrl,
 }: MagpieArtifactSurfaceProps) {
@@ -148,7 +150,9 @@ export function MagpieArtifactSurface({
   const catalogRequest = useRef(0);
   const commentReadRevision = useRef(0);
   const drawerReadRevision = useRef(0);
-  const pendingSubmissions = useRef(new Set<string>());
+  const localSubmissions = useRef(new Map<string, Promise<ArtifactViewerComment>>());
+  const submissions = pendingSubmissions ?? localSubmissions.current;
+  const [commentRefresh, setCommentRefresh] = useState(0);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [catalogFailed, setCatalogFailed] = useState(false);
@@ -252,6 +256,23 @@ export function MagpieArtifactSurface({
     };
   }, [viewKey]);
 
+  // The workspace owns outstanding writes, even while an artifact tab is unmounted.
+  // On return, read the actual ledger again after that write settles; never
+  // deliver its former view's opt-in callback or clear the new draft.
+  useEffect(() => {
+    const owner = currentView.current;
+    const pending = submissions.get(viewKey);
+    if (!owner || !pending) return;
+    const settled = () => {
+      if (currentView.current === owner) {
+        ++commentReadRevision.current;
+        setCommentRefresh(value => value + 1);
+        void refreshCatalogs();
+      }
+    };
+    void pending.then(settled, settled);
+  }, [viewKey, submissions, refreshCatalogs]);
+
   useEffect(() => {
     const owner = currentView.current;
     if (!viewKey || !owner) return;
@@ -307,7 +328,7 @@ export function MagpieArtifactSurface({
         });
     }
     return () => { disposed = true; };
-  }, [viewKey, sourceTab, activeArtifact, selectedReview, showDbDrawer]);
+  }, [viewKey, sourceTab, activeArtifact, selectedReview, showDbDrawer, commentRefresh]);
 
   const handlePublishStarterPanel = async () => {
     const owner = currentView.current;
@@ -333,7 +354,7 @@ export function MagpieArtifactSurface({
   const handleSubmitComment = async () => {
     const trimmed = commentText.trim();
     const owner = currentView.current;
-    if (!trimmed || !viewKey || !owner || pendingSubmissions.current.has(viewKey)) return;
+    if (!trimmed || !viewKey || !owner || submissions.has(viewKey)) return;
     const target = sourceTab === 'magpie' && activeArtifact && artifactVersion != null
       ? { kind: 'artifact', id: activeArtifact.id, version: artifactVersion, title: activeArtifact.title } as const
       : sourceTab === 'gateway' && activeReviewManifest
@@ -341,16 +362,17 @@ export function MagpieArtifactSurface({
           version: activeReviewManifest.version, title: activeReviewManifest.title } as const
         : null;
     if (!target) return;
-    pendingSubmissions.current.add(viewKey);
     setSubmitError(null);
     const draftRevision = currentDraft.revision;
     const recipient = alsoNotifyAgent ? captureFeedbackRecipient?.() : undefined;
     const surface = caps.isMobileWeb ? 'mobile' : caps.isAuroraDock ? 'dcc' : 'desktop';
     const payload = { body: trimmed, version: target.version, status: commentStatus, surface };
     try {
-      const created = target.kind === 'artifact'
-        ? await postArtifactComment(target.id, payload)
-        : await postGatewayReviewComment(target.id, payload);
+      const pending = target.kind === 'artifact'
+        ? postArtifactComment(target.id, payload)
+        : postGatewayReviewComment(target.id, payload);
+      submissions.set(viewKey, pending);
+      const created = await pending;
       if (currentView.current !== owner) return;
       if (created.target_id !== target.id || created.target_kind !== target.kind ||
           created.version !== target.version) {
@@ -375,7 +397,7 @@ export function MagpieArtifactSurface({
     } catch {
       if (currentView.current === owner) setSubmitError(viewKey);
     } finally {
-      pendingSubmissions.current.delete(viewKey);
+      submissions.delete(viewKey);
     }
   };
 
