@@ -4,6 +4,7 @@ import { classifyTurnFailure } from './threadLifecycle';
 import { storedTurnFailure } from './turnDiagnostic';
 import {
   actionableFailedStepTexts,
+  canAdoptScopedRootDenial,
   canonicalRuntimeId,
   classifyRuntimeTurn,
   effectiveFailedTurnError,
@@ -169,19 +170,19 @@ describe('runtime diagnostic regressions on preserved failure contracts', () => 
   });
 
   it.each([
-    [extraRoot, 'permission_denied'],
-    ['permission denied: read /synthetic/private/fixture', 'permission_denied'],
-    ['HTTP 403 forbidden', 'permission_denied'],
-    ['connection lost while contacting CueMesh', 'transport_disconnected'],
-    ['transport_disconnected', 'transport_disconnected'],
-  ])('keeps %s classified through storedTurnFailure and direct classification', (error, stage) => {
+    [extraRoot, 'permission_denied', 'workspace_root_denied'],
+    ['permission denied: read /synthetic/private/fixture', 'permission_denied', 'permission_denied'],
+    ['HTTP 403 forbidden', 'permission_denied', 'permission_denied'],
+    ['connection lost while contacting CueMesh', 'transport_disconnected', 'transport_disconnected'],
+    ['transport_disconnected', 'transport_disconnected', 'transport_disconnected'],
+  ])('keeps %s classified through storedTurnFailure and direct classification', (error, stage, detail) => {
     const stored = storedTurnFailure(error);
-    expect(stored).toBe(stage);
+    expect(stored).toBe(detail);
     expect(classifyRuntimeTurn({ errorText: error })).toMatchObject({
-      stage, detail: stage, canRetrySameTurn: false,
+      stage, detail, canRetrySameTurn: false,
     });
     expect(classifyRuntimeTurn({ errorText: stored })).toMatchObject({
-      stage, detail: stage, canRetrySameTurn: false,
+      stage, detail, canRetrySameTurn: false,
     });
   });
 
@@ -202,22 +203,22 @@ describe('runtime diagnostic regressions on preserved failure contracts', () => 
       }));
       expect(payload).not.toMatch(/private|REDACTED_TOKEN|Get-Secret|pwsh/);
       expect(JSON.parse(payload)).toMatchObject({
-        stage: 'permission_denied', reason: 'permission_denied', recovered_by_new_context: false,
+        stage: 'permission_denied', reason: 'workspace_root_denied', recovered_by_new_context: false,
       });
     }
   });
 
   it.each([
-    ['Failed', extraRoot, 'permission_denied', 'chat.failure.runtimePermissionHint', false],
-    ['generic turn failed', stepPermission, 'permission_denied', 'chat.failure.runtimePermissionHint', false],
-    ['Failed', 'connection lost while contacting CueMesh', 'transport_disconnected', 'chat.failure.runtimeTransportHint', false],
-    ['connection lost while contacting CueMesh', stepPermission, 'transport_disconnected', 'chat.failure.runtimeTransportHint', false],
-  ])('unifies turn error %s with failed step %s across card, retry and copy', (errorText, failedStepText, stage, hintKey, canRetry) => {
+    ['Failed', extraRoot, 'permission_denied', 'workspace_root_denied', 'chat.failure.workspaceRootDeniedHint', false, ''],
+    ['generic turn failed', stepPermission, 'permission_denied', 'permission_denied', 'chat.failure.runtimePermissionHint', false, 'permission_denied'],
+    ['Failed', 'connection lost while contacting CueMesh', 'transport_disconnected', 'transport_disconnected', 'chat.failure.runtimeTransportHint', false, 'transport_disconnected'],
+    ['connection lost while contacting CueMesh', stepPermission, 'transport_disconnected', 'transport_disconnected', 'chat.failure.runtimeTransportHint', false, 'transport_disconnected'],
+  ])('unifies turn error %s with failed step %s across card, retry and copy', (errorText, failedStepText, stage, reason, hintKey, canRetry, rawDetail) => {
     const payload = runtimeFailurePayload({ agentId: 'codex', requestId: 'run_mixed', errorText, failedStepText });
     const selected = selectEffectiveRuntimeError({ errorText, failedStepText });
     expect(runtimeFailureCard(selected)).toMatchObject({ hintKey });
-    expect(runtimeFailureCard(payload.reason)).toMatchObject({ hintKey, canRetry, rawDetail: stage });
-    expect(payload).toMatchObject({ reason: stage, stage });
+    expect(runtimeFailureCard(payload.reason)).toMatchObject({ hintKey, canRetry, rawDetail });
+    expect(payload).toMatchObject({ reason, stage });
     expect(JSON.stringify(payload)).not.toMatch(/private|SECRET_9|writable root/);
   });
 
@@ -335,5 +336,36 @@ describe('runtime diagnostic regressions on preserved failure contracts', () => 
     }
     expect(effectiveFailedTurnError({ errorText: 'Failed', runStatus: 'completed' })).toBe('');
     expect(effectiveFailedTurnError({ errorText: 'Failed', failedStepText: step })).toBe(step);
+  });
+
+  it('allows scoped root-denial adoption only for generic non-uncertain failures', () => {
+    for (const generic of [undefined, '', 'Failed', 'Run failed', 'provider_failed', 'turn_failed']) {
+      expect(canAdoptScopedRootDenial({ errorText: generic })).toBe(true);
+    }
+    for (const specific of [
+      'Run status unavailable',
+      'needs_reconciliation',
+      'needs_reconciliation cancelled',
+      'blocked_by_uncertain_predecessor',
+      'HTTP 504 timeout',
+      'auth_failed',
+      'permission_denied',
+      'transport_disconnected',
+      'HTTP 500',
+    ]) {
+      expect(canAdoptScopedRootDenial({ errorText: specific })).toBe(false);
+    }
+    expect(canAdoptScopedRootDenial({
+      errorText: 'Failed',
+      failedStepTexts: ['HTTP 409 unconfirmed prompt outcome'],
+    })).toBe(false);
+    expect(canAdoptScopedRootDenial({
+      errorText: 'Failed',
+      failedStepTexts: ['HTTP 504 timeout'],
+    })).toBe(false);
+    expect(canAdoptScopedRootDenial({
+      errorText: 'Failed',
+      hasUnresolvedReview: true,
+    })).toBe(false);
   });
 });

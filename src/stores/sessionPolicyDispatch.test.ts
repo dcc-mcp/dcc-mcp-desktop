@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cuemeshClient as client } from '../api/cuemeshClient';
 import { SessionPolicyError, type SessionPolicy } from '../api/sessionPolicy';
-import { useSessionPolicyStore } from './sessionPolicy';
+import { invalidateSessionPolicy, useSessionPolicyStore } from './sessionPolicy';
 import { publishedCatalog } from './modelCatalog.fixture';
 import { useWorkbenchStore as store } from './useWorkbenchStore';
 import { stageChoice } from './nextSessionChoice';
@@ -316,5 +316,88 @@ describe('scoped workbench dispatch', () => {
     expect(sent.options).toMatchObject({ model: 'qa' });
     expect(sent.options).not.toHaveProperty('permission_mode');
     expect(client.updateSessionPolicy).not.toHaveBeenCalled();
+  });
+
+  it('keeps an in-flight send alive when another session loads its read-only shield during upload', async () => {
+    select('work');
+    const other = { id: 'other', cuemeshSessionId: 'other', agentId: 'voxy-lead', updatedAt: '', title: 'Other',
+      running: false, turns: [], eventCursor: -1 };
+    const image = { id: 'image', kind: 'upload' as const, name: 'sample.png', mimeType: 'image/png',
+      dataUrl: 'data:image/png;base64,AA==', base64Data: 'AA==' };
+    store.setState({ threads: [get().threads[0], other], pendingImages: [image] });
+    const scopeA = { sessionId: 'work', agentId: 'voxy-lead', connectionRevision: client.getConnectionRevision() };
+    const scopeB = { sessionId: 'other', agentId: 'voxy-lead', connectionRevision: client.getConnectionRevision() };
+    await useSessionPolicyStore.getState().load(scopeA);
+
+    vi.spyOn(client, 'uploadSessionImage').mockImplementationOnce(async () => {
+      // Simulate browsing to session B whose PermissionStatus calls load(scopeB).
+      store.setState({ activeThreadId: 'other' });
+      await useSessionPolicyStore.getState().load(scopeB);
+      return { id: 'a'.repeat(32) };
+    });
+
+    await get().sendPrompt();
+
+    expect(client.startSessionRun).toHaveBeenCalledOnce();
+    expect(useSessionPolicyStore.getState().state.scope).toEqual(scopeB);
+  });
+
+  it('still blocks an in-flight send when the originating session policy changes or resets while browsing elsewhere', async () => {
+    const image = { id: 'image', kind: 'upload' as const, name: 'sample.png', mimeType: 'image/png',
+      dataUrl: 'data:image/png;base64,AA==', base64Data: 'AA==' };
+    for (const reason of ['server-revoked', 'session-reset', 'same-session-changed'] as const) {
+      select('work');
+      const other = { id: 'other', cuemeshSessionId: 'other', agentId: 'voxy-lead', updatedAt: '', title: 'Other',
+        running: false, turns: [], eventCursor: -1 };
+      store.setState({ threads: [get().threads[0], other], pendingImages: [image] });
+      const scopeA = { sessionId: 'work', agentId: 'voxy-lead', connectionRevision: client.getConnectionRevision() };
+      const scopeB = { sessionId: 'other', agentId: 'voxy-lead', connectionRevision: client.getConnectionRevision() };
+      vi.mocked(client.getSessionPolicy).mockImplementation(async scope => managed(scope.sessionId));
+      await useSessionPolicyStore.getState().load(scopeA);
+
+      vi.spyOn(client, 'uploadSessionImage').mockImplementationOnce(async () => {
+        store.setState({ activeThreadId: 'other' });
+        if (reason === 'server-revoked') {
+          await useSessionPolicyStore.getState().load(scopeB);
+          vi.mocked(client.getSessionPolicy).mockImplementation(async scope =>
+            scope.sessionId === 'work' ? { ...managed('work'), revoked: true, sync_state: 'revoked' } : managed(scope.sessionId));
+        } else if (reason === 'session-reset') {
+          invalidateSessionPolicy('work');
+          await useSessionPolicyStore.getState().load(scopeB);
+        } else {
+          await useSessionPolicyStore.getState().load(scopeB);
+          store.setState({ activeThreadId: 'work' });
+          vi.mocked(client.getSessionPolicy).mockResolvedValueOnce({ ...managed('work'), revision: 5 });
+          await useSessionPolicyStore.getState().load(scopeA);
+        }
+        return { id: 'b'.repeat(32) };
+      });
+
+      vi.mocked(client.startSessionRun).mockClear();
+      await get().sendPrompt();
+      expect(client.startSessionRun, reason).not.toHaveBeenCalled();
+      if (reason === 'server-revoked') {
+        expect(useSessionPolicyStore.getState().state.scope).toEqual(scopeB);
+      }
+    }
+  });
+
+  it('allows an A -> B -> A read-only shield reload with identical policy during upload', async () => {
+    select('work');
+    const image = { id: 'image', kind: 'upload' as const, name: 'sample.png', mimeType: 'image/png',
+      dataUrl: 'data:image/png;base64,AA==', base64Data: 'AA==' };
+    store.setState({ pendingImages: [image] });
+    const scopeA = { sessionId: 'work', agentId: 'voxy-lead', connectionRevision: client.getConnectionRevision() };
+    const scopeB = { sessionId: 'other', agentId: 'voxy-lead', connectionRevision: client.getConnectionRevision() };
+    await useSessionPolicyStore.getState().load(scopeA);
+
+    vi.spyOn(client, 'uploadSessionImage').mockImplementationOnce(async () => {
+      await useSessionPolicyStore.getState().load(scopeB);
+      await useSessionPolicyStore.getState().load(scopeA);
+      return { id: 'c'.repeat(32) };
+    });
+
+    await get().sendPrompt();
+    expect(client.startSessionRun).toHaveBeenCalledOnce();
   });
 });

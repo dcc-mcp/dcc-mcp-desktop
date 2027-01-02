@@ -9,6 +9,7 @@ export type TurnFailureKind =
   | 'auth'
   | 'policy_changed'
   | 'dcc_target_changed'
+  | 'workspace_root_denied'
   | 'model_rejected'
   | 'timeout'
   | 'dcc_cua'
@@ -31,13 +32,12 @@ export const STABLE_RUNTIME_FAILURE_CODES = [
   'transport_disconnected',
 ] as const;
 
-/** Additional sandbox root rejections carry no HTTP status but are permission denials. */
+/** Additional sandbox permission rejections carry no HTTP status. */
 const PERMISSION_TEXT_PATTERNS = [
   /\bpermission[ _-]?denied\b/i,
   /\bforbidden\b/i,
   /\bapproval[_ -]?denied\b/i,
   /\b403\b/,
-  /broadened workspace-write sandbox with an extra writable root/i,
 ];
 
 export function isStablePermissionDenial(message: string): boolean {
@@ -78,7 +78,23 @@ export const PUBLIC_FAILURE_CODES = [
   'runtime_missing',
   'discovery_pending',
   'ambiguous_discovery',
+  'workspace_root_denied',
 ] as const;
+
+// Native workspace-root denials arrive either as a closed reason code or as a
+// redacted CueMesh/Codex phrase. Match only the bounded phrases so no path or
+// free-form upstream text can reach a turn, receipt, or clipboard.
+export const WORKSPACE_ROOT_DENIED_CODE = 'workspace_root_denied';
+const WORKSPACE_ROOT_DENIED_PATTERNS = [
+  /\bworkspace_root_denied\b/i,
+  /\bextra writable root\b/i,
+  /\bbroadened (?:workspace-write|read-only) sandbox\b/i,
+  /\bunverifiable writable root\b/i,
+];
+
+export function isWorkspaceRootDenial(message: string): boolean {
+  return WORKSPACE_ROOT_DENIED_PATTERNS.some(pattern => pattern.test(message));
+}
 
 const SAFE_INPUT_REJECTION_REASONS = new Set([
   'selected model not supported',
@@ -131,6 +147,7 @@ function formatPublicFailureDetail(message: string): string {
 }
 
 function failureKind(message: string, low: string, auth: boolean): TurnFailureKind {
+  if (isWorkspaceRootDenial(message)) return 'workspace_root_denied';
   if (message === 'The selected DCC process changed. Please choose it again.' ||
       message === 'dcc_target_changed') return 'dcc_target_changed';
   if (/^(?:CueMesh HTTP 422|Invalid run input)\b/.test(message)) return 'input_rejected';
@@ -181,8 +198,8 @@ export function turnDiagnostic(raw: unknown) {
   const low = message.toLowerCase();
   const auth = isAuthenticationFailure(low);
   const kind = failureKind(message, low, auth);
-  const technicalDetail = auth || kind === 'policy_changed' ? '' : kind === 'input_rejected'
-    ? formatInputRejectedDetail(message) : formatPublicFailureDetail(message);
+  const technicalDetail = auth || kind === 'policy_changed' || kind === 'workspace_root_denied' ? ''
+    : kind === 'input_rejected' ? formatInputRejectedDetail(message) : formatPublicFailureDetail(message);
   return { kind, technicalDetail };
 }
 
@@ -191,6 +208,9 @@ export function turnDiagnostic(raw: unknown) {
 export function storedTurnFailure(raw: unknown, fallback: 'Failed' | 'Run status unavailable' = 'Failed'): string {
   const message = typeof raw === 'string' ? raw : '';
   const { kind, technicalDetail } = turnDiagnostic(message);
+  // Native workspace-root denials arrive with a redacted reason. Never store
+  // raw text (which may echo paths or diagnostic prose) on a turn or receipt.
+  if (kind === 'workspace_root_denied') return WORKSPACE_ROOT_DENIED_CODE;
   const cancelled = /\bcancell?ed\b/i.test(message) ? ' cancelled' : '';
   if (kind === 'generic') {
     // HTTP 422 rejection precedes transport phrase overrides so the status is preserved.

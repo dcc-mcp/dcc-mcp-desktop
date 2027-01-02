@@ -3,7 +3,7 @@ import { isWorkspaceDocument, previewDocumentForPane } from './workspaceDocument
 import { RunAdmissionDenied, RunInputError } from '../api/runAdmission';
 import { RunInputUnsupportedError } from '../api/cuemeshClient';
 import { mergePublicProgressSteps } from '../lib/publicProgress';
-import { actionableFailedStepTexts, confirmedTurnFailure, selectEffectiveRuntimeError } from '../lib/runtimeTurnDiagnostics';
+import { actionableFailedStepTexts, canAdoptScopedRootDenial, confirmedTurnFailure, selectEffectiveRuntimeError } from '../lib/runtimeTurnDiagnostics';
 import { RunReviewRequired } from '../api/runReview';
 import { turnDiagnostic } from '../lib/turnDiagnostic';
 import { failedPanelTurn, panelSendFailure } from './panelSendFailure';
@@ -81,11 +81,12 @@ import { bindModelChangeRun, confirmedModelChange, type ModelChange } from './mo
 import type { SessionSwitch } from '../api/sessionSwitchQueue';
 import { captureSkill, resolveSkills, type ScopedSkill } from '../lib/skillSelection';
 import { homeSkillApi } from '../api/homeSkillPreferences';
-import { SessionPolicyError } from '../api/sessionPolicy';
+import { nativePolicyIssue, policyMatchesRootDenialRun, SessionPolicyError, type SessionPolicy } from '../api/sessionPolicy';
+import { isWorkspaceRootDenial, WORKSPACE_ROOT_DENIED_CODE } from '../lib/turnDiagnostic';
 import { EngineSelectionError } from '../api/engineOptions';
 import { beginEngineDraftHandoff, engineOwner, ownerKey, pendingFor, type EngineSelection, type PendingModel } from './engineSelection';
 import { engineBlocker, EngineTurn, selectedEngine } from './engineTurn';
-import { resolveSessionPolicyForDispatch, useSessionPolicyStore } from './sessionPolicy';
+import { captureSessionPolicyGuard, invalidateSessionPolicy, resolveSessionPolicyForDispatch, sameSessionPolicyScope, sessionPolicyScope, useSessionPolicyStore } from './sessionPolicy';
 import {
   blockedFullAccessMessage, displayedFullAccess, includesFullAccess, invalidateForegroundPolicy,
   takeForegroundSend, withBoundedPersonalPolicy,
@@ -936,6 +937,9 @@ export function resolveAgentDisplayName(state: {
 const activeRunControllers = new Map<string, AbortController>();
 const pendingStops = new Set<string>();
 const activeRetries = new Set<string>();
+// A rapid double-click before the first retry reaches its policy refresh must
+// not queue two identical sends for the same failed turn.
+const startingRetries = new Set<string>();
 // The composer can show Stop before CueMesh assigns a run ID. Keep each
 // request separate, including two personal turns started in the same tick.
 let nextLocalTurn = 0;
@@ -3137,6 +3141,24 @@ function localChatProvider(state: WorkbenchState, agentId: string, connection: n
   return policyProviderForRuntime(state.cuemeshAgents.find(agent => agent.id === agentId) as Agent | undefined, runtime);
 }
 
+/** True when an empty personal timeline on a local managed provider can run
+ * first-send policy initialization even while the shield's initial read is in flight. */
+export function canInitializeEmptyPersonalTimeline(
+  state: Pick<WorkbenchState, 'leadAgentId' | 'cuemeshAgents' | 'cuemeshRuntimes' | 'liveRosterRevision' | 'cuemeshOnline' | 'runtimeChangePending'>,
+  thread: Pick<WorkbenchThread, 'isDraft' | 'agentId' | 'cuemeshSessionId' | 'turns' | 'running' | 'activeRunId'> | null | undefined,
+  connection: number,
+): boolean {
+  if (!thread || thread.isDraft || thread.turns.length > 0 || thread.running || thread.activeRunId) return false;
+  const { agentId, cuemeshSessionId: sessionId } = thread;
+  return Boolean(
+    sessionId &&
+    agentId &&
+    sessionId === personalProjectSession(agentId) &&
+    agentId === state.leadAgentId &&
+    localChatProvider(state as WorkbenchState, agentId, connection),
+  );
+}
+
 async function initializeLocalChatPolicy(
   get: () => WorkbenchState, sessionId: string, agentId: string, connection: number, ownerCurrent = () => true,
 ) {
@@ -3150,7 +3172,7 @@ async function initializeLocalChatPolicy(
     { sessionId, agentId, connectionRevision: connection }, provider, selected, current,
   );
   if (current() && policy.error && policy.status !== 'unsupported') {
-    get().showToast(policyFailureMessage(new SessionPolicyError(policy.error)));
+    get().showToast(policyFailureMessage(new SessionPolicyError(policy.error, policy.policy?.rejection_reason)));
   }
 }
 
@@ -3183,10 +3205,26 @@ async function prepareEmptyTimeline(
   pendingDraftSubmissions.add(sessionId);
   try {
     const timeline = await cuemeshClient.getPersonalTimeline(agentId, { limit: 1 }).catch(() => null);
-    if (!current() || useSessionPolicyStore.getState().state !== prior) return false;
+    // The shield's cold-start policy read (idle/loading -> ready at revision 0,
+    // or idle/loading -> verified legacy 404) can replace the store snapshot
+    // while this timeline request is in flight. Never relax transitions from
+    // unavailable, revoked, conflict, or other error states.
+    const scope = { sessionId, agentId, connectionRevision: connection };
+    const priorCold = prior.status === 'idle' ||
+      (prior.status === 'loading' && sameSessionPolicyScope(scope, prior.scope));
+    const policy = useSessionPolicyStore.getState().state;
+    const coldShieldRead = priorCold && sameSessionPolicyScope(scope, policy.scope) && (
+      (policy.status === 'ready' && policy.policy?.revision === 0 &&
+        policy.policy.session_id === sessionId &&
+        (policy.policy.sync_state === 'declared' || policy.policy.sync_state === 'effective') &&
+        !policy.policy.configured && !policy.policy.desired) ||
+      (policy.status === 'unsupported' && policy.error === 'legacy' && !policy.policy)
+    );
+    if (!current() || (policy !== prior && !coldShieldRead)) return false;
     if (!timeline || timeline.session?.id !== sessionId || timeline.session.agent_id !== agentId ||
         timeline.session.status !== 'open' || timeline.total_messages !== 0 || timeline.has_more !== false ||
         !Array.isArray(timeline.messages) || timeline.messages.length) return true;
+    if (policy.status === 'unsupported' && policy.error === 'legacy' && !policy.policy) return current();
     await initializeLocalChatPolicy(get, sessionId, agentId, connection, current);
     const initialized = useSessionPolicyStore.getState().state;
     return current() && initialized.scope?.sessionId === sessionId && initialized.scope.agentId === agentId &&
@@ -3209,25 +3247,49 @@ function captureDispatchPolicy(
   const provider = providerOf(state);
   const selected = useSessionPolicyStore.getState().state;
   const scoped = selected.scope?.sessionId === sessionId;
+  const scopeGuard = scoped && selected.scope ? captureSessionPolicyGuard(selected.scope) : null;
   let observed = scoped ? selected.policy : null;
   const isCurrent = () => {
     const now = useWorkbenchStore.getState();
     const policy = useSessionPolicyStore.getState().state;
     const active = runtime(now)?.entrypoints?.acp;
+    const policyCurrent = foreground
+      ? policy === selected
+      : scoped
+        ? Boolean(scopeGuard?.())
+        : policy === selected || policy.scope?.sessionId !== sessionId;
     // An admitted send can finish on its original thread while the operator browses elsewhere.
     return connection === cuemeshClient.getConnectionRevision() &&
       now.permissionMode === state.permissionMode && !now.runtimeChangePending && providerOf(now) === provider &&
       active?.protocol === entry?.protocol && active?.transport === entry?.transport &&
       now.threads.some(t => t.id === id && t.agentId === agentId && t.cuemeshSessionId === sessionId) &&
       (!scoped || (selected.scope.agentId === agentId && selected.scope.connectionRevision === connection)) &&
-      (policy === selected || (!scoped && policy.scope?.sessionId !== sessionId));
+      policyCurrent;
   };
   return {
     isCurrent,
-    async refreshAfterTurn() {
+    async refreshAfterTurn(forceForFailure = false) {
       // Native readback advances the revision even when the saved choice is unchanged.
       if (scoped && selected.status === 'ready' && useWorkbenchStore.getState().activeThreadId === id && isCurrent()) {
         await useSessionPolicyStore.getState().load(selected.scope);
+        return;
+      }
+      // A newly materialized draft or cold-start turn can fail asynchronously
+      // after native readback rejects an extra writable root. Read the bound
+      // policy once on failure so the card can classify the closed denial code.
+      if (forceForFailure) {
+        const scope = sessionPolicyScope(sessionId, agentId);
+        const now = useWorkbenchStore.getState();
+        const active = now.threads.find(t => t.id === id);
+        const nowPolicy = useSessionPolicyStore.getState().state;
+        const alreadyScopedReady = Boolean(
+          scope && sameSessionPolicyScope(nowPolicy.scope, scope) && nowPolicy.status === 'ready',
+        );
+        if (scope && scope.connectionRevision === connection && now.activeThreadId === id &&
+            active?.agentId === agentId && active.cuemeshSessionId === sessionId &&
+            (alreadyScopedReady || localChatProvider(now, agentId, connection))) {
+          await useSessionPolicyStore.getState().load(scope);
+        }
       }
     },
     async resolve(engineChange = false) {
@@ -3255,6 +3317,59 @@ function captureDispatchPolicy(
   };
 }
 
+function applyScopedRootDenialToFailedTurn(
+  set: (fn: (s: WorkbenchState) => Partial<WorkbenchState>) => void,
+  threadId: string,
+  sessionId: string,
+  agentId: string,
+  turnId: string,
+  runId: string,
+  connection: number,
+) {
+  const refreshed = useSessionPolicyStore.getState().state;
+  const scope = { sessionId, agentId, connectionRevision: connection };
+  if (
+    !sameSessionPolicyScope(refreshed.scope, scope) ||
+    !policyMatchesRootDenialRun(refreshed.policy, sessionId, runId)
+  ) return;
+  set((s) => ({
+    threads: s.threads.map((t) => {
+      if (t.id !== threadId || t.cuemeshSessionId !== sessionId || t.agentId !== agentId) return t;
+      if (currentRunReview(t)) return t;
+      let changed = false;
+      const turns = t.turns.map((tr) => {
+        if (
+          tr.id !== turnId ||
+          tr.runId !== runId ||
+          tr.streaming ||
+          tr.runStatus !== 'failed' ||
+          tr.errorText === WORKSPACE_ROOT_DENIED_CODE ||
+          !canAdoptScopedRootDenial({
+            errorText: tr.errorText,
+            failedStepTexts: actionableFailedStepTexts(tr),
+          })
+        ) {
+          return tr;
+        }
+        changed = true;
+        persistRunTrace(tr.runId, {
+          agentRequestId: tr.agentRequestId,
+          sessionId: t.cuemeshSessionId,
+          thoughtDurationSec: tr.thoughtDurationSec,
+          steps: tr.steps,
+          modelUsed: tr.modelUsed,
+          effortUsed: tr.effortUsed,
+          errorText: WORKSPACE_ROOT_DENIED_CODE,
+          failedAtMs: tr.failedAtMs,
+          runStatus: tr.runStatus,
+        });
+        return { ...tr, errorText: WORKSPACE_ROOT_DENIED_CODE };
+      });
+      return changed ? { ...t, turns } : t;
+    }),
+  }));
+}
+
 function dccInventoryFailedMessage() {
   return i18n.t('chat.dccInventoryFailed', {
     defaultValue: i18n.language?.startsWith('zh') ? '无法查询 DCC 实例，请检查连接后重试。' :
@@ -3276,6 +3391,7 @@ function localSendNotice(error: unknown): string | undefined {
 
 function policyFailureMessage(error: SessionPolicyError) {
   if (error.code === 'unsafe') return blockedFullAccessMessage();
+  if (error.reason === WORKSPACE_ROOT_DENIED_CODE) return i18n.t('chat.failure.workspaceRootDeniedHint');
   return i18n.t('executionPolicy.status.' + error.code, 'Could not confirm session permissions.');
 }
 
@@ -5096,6 +5212,9 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       return;
     }
     try {
+      if (thread.cuemeshSessionId) {
+        invalidateSessionPolicy(thread.cuemeshSessionId);
+      }
       if (useSessionPolicyStore.getState().state.scope?.sessionId === thread.cuemeshSessionId) {
         invalidateForegroundPolicy();
       }
@@ -5246,11 +5365,10 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   })),
 
   retryFailedTurn: async (turnId) => {
+    const connection = cuemeshClient.getConnectionRevision();
     const activeId = get().activeThreadId;
     const thread = get().threads.find((t) => t.id === activeId);
     if (!thread || thread.running) return;
-    if (displayedFullAccess(thread.cuemeshSessionId)) return get().showToast(blockedFullAccessMessage());
-    if (currentRunReview(thread) || !dispatchCatalog(get(), thread)) return;
     const [failedTurn, duplicate] = thread.turns.filter(turn => turn.id === turnId);
     if (duplicate || !failedTurn || panelSendFailure(failedTurn) || failedTurn.streaming ||
         failedTurn.agentId !== thread.agentId ||
@@ -5269,13 +5387,92 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
           failedTurn.steps.some(step => Boolean(step.generatedImage))),
       });
     if (!effectiveFailure) return;
+    const retryKey = JSON.stringify([connection, activeId,
+      thread.cuemeshSessionId, thread.agentId, turnId]);
+    if (startingRetries.has(retryKey) || activeRetries.has(retryKey)) return;
+    startingRetries.add(retryKey);
+    try {
+      // Retry must never create an optimistic turn while this session's policy
+      // is rejected, revoked, unverified, or elevated. Read the bound policy
+      // once (cold start included) before clearing the original failure card.
+      const scope = sessionPolicyScope(thread.cuemeshSessionId, thread.agentId);
+      let policy: SessionPolicy | null = null;
+      if (scope) {
+        const sessionPolicy = useSessionPolicyStore.getState();
+        const sameScope = sameSessionPolicyScope(scope, sessionPolicy.state.scope);
+        const storeBacked = sameScope && (
+          sessionPolicy.state.status === 'ready' ||
+          sessionPolicy.state.status === 'loading' ||
+          (sessionPolicy.state.status === 'unavailable' && sessionPolicy.state.error === 'unavailable')
+        );
+        if (storeBacked) {
+          const loaded = await sessionPolicy.load(scope);
+          if (connection !== cuemeshClient.getConnectionRevision() ||
+              get().threads.find(t => t.id === activeId)?.cuemeshSessionId !== thread.cuemeshSessionId ||
+              loaded.status === 'stale') return;
+          if (loaded.status === 'revoked') {
+            get().showToast(policyFailureMessage(new SessionPolicyError('revoked')));
+            return;
+          }
+          if (loaded.status !== 'unsupported') {
+            if (loaded.status !== 'ready' || !loaded.policy || !sameSessionPolicyScope(scope, loaded.scope)) {
+              get().showToast(policyFailureMessage(new SessionPolicyError(
+                loaded.error ?? 'unavailable',
+                loaded.policy?.rejection_reason,
+              )));
+              return;
+            }
+            policy = loaded.policy;
+          }
+        } else if (sameScope && sessionPolicy.state.status !== 'unsupported') {
+          if (sessionPolicy.state.status !== 'stale') {
+            get().showToast(policyFailureMessage(new SessionPolicyError(
+              sessionPolicy.state.error ?? 'unverified',
+              sessionPolicy.state.policy?.rejection_reason,
+            )));
+          }
+          return;
+        } else {
+          policy = await cuemeshClient.getSessionPolicy(scope);
+          if (connection !== cuemeshClient.getConnectionRevision() ||
+              get().threads.find(t => t.id === activeId)?.cuemeshSessionId !== thread.cuemeshSessionId) return;
+        }
+      }
+      if (policy) {
+        if (policy.sync_state === 'rejected' || policy.sync_state === 'revoked' ||
+            policy.revoked || (policy.revision > 0 && nativePolicyIssue(policy) === 'unverified')) {
+          get().showToast(policy.rejection_reason
+            ? i18n.t('chat.failure.workspaceRootDeniedHint')
+            : i18n.t('executionPolicy.status.unverified', 'Could not confirm session permissions.'));
+          return;
+        }
+        if (includesFullAccess(policy)) {
+          get().showToast(blockedFullAccessMessage());
+          return;
+        }
+      }
+    } catch (err) {
+      // Legacy sessions without a policy route fall back to the dispatch check;
+      // a read failure on a policy-enabled session must still fail closed.
+      if (!(err instanceof SessionPolicyError && err.code === 'legacy')) {
+        get().showToast(policyFailureMessage(err instanceof SessionPolicyError
+          ? err : new SessionPolicyError('unavailable')));
+        return;
+      }
+    } finally {
+      startingRetries.delete(retryKey);
+    }
+    const latestThread = get().threads.find(t => t.id === activeId);
+    if (!latestThread || latestThread.running ||
+        latestThread.cuemeshSessionId !== thread.cuemeshSessionId ||
+        latestThread.agentId !== thread.agentId ||
+        connection !== cuemeshClient.getConnectionRevision() ||
+        currentRunReview(latestThread) || !dispatchCatalog(get(), latestThread)) return;
     const panel = linkedDcc();
     if (!currentPanelRun(panel, failedTurn.dccRun)) {
       get().showToast(i18n.t('chat.dccTargetUnavailable'));
       return;
     }
-    const connection = cuemeshClient.getConnectionRevision();
-    const retryKey = JSON.stringify([connection, activeId, thread.cuemeshSessionId, thread.agentId, turnId]);
     if (activeRetries.has(retryKey)) return;
     const currentFailure = () => {
       const current = get();
@@ -6627,11 +6824,66 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     // A permission choice is preflight, not a conversation turn. Preserve
     // every pending input and the original title until the operator decides.
     const reviewScope = { sessionId, agentId, connectionRevision: connection };
-    if (direct && !foreground && !draft && !panel && !plan && !useOwnInputs && overrideText === undefined &&
-        !state.composerVoiceMeta && !dccRun.target && !dccRefs.length && !thread.turns.length && !thread.running &&
-        sessionId === personalProjectSession(agentId) && agentId === state.leadAgentId &&
-        localChatProvider(state, agentId, connection) &&
-        !(await prepareEmptyTimeline(get, state, thread, connection))) return;
+    const shouldPrepareEmptyTimeline = direct && !foreground && !draft && !panel && !plan && !useOwnInputs &&
+      overrideText === undefined && !state.composerVoiceMeta && !dccRun.target && !dccRefs.length &&
+      canInitializeEmptyPersonalTimeline(state, thread, connection);
+    if (shouldPrepareEmptyTimeline && !(await prepareEmptyTimeline(get, state, thread, connection))) return;
+    // Block direct sends while a session's cold-start policy read is still in
+    // flight (including when empty-timeline probing exited early): retain the
+    // draft, emit no local failure row, and do not auto-replay once it settles.
+    const cachedPolicy = useSessionPolicyStore.getState().state;
+    if (!draft && cachedPolicy.status === 'loading' &&
+        sameSessionPolicyScope(cachedPolicy.scope, reviewScope)) {
+      return;
+    }
+    // Recover a transient cold-start read outage on explicit Send before
+    // capturing the dispatch policy; keep revoked, rejected, and forbidden states blocked.
+    if (!draft && cachedPolicy.status === 'unavailable' && cachedPolicy.error === 'unavailable' &&
+        sameSessionPolicyScope(cachedPolicy.scope, reviewScope)) {
+      const beforeRefresh = get();
+      const draftGuard = captureDraftGuard(beforeRefresh);
+      const refreshed = await useSessionPolicyStore.getState().load(reviewScope);
+      const current = get();
+      const latestThread = current.threads.find(t => t.id === thread.id);
+      const sameDraftInputs = (overrideText !== undefined || (
+        current.composerText === beforeRefresh.composerText &&
+        current.composerRevision[thread.id] === beforeRefresh.composerRevision[thread.id] &&
+        current.composerVoiceMeta === beforeRefresh.composerVoiceMeta
+      )) && (useOwnInputs || (
+        current.quotedSelection === beforeRefresh.quotedSelection &&
+        current.pendingFiles === beforeRefresh.pendingFiles &&
+        current.pendingImages === beforeRefresh.pendingImages &&
+        current.pendingFeedRefs === beforeRefresh.pendingFeedRefs &&
+        current.pendingThreadRefs === beforeRefresh.pendingThreadRefs &&
+        current.pendingSkillIds === beforeRefresh.pendingSkillIds &&
+        current.pendingScopedSkills === beforeRefresh.pendingScopedSkills
+      )) && (preserveDccRefs || (
+        current.pendingDccRefs === beforeRefresh.pendingDccRefs &&
+        current.pendingDccBindings === beforeRefresh.pendingDccBindings &&
+        current.activeBoundDccId === beforeRefresh.activeBoundDccId
+      ));
+      if (connection !== cuemeshClient.getConnectionRevision() ||
+          !draftGuard(current) ||
+          current.activeThreadId !== thread.id ||
+          current.activeAgentId !== beforeRefresh.activeAgentId ||
+          current.permissionMode !== beforeRefresh.permissionMode ||
+          current.runtimeChangePending ||
+          !sameDraftInputs ||
+          !latestThread || latestThread.cuemeshSessionId !== sessionId ||
+          latestThread.agentId !== agentId || latestThread.running ||
+          currentRunReview(latestThread)) return;
+      if (refreshed.status === 'stale' ||
+          !sameSessionPolicyScope(refreshed.scope, reviewScope) ||
+          useSessionPolicyStore.getState().state !== refreshed) return;
+      if (!((refreshed.status === 'ready' && Boolean(refreshed.policy)) || refreshed.status === 'unsupported')) {
+        get().showToast(policyFailureMessage(new SessionPolicyError(
+          refreshed.error ?? 'unavailable',
+          refreshed.policy?.rejection_reason,
+        )));
+        return;
+      }
+      thread = latestThread;
+    }
     const policySnapshot = useSessionPolicyStore.getState().state;
     const policyRecord = policySnapshot.policy;
     const needsChoice = policyRecord && policyRecord.session_id === sessionId &&
@@ -7471,7 +7723,10 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       const heldWrite = applyRequested && !get().pendingModelWrite;
       if (heldWrite) set({ pendingModelWrite: agentId });
       try {
-        await policy.refreshAfterTurn();
+        await policy.refreshAfterTurn(finalRun.status === 'failed');
+        if (finalRun.status === 'failed') {
+          applyScopedRootDenialToFailedTurn(set, thread.id, sessionId, agentId, turnId, run.id, connection);
+        }
       } finally {
         if (heldWrite && get().pendingModelWrite === agentId) set({ pendingModelWrite: null });
       }
@@ -7538,7 +7793,12 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       // The response body can echo a prompt or a private path. Keep only the status.
       const status = unconfirmed && err instanceof Error && /^CueMesh HTTP [45]\d{2}\b/.exec(err.message)?.[0];
       const notice = refused ? i18n.t('runtimePicker.sendDenied') : localSendNotice(err);
-      const message = unconfirmed ? [i18n.t('chat.failure.panelUnconfirmedTitle'), status].filter(Boolean).join(' · ')
+      // A native workspace-root denial must keep its closed cause code, even
+      // if the transport wraps or classifies the rejected HTTP status as unconfirmed.
+      const rootDenied = (err instanceof SessionPolicyError && err.reason === WORKSPACE_ROOT_DENIED_CODE) ||
+        (err instanceof Error && isWorkspaceRootDenial(err.message));
+      const message = rootDenied ? WORKSPACE_ROOT_DENIED_CODE
+        : unconfirmed ? [i18n.t('chat.failure.panelUnconfirmedTitle'), status].filter(Boolean).join(' · ')
         : notice || storedTurnFailure(err instanceof Error ? err.message : err);
       // The native host returns cancelled only before it routes the request.
       // An ambiguous transport failure must still remain visible.
@@ -7547,7 +7807,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         ((!admission.submitted && err.code === 'unsafe') || (err.code === 'cancelled' && !!foreground));
       // A provider may echo user input in a rejected response. Preserve only
       // the failure category and the same closed detail shown in the chat.
-      const failure = classifyTurnFailure(message);
+      const failure = classifyTurnFailure(rootDenied ? WORKSPACE_ROOT_DENIED_CODE : message);
       endSpan(turnSpan.spanId, withdrawn ? { status: 'ok', meta: { withdrawn: true } } : {
         status: 'error',
         ttftMs: firstTokenMs,
@@ -7719,7 +7979,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     }
     const text = (note ?? get().composerText).trim();
     if (!text) return;
-    const activeThread = get().threads.find((t) => t.id === initiatingThreadId);
+    let activeThread = get().threads.find((t) => t.id === initiatingThreadId);
     const panel = linkedDcc();
     if (panel !== undefined) {
       // Neither /inputs nor personal /steer can express the editor identity.
@@ -7767,6 +8027,67 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     if (!activeThread) {
       restoreOriginatingDraft();
       return;
+    }
+    const steerScope = sessionPolicyScope(activeThread.cuemeshSessionId, activeThread.agentId);
+    const cachedSteerPolicy = useSessionPolicyStore.getState().state;
+    if (steerScope && cachedSteerPolicy.status === 'loading' &&
+        sameSessionPolicyScope(cachedSteerPolicy.scope, steerScope)) {
+      restoreOriginatingDraft();
+      return;
+    }
+    if (steerScope && cachedSteerPolicy.status === 'unavailable' && cachedSteerPolicy.error === 'unavailable' &&
+        sameSessionPolicyScope(cachedSteerPolicy.scope, steerScope)) {
+      const beforeRefresh = get();
+      const refreshed = await useSessionPolicyStore.getState().load(steerScope);
+      const current = get();
+      const latestThread = current.threads.find(t => t.id === activeThread.id);
+      const draftChangedDuringRefresh = !isCurrent(current) ||
+        current.activeThreadId !== beforeRefresh.activeThreadId ||
+        ((note === undefined || Boolean(opts?.fallbackComposerText)) && (
+          current.composerText !== beforeRefresh.composerText ||
+          current.composerRevision[activeThread.id] !== beforeRefresh.composerRevision[activeThread.id] ||
+          current.composerVoiceMeta !== beforeRefresh.composerVoiceMeta ||
+          current.pendingFiles !== beforeRefresh.pendingFiles ||
+          current.pendingImages !== beforeRefresh.pendingImages ||
+          current.pendingFeedRefs !== beforeRefresh.pendingFeedRefs ||
+          current.pendingThreadRefs !== beforeRefresh.pendingThreadRefs ||
+          current.pendingSkillIds !== beforeRefresh.pendingSkillIds ||
+          current.pendingScopedSkills !== beforeRefresh.pendingScopedSkills ||
+          current.quotedSelection !== beforeRefresh.quotedSelection ||
+          current.pendingDccRefs !== beforeRefresh.pendingDccRefs ||
+          current.pendingDccBindings !== beforeRefresh.pendingDccBindings ||
+          current.draftsByThreadId[activeThread.id] !== beforeRefresh.draftsByThreadId[activeThread.id]
+        ));
+      if (draftChangedDuringRefresh) {
+        opts?.onAborted?.();
+        return;
+      }
+      if (connection !== cuemeshClient.getConnectionRevision() ||
+          current.activeThreadId !== initiatingThreadId ||
+          current.activeAgentId !== beforeRefresh.activeAgentId ||
+          current.permissionMode !== beforeRefresh.permissionMode ||
+          current.runtimeChangePending ||
+          selectedEngine(current, connection) ||
+          !latestThread || latestThread.cuemeshSessionId !== activeThread.cuemeshSessionId ||
+          latestThread.agentId !== activeThread.agentId) {
+        restoreOriginatingDraft();
+        return;
+      }
+      if (refreshed.status === 'stale' ||
+          !sameSessionPolicyScope(refreshed.scope, steerScope) ||
+          useSessionPolicyStore.getState().state !== refreshed) {
+        restoreOriginatingDraft();
+        return;
+      }
+      if (!((refreshed.status === 'ready' && Boolean(refreshed.policy)) || refreshed.status === 'unsupported')) {
+        get().showToast(policyFailureMessage(new SessionPolicyError(
+          refreshed.error ?? 'unavailable',
+          refreshed.policy?.rejection_reason,
+        )));
+        restoreOriginatingDraft();
+        return;
+      }
+      activeThread = latestThread;
     }
     if (displayedFullAccess(activeThread.cuemeshSessionId)) {
       state.showToast(blockedFullAccessMessage());
@@ -8117,7 +8438,18 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       }));
       void get().refreshActiveLanes();
       void get().syncPersonalTimeline();
-      await policy.refreshAfterTurn();
+      await policy.refreshAfterTurn(finalRun.status === 'failed');
+      if (finalRun.status === 'failed') {
+        applyScopedRootDenialToFailedTurn(
+          set,
+          personalId,
+          personalSession,
+          activeThread.agentId,
+          turnId,
+          steeredRun.id,
+          connection,
+        );
+      }
     } catch (err) {
       if (!accepted) {
         if (effectiveMode === 'preempt') pendingStops.delete(targetRunId);

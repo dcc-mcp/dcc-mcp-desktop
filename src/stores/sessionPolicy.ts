@@ -42,6 +42,7 @@ function empty(scope: SessionPolicyScope | null, status: SessionPolicyState['sta
 function snapshot(scope: SessionPolicyScope, policy: SessionPolicy): SessionPolicyState {
   if (policy.revoked || policy.sync_state === 'revoked') return { ...empty(scope, 'revoked', 'revoked'), policy };
   if (!isManagedPolicy(policy)) return { ...empty(scope, 'unsupported', 'unsupported'), policy };
+  if (policy.rejection_reason) return { ...empty(scope, 'ready', 'unverified'), policy };
   const choices = policyChoices(policy);
   const canSave = policy.can_write === true && choices.length > 0;
   const issue = nativePolicyIssue(policy);
@@ -71,6 +72,42 @@ interface SessionPolicyStore {
 
 // The public state is serializable. Neither a restored snapshot nor a copied policy carries consent.
 let selection: { state: SessionPolicyState; access: SessionFullAccess; confirmed: boolean } | undefined;
+// Track per-session policy mutations so navigation clears and read-only shield
+// loads for other sessions never invalidate an in-flight dispatch on this session.
+const sessionWriteGeneration = new Map<string, number>();
+
+function touchSessionWrite(scope: SessionPolicyScope): void {
+  sessionWriteGeneration.set(scope.sessionId, (sessionWriteGeneration.get(scope.sessionId) ?? 0) + 1);
+}
+
+/** Mark one session's cached policy invalidated for any in-flight dispatches. */
+export function invalidateSessionPolicy(sessionId: string): void {
+  sessionWriteGeneration.set(sessionId, (sessionWriteGeneration.get(sessionId) ?? 0) + 1);
+}
+
+/** Keep an in-flight dispatch valid across navigation clears and read-only
+ * shield loads for other sessions, while failing closed on same-session changes. */
+export function captureSessionPolicyGuard(scope: SessionPolicyScope): () => boolean {
+  const initialState = useSessionPolicyStore.getState().state;
+  const initialWriteGen = sessionWriteGeneration.get(scope.sessionId) ?? 0;
+  const initialSerialized = initialState.policy ? JSON.stringify(initialState.policy) : null;
+  return () => {
+    const current = useSessionPolicyStore.getState().state;
+    if (current === initialState) return true;
+    if ((sessionWriteGeneration.get(scope.sessionId) ?? 0) !== initialWriteGen) return false;
+    if (!current.scope || current.scope.sessionId !== scope.sessionId) return true;
+    if (!sameSessionPolicyScope(current.scope, scope) || current.status !== initialState.status) {
+      return false;
+    }
+    if (!initialState.policy && !current.policy) return current.error === initialState.error;
+    return Boolean(
+      initialState.policy &&
+      current.policy &&
+      samePolicyPrincipal(initialState.policy, current.policy) &&
+      JSON.stringify(current.policy) === initialSerialized,
+    );
+  };
+}
 
 function activeSelection(check: () => boolean): boolean {
   try { return check() === true; } catch { return false; }
@@ -96,12 +133,14 @@ export const useSessionPolicyStore = create<SessionPolicyStore>((set, get) => {
   async function perform(
     scope: SessionPolicyScope, pending: SessionPolicyState, action: (current: () => boolean) => Promise<SessionPolicy>,
     consent?: { refresh: SessionFullAccess } | { stillCurrent: () => boolean },
+    mutatesScope = true,
   ) {
     const bound = { ...scope };
     const confirming = consent && 'stillCurrent' in consent ? consent.stillCurrent : null;
     const current = () => (!confirming || activeSelection(confirming)) && get().state === pending &&
       sameSessionPolicyScope(scope, bound) && bound.connectionRevision === cuemeshClient.getConnectionRevision();
     selection = undefined;
+    if (mutatesScope) touchSessionWrite(scope);
     set({ state: pending });
     let state: SessionPolicyState;
     let access: SessionFullAccess | null = null;
@@ -126,6 +165,10 @@ export const useSessionPolicyStore = create<SessionPolicyStore>((set, get) => {
     if (get().state !== pending) return empty(scope, 'stale', 'stale');
     if (!current()) state = empty(scope, 'stale', 'stale');
     if (access && state.status === 'ready') selection = { state, access, confirmed };
+    if (mutatesScope || (state.status !== 'ready' && state.status !== 'unsupported') ||
+        state.error === 'unsafe' || state.error === 'unverified') {
+      touchSessionWrite(scope);
+    }
     set({ state });
     return state;
   }
@@ -151,7 +194,7 @@ export const useSessionPolicyStore = create<SessionPolicyStore>((set, get) => {
       const previous = get().state;
       if (previous.status === 'saving' && sameSessionPolicyScope(previous.scope, scope)) return previous;
       const consent = fullAccessConfirmed(scope, previous.policy) ? { refresh: selection.access } : undefined;
-      return perform(scope, empty(scope, 'loading'), () => cuemeshClient.getSessionPolicy(scope), consent);
+      return perform(scope, empty(scope, 'loading'), () => cuemeshClient.getSessionPolicy(scope), consent, false);
     },
     async confirmFullAccess(scope, policy, stillCurrent) {
       const previous = get().state;
@@ -201,6 +244,7 @@ export async function verifyFullAccessForDispatch(
   } catch (error) {
     if (selection === before && useSessionPolicyStore.getState().state === before.state) {
       selection = undefined;
+      touchSessionWrite(scope);
       useSessionPolicyStore.setState({ state: failure(scope, error) });
     }
     throw error instanceof SessionPolicyError ? error : new SessionPolicyError('unverified');
@@ -218,14 +262,17 @@ export async function resolveSessionPolicyForDispatch(params: SessionPolicyDispa
   if (before.scope?.sessionId !== sessionId) return resolveBoundSessionPolicy(params);
   if (!sameSessionPolicyScope(before.scope, scope)) throw new SessionPolicyError('stale');
   if (before.status !== 'ready' && before.status !== 'unsupported') {
-    throw new SessionPolicyError(before.error ?? 'unverified');
+    throw new SessionPolicyError(before.error ?? 'unverified', before.policy?.rejection_reason);
   }
+  const scopeGuard = captureSessionPolicyGuard(scope);
   const isCurrent = () => params.isCurrent() && scope.connectionRevision === client.getConnectionRevision() &&
-    useSessionPolicyStore.getState().state === before;
+    scopeGuard();
   try {
     return await resolveBoundSessionPolicy({ ...params, observed: before.policy ?? params.observed, isCurrent });
   } catch (error) {
-    if (isCurrent() && error instanceof SessionPolicyError && error.code !== 'unsafe' && error.code !== 'unverified') {
+    if (isCurrent() && useSessionPolicyStore.getState().state === before &&
+        error instanceof SessionPolicyError && error.code !== 'unsafe' && error.code !== 'unverified') {
+      touchSessionWrite(scope);
       useSessionPolicyStore.setState({ state: failure(scope, error) });
     }
     throw error;

@@ -410,4 +410,44 @@ describe('threadLifecycle', () => {
     expect(classifyTurnFailure('needs_reconciliation: C:\\secret\\file.txt').rawDetail).toBe('needs_reconciliation');
     expect(classifyTurnFailure('You hit your usage limit (HTTP 429) rate_limit_exceeded token=abc').rawDetail).toBe('HTTP 429 (rate_limit_exceeded)');
   });
+
+  it.each([
+    ['workspace_root_denied: extra writable root', 'workspace_root_denied'],
+    ['CueMesh HTTP 403 (workspace_root_denied): denied', 'workspace_root_denied'],
+    ['native_rejected: workspace_root_denied /private/workspace', 'workspace_root_denied'],
+    ['Codex broadened workspace-write sandbox with an extra writable root outside the session workspace', 'workspace_root_denied'],
+    ['Codex broadened read-only sandbox with an extra writable root', 'workspace_root_denied'],
+    ['Codex returned an extra writable root without a verified session workspace', 'workspace_root_denied'],
+    ['Codex returned an unverifiable writable root on sandbox workspace-write', 'workspace_root_denied'],
+  ])('preserves a redacted root-denial reason from %s', (raw, expected) => {
+    const failure = classifyTurnFailure(raw);
+    const saved = storedTurnFailure(raw);
+    expect(saved).toBe(expected);
+    expect(failure).toEqual({
+      kind: 'workspace_root_denied',
+      titleKey: 'chat.failure.workspaceRootDeniedTitle',
+      defaultTitle: en.chat.failure.workspaceRootDeniedTitle,
+      hintKey: 'chat.failure.workspaceRootDeniedHint',
+      defaultHint: en.chat.failure.workspaceRootDeniedHint,
+      rawDetail: '',
+      canRetry: false,
+      suggestFreshStart: false,
+    });
+    expect(classifyTurnFailure(saved)).toEqual(failure);
+    expect(JSON.stringify([saved, failure])).not.toMatch(/private/);
+  });
+
+  it.each(['en-US', 'zh-CN', 'ja-JP'] as const)('explains root denial without retry guidance in %s', locale => {
+    const catalog = locale === 'en-US' ? en : locale === 'zh-CN' ? zh : ja;
+    const failure = classifyTurnFailure('workspace_root_denied');
+    expect(catalog.chat.failure[failure.titleKey.split('.').pop()]).toBeTruthy();
+    expect(catalog.chat.failure[failure.hintKey.split('.').pop()]).not.toBe(catalog.chat.failure.genericHint);
+    expect(catalog.chat.failure[failure.hintKey.split('.').pop()]).not.toMatch(/retry|Retry|再試行|重试/);
+  });
+
+  it('never reduces a non-root failure to the root-denial classification', () => {
+    expect(classifyTurnFailure('HTTP 403 forbidden').kind).toBe('generic');
+    expect(storedTurnFailure('HTTP 403 forbidden')).toBe('permission_denied');
+    expect(classifyTurnFailure('workspace_root_denied: policy_changed').kind).toBe('workspace_root_denied');
+  });
 });

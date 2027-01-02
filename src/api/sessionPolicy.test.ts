@@ -1,5 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { resolveBoundSessionPolicy } from './sessionPolicy';
+import {
+  policyMatchesRootDenialRun,
+  policyRequiresElevation,
+  resolveBoundSessionPolicy,
+  rootDenialReceiptCode,
+  rootDenialReceiptRunId,
+  type SessionPolicy,
+} from './sessionPolicy';
 import { CueMeshClient } from './cuemeshClient';
 import { nativePolicyIssue } from './sessionPolicy';
 
@@ -174,5 +181,69 @@ describe('session policy transport', () => {
     }));
     const current = await client.getSessionPolicy(scope);
     await expect(client.updateSessionPolicy(scope, 'plan', current, () => true)).rejects.toMatchObject({ code: 'unverified' });
+  });
+
+  it.each([
+    'Codex broadened workspace-write sandbox with an extra writable root outside the session workspace',
+    'Codex broadened read-only sandbox with an extra writable root',
+    'Codex returned an extra writable root without a verified session workspace',
+    'Codex returned an unverifiable writable root on sandbox workspace-write',
+  ])('projects a rejected readback root denial to a closed reason code without raw text', async reason => {
+    const raw = {
+      ...policy, revision: 4, sync_state: 'rejected', last_source: 'native_readback',
+      desired: { sandbox: 'workspace-write', approval_policy: 'never' },
+      configured: { sandbox: 'danger-full-access', approval_policy: 'never' },
+      last_receipt: { revision: 4, sync_state: 'rejected', source: 'native_readback', run_id: 'run_denied_4', reason },
+    };
+    expect(rootDenialReceiptCode(raw)).toBe('workspace_root_denied');
+    expect(rootDenialReceiptRunId(raw)).toBe('run_denied_4');
+    const { client, transport } = fixture(() => Response.json(raw));
+    const read = await client.getSessionPolicy(scope);
+    expect(read.rejection_reason).toBe('workspace_root_denied');
+    expect(read.rejection_run_id).toBe('run_denied_4');
+    expect(policyMatchesRootDenialRun(read, scope.sessionId, 'run_denied_4')).toBe(true);
+    expect(policyMatchesRootDenialRun(read, scope.sessionId, 'run_other')).toBe(false);
+    expect(policyMatchesRootDenialRun(read, 'ses_other', 'run_denied_4')).toBe(false);
+    expect(policyMatchesRootDenialRun(read, scope.sessionId, undefined)).toBe(false);
+    expect(JSON.stringify(read)).not.toContain('Codex');
+    expect(policyRequiresElevation(read)).toBe(false);
+    await expect(resolveBoundSessionPolicy({ ...scope, client, permissionMode: 'approval',
+      observed: null, isCurrent: () => true })).rejects.toMatchObject({ code: 'unverified', reason: 'workspace_root_denied' });
+    expect(transport.mock.calls.every(([, init]) => init.method === 'GET')).toBe(true);
+  });
+
+  it('omits rejection_run_id when receipt run_id is absent, invalid, stale, or non-native while keeping session denial', async () => {
+    const reason = 'Codex broadened workspace-write sandbox with an extra writable root outside workspace';
+    const cases = [
+      { ...policy, revision: 4, sync_state: 'rejected', last_receipt: { revision: 4, sync_state: 'rejected', reason } },
+      { ...policy, revision: 4, sync_state: 'rejected', last_receipt: { revision: 4, sync_state: 'rejected', run_id: '../bad', reason } },
+      { ...policy, revision: 4, sync_state: 'rejected', last_receipt: { revision: 3, sync_state: 'rejected', run_id: 'run_old', reason } },
+      { ...policy, revision: 4, sync_state: 'rejected', last_receipt: { revision: 4, sync_state: 'rejected', source: 'http', run_id: 'run_http', reason } },
+      { ...policy, revision: 4, sync_state: 'rejected', last_source: 'http', last_receipt: { revision: 4, sync_state: 'rejected', run_id: 'run_http_top', reason } },
+    ];
+    for (const raw of cases) {
+      expect(rootDenialReceiptCode(raw)).toBe('workspace_root_denied');
+      expect(rootDenialReceiptRunId(raw)).toBeUndefined();
+      const { client } = fixture(() => Response.json(raw));
+      const read = await client.getSessionPolicy(scope);
+      expect(read.rejection_reason).toBe('workspace_root_denied');
+      expect(read.rejection_run_id).toBeUndefined();
+      expect(policyMatchesRootDenialRun(read, scope.sessionId, 'run_old')).toBe(false);
+    }
+    expect(rootDenialReceiptRunId(null)).toBeUndefined();
+  });
+
+  it('does not classify unrelated rejected or elevated policies as root denials', async () => {
+    const rejected = { ...policy, sync_state: 'rejected', last_receipt: { sync_state: 'rejected', reason: 'HTTP 403 forbidden' } };
+    expect(rootDenialReceiptCode(rejected)).toBeNull();
+    expect(rootDenialReceiptCode({ ...rejected, last_receipt: { sync_state: 'effective', reason: 'extra writable root' } })).toBeNull();
+    const { client: rejectedClient } = fixture(() => Response.json(rejected));
+    expect((await rejectedClient.getSessionPolicy(scope)).rejection_reason).toBeUndefined();
+    await expect(resolveBoundSessionPolicy({ ...scope, client: rejectedClient, permissionMode: 'approval',
+      observed: null, isCurrent: () => true })).rejects.toMatchObject({ code: 'unverified', reason: undefined });
+    expect(policyRequiresElevation({ ...policy, execution_class: 'elevated_bypass' } as SessionPolicy)).toBe(true);
+    expect(policyRequiresElevation({ ...policy, configured: { sandbox: 'danger-full-access', approval_policy: 'never' } } as SessionPolicy)).toBe(true);
+    expect(policyRequiresElevation({ ...policy, sync_state: 'rejected',
+      configured: { sandbox: 'danger-full-access', approval_policy: 'never' } } as SessionPolicy)).toBe(false);
   });
 });

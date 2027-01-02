@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSessionPolicyStore, sameSessionPolicyScope, sessionPolicyScope } from '../../../stores/sessionPolicy';
 import { includesFullAccess } from '../../../stores/foregroundPolicy';
@@ -52,7 +53,14 @@ export function usePermissionStatus(session: string | null, agent: string, locke
   const { t } = useTranslation();
   const draft = useWorkbenchStore(draftPermissionChoice);
   const current = useSessionPolicyStore(state => state.state);
+  const loadPolicy = useSessionPolicyStore(state => state.load);
   const scope = sessionPolicyScope(session, agent);
+  // On a cold start the shield shows the saved permission label before the
+  // operator opens the menu. Only load when no policy has been read for scope.
+  useEffect(() => {
+    if (!scope || locked || liveMode || (current.scope && sameSessionPolicyScope(scope, current.scope))) return;
+    void loadPolicy(scope);
+  }, [scope, locked, liveMode, current.scope, loadPolicy]);
   const record = !locked && scope && sameSessionPolicyScope(scope, current.scope) && current.status === 'ready'
     ? current.policy : null;
   const full = !!record && includesFullAccess(record);

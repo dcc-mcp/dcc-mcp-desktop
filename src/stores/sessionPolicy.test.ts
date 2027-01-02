@@ -194,4 +194,20 @@ describe('session policy controls', () => {
     expect((await store().load(scope)).policy).toEqual(effective);
     expect(globalThis.fetch).not.toHaveBeenCalled();
   });
+
+  it('keeps a rejected root-denial policy ready but non-callable without raw prose', async () => {
+    const scope = sessionPolicyScope('work', 'agent');
+    vi.spyOn(cuemeshClient, 'getSessionPolicy').mockResolvedValue({
+      ...policy, revision: 4, sync_state: 'rejected', rejection_reason: 'workspace_root_denied',
+      desired: { sandbox: 'workspace-write', approval_policy: 'never' },
+    });
+    const loaded = await store().load(scope);
+    expect(loaded).toMatchObject({ status: 'ready', choices: [], canSave: false, error: 'unverified',
+      policy: { sync_state: 'rejected', rejection_reason: 'workspace_root_denied' } });
+    expect(JSON.stringify(loaded)).not.toContain('Codex');
+    await expect(resolveSessionPolicyForDispatch({
+      client: cuemeshClient, sessionId: 'work', agentId: 'agent', permissionMode: 'approval',
+      observed: loaded.policy, isCurrent: () => true,
+    })).rejects.toMatchObject({ code: 'unverified' });
+  });
 });

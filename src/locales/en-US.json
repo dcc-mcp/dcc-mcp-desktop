@@ -1034,7 +1034,9 @@
       "runtimeTransportHint": "The runtime transport disconnected. Refresh the connection and retry this same turn without replacing the conversation.",
       "runtimeModelHint": "The selected model or quota could not serve this turn. Choose another valid model or wait briefly, then retry this same turn.",
       "runtimeDiscoveryHint": "Runtime discovery is still pending. Refresh the connection and wait for verification before retrying this same turn.",
-      "runtimeTurnHint": "The runtime failed to produce a verified reply. Inspect the redacted diagnostic and retry this same turn; a new context is not required."
+      "runtimeTurnHint": "The runtime failed to produce a verified reply. Inspect the redacted diagnostic and retry this same turn; a new context is not required.",
+      "workspaceRootDeniedTitle": "Extra writable root is not allowed",
+      "workspaceRootDeniedHint": "Remove the extra writable root from the native session configuration, then read the policy again and send without granting broader access."
     },
     "fold": {
       "expandAll": "Expand all details in this turn",
