@@ -219,7 +219,7 @@ export async function resolveSessionPolicyForDispatch(params: SessionPolicyDispa
   if (before.scope?.sessionId !== sessionId) return resolveBoundSessionPolicy(params);
   if (!sameSessionPolicyScope(before.scope, scope)) throw new SessionPolicyError('stale');
   if (before.status !== 'ready' && before.status !== 'unsupported') {
-    throw new SessionPolicyError(before.error ?? 'unverified');
+    throw new SessionPolicyError(before.error ?? 'unverified', before.policy?.rejection_reason);
   }
   const isCurrent = () => params.isCurrent() && scope.connectionRevision === client.getConnectionRevision() &&
     useSessionPolicyStore.getState().state === before;

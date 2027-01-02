@@ -73,7 +73,10 @@ export type SessionPolicyErrorCode = 'stale' | 'conflict' | 'forbidden' | 'unava
   'invalid' | 'unsupported' | 'legacy' | 'revoked' | 'unverified' | 'unsafe' | 'cancelled';
 
 export class SessionPolicyError extends Error {
-  constructor(readonly code: SessionPolicyErrorCode) {
+  constructor(
+    readonly code: SessionPolicyErrorCode,
+    readonly reason?: SessionPolicy['rejection_reason'],
+  ) {
     super('Session policy: ' + code);
   }
 }
@@ -708,6 +711,6 @@ export async function resolveBoundSessionPolicy({
     throw new SessionPolicyError(policy.native_default === 'full' ? 'unsafe' : 'unverified');
   }
   const issue = nativePolicyIssue(policy);
-  if (issue) throw new SessionPolicyError(issue);
+  if (issue) throw new SessionPolicyError(issue, policy.rejection_reason);
   return { source: 'session', policy };
 }

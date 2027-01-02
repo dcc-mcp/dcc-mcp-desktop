@@ -337,7 +337,13 @@ describe('cold-start retry policy reconciliation', () => {
     ...(sync === 'rejected' && { rejection_reason: 'workspace_root_denied' as const }),
     configured: extraRoots ? { sandbox: 'danger-full-access' as const, approval_policy: 'never' as const }
       : { sandbox: 'workspace-write' as const, approval_policy: 'on-request' as const },
-    effective: null, revoked: false, proven_callable: false, last_source: 'http',
+    effective: sync === 'effective'
+      ? (extraRoots ? { sandbox: 'danger-full-access' as const, approval_policy: 'never' as const }
+        : { sandbox: 'workspace-write' as const, approval_policy: 'on-request' as const })
+      : null,
+    revoked: sync === 'revoked',
+    proven_callable: sync === 'effective',
+    last_source: sync === 'effective' ? 'native_readback' : 'http',
     capabilities: { provider: 'codex-app-server' as const, full_access_per_run: true, can_apply_permission_mode: true,
       can_readback_native: true, can_apply_sandbox: true, can_apply_approval_policy: true,
       supported_permission_aliases: ['plan', 'approval'],
@@ -359,7 +365,9 @@ describe('cold-start retry policy reconciliation', () => {
       if (url.endsWith('/policy')) {
         reads++;
         return Response.json({ session_id: session, account_id: 'fixture', ...afterLoad,
-          last_receipt: { sync_state: 'rejected', reason: 'Codex broadened workspace-write sandbox with an extra writable root' },
+          ...(afterLoad.sync_state === 'rejected' && {
+            last_receipt: { sync_state: 'rejected', reason: 'Codex broadened workspace-write sandbox with an extra writable root' },
+          }),
           can_write: true });
       }
       return policyFixtureResponse(url, init)
@@ -447,5 +455,122 @@ describe('cold-start retry policy reconciliation', () => {
     expect(reads()).toBe(1);
     expect(send).not.toHaveBeenCalled();
     expect(store.getState().threads[0].turns.map(turn => turn.errorText)).toEqual(['workspace_root_denied']);
+  });
+
+  it('ignores a second Retry click while the first Retry is awaiting run reconciliation', async () => {
+    const { reads } = setup(true, codexPolicy(2, false));
+    const send = vi.spyOn(store.getState(), 'sendPrompt').mockResolvedValue(undefined);
+    let releaseRuns!: () => void;
+    const runsPending = new Promise<string[]>(resolve => { releaseRuns = () => resolve([]); });
+    vi.spyOn(cuemeshClient, 'getUnresolvedRuns').mockReturnValueOnce(runsPending);
+    vi.spyOn(cuemeshClient, 'getRun')
+      .mockResolvedValue({ id: run.id, session_id: session, status: 'failed' });
+
+    const first = store.getState().retryFailedTurn('turn-341');
+    await vi.waitFor(() => expect(cuemeshClient.getUnresolvedRuns).toHaveBeenCalledOnce());
+    // The first Retry has moved from startingRetries to activeRetries. A second
+    // click must not trigger sessionPolicy.load() and reset the store to loading.
+    await store.getState().retryFailedTurn('turn-341');
+    expect(reads()).toBe(1);
+    expect(useSessionPolicyStore.getState().state.status).toBe('ready');
+
+    releaseRuns();
+    await first;
+    expect(send).toHaveBeenCalledOnce();
+  });
+
+  it('preserves the original failure card when refreshing a preloaded policy fails', async () => {
+    setup(true, codexPolicy(2, false));
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith('/policy')) return new Response('{}', { status: 503 });
+      return policyFixtureResponse(url, init)
+        ?? Response.json(url.endsWith('/accounts/me')
+          ? { account_id: 'fixture', subject_id: 'operator', roles: ['owner'] }
+          : { sessions: [{ id: session, agent_id: owner.agentId, status: 'open' }] });
+    }));
+    const toast = vi.fn();
+    vi.spyOn(store.getState(), 'showToast').mockImplementation(toast);
+    const send = vi.spyOn(store.getState(), 'sendPrompt').mockResolvedValue(undefined);
+
+    await store.getState().retryFailedTurn('turn-341');
+
+    expect(send).not.toHaveBeenCalled();
+    expect(store.getState().threads[0].turns.map(turn => turn.errorText)).toEqual(['workspace_root_denied']);
+    expect(useSessionPolicyStore.getState().state.status).toBe('unavailable');
+    expect(toast).toHaveBeenCalledOnce();
+  });
+
+  it('records workspace_root_denied on initial send when policy readback is rejected for an extra root', async () => {
+    setup(false, codexPolicy(3, false, 'rejected'));
+    store.setState({
+      threads: [{ ...thread(), running: false, activeRunId: undefined, turns: [] }],
+      composerText: 'first attempt',
+      draftsByThreadId: { [thread().id]: 'first attempt' },
+    });
+
+    await store.getState().sendPrompt();
+
+    expect(store.getState().threads[0].turns.at(-1)?.errorText).toBe('workspace_root_denied');
+  });
+
+  it('recovers a cold-start unavailable policy on explicit Send while keeping revoked blocked', async () => {
+    const scope = sessionPolicyScope(session, owner.agentId)!;
+    const { reads } = setup(false, codexPolicy(2, false, 'effective'));
+    useSessionPolicyStore.setState({
+      state: { scope, status: 'unavailable', policy: null, choices: [], canSave: false, error: 'unavailable' },
+      reviewRequest: null,
+    });
+    const start = vi.spyOn(cuemeshClient, 'startSessionRun').mockResolvedValue(run);
+    vi.spyOn(cuemeshClient, 'watchSessionRun').mockResolvedValue({ ...run, status: 'completed' });
+    store.setState({
+      threads: [{ ...thread(), running: false, activeRunId: undefined, turns: [] }],
+      composerText: 'recover send',
+      draftsByThreadId: { [thread().id]: 'recover send' },
+    });
+
+    await store.getState().sendPrompt();
+
+    expect(reads()).toBeGreaterThanOrEqual(1);
+    expect(useSessionPolicyStore.getState().state.status).toBe('ready');
+    expect(start).toHaveBeenCalledOnce();
+
+    // A revoked policy must stay blocked on Send without triggering a reload recovery.
+    start.mockClear();
+    const beforeRevokedReads = reads();
+    useSessionPolicyStore.setState({
+      state: { scope, status: 'revoked', policy: codexPolicy(3, false, 'revoked'), choices: [], canSave: false, error: 'revoked' },
+      reviewRequest: null,
+    });
+    store.setState({
+      threads: [{ ...thread(), running: false, activeRunId: undefined, turns: [] }],
+      composerText: 'blocked revoked',
+      draftsByThreadId: { [thread().id]: 'blocked revoked' },
+    });
+
+    await store.getState().sendPrompt();
+
+    expect(reads()).toBe(beforeRevokedReads);
+    expect(start).not.toHaveBeenCalled();
+  });
+
+  it('recovers a cold-start unavailable policy through the store on explicit Retry', async () => {
+    const scope = sessionPolicyScope(session, owner.agentId)!;
+    const { reads } = setup(false, codexPolicy(2, false, 'effective'));
+    useSessionPolicyStore.setState({
+      state: { scope, status: 'unavailable', policy: null, choices: [], canSave: false, error: 'unavailable' },
+      reviewRequest: null,
+    });
+    const start = vi.spyOn(cuemeshClient, 'startSessionRun').mockResolvedValue(run);
+    vi.spyOn(cuemeshClient, 'watchSessionRun').mockResolvedValue({ ...run, status: 'completed' });
+    vi.spyOn(cuemeshClient, 'getUnresolvedRuns').mockResolvedValue([]);
+    vi.spyOn(cuemeshClient, 'getRun')
+      .mockResolvedValue({ id: run.id, session_id: session, status: 'failed' });
+
+    await store.getState().retryFailedTurn('turn-341');
+
+    expect(reads()).toBeGreaterThanOrEqual(1);
+    expect(useSessionPolicyStore.getState().state.status).toBe('ready');
+    expect(start).toHaveBeenCalledOnce();
   });
 });

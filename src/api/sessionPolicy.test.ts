@@ -195,7 +195,7 @@ describe('session policy transport', () => {
     expect(JSON.stringify(read)).not.toContain('Codex');
     expect(policyRequiresElevation(read)).toBe(false);
     await expect(resolveBoundSessionPolicy({ ...scope, client, permissionMode: 'approval',
-      observed: null, isCurrent: () => true })).rejects.toMatchObject({ code: 'unverified' });
+      observed: null, isCurrent: () => true })).rejects.toMatchObject({ code: 'unverified', reason: 'workspace_root_denied' });
     expect(transport.mock.calls.every(([, init]) => init.method === 'GET')).toBe(true);
   });
 
@@ -203,7 +203,10 @@ describe('session policy transport', () => {
     const rejected = { ...policy, sync_state: 'rejected', last_receipt: { sync_state: 'rejected', reason: 'HTTP 403 forbidden' } };
     expect(rootDenialReceiptCode(rejected)).toBeNull();
     expect(rootDenialReceiptCode({ ...rejected, last_receipt: { sync_state: 'effective', reason: 'extra writable root' } })).toBeNull();
-    expect((await fixture(() => Response.json(rejected)).client.getSessionPolicy(scope)).rejection_reason).toBeUndefined();
+    const { client: rejectedClient } = fixture(() => Response.json(rejected));
+    expect((await rejectedClient.getSessionPolicy(scope)).rejection_reason).toBeUndefined();
+    await expect(resolveBoundSessionPolicy({ ...scope, client: rejectedClient, permissionMode: 'approval',
+      observed: null, isCurrent: () => true })).rejects.toMatchObject({ code: 'unverified', reason: undefined });
     expect(policyRequiresElevation({ ...policy, execution_class: 'elevated_bypass' } as SessionPolicy)).toBe(true);
     expect(policyRequiresElevation({ ...policy, configured: { sandbox: 'danger-full-access', approval_policy: 'never' } } as SessionPolicy)).toBe(true);
     expect(policyRequiresElevation({ ...policy, sync_state: 'rejected',
