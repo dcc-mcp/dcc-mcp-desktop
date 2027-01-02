@@ -101,6 +101,8 @@ import { embeddedReader, LinkedReplyLink, type LinkedReply } from './LinkedReply
 import { remarkLinkedReply, replyTarget } from './remarkLinkedReply';
 
 export interface RichMarkdownProps {
+  /** File references in an external transcript cannot authorize path access. */
+  referenceOnlyFiles?: boolean;
   /** Stable host scope for editable A2UI fields. */
   actionScope?: string;
   content: string;
@@ -948,7 +950,8 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
   const canOpenImage = Boolean(onZoomImage || onPinImageToBrowser);
   const canDraftAction = variant === 'assistant' && props.surface !== 'report' && Boolean(props.onSelectAgUiChoice);
   const canSendAction = variant === 'assistant' && props.surface !== 'report' && Boolean(props.onSendAgUiChoice);
-  const previewLinks = !embedded && variant === 'assistant' && Boolean(onZoomImage);
+  const referenceOnlyFiles = Boolean(props.referenceOnlyFiles);
+  const previewLinks = !referenceOnlyFiles && !embedded && variant === 'assistant' && Boolean(onZoomImage);
   const viewed = pictures?.filter(picture => picture.viewed);
   const outputs = pictures?.filter(picture => !picture.viewed);
   const sceneActions = useMemo(() => embedded ? {} : ({
@@ -972,14 +975,14 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
   const linkHost = useMemo<AgentLinkHostCapabilities>(
     () => ({
       onOpenFile: (fp) => cbRef.current.onOpenFile?.(fp),
-      onRevealFile: async (fp) => {
+      onRevealFile: referenceOnlyFiles ? undefined : async (fp) => {
         try {
           await revealPathInExplorer(fp);
         } catch {
           useWorkbenchStore.getState().showToast('无法在资源管理器中定位该路径');
         }
       },
-      onOpenFileExternal: async (fp) => {
+      onOpenFileExternal: referenceOnlyFiles ? undefined : async (fp) => {
         if (!canOpenChatPathExternally(fp)) return;
         try {
           await openPathInOs(fp);
@@ -991,7 +994,7 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
         await navigator.clipboard.writeText(fp).catch(() => undefined);
         useWorkbenchStore.getState().showToast('已复制路径');
       },
-      onCopyFileContent: async (fp) => {
+      onCopyFileContent: referenceOnlyFiles ? undefined : async (fp) => {
         try {
           const loaded = await cuemeshClient.readWorkspaceFile(fp);
           if (typeof loaded?.content === 'string') {
@@ -1078,7 +1081,7 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
           }),
         );
       },
-      onQuoteToChat: (lnk) => {
+      onQuoteToChat: referenceOnlyFiles ? undefined : (lnk) => {
         const quote = lnk.filePath ? `@${lnk.filePath} ` : `${lnk.rawUri} `;
         cbRef.current.onSelectAgUiChoice?.(quote, 'draft');
       },
@@ -1087,7 +1090,7 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
         useWorkbenchStore.getState().showToast('已复制链接');
       },
     }),
-    [],
+    [referenceOnlyFiles],
   );
 
   const openFileActionMenu = useMemo(
@@ -1100,7 +1103,7 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
       const localizedActions: AgentLinkContextAction[] = [
         {
           id: 'open-file',
-          label: '打开文件',
+          label: cbRef.current.referenceOnlyFiles ? '查看文件引用' : '打开文件',
           group: 'primary',
           onSelect: () => linkHost.onOpenFile?.(filePath, parsed),
         },
@@ -1137,8 +1140,10 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
       ];
       e.preventDefault();
       e.stopPropagation();
-      const actions = canOpenChatPathExternally(filePath) ? localizedActions
-        : localizedActions.filter(item => item.id !== 'open-external');
+      const actions = cbRef.current.referenceOnlyFiles
+        ? localizedActions.filter(item => item.id === 'open-file' || item.id === 'copy-path')
+        : canOpenChatPathExternally(filePath) ? localizedActions
+          : localizedActions.filter(item => item.id !== 'open-external');
       setActionMenu({ x: e.clientX, y: e.clientY, link: parsed, actions });
     },
     [linkHost],
@@ -1233,7 +1238,7 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
         }
         if (/^dcc:/i.test(inner)) return <code>{children}</code>;
 
-        const mediaPreview = !/[<>]/.test(inner) ? resolvePreviewableMediaUrl(inner) : null;
+        const mediaPreview = !referenceOnlyFiles && !/[<>]/.test(inner) ? resolvePreviewableMediaUrl(inner) : null;
         if (mediaPreview) {
           return (
             <button
@@ -1260,7 +1265,7 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
         const trimmedInner = inner.trim();
         const parsedInlineFile = parseFileReference(trimmedInner);
         if (parsedInlineFile) {
-          if (/^file:/i.test(trimmedInner) && !canPreviewChatLink(parsedInlineFile)) {
+          if (!referenceOnlyFiles && /^file:/i.test(trimmedInner) && !canPreviewChatLink(parsedInlineFile)) {
             return <code>{attachmentName(parsedInlineFile.basename)}</code>;
           }
           return (
@@ -1405,6 +1410,11 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
         // Parse `file://`, `vscode://file/`, `cursor://file/`, local, and relative `:line` links cleanly
         const parsedLinkFile = parseFileReference(cleanHref);
         if (parsedLinkFile) {
+          if (referenceOnlyFiles) return <FileReferenceChip fileRef={parsedLinkFile}
+            displayOverride={textLabel || undefined}
+            titleOverride={parsedLinkFile.path}
+            onOpen={(path) => cbRef.current.onOpenFile?.(path)}
+            onContextMenu={(event, ref) => openFileActionMenu(event, ref.path, textLabel || ref.basename)} />;
           if (!canPreviewChatLink(parsedLinkFile)) {
             const label = textLabel && textLabel !== cleanHref ? textLabel : parsedLinkFile.basename;
             return <span>{attachmentName(label)}</span>;
@@ -1469,6 +1479,11 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
               }
             />
           );
+        }
+
+        if (referenceOnlyFiles && /(?:^|https?:\/\/[^/]+)\/(?:artifacts\/|api\/(?:media|image-preview|v1\/files\/stream)(?:[/?]|$))/i.test(cleanHref)) {
+          return <button type="button" className="max-w-full [overflow-wrap:anywhere] text-[var(--dcc-link)] hover:underline"
+            onClick={() => cbRef.current.onOpenFile?.(cleanHref)}>{children}</button>;
         }
 
         // Render loopback `/artifacts/*.md|docx|pdf|csv` document links as Document Preview Cards.
@@ -1599,6 +1614,8 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
 
       img({ src, alt }) {
         if (!src) return null;
+        if (referenceOnlyFiles) return <button type="button" className="max-w-full [overflow-wrap:anywhere] text-[var(--dcc-link)] hover:underline"
+          onClick={() => cbRef.current.onOpenFile?.(src)}>{alt || openImageLabel}</button>;
         const media = resolvePreviewableMediaUrl(src);
         if (media?.kind === 'video') {
           return (
@@ -1726,7 +1743,7 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
         return <del className="text-[var(--dcc-muted)] line-through">{children}</del>;
       },
     }),
-    [openImageLabel, canOpenImage, canDraftAction, canSendAction, previewLinks, linkHost, openFileActionMenu, variant, props.surface, props.actionScope, embedded, reply],
+    [openImageLabel, canOpenImage, canDraftAction, canSendAction, previewLinks, referenceOnlyFiles, linkHost, openFileActionMenu, variant, props.surface, props.actionScope, embedded, reply],
   );
 
   if (!content && !pictures?.length) return null;

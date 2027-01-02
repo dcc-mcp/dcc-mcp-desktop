@@ -10,11 +10,13 @@ const ModelSurface = lazy(() => import('../../../components/UniversalAssetViewpo
 
 const models = ['.glb', '.gltf', '.fbx', '.obj', '.stl', '.ply'];
 const textFiles = ['.txt', '.md', '.json', '.log', '.csv', '.tsv'];
+const codeFiles = [...textFiles, '.mdx', '.rs', '.py', '.js', '.jsx', '.ts', '.tsx', '.c', '.cpp', '.h', '.hpp', '.cs', '.go', '.java', '.sh', '.ps1', '.bat', '.toml', '.yaml', '.yml', '.ini', '.cfg', '.xml', '.html', '.css', '.sql'];
 const accept = ['image/*', 'video/*', 'audio/*', ...models, ...sourceExtensions, ...textFiles].join(',');
 const textLimit = 256 * 1024;
 
-function previewKind(file: File) {
+function previewKind(file: File, textOnly = false) {
   const { ext, mediaKind } = classifyFileExtension(file.name);
+  if (textOnly) return codeFiles.includes(ext) ? 'text' : 'unsupported';
   if (sourceExtensions.includes(ext)) return 'source';
   if (models.includes(ext)) return 'model3d';
   if (mediaKind === 'model3d') return 'dcc';
@@ -25,8 +27,8 @@ function previewKind(file: File) {
   return 'unsupported';
 }
 
-export function StudioFileContent({ file }: { file: File }) {
-  const kind = previewKind(file);
+export function StudioFileContent({ file, textOnly = false }: { file: File; textOnly?: boolean }) {
+  const kind = previewKind(file, textOnly);
   const [url, setUrl] = useState('');
   const [text, setText] = useState<string>();
   const [error, setError] = useState('');
@@ -51,7 +53,7 @@ export function StudioFileContent({ file }: { file: File }) {
   if (error) return <p role="alert" className="cm-error">{error}</p>;
   if (kind === 'text' && text !== undefined) return <>
     {file.size > textLimit && <small>仅显示前 256 KB</small>}
-    <pre className="cm-file-text">{text}</pre>
+    <pre className="cm-file-text max-w-full overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere]" tabIndex={0}>{text}</pre>
   </>;
   if (!url) return <span role="status">正在读取文件…</span>;
   const failed = () => setError('无法解码此文件，请检查格式或编码。');
@@ -69,11 +71,13 @@ export function StudioFileContent({ file }: { file: File }) {
   </div>;
 }
 
-export default function StudioFilePreview({ active }: { active: boolean }) {
+export default function StudioFilePreview({ active, textOnly = false, pickLabel = '选择本地文件' }: {
+  active: boolean; textOnly?: boolean; pickLabel?: string;
+}) {
   const [selection, setSelection] = useState<{ file: File; revision: number }>();
   return <div className="cm-preview-body">
-    <label className="cm-file-pick"><Files size={15} />选择本地文件
-      <input type="file" accept={accept} onChange={(event) => {
+    <label className="cm-file-pick"><Files size={15} />{pickLabel}
+      <input type="file" aria-label={pickLabel} accept={textOnly ? codeFiles.join(',') : accept} onChange={(event) => {
         const file = event.currentTarget.files?.[0];
         if (file) setSelection((previous) => ({ file, revision: (previous?.revision ?? 0) + 1 }));
         event.currentTarget.value = '';
@@ -81,8 +85,8 @@ export default function StudioFilePreview({ active }: { active: boolean }) {
     </label>
     {selection ? <>
       <div className="cm-object-label" title={selection.file.name}>{selection.file.name}</div>
-      {active && <StudioFileContent key={selection.revision} file={selection.file} />}
-    </> : <div className="cm-inspector-empty"><Files size={26} />
+      {active && <StudioFileContent key={selection.revision} file={selection.file} textOnly={textOnly} />}
+    </> : textOnly ? null : <div className="cm-inspector-empty"><Files size={26} />
       <p>预览模型、音频、视频、图片或文本。</p>
       <small>BLEND、MAX 和 PSD 可查看保存时的预览。</small>
       <small>模型支持 GLB、glTF、FBX、OBJ、STL 和 PLY 单文件。</small>

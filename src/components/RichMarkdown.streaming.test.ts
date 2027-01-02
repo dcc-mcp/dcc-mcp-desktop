@@ -395,6 +395,25 @@ describe('RichMarkdown stream', () => {
     expect(onOpenFile).toHaveBeenCalledExactlyOnceWith(path);
   });
 
+  it('offers only reference and copy-path actions in an unverified transcript, retaining ordinary chat actions', () => {
+    Object.assign(window, { addEventListener: vi.fn(), removeEventListener: vi.fn(), innerWidth: 800, innerHeight: 600 });
+    const content = '[Log](report.log)';
+    const onOpenFile = vi.fn();
+    const targets = () => tree.root.findAll(node => typeof node.type === 'string' && !!node.props.onContextMenu);
+    const event = { preventDefault: vi.fn(), stopPropagation: vi.fn(), clientX: 100, clientY: 80 };
+    render(content, { streaming: false, onOpenFile, referenceOnlyFiles: true });
+    act(() => targets()[0].props.onContextMenu(event));
+    const actions = () => tree.root.findAll(node => typeof node.type === 'string' && node.props['data-action-id'])
+      .map(node => node.props['data-action-id']);
+    expect(actions()).toEqual(['open-file', 'copy-path']);
+    act(() => tree.root.findByProps({ 'data-action-id': 'open-file' }).props.onClick());
+    expect(onOpenFile).toHaveBeenCalledExactlyOnceWith('report.log');
+    render(content, { streaming: false, onOpenFile, referenceOnlyFiles: false });
+    act(() => targets()[0].props.onContextMenu(event));
+    expect(actions()).toContain('copy-content');
+    expect(actions()).toContain('reveal-file');
+  });
+
   it('tracks the current host opener without reparsing a settled card', () => {
     const content = fileCard('file:///C:/private/report.pdf');
     render(content);
