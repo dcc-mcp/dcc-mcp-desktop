@@ -1,12 +1,14 @@
 import { BUDDY_NAME } from '../../lib/buddyIdentity';
 import { useEffect, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { DocumentIcon, SaveIcon } from '@auroraview/icons/ui';
 import { DocumentGlyph } from '../ui/choiceIcons';
 import { Bold, Eye, Italic, List, ListOrdered, Pencil } from 'lucide-react';
 import { cuemeshClient } from '../../api/cuemeshClient';
 import { resolvePreviewableMediaUrl, RichMarkdown } from '../RichMarkdown';
-import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
-import type { RightTab } from '../../types/workbench';
+import { captureDraftGuard, useWorkbenchStore } from '../../stores/useWorkbenchStore';
+import { TextSelectionActions } from '../ui/TextSelectionActions';
+import type { LoadedWorkspaceFile, RightTab } from '../../types/workbench';
 
 function getPersonalDocHeaderNote(fileName: string, agentName: string): string | null {
   const upper = fileName.toUpperCase();
@@ -26,6 +28,7 @@ function getPersonalDocHeaderNote(fileName: string, agentName: string): string |
 }
 
 export function RightMarkdownEditorSurface({ tab }: { tab: RightTab }) {
+  const { t } = useTranslation();
   const {
     runtimeConfig,
     refreshPersonalMemory,
@@ -93,32 +96,56 @@ export function RightMarkdownEditorSurface({ tab }: { tab: RightTab }) {
   };
 
   const handleSave = async () => {
-    if (!tab.editorPath || saving) return;
+    const editorPath = tab.editorPath;
+    if (!editorPath || saving) return;
+    const savedDraft = draft;
+    let nextHash = expectedHash;
+    let savedFile: LoadedWorkspaceFile | undefined;
     setSaving(true);
     try {
       if (tab.editorScope === 'personal-memory') {
         const res = await cuemeshClient.writePersonalMemoryFile({
           agentId: 'voxy-lead',
-          path: tab.editorPath,
-          content: draft,
+          path: editorPath,
+          content: savedDraft,
           expectedHash: expectedHash || undefined,
         });
+        nextHash = res.hash;
         setExpectedHash(res.hash);
         await refreshPersonalMemory();
       } else {
-        await cuemeshClient.saveWorkspaceFile(tab.editorPath, draft);
+        savedFile = await cuemeshClient.saveWorkspaceFile(editorPath, savedDraft);
       }
-      setSavedBaseline(draft);
-      useWorkbenchStore.setState((s) => ({
-        rightTabs: s.rightTabs.map((t) =>
-          t.id === tab.id ? { ...t, markdown: draft, editorHash: expectedHash } : t,
-        ),
-      }));
+      setSavedBaseline(savedDraft);
+      useWorkbenchStore.setState((s) => {
+        let loadedFiles = s.loadedFiles;
+        if (tab.editorScope === 'workspace' && savedFile?.updatedAt) {
+          const prevLoaded = s.loadedFiles[editorPath];
+          const synced: LoadedWorkspaceFile = {
+            ...prevLoaded,
+            ...savedFile,
+            path: savedFile.path || prevLoaded?.path || editorPath,
+            content: typeof savedFile.content === 'string' ? savedFile.content : savedDraft,
+            updatedAt: savedFile.updatedAt,
+          };
+          loadedFiles = {
+            ...s.loadedFiles,
+            [editorPath]: synced,
+            ...(synced.path && synced.path !== editorPath ? { [synced.path]: synced } : {}),
+          };
+        }
+        return {
+          loadedFiles,
+          rightTabs: s.rightTabs.map((t) =>
+            t.id === tab.id ? { ...t, markdown: savedDraft, editorHash: nextHash } : t,
+          ),
+        };
+      });
       void cuemeshClient.postTraceLog({
         category: 'memory',
         action: 'memory.file_edited',
-        summary: `Saved ${tab.title} (${tab.editorScope || 'workspace'}, ${draft.length} chars)`,
-        data: { path: tab.editorPath, scope: tab.editorScope, bytes: draft.length },
+        summary: `Saved ${tab.title} (${tab.editorScope || 'workspace'}, ${savedDraft.length} chars)`,
+        data: { path: editorPath, scope: tab.editorScope, bytes: savedDraft.length },
       });
       void refreshTraceLogs(traceLogCategory);
       showToast(`✓ 已保存 ${tab.title}`);
@@ -127,6 +154,50 @@ export function RightMarkdownEditorSurface({ tab }: { tab: RightTab }) {
     } finally {
       setSaving(false);
     }
+  };
+
+  const state = useWorkbenchStore.getState();
+  const loaded = tab.editorPath ? state.loadedFiles[tab.editorPath] : undefined;
+  const activeTabRecord = state.rightTabs.find(entry => entry.id === tab.id) ?? tab;
+  const canQuote = tab.editorScope === 'workspace' && !!loaded?.updatedAt &&
+    loaded.content === draft && activeTabRecord.markdown === draft;
+  const sourceScope = JSON.stringify([tab.id, loaded?.updatedAt, state.activeThreadId, state.draftGeneration]);
+  const captureRecipient = () => {
+    const before = useWorkbenchStore.getState();
+    if (!canQuote || !before.threads.some(thread => thread.id === before.activeThreadId) ||
+        before.activeRightTabId !== tab.id) return;
+    const ownsDraft = captureDraftGuard(before);
+    return (action: 'ask' | 'quote', text: string) => {
+      const now = useWorkbenchStore.getState();
+      const active = now.rightTabs.find(entry => entry.id === tab.id);
+      const source = tab.editorPath ? now.loadedFiles[tab.editorPath] : undefined;
+      if (!ownsDraft(now) || now.activeRightTabId !== tab.id || active?.markdown !== draft ||
+          source?.updatedAt !== loaded?.updatedAt || source?.content !== draft) return;
+      const quoted = text + '\n\n[Workspace document: ' + source.path + '; revision: ' + source.updatedAt + ']';
+      now.setQuotedSelection([now.quotedSelection, quoted].filter(Boolean).join('\n\n'));
+      if (action === 'ask' && !now.composerText) {
+        now.setComposerText(t('chat.selectionAskQuestion', { defaultValue: 'Explain this selection.' }));
+      }
+      // Ask and quote never send or replace an existing draft.
+      useWorkbenchStore.setState(current => ({ railView: 'home', composerFocusSeq: current.composerFocusSeq + 1 }));
+    };
+  };
+  const renderPreview = () => {
+    const markdown = <RichMarkdown
+      content={draft}
+      onOpenFile={(fp) => void openFileInRightPane(fp)}
+      onOpenWebLink={(url, label) => openBrowserTab(url, label)}
+      onDccDeepLink={(uri) => void triggerDccDeepLink(uri)}
+      onZoomImage={(url) => setLightboxImageUrl(url)}
+      onPinImageToBrowser={(url, title) => {
+        const media = resolvePreviewableMediaUrl(url);
+        openMediaInRightPane(url, title, media?.kind || 'image');
+      }}
+    />;
+    return canQuote ? <TextSelectionActions scope={sourceScope}
+      captureRecipient={captureRecipient} onCopyError={() => showToast(t('chat.fold.copyFailed'))}>
+      {markdown}
+    </TextSelectionActions> : markdown;
   };
 
   return (
@@ -263,17 +334,7 @@ export function RightMarkdownEditorSurface({ tab }: { tab: RightTab }) {
 
           {mode === 'preview' && (
             <div className="rounded-[12px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-5 py-4">
-              <RichMarkdown
-                content={draft}
-                onOpenFile={(fp) => void openFileInRightPane(fp)}
-                onOpenWebLink={(url, label) => openBrowserTab(url, label)}
-                onDccDeepLink={(uri) => void triggerDccDeepLink(uri)}
-                onZoomImage={(url) => setLightboxImageUrl(url)}
-                onPinImageToBrowser={(url, title) => {
-                  const media = resolvePreviewableMediaUrl(url);
-                  openMediaInRightPane(url, title, media?.kind || 'image');
-                }}
-              />
+              {renderPreview()}
             </div>
           )}
 
@@ -294,17 +355,7 @@ export function RightMarkdownEditorSurface({ tab }: { tab: RightTab }) {
                 className="w-full resize-y rounded-[12px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] p-3.5 font-mono-tabular text-[12.8px] leading-[1.64] text-[var(--dcc-text)] outline-none focus:border-[var(--dcc-focus-border)]"
               />
               <div className="rounded-[12px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-5 py-4">
-                <RichMarkdown
-                  content={draft}
-                  onOpenFile={(fp) => void openFileInRightPane(fp)}
-                  onOpenWebLink={(url, label) => openBrowserTab(url, label)}
-                  onDccDeepLink={(uri) => void triggerDccDeepLink(uri)}
-                  onZoomImage={(url) => setLightboxImageUrl(url)}
-                  onPinImageToBrowser={(url, title) => {
-                    const media = resolvePreviewableMediaUrl(url);
-                    openMediaInRightPane(url, title, media?.kind || 'image');
-                  }}
-                />
+                {renderPreview()}
               </div>
             </div>
           )}

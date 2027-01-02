@@ -855,6 +855,7 @@
     "compareImage": "右侧对比",
     "loadingImages": "正在加载参考图…",
     "retryImages": "重试加载参考图",
+    "selectionAskQuestion": "请解释这段选中的内容。",
     "activity": {
       "unconfirmed": "结果未确认",
       "title": "活动记录",

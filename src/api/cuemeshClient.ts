@@ -2580,7 +2580,12 @@ export class CueMeshClient {
       const err = (await resp.json().catch(() => ({}))) as { error?: string };
       throw new Error(err.error || `Save file HTTP ${resp.status}`);
     }
-    return (await resp.json()) as LoadedWorkspaceFile;
+    const body = (await resp.json()) as LoadedWorkspaceFile | { file?: LoadedWorkspaceFile };
+    const loaded =
+      body && typeof body === 'object' && 'file' in body && body.file && typeof body.file === 'object'
+        ? body.file
+        : (body as LoadedWorkspaceFile);
+    return this.normalizeWorkspaceFile(loaded);
   }
 
   async getWorkspaceGitDiff(): Promise<WorkspaceGitDiff> {
