@@ -4,7 +4,7 @@ import { ImageOff, Zap } from 'lucide-react';
 import { FocusShortcuts, type FocusShortcut } from '../../vendor/conversation/FocusChat.js';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
 import { useHomePreferences, visibleItems, type HomeItem } from './homePreferences';
-import { homeDraftKey, withSuggestion } from './homeSuggestions';
+import { homeDraftKey } from './homeSuggestions';
 import { isNewChat } from './useChatLayout';
 import { useSkillLabels } from './stageSkills/labels.js';
 import type { StageAction } from './stageSkills/rules.js';
@@ -45,8 +45,7 @@ export function HomeActions() {
     if (state.railView !== 'home' || state.activeThreadId !== threadId || !isNewChat(state)) return;
     const existing = id === 'plan' || id === 'inspect' || id === 'review';
     const prompt = t(existing ? homeDraftKey(id, state.activeBoundDccId) : 'chatLayout.' + id + 'Draft');
-    const draft = withSuggestion(state.composerText, prompt);
-    if (draft !== state.composerText) state.setComposerText(draft);
+    if (prompt !== state.composerText) state.setComposerText(prompt);
     focusDraft();
   }
   const cards = [

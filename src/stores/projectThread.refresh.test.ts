@@ -97,6 +97,41 @@ it('keeps the active local draft and composer on a same-connection bootstrap', a
   expect(client.discoverModelCatalog).toHaveBeenCalledWith('lead', undefined);
 });
 
+it.each(['metadata refresh', 'bootstrap refresh'] as const)(
+  'keeps older draft-bearing chats navigable during %s', async refresh => {
+    mockBootstrap();
+    const old = { ...original, projectDir: undefined, pinned: false };
+    const recent = { ...old, id: 'recent-0', cuemeshSessionId: 'recent-0' };
+    vi.mocked(client.listSessions).mockResolvedValue([...index,
+      { ...row(old.id), updated_at: '2025-01-01T00:00:00Z' }]);
+    store.setState({ threads: [old, recent], activeThreadId: old.id,
+      navHistory: [{ railView: 'home', threadId: old.id }], navHistoryIndex: 0 });
+    read().setComposerText('  first draft\n');
+    store.setState({ pendingSkillIds: ['first-skill'] });
+    await read().selectThread(recent.id);
+    read().setComposerText('second draft  ');
+    store.setState({ pendingSkillIds: ['second-skill'] });
+
+    if (refresh === 'bootstrap refresh') await read().bootstrapEcosystem();
+    else await read().refreshSessionsList();
+
+    expect(read().threads.some(thread => thread.id === old.id)).toBe(true);
+    expect(read()).toMatchObject({ activeThreadId: recent.id, composerText: 'second draft  ',
+      pendingSkillIds: ['second-skill'] });
+    await read().navigateBack();
+    expect(read()).toMatchObject({ activeThreadId: old.id, composerText: '  first draft\n',
+      pendingSkillIds: ['first-skill'] });
+    await read().navigateForward();
+    expect(read()).toMatchObject({ activeThreadId: recent.id, composerText: 'second draft  ',
+      pendingSkillIds: ['second-skill'] });
+    read().setComposerText('');
+    await read().selectThread(old.id);
+    expect(read().composerText).toBe('  first draft\n');
+    await read().selectThread(recent.id);
+    expect(read().composerText).toBe('');
+  },
+);
+
 it('ignores a foreign personal timeline rather than assigning its project or messages to the lead', async () => {
   mockBootstrap();
   vi.mocked(client.getPersonalTimeline).mockResolvedValueOnce({

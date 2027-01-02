@@ -126,6 +126,88 @@ describe('workspace and local file selection', () => {
   });
 });
 
+describe('empty conversation cleanup with local drafts', () => {
+  function cleanupFixture(bulkAvailable: boolean, protectedDrafts: boolean) {
+    const names = ['active', 'text', 'attachment', 'voice', 'empty', 'unloaded', 'unavailable'];
+    const references = {
+      quotedSelection: null, pendingThreadRefs: [], pendingFeedRefs: [], pendingSkillIds: ['local-skill'],
+      pendingScopedSkills: [], pendingDccRefs: [], pendingDccBindings: {},
+    };
+    const voice = { inputModality: 'voice_dictation' as const, possibleHomophones: false };
+    store.setState({
+      threads: names.map(id => ({ ...thread(id), title: 'New chat' })),
+      activeThreadId: 'active',
+      composerText: '',
+      draftsByThreadId: protectedDrafts ? { text: '  Unsent text\n' } : {},
+      attachmentDrafts: protectedDrafts ? { attachment: { files: [], images: [screenshot], references } } : {},
+      voiceDraftsByThreadId: protectedDrafts ? { voice } : {},
+      refreshSessionsList: vi.fn().mockResolvedValue(undefined),
+    });
+    const deleted: string[] = [];
+    const transport = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = new URL(String(input)).pathname;
+      const method = init?.method ?? 'GET';
+      if (path === '/api/v1/sessions/cleanup' && method === 'POST') {
+        if (!bulkAvailable) return new Response(null, { status: 404 });
+        // The account-wide endpoint never sees the client's local draft exclusions.
+        const ids = names.filter(id => id !== 'unloaded' && id !== 'unavailable').map(id => 'session-' + id);
+        deleted.push(...ids);
+        return Response.json({ deleted_count: ids.length, deleted_ids: ids });
+      }
+      const session = /^\/api\/v1\/sessions\/(session-[a-z]+)(\/messages)?$/.exec(path);
+      if (!session) throw new Error('Unexpected request: ' + path);
+      if (method === 'GET' && session[2]) {
+        if (session[1] === 'session-unavailable') return new Response(null, { status: 503 });
+        return Response.json({ messages: session[1] === 'session-unloaded' ? [{ role: 'user', content: 'Saved history' }] : [] });
+      }
+      if (method === 'DELETE' && !session[2]) {
+        deleted.push(session[1]);
+        return new Response(null, { status: 204 });
+      }
+      throw new Error('Unexpected request: ' + method + ' ' + path);
+    });
+    vi.stubGlobal('fetch', transport);
+    return { deleted, transport, references, voice };
+  }
+
+  it.each([true, false])('protects text, attachment and voice drafts when bulk exists=%s', async bulk => {
+    const { deleted, transport, references, voice } = cleanupFixture(bulk, true);
+    expect(await get().cleanupEmptyThreads()).toBe(1);
+    expect(deleted).toEqual(['session-empty']);
+    expect(transport.mock.calls.map(([url, init]) => [new URL(String(url)).pathname, init?.method])).toEqual([
+      ['/api/v1/sessions/session-empty/messages', 'GET'],
+      ['/api/v1/sessions/session-empty', 'DELETE'],
+      ['/api/v1/sessions/session-unloaded/messages', 'GET'],
+      ['/api/v1/sessions/session-unavailable/messages', 'GET'],
+    ]);
+    expect(get().threads.map(t => t.id)).toEqual(['active', 'text', 'attachment', 'voice', 'unloaded', 'unavailable']);
+    expect(get().draftsByThreadId.text).toBe('  Unsent text\n');
+    expect(get().composerText).toBe('');
+    expect(get().attachmentDrafts.attachment).toMatchObject({ images: [screenshot], references });
+    expect(get().voiceDraftsByThreadId.voice).toEqual(voice);
+  });
+
+  it.each([true, false])('preserves the ordinary cleanup route without local drafts (bulk exists=%s)', async bulk => {
+    const { deleted, transport } = cleanupFixture(bulk, false);
+    const expected = ['session-text', 'session-attachment', 'session-voice', 'session-empty'];
+    if (bulk) expected.unshift('session-active');
+    expect(await get().cleanupEmptyThreads()).toBe(expected.length);
+    expect(deleted).toEqual(expected);
+    expect(transport.mock.calls[0][0]).toMatch(/\/sessions\/cleanup$/);
+    expect(transport.mock.calls[0][1]).toMatchObject({ method: 'POST', body: '{}' });
+    expect(get().threads.map(t => t.id)).toEqual(['active', 'unloaded', 'unavailable']);
+  });
+
+  it('does not invoke account-wide cleanup when only active unsent attachments exist', async () => {
+    const { deleted, transport } = cleanupFixture(true, false);
+    store.setState({ threads: [get().threads[0]], pendingImages: [screenshot] });
+    expect(await get().cleanupEmptyThreads()).toBe(0);
+    expect(transport).not.toHaveBeenCalled();
+    expect(deleted).toEqual([]);
+    expect(get().pendingImages).toEqual([screenshot]);
+  });
+});
+
 describe('attachment ownership during navigation', () => {
   it('isolates quotes and all reference chips even when a draft contains no files', async () => {
     const draft = {

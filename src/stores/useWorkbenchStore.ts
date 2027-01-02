@@ -2589,6 +2589,12 @@ function hasDraftInputs(s: WorkbenchState) {
     s.pendingFeedRefs.length || s.pendingSkillIds.length || s.pendingDccRefs.length || s.quotedSelection);
 }
 
+/** A bounded history index must not hide locally edited conversations. */
+function savedDraftThreadIds(state: WorkbenchState) {
+  return new Set([...Object.keys(state.draftsByThreadId), ...Object.keys(state.attachmentDrafts),
+    ...Object.keys(state.voiceDraftsByThreadId)]);
+}
+
 function withSourceDraft(state: WorkbenchState) {
   return preserveAnonymousComposer(state, { hasInputs: hasDraftInputs, newTitle: () => i18n.t('sidebar.newConversation') });
 }
@@ -4096,7 +4102,9 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
       // Keep any extra sessions accessible behind the scenes without cluttering default Personal view
       // Filter out background `personal_*` sessions for other agents (e.g. proactive heartbeat lanes).
-      const extraThreads: WorkbenchThread[] = sidebarSessions(rawSessions, 24).map((sess) => {
+      const preserveDrafts = previousRoster === undefined || previousRoster === rosterRevision;
+      const extraThreads: WorkbenchThread[] = sidebarSessions(rawSessions, 24, undefined,
+        preserveDrafts ? get().activeThreadId : undefined, preserveDrafts ? savedDraftThreadIds(get()) : undefined).map((sess) => {
         const rawWasSessionId = isRawSessionIdTitle(sess.title);
         const cleanTitle =
           sess.title && !rawWasSessionId
@@ -4123,7 +4131,6 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       });
 
       const hydratedThreads = personalProject.archived ? extraThreads : [personalThread, ...extraThreads];
-      const preserveDrafts = previousRoster === undefined || previousRoster === rosterRevision;
       const selectedDraft = () => preserveDrafts
         ? get().threads.find(t => t.id === get().activeThreadId && isLocalDraft(t)) : undefined;
       const selectedSession = extraThreads.find(thread => thread.agentId === preferredActive) ??
@@ -4623,7 +4630,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         if (request !== sessionRefreshEpoch || revision !== cuemeshClient.getConnectionRevision() ||
             s.liveRosterRevision !== revision || s.leadAgentId !== before.leadAgentId || !sameThreads(s.threads)) return s;
         const existingById = new Map(s.threads.map((t) => [t.id, t]));
-        const merged: WorkbenchThread[] = sidebarSessions(rawSessions, 32, leadPersonalId, s.activeThreadId).map((sess) => {
+        const merged: WorkbenchThread[] = sidebarSessions(rawSessions, 32, leadPersonalId, s.activeThreadId, savedDraftThreadIds(s)).map((sess) => {
           const prior = existingById.get(sess.id);
           const prev = prior?.agentId === sess.agent_id && prior.cuemeshSessionId === sess.id ? prior : undefined;
           const serverRawWasId = isRawSessionIdTitle(sess.title);
@@ -5760,12 +5767,16 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   },
 
   cleanupEmptyThreads: async () => {
-    const { threads, activeThreadId } = get();
+    const state = get();
+    const { threads, activeThreadId } = state;
+    const savedDrafts = savedDraftThreadIds(state);
+    const activeDraft = Boolean(state.composerText || state.composerVoiceMeta || hasDraftInputs(state));
     const candidates = threads.filter(
       (t) =>
         !t.pinned &&
         !t.running &&
         t.id !== activeThreadId &&
+        !savedDrafts.has(t.id) &&
         !t.cuemeshSessionId?.startsWith('personal_') &&
         (t.turns.length === 0 &&
           (/^ses_[0-9a-f]{8,}/i.test(t.title.trim()) ||
@@ -5774,15 +5785,17 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
             t.title.trim() === 'New chat')),
     );
     const ids = candidates.map((t) => t.cuemeshSessionId);
-    const { deletedCount } = await cuemeshClient.cleanupEmptySessions(ids);
-    if (deletedCount > 0 || ids.length > 0) {
-      const removedSet = new Set(ids);
-      set((s) => ({
-        threads: s.threads.filter((t) => !removedSet.has(t.cuemeshSessionId)),
-      }));
+    const { deletedCount, deletedIds } = await cuemeshClient.cleanupEmptySessions(ids, !savedDrafts.size && !activeDraft);
+    if (deletedCount > 0) {
+      if (deletedIds?.length) {
+        const removedSet = new Set(deletedIds.filter(id => ids.includes(id)));
+        set((s) => ({
+          threads: s.threads.filter((t) => !removedSet.has(t.cuemeshSessionId)),
+        }));
+      }
       await get().refreshSessionsList();
     }
-    const count = Math.max(deletedCount, ids.length);
+    const count = deletedCount;
     get().showToast(
       count > 0
         ? i18n.t('threadMenu.cleanedCount', {
