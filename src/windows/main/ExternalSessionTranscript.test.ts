@@ -152,6 +152,66 @@ describe('external session transcript reference boundary', () => {
     noAutomaticAccess();
   });
 
+  it('keeps user and assistant file references scoped, while explicit ordinary web links remain navigable', async () => {
+    await act(async () => useExternalSessionsStore.setState({ activeMessages: [
+      { id: 'user', role: 'user', timestamp: null, model: null,
+        text: '[User log](user.log) and [User guide](https://example.invalid/user-guide)' },
+      { ...messages[0], text: messages[0].text + '\n\n[Assistant guide](https://example.invalid/assistant-guide)' },
+    ] }));
+    await clickFile('user.log');
+    expect(panel()).toHaveLength(1);
+    expect(displayed()).toContain(session.project_dir);
+    noAutomaticAccess();
+    await act(async () => panel()[0].props.onKeyDown({ key: 'Escape' }));
+    expect(panel()).toHaveLength(0);
+    await clickFile('report.log');
+    await act(async () => panel()[0].findByProps({ 'aria-label': 'Close file preview' }).props.onClick());
+    expect(panel()).toHaveLength(0);
+
+    const clickWebLink = async (href: string) => {
+      const link = view.root.findAllByType('a').find(node => node.props.href === href);
+      expect(link).toBeTruthy();
+      const preventDefault = vi.fn();
+      await act(async () => link!.props.onClick({ button: 0, ctrlKey: false, metaKey: false,
+        shiftKey: false, preventDefault }));
+      expect(preventDefault).toHaveBeenCalledOnce();
+    };
+    await clickWebLink('https://example.invalid/user-guide');
+    await clickWebLink('https://example.invalid/assistant-guide');
+    expect(openBrowser.mock.calls.map(([url]) => url)).toEqual([
+      'https://example.invalid/user-guide', 'https://example.invalid/assistant-guide',
+    ]);
+    expect(panel()).toHaveLength(0);
+    // An explicit web-link navigation calls only the mocked browser boundary, never a real request.
+    openBrowser.mockClear();
+    noAutomaticAccess();
+  });
+
+  it('copies the complete message and quotes into an existing external reply without modifying the main composer', async () => {
+    const clipboard = vi.fn(async () => {});
+    vi.stubGlobal('navigator', { clipboard: { writeText: clipboard } });
+    let expiry: (() => void) | undefined;
+    vi.spyOn(window, 'setTimeout').mockImplementation(((callback: () => void, delay: number) => {
+      if (delay === 1600) { expiry = callback; return 0; }
+      return setTimeout(callback, delay);
+    }) as typeof window.setTimeout);
+    const copy = view.root.findAllByType('button').find(node => node.props.title === '复制消息内容')!;
+    await act(async () => copy.props.onClick());
+    expect(clipboard).toHaveBeenCalledExactlyOnceWith(messages[0].text);
+    expect(expiry).toBeTypeOf('function');
+    await act(async () => expiry?.());
+
+    const input = () => view.root.findByProps({ 'data-testid': 'external-continue-input' });
+    act(() => useWorkbenchStore.setState({ composerText: 'Unrelated main draft' }));
+    await act(async () => input().props.onChange({ target: { value: 'Existing external draft' } }));
+    const quote = view.root.findAllByType('button').find(node => node.props.title === '引用此回复到输入框')!;
+    await act(async () => quote.props.onClick());
+    const excerpt = messages[0].text.replace(/\s+/g, ' ').trim().slice(0, 140);
+    expect(input().props.value).toBe('Existing external draft\n> ' + excerpt + '\n\n');
+    expect(useWorkbenchStore.getState().composerText).toBe('Unrelated main draft');
+    noAutomaticAccess();
+  });
+
   it('preserves the reading position on updates and follows only at the tail', async () => {
     const stream = () => view.root.findAllByType('div').find(node =>
       node.props['data-testid'] === 'external-transcript-scroll' ||
