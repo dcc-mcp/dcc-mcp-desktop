@@ -3,7 +3,9 @@ import { isWorkspaceDocument, previewDocumentForPane } from './workspaceDocument
 import { RunAdmissionDenied, RunInputError } from '../api/runAdmission';
 import { RunInputUnsupportedError } from '../api/cuemeshClient';
 import { mergePublicProgressSteps } from '../lib/publicProgress';
+import { actionableFailedStepTexts, confirmedTurnFailure, selectEffectiveRuntimeError } from '../lib/runtimeTurnDiagnostics';
 import { RunReviewRequired } from '../api/runReview';
+import { turnDiagnostic } from '../lib/turnDiagnostic';
 import { failedPanelTurn, panelSendFailure } from './panelSendFailure';
 import { startupAgents, type AssistantInventory } from '../lib/assistantReadiness';
 import {
@@ -35,6 +37,7 @@ import {
   type CueMeshPromptEvent,
   type CueMeshRawMessage,
   type CueMeshRawSession,
+  type CueMeshRunRecord,
 } from '../api/cuemeshClient';
 import { listMagpieArtifacts } from '../api/artifactsClient';
 import { getNeedsYouInbox } from '../api/cuemeshNextClient';
@@ -343,6 +346,10 @@ import type {
 
 const RUN_TRACE_CACHE_KEY = 'dcc_buddy_run_traces_v1';
 
+function terminalRunStatus(status: string): ChatTurn['runStatus'] {
+  return status === 'completed' || status === 'failed' || status === 'cancelled' ? status : undefined;
+}
+
 interface CachedRunTrace {
   agentRequestId?: string;
   sessionId?: string;
@@ -352,6 +359,7 @@ interface CachedRunTrace {
   effortUsed?: string;
   errorText?: string;
   failedAtMs?: number;
+  runStatus?: 'completed' | 'failed' | 'cancelled';
 }
 
 function loadRunTraceMap(): Record<string, CachedRunTrace> {
@@ -401,10 +409,26 @@ function persistRunTrace(runId: string | undefined, trace: CachedRunTrace): void
       effortUsed: trace.effortUsed,
       ...(sanitizedError ? { errorText: sanitizedError } : {}),
       ...(validFailedAtMs !== undefined ? { failedAtMs: validFailedAtMs } : {}),
+      ...(trace.runStatus ? { runStatus: trace.runStatus } : {}),
     };
     localStorage.setItem(RUN_TRACE_CACHE_KEY, JSON.stringify(current));
   } catch {
     // Ignore storage quota errors
+  }
+}
+
+function clearCachedRunFailure(runId: string | undefined, sessionId: string): void {
+  if (!runId || !sessionId) return;
+  try {
+    const current = loadRunTraceMap();
+    const entry = current[runId];
+    if (!entry || entry.sessionId !== sessionId) return;
+    if (entry.errorText === undefined && entry.failedAtMs === undefined && entry.runStatus === undefined) return;
+    const { errorText: _error, failedAtMs: _failedAt, runStatus: _runStatus, ...rest } = entry;
+    current[runId] = rest;
+    localStorage.setItem(RUN_TRACE_CACHE_KEY, JSON.stringify(current));
+  } catch {
+    // Ignore storage errors
   }
 }
 
@@ -783,6 +807,7 @@ export function parsePersistedMessagesToTurns(
         modelUsed: cached?.modelUsed,
         effortUsed: cached?.effortUsed,
         ...(cached?.errorText ? { errorText: storedTurnFailure(cached.errorText) } : {}),
+        ...(cached?.runStatus ? { runStatus: cached.runStatus } : {}),
         ...(typeof cached?.failedAtMs === 'number' && Number.isFinite(cached.failedAtMs) && cached.failedAtMs > 0
           ? { failedAtMs: cached.failedAtMs }
           : {}),
@@ -828,6 +853,7 @@ export function parsePersistedMessagesToTurns(
           modelUsed: cached?.modelUsed,
           effortUsed: cached?.effortUsed,
           ...(cached?.errorText ? { errorText: storedTurnFailure(cached.errorText) } : {}),
+          ...(cached?.runStatus ? { runStatus: cached.runStatus } : {}),
           ...(typeof cached?.failedAtMs === 'number' && Number.isFinite(cached.failedAtMs) && cached.failedAtMs > 0
             ? { failedAtMs: cached.failedAtMs }
             : {}),
@@ -2638,7 +2664,7 @@ function sameFailedTurn(before: ChatTurn, after: ChatTurn) {
     shallow(before.inputOwner, after.inputOwner) &&
     before.agentId === after.agentId && before.replySource?.attempt === after.replySource?.attempt &&
     before.errorText === after.errorText && before.failedAtMs === after.failedAtMs &&
-    before.runReviewResolved === after.runReviewResolved &&
+    before.runStatus === after.runStatus && before.runReviewResolved === after.runReviewResolved &&
     hasReadError(before) === hasReadError(after) && before.userText === after.userText &&
     before.quotedText === after.quotedText && before.dccRun === after.dccRun &&
     sameRetryItems(before.referenceImageIds, after.referenceImageIds) &&
@@ -2880,7 +2906,8 @@ async function refreshDraftModels(draft: WorkbenchThread, previousAgentId: strin
   const requestId = modelCatalogRequestId + 1;
   write({ modelCatalogRequestId: requestId, modelCatalog: pendingCatalog() });
   const catalog = await cuemeshClient
-    .discoverModelCatalog(draft.agentId, undefined, wrapperBackendOverride(state, draft.agentId))
+    .discoverModelCatalog(draft.agentId, undefined, wrapperBackendOverride(state, draft.agentId),
+      draft.agentId !== previousAgentId)
     .catch(() => null);
   if (catalog && read().activeThreadId === draft.id && read().modelCatalogRequestId === requestId) {
     write({ modelCatalog: catalog });
@@ -4395,7 +4422,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     const previous = before.modelCatalog;
     const retain = (refresh || (previous.sessionManaged && !previous.unconfirmed)) && previous.models.length > 0 &&
       cuemeshClient.isCurrentModelCatalog(previous, agentId, sessionId);
-    const failed = () => retain ? { ...previous, unconfirmed: true } : previous.sessionManaged
+    const failed = () => retain ? { ...previous, refreshing: false, unconfirmed: true } : previous.sessionManaged
       ? unavailableSessionModels() : { ...pendingCatalog(), unconfirmed: true };
     set({ modelCatalogRequestId: request, modelCatalog: retain
       ? { ...previous, refreshing: true, modelReadOnly: true, effortReadOnly: true }
@@ -4658,8 +4685,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     closeExternal: () => useExternalSessionsStore.getState().closeExternalSession(),
     newTitle: () => i18n.t('sidebar.newConversation'),
     initializePermissions: (agent, session, revision) => initializeLocalChatPolicy(get, session, agent, revision),
-    models: (agent, session) => cuemeshClient.discoverModelCatalog(
-      agent, session, isWrapperAgentId(agent) ? wrapperBackendOverride(get(), agent) : runtimeIdForAgent(agent),
+    models: (agent, session, refresh) => cuemeshClient.discoverModelCatalog(
+      agent, session, isWrapperAgentId(agent) ? wrapperBackendOverride(get(), agent) : runtimeIdForAgent(agent), refresh,
     ),
   }),
 
@@ -5117,8 +5144,19 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     const thread = get().threads.find((t) => t.id === activeId);
     if (!thread || thread.running || thread.isDraft) return;
     const failedTurn = thread.turns.find((turn) => turn.id === turnId);
-    if (!failedTurn || !failedTurn.errorText || failedTurn.streaming || failedTurn.agentId !== thread.agentId ||
+    if (!failedTurn || failedTurn.streaming || failedTurn.agentId !== thread.agentId ||
         !matchesInputOwner(failedTurn.inputOwner, thread)) return;
+    const failureEvidence = confirmedTurnFailure({
+      errorText: failedTurn.errorText,
+      failedStepTexts: actionableFailedStepTexts(failedTurn),
+      runStatus: failedTurn.runStatus,
+      streaming: failedTurn.streaming,
+      hasAssistantContent: Boolean(failedTurn.replyMarkdown?.trim() || failedTurn.replyPictures?.length ||
+        failedTurn.steps.some(step => Boolean(step.generatedImage))),
+    });
+    if (!failureEvidence) return;
+    const requiresReview = turnDiagnostic(failureEvidence).kind === 'reconciliation';
+    const runId = failedTurn.runId;
     const connection = cuemeshClient.getConnectionRevision();
     const current = () => {
       const state = get();
@@ -5130,20 +5168,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     try {
       const pending = await cuemeshClient.getUnresolvedRuns(thread.cuemeshSessionId, thread.agentId);
       if (!current()) return;
-      if (pending.length === 0) {
-        set((s) => ({
-          threads: s.threads.map((t) => t.id !== activeId ? t : {
-            ...t,
-            runReview: undefined,
-            turns: t.turns.map((turn) => turn.id === turnId ? { ...turn, runReviewResolved: true } : turn),
-          }),
-        }));
-        get().showToast(
-          i18n.t('chat.runReview.statusConfirmed', 'Task status confirmed. You can retry manually.'),
-        );
-        return;
-      }
-      if (pending.length !== 1) {
+      if (pending.length > 1) {
         set((s) => ({ threads: s.threads.map((t) => t.id !== activeId ? t : { ...t, runReview: inputOwner(t) }) }));
         get().showToast(
           i18n.t(
@@ -5153,17 +5178,33 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         );
         return;
       }
-      const remaining = await cuemeshClient.confirmRunReview(thread.cuemeshSessionId, thread.agentId, pending[0], current);
-      if (!current()) return;
-      if (remaining.length > 0) {
-        set((s) => ({ threads: s.threads.map((t) => t.id !== activeId ? t : { ...t, runReview: inputOwner(t) }) }));
-        get().showToast(
-          i18n.t(
-            'chat.runReview.remainingPending',
-            'Unresolved tasks still need review. Retry is blocked for now.',
-          ),
-        );
+      // An empty session review alone cannot prove that this prompt was not executed.
+      if (requiresReview && (!runId || (pending.length === 1 && pending[0] !== runId))) {
+        get().showToast(i18n.t('chat.runReview.unavailable'));
         return;
+      }
+      if (pending.length === 1) {
+        const remaining = await cuemeshClient.confirmRunReview(thread.cuemeshSessionId, thread.agentId, pending[0], current);
+        if (!current()) return;
+        if (remaining.length > 0) {
+          set((s) => ({ threads: s.threads.map((t) => t.id !== activeId ? t : { ...t, runReview: inputOwner(t) }) }));
+          get().showToast(
+            i18n.t(
+              'chat.runReview.remainingPending',
+              'Unresolved tasks still need review. Retry is blocked for now.',
+            ),
+          );
+          return;
+        }
+      }
+      if (requiresReview && runId) {
+        const run = await cuemeshClient.getRun(runId, AbortSignal.timeout(10_000));
+        if (!current()) return;
+        if (!run || run.id !== runId || run.session_id !== thread.cuemeshSessionId ||
+            (run.status !== 'failed' && run.status !== 'cancelled')) {
+          get().showToast(i18n.t('chat.runReview.unavailable'));
+          return;
+        }
       }
       set((s) => ({
         threads: s.threads.map((t) => t.id !== activeId ? t : {
@@ -5173,7 +5214,9 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         }),
       }));
       get().showToast(
-        i18n.t('chat.runReview.previousConfirmed', 'Previous task status reviewed. You can retry manually.'),
+        pending.length === 0
+          ? i18n.t('chat.runReview.statusConfirmed', 'Task status confirmed. You can retry manually.')
+          : i18n.t('chat.runReview.previousConfirmed', 'Previous task status reviewed. You can retry manually.'),
       );
     } catch (error) {
       if (current()) {
@@ -5201,9 +5244,23 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     if (displayedFullAccess(thread.cuemeshSessionId)) return get().showToast(blockedFullAccessMessage());
     if (currentRunReview(thread) || !dispatchCatalog(get(), thread)) return;
     const [failedTurn, duplicate] = thread.turns.filter(turn => turn.id === turnId);
-    if (duplicate || !failedTurn?.errorText || panelSendFailure(failedTurn) || failedTurn.streaming ||
+    if (duplicate || !failedTurn || panelSendFailure(failedTurn) || failedTurn.streaming ||
         failedTurn.agentId !== thread.agentId ||
         !matchesInputOwner(failedTurn.inputOwner, thread)) return;
+    // A stored turn error is sufficient for the manual retry guard (it may be
+    // a legacy display label without a terminal runStatus). Step-only failures
+    // additionally require confirmed terminal failure evidence.
+    const failedStepTexts = actionableFailedStepTexts(failedTurn);
+    const effectiveFailure = failedTurn.errorText
+      ? selectEffectiveRuntimeError({ errorText: failedTurn.errorText, failedStepTexts })
+      : confirmedTurnFailure({
+        failedStepTexts,
+        runStatus: failedTurn.runStatus,
+        streaming: failedTurn.streaming,
+        hasAssistantContent: Boolean(failedTurn.replyMarkdown?.trim() || failedTurn.replyPictures?.length ||
+          failedTurn.steps.some(step => Boolean(step.generatedImage))),
+      });
+    if (!effectiveFailure) return;
     const panel = linkedDcc();
     if (!currentPanelRun(panel, failedTurn.dccRun)) {
       get().showToast(i18n.t('chat.dccTargetUnavailable'));
@@ -5263,6 +5320,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       const promptText = failedTurn.userText?.trim() || images.map(image => attachmentName(image.name)).join(', ') ||
         failedTurn.fileRefs?.map(file => attachmentName(file.name)).join(', ');
       if (!promptText || !currentFailure()) return;
+      if (thread.isDraft && turnDiagnostic(effectiveFailure).kind === 'reconciliation') return;
       if (!thread.isDraft) {
         try {
           const pending = await cuemeshClient.getUnresolvedRuns(thread.cuemeshSessionId, thread.agentId);
@@ -5274,6 +5332,52 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         } catch {
           if (currentFailure()) get().showToast(i18n.t('chat.runReview.unavailable'));
           return;
+        }
+        if (turnDiagnostic(effectiveFailure).kind === 'reconciliation' &&
+            (!failedTurn.runId || !failedTurn.runReviewResolved)) {
+          if (currentFailure()) get().showToast(i18n.t('chat.runReview.unavailable'));
+          return;
+        }
+        if (failedTurn.runId) {
+          try {
+            const run = await cuemeshClient.getRun(failedTurn.runId, AbortSignal.timeout(10_000));
+            if (!run || run.id !== failedTurn.runId || run.session_id !== thread.cuemeshSessionId) {
+              if (currentFailure()) get().showToast(i18n.t('chat.runReview.unavailable'));
+              return;
+            }
+            if (run.status === 'completed') {
+              clearCachedRunFailure(failedTurn.runId, thread.cuemeshSessionId);
+              const owner = currentFailure();
+              if (owner) set((s) => ({
+                threads: s.threads.map((t) =>
+                  t.id === owner.id
+                    ? {
+                        ...t,
+                        turns: t.turns.map((tr) =>
+                          tr.id === turnId
+                            ? {
+                                ...tr,
+                                errorText: undefined,
+                                failedAtMs: undefined,
+                                interrupted: false,
+                                runStatus: 'completed',
+                                runReviewResolved: undefined,
+                              }
+                            : tr,
+                        ),
+                      }
+                    : t,
+                ),
+              }));
+              return;
+            }
+            if (run.status !== 'failed' && run.status !== 'cancelled') {
+              return;
+            }
+          } catch {
+            if (currentFailure()) get().showToast(i18n.t('chat.runReview.unavailable'));
+            return;
+          }
         }
       }
       // Reconciliation can overlap navigation, edits or a timeline refresh.
@@ -5290,7 +5394,9 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
             ? {
                 ...t,
                 turns: t.turns.map((tr) =>
-                  tr.id === turnId ? { ...tr, errorText: undefined, runReviewResolved: undefined } : tr,
+                  tr.id === turnId
+                    ? { ...tr, errorText: undefined, runStatus: undefined, runReviewResolved: undefined }
+                    : tr,
                 ),
               }
             : t,
@@ -5377,7 +5483,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       connection === cuemeshClient.getConnectionRevision() && get().modelCatalogRequestId === threadCatalogRequestId &&
       matchesInputOwner(modelOwner, get().threads.find(row => row.id === resolvedId));
     const readModels = () => cuemeshClient.discoverModelCatalog(thread.agentId, thread.cuemeshSessionId,
-      isWrapperAgentId(thread.agentId) ? wrapperBackendOverride(get(), thread.agentId) : runtimeIdForAgent(thread.agentId));
+      isWrapperAgentId(thread.agentId) ? wrapperBackendOverride(get(), thread.agentId) : runtimeIdForAgent(thread.agentId),
+      prevState.activeAgentId !== thread.agentId);
     // Start the destination's process while its history is loading. Only the
     // selected session may publish the result, even on an away-and-back visit.
     const opening = managed && selected() ? readModels().catch(() => unavailableSessionModels()) : null;
@@ -6028,6 +6135,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
                     replyMarkdown: finalReply(finalRun, turn.replyMarkdown, turn.replySource),
                     interrupted: finalRun.status === 'cancelled',
                     errorText: finalRun.status === 'failed' ? storedTurnFailure(finalRun.error) : undefined,
+                    runStatus: terminalRunStatus(finalRun.status),
                     failedAtMs: finalRun.status === 'failed' || finalRun.status === 'cancelled'
                       ? Date.now()
                       : undefined,
@@ -7271,12 +7379,14 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
               effortUsed,
               errorText,
               failedAtMs: terminalAtMs,
+              runStatus: terminalRunStatus(finalRun.status),
             });
             return {
               ...tr,
               modelUsed,
               effortUsed,
               streaming: false,
+              runStatus: terminalRunStatus(finalRun.status),
               runStage: undefined,
               lastProgressSummary: undefined,
               interrupted: finalRun.status === 'cancelled',
@@ -7978,6 +8088,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
                   interrupted: finalRun.status === 'cancelled',
                   steps: settledSteps(tr.steps, finalRun.status),
                   errorText: finalRun.status === 'failed' ? storedTurnFailure(finalRun.error) : undefined,
+                  runStatus: terminalRunStatus(finalRun.status),
                 }
               : tr,
           );
@@ -9699,11 +9810,12 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     // Reuse the visible chat refresh without making the timeline wait for a profile request.
     void refreshChatModel();
     try {
-      const [tl, lanesRes] = await Promise.all([
+      const [tl, lanesRes, runRecords] = await Promise.all([
         cuemeshClient.getPersonalTimeline('voxy-lead', { limit: 60 }),
         cuemeshClient
           .listPersonalLanes('voxy-lead')
           .catch(() => ({ active: [] })),
+        cuemeshClient.listRuns().catch(() => null),
       ]);
 
       if (connection !== cuemeshClient.getConnectionRevision()) return;
@@ -9731,11 +9843,33 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       while (last >= 0 && ownedPanelFailure(existingTurns[last], active)) last--;
       const existingLast = existingTurns[last];
 
+      const authoritativeByRun = new Map<string, CueMeshRunRecord>();
+      if (Array.isArray(runRecords)) {
+        for (const run of runRecords) {
+          if (run && typeof run.id === 'string' && run.id.trim() && run.session_id === 'personal_voxy-lead') {
+            authoritativeByRun.set(run.id, run);
+          }
+        }
+      }
+      const hasStaleReceipt = existingTurns.some((turn) => {
+        if (turn.streaming || !turn.runId) return false;
+        const auth = authoritativeByRun.get(turn.runId);
+        if (!auth) return false;
+        if (auth.status === 'completed') return turn.errorText !== undefined || turn.failedAtMs !== undefined || Boolean(turn.interrupted);
+        if (auth.status === 'cancelled') return !turn.interrupted || turn.errorText !== undefined;
+        if (auth.status === 'failed') {
+          const authError = auth.error ? storedTurnFailure(auth.error) : (turn.errorText ? storedTurnFailure(turn.errorText) : 'Failed');
+          const authMs = parseTerminalTimestampMs(auth.completed_at);
+          return turn.errorText !== authError || (authMs !== undefined && turn.failedAtMs !== authMs) || Boolean(turn.interrupted);
+        }
+        return false;
+      });
       // Fast no-op bailout: if no active parallel lanes changed and message count, event cursor,
       // last message content, and memory gauge are unchanged, skip state mutation completely so
       // historical DOM nodes (especially <video> elements) NEVER re-render!
       if (
         !active.personalPlaceholder &&
+        !hasStaleReceipt &&
         prevLaneKey === nextLaneKey &&
         activeLaneRunIds.size === 0 &&
         !active.running &&
@@ -9758,9 +9892,17 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         return;
       }
 
-      const latestTurns = retainTimelinePrefix(
-        existingTurns, parsePersistedMessagesToTurns(tl.messages, 'voxy-lead'), tl.earliest_seq,
+      const persistedTurns = parsePersistedMessagesToTurns(tl.messages, 'voxy-lead');
+      const latestTurns = applyRunReceiptsToTurns(
+        retainTimelinePrefix(existingTurns, persistedTurns, tl.earliest_seq),
+        runRecords,
+        'personal_voxy-lead',
       );
+      for (const turn of latestTurns) {
+        if (turn.runId && authoritativeByRun.get(turn.runId)?.status === 'completed') {
+          clearCachedRunFailure(turn.runId, 'personal_voxy-lead');
+        }
+      }
       // The run POST can precede persistence of its prompt. A poll during
       // cancellation must not discard the only row we can reattach to.
       const persistedRunIds = new Set(latestTurns.map(turn => turn.runId));
@@ -9811,6 +9953,10 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
               !isLaneActive &&
               exactPrev.seq === lt.seq && sameTimelinePrompt(exactPrev, lt) &&
               exactPrev.replySource?.assistantMessageId === lt.replySource?.assistantMessageId &&
+              exactPrev.errorText === lt.errorText &&
+              exactPrev.runStatus === lt.runStatus &&
+              exactPrev.failedAtMs === lt.failedAtMs &&
+              exactPrev.interrupted === lt.interrupted &&
               !exactPrev.fileRefs.length && !lt.fileRefs.length && !exactPrev.imageRefs.length &&
               exactPrev.userText === lt.userText &&
               exactPrev.replyMarkdown === lt.replyMarkdown &&
@@ -9829,19 +9975,46 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
                 existing.replySource.supersededMessageId === lt.replySource?.assistantMessageId) {
               return { ...existing, streaming: isLaneActive };
             }
-            const recovered = hasReadError(existing) && (isLaneActive || hasPersistedReply(lt));
+            const authoritative = lt.runId ? authoritativeByRun.get(lt.runId) : undefined;
+            const authoritativeCompleted = authoritative?.status === 'completed';
+            const authoritativeFailed = authoritative?.status === 'failed';
+            const authoritativeCancelled = authoritative?.status === 'cancelled';
+            const recovered = authoritativeCompleted || (hasReadError(existing) && (isLaneActive || hasPersistedReply(lt)));
+            const resolvedInterrupted = authoritativeCompleted || authoritativeFailed
+              ? false
+              : authoritativeCancelled
+                ? true
+                : !isLaneActive && !recovered && existing.interrupted;
+            const resolvedErrorText = isLaneActive || recovered || authoritativeCancelled
+              ? undefined
+              : authoritativeFailed
+                ? lt.errorText
+                : lt.errorText ?? existing.errorText;
+            const resolvedRunStatus: ChatTurn['runStatus'] = isLaneActive || recovered
+              ? undefined
+              : authoritativeFailed ? 'failed'
+                : authoritativeCancelled ? 'cancelled'
+                  : authoritativeCompleted ? 'completed'
+                    : existing.runStatus;
+            const resolvedFailedAtMs = isLaneActive || recovered
+              ? undefined
+              : authoritativeFailed || authoritativeCancelled
+                ? lt.failedAtMs
+                : lt.failedAtMs ?? existing.failedAtMs;
             return {
               ...lt,
               [readError]: hasReadError(existing) && !recovered,
               id: existing.id,
               ...timelineInputs(existing, lt),
               ...timelineReply(existing, lt),
-              interrupted: !isLaneActive && !recovered && existing.interrupted,
-              errorText: isLaneActive || recovered ? undefined : lt.errorText ?? existing.errorText,
-              failedAtMs: isLaneActive || recovered ? undefined : lt.failedAtMs ?? existing.failedAtMs,
+              interrupted: resolvedInterrupted,
+              errorText: resolvedErrorText,
+              runStatus: resolvedRunStatus,
+              failedAtMs: resolvedFailedAtMs,
               runReviewResolved:
                 isLaneActive ||
                 recovered ||
+                authoritativeCancelled ||
                 (lt.errorText !== undefined && lt.errorText !== existing.errorText)
                   ? undefined
                   : existing.runReviewResolved,
@@ -9959,12 +10132,14 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
                     effortUsed: tr.effortUsed,
                     errorText,
                     failedAtMs: terminalAtMs,
+                    runStatus: terminalRunStatus(finalRun.status),
                   });
                   return {
                     ...tr,
                     streaming: false,
                     replyMarkdown: resolvedReply,
                     errorText,
+                    runStatus: terminalRunStatus(finalRun.status),
                     failedAtMs: terminalAtMs,
                     thoughtDurationSec: totalSec,
                     interrupted: finalRun.status === 'cancelled',
@@ -10012,10 +10187,13 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     if (!personalHasMore || personalEarliestSeq === null || personalHistoryLoading) return;
     set({ personalHistoryLoading: true });
     try {
-      const older = await cuemeshClient.getPersonalTimeline('voxy-lead', {
-        limit: 50,
-        beforeSeq: personalEarliestSeq,
-      });
+      const [older, runRecords] = await Promise.all([
+        cuemeshClient.getPersonalTimeline('voxy-lead', {
+          limit: 50,
+          beforeSeq: personalEarliestSeq,
+        }),
+        cuemeshClient.listRuns().catch(() => null),
+      ]);
       if (connection !== cuemeshClient.getConnectionRevision() ||
           get().personalEarliestSeq !== personalEarliestSeq ||
           (older.session?.id && older.session.id !== 'personal_voxy-lead')) return;
@@ -10024,7 +10202,24 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         set({ personalHasMore: false });
         return;
       }
-      const olderTurns = parsePersistedMessagesToTurns(older.messages, 'voxy-lead');
+      const olderTurns = applyRunReceiptsToTurns(
+        parsePersistedMessagesToTurns(older.messages, 'voxy-lead'),
+        runRecords,
+        'personal_voxy-lead',
+      );
+      if (Array.isArray(runRecords)) {
+        const completedRunIds = new Set(
+          runRecords
+            .filter((run) => run && typeof run.id === 'string' && run.id.trim() &&
+              run.session_id === 'personal_voxy-lead' && run.status === 'completed')
+            .map((run) => run.id),
+        );
+        for (const turn of olderTurns) {
+          if (turn.runId && completedRunIds.has(turn.runId)) {
+            clearCachedRunFailure(turn.runId, 'personal_voxy-lead');
+          }
+        }
+      }
       set((s) => ({
         personalHasMore: older.has_more,
         personalEarliestSeq: next,
@@ -10596,7 +10791,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         cuemeshClient.listAgents().catch(() => get().cuemeshAgents),
         legacyBackend ? cuemeshClient.listRuntimes(true).catch(() => null) : Promise.resolve(null),
         legacyBackend
-          ? cuemeshClient.discoverModelCatalog('voxy-lead', 'personal_voxy-lead', legacyBackend)
+          ? cuemeshClient.discoverModelCatalog('voxy-lead', 'personal_voxy-lead', legacyBackend, true)
           : Promise.resolve(null),
       ]);
       const effectiveBackend = legacyBackend ?? runtimeId;
@@ -10659,7 +10854,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         const runtimeCatalogRequestId = get().modelCatalogRequestId + 1;
         set({ modelCatalogRequestId: runtimeCatalogRequestId });
         const runtimeCatalog = await cuemeshClient
-          .discoverModelCatalog(plan.agentId, activeDraft?.cuemeshSessionId, runtimeId)
+          .discoverModelCatalog(plan.agentId, activeDraft?.cuemeshSessionId, runtimeId, true)
           .catch(() => null);
         if (runtimeCatalog && get().modelCatalogRequestId === runtimeCatalogRequestId) {
           set({ modelCatalog: runtimeCatalog });
@@ -10800,6 +10995,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
                       replyMarkdown: finalReply(finalRun, tr.replyMarkdown, tr.replySource),
                       interrupted: finalRun.status === 'cancelled',
                       steps: settledSteps(tr.steps, finalRun.status),
+                      runStatus: terminalRunStatus(finalRun.status),
                     }
                   : tr,
                 ))

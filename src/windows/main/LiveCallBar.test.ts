@@ -197,6 +197,11 @@ describe('call model and recovery controls', () => {
       expect(html).toContain(zh.liveCall.model.incompatible);
       expect(html).toContain('realtime-only');
     }
+    useLiveCallStore.setState({ activeEffort: 'xhigh' });
+    expect(show()).toContain('data-testid="live-call-active-effort"');
+    expect(show()).toContain('>xhigh</span>');
+    useLiveCallStore.setState({ activeEffort: null });
+    expect(show()).not.toContain('data-testid="live-call-active-effort"');
     const props = capture.mock.lastCall![0];
     props.onSelectModel?.('claude-sonnet');
     props.onSelectModel?.('missing');

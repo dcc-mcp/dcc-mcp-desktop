@@ -1,3 +1,8 @@
+import { act, createElement } from 'react';
+import { create, type ReactTestRenderer } from 'react-test-renderer';
+import { ContextualDccQuestion } from '../components/guidance/ProactiveAgentCardStrip';
+import { DEFAULT_PROACTIVE_PREFERENCES } from '../lib/proactiveNudges';
+import { useProactiveAgentStore } from './useProactiveAgentStore';
 import { publishedCatalog } from './modelCatalog.fixture';
 import { policyOnlyFetch } from './sessionPolicy.fixture';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -61,6 +66,53 @@ const expected = {
 };
 
 describe('workbench DCC dispatch', () => {
+  it('offers quiet setup after a catalog chip is submitted in an unbound conversation', async () => {
+    discover.mockResolvedValue([]);
+    await state().refreshLiveDccs();
+    expect(state().activeBoundDccId).toBeNull();
+    expect(state().threads[0].turns).toEqual([]);
+    state().togglePendingDccRef('dcc-target:maya');
+    expect(state().pendingDccRefs).toEqual(['dcc-target:maya']);
+    vi.mocked(cuemeshClient.startSessionRun).mockResolvedValueOnce({ id: 'run-setup-fixture', status: 'queued' });
+    vi.spyOn(cuemeshClient, 'watchSessionRun').mockResolvedValue({ id: 'run-setup-fixture', status: 'completed' });
+    useWorkbenchStore.setState({ refreshActiveLanes: vi.fn(async () => {}) });
+    state().setComposerText('Inspect this scene');
+    await state().sendPrompt();
+
+    const thread = state().threads[0];
+    expect(state().composerText).toBe('');
+    expect(state().pendingDccRefs).toEqual([]);
+    expect(thread.running).toBe(false);
+    expect(thread.boundDccId).toBeUndefined();
+    expect(thread.turns[0]).toMatchObject({
+      streaming: false,
+      dccRefs: ['Autodesk Maya'],
+      dccRun: { refs: ['dcc-target:maya'], target: { kind: 'app', app: 'maya' } },
+    });
+    expect(cuemeshClient.startSessionRun).toHaveBeenCalledOnce();
+    const reminders = useProactiveAgentStore.getState();
+    let view: ReactTestRenderer | undefined;
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    try {
+      useProactiveAgentStore.setState({
+        preferences: DEFAULT_PROACTIVE_PREFERENCES,
+        detectedDccs: [{
+          id: 'maya', app_name: 'Maya', version: '2027', protocol: 'mcp',
+          installed: true, executable_path: null, detected_from: ['fixture'],
+          bridge_installed: false, bridge_supported: true, software_install_supported: false,
+          software_uninstall_supported: false, installer: null,
+        }],
+        agentPushedDcc: null,
+      });
+      act(() => { view = create(createElement(ContextualDccQuestion, { thread, busy: false })); });
+      expect(view!.root.findAllByProps({ 'data-testid': 'contextual-dcc-question' })).toHaveLength(1);
+      expect(cuemeshClient.startSessionRun).toHaveBeenCalledOnce();
+    } finally {
+      act(() => view?.unmount());
+      useProactiveAgentStore.setState(reminders, true);
+    }
+  });
+
   it('preserves an explicit selection when the catalog chip names both instances', async () => {
     state().setActiveBoundDccId(second.id);
     state().togglePendingDccRef('dcc-target:maya');

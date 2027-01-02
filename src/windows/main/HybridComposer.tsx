@@ -518,8 +518,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
     showToast(t('contextBudget.compactedToast', { saved: formatCompactTokens(saved) }));
   }, [showToast, t]);
   const budget = useComposerBudget({
-    sessionId: activeThread?.isDraft ? null : activeThread?.cuemeshSessionId,
-    enabled: effectiveLayout.showComposerContextGauge || composerStatusOpen,
+    owner, gaugeVisible: effectiveLayout.showComposerContextGauge, trayOpen: composerStatusOpen,
     isRunning, onCompacted, onError: showToast,
   });
   const compact = budget.compact;
@@ -648,6 +647,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
   const [suggestionsDismissed, setSuggestionsDismissed] = useState(false);
   useEffect(() => {
     setSuggestionsDismissed(false);
+    setAcIndex(0);
   }, [activeThreadId, composerText]);
 
   const inlineMenu = useMemo<InlineMenuItem[] | null>(() => {
@@ -1120,6 +1120,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
       }
       if (ev.key === 'Escape') {
         ev.preventDefault();
+        ev.stopPropagation();
         setSuggestionsDismissed(true);
         setAcIndex(0);
         return;

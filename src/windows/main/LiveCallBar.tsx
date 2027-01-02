@@ -44,6 +44,7 @@ export interface LiveCallBarProps {
   voiceModelLabel?: string | null;
   voiceModelVerified?: boolean;
   brainModelLabel?: string | null;
+  activeEffort?: string | null;
   modelValue?: string;
   modelUnavailable?: 'conversation' | 'busy' | 'unavailable' | null;
   choices?: { value: string; label: string; disabled: boolean }[];
@@ -246,6 +247,7 @@ export const LiveCallBar = memo(function LiveCallBar({
   voiceModelLabel,
   voiceModelVerified,
   brainModelLabel,
+  activeEffort = null,
   modelValue = 'default',
   modelUnavailable,
   choices = [],
@@ -532,29 +534,40 @@ export const LiveCallBar = memo(function LiveCallBar({
             className="flex flex-wrap items-center gap-1.5 border-t border-[var(--dcc-divider)]/50 px-3 py-1 text-[10.5px]"
           >
             {connected && (
-              <label className="inline-flex min-w-0 max-w-full items-center gap-2 text-xs">
-                <span className="shrink-0 whitespace-nowrap text-[var(--dcc-secondary)]">{t('liveCall.executionModel')}</span>
-                <select
-                  aria-label={t('liveCall.executionModel')}
-                  aria-describedby={modelStatusId}
-                  aria-busy={!!pendingModelLabel}
-                  data-testid="live-call-brain-model"
-                  value={modelValue}
-                  title={brainModelLabel || t('liveCall.defaultModel')}
-                  disabled={!onSelectModel || !!modelUnavailable || !!pendingModelLabel}
-                  onChange={event => onSelectModel?.(event.currentTarget.value)}
-                  className="h-8 min-w-0 max-w-[200px] flex-1 truncate rounded-lg border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 font-medium text-[var(--dcc-text)]"
-                >
-                  {!choices.some(choice => choice.value === modelValue) && (
-                    <option value={modelValue} disabled>{brainModelLabel || t('liveCall.defaultModel')}</option>
-                  )}
-                  {choices.map(choice => (
-                    <option key={choice.value} value={choice.value} disabled={choice.disabled}>
-                      {choice.disabled ? `${choice.label} · ${t('liveCall.model.incompatible')}` : choice.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
+              <div className="inline-flex min-w-0 max-w-full items-center gap-2 text-xs">
+                <label className="inline-flex min-w-0 items-center gap-2">
+                  <span className="shrink-0 whitespace-nowrap text-[var(--dcc-secondary)]">{t('liveCall.executionModel')}</span>
+                  <select
+                    aria-label={t('liveCall.executionModel')}
+                    aria-describedby={modelStatusId}
+                    aria-busy={!!pendingModelLabel}
+                    data-testid="live-call-brain-model"
+                    value={modelValue}
+                    title={brainModelLabel || t('liveCall.defaultModel')}
+                    disabled={!onSelectModel || !!modelUnavailable || !!pendingModelLabel}
+                    onChange={event => onSelectModel?.(event.currentTarget.value)}
+                    className="h-8 min-w-0 max-w-[200px] flex-1 truncate rounded-lg border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 font-medium text-[var(--dcc-text)]"
+                  >
+                    {!choices.some(choice => choice.value === modelValue) && (
+                      <option value={modelValue} disabled>{brainModelLabel || t('liveCall.defaultModel')}</option>
+                    )}
+                    {choices.map(choice => (
+                      <option key={choice.value} value={choice.value} disabled={choice.disabled}>
+                        {choice.disabled ? `${choice.label} · ${t('liveCall.model.incompatible')}` : choice.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                {activeEffort && (
+                  <span
+                    data-testid="live-call-active-effort"
+                    title={t('liveCall.effort')}
+                    className="shrink-0 whitespace-nowrap rounded-full border border-[var(--dcc-divider)] bg-[var(--dcc-canvas)] px-2 py-[1px] text-[10px] text-[var(--dcc-secondary)]"
+                  >
+                    {activeEffort}
+                  </span>
+                )}
+              </div>
             )}
             {settingsButton || ((voiceModelLabel || provider) && (
               <span className="max-w-full truncate text-xs text-[var(--dcc-secondary)]">{voiceLabel}</span>

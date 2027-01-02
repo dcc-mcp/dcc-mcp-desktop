@@ -262,4 +262,49 @@ describe('recovering an ambiguous offer', () => {
     expect(f.starts).toEqual([{ sdp: 'new', prior: 0, fresh: false, forced: false, bound: false }]);
     f.verify();
   });
+
+  it('keeps an explicit null effort receipt on POST fallback without restoring the rejected effort', async () => {
+    const bodies: Array<Record<string, unknown>> = [];
+    const fetchMock = vi.fn(async (_url: string, init: RequestInit) => {
+      const body = JSON.parse(String(init.body));
+      bodies.push(body);
+      if (bodies.length === 1) {
+        return Response.json({ code: 'unsupported_effort', error: 'unsupported effort' }, { status: 422 });
+      }
+      return Response.json({ ...dial, callId: 'accepted-null', sdp: 'answer', model: body.model, effort: null });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const config = vi.fn(async () => ({
+      approval: { mode: 'ui' as const, voice_max_risk: 'none' as const, always_ui: [] },
+      execution_model: 'acme/fast',
+      execution_effort: 'xhigh',
+    }));
+    const events = vi.fn<typeof subscribeCueMeshLiveEvents>(() => vi.fn());
+    const stop = vi.fn(), close = vi.fn();
+    configureLiveCallTransportForTest({
+      getLiveConfig: config,
+      subscribeLiveEvents: events,
+      voiceDeps: {
+        getUserMedia: async () => ({ getAudioTracks: () => [{ enabled: true, stop }] }),
+        createPeerConnection: (): PeerConnectionLike => ({
+          connectionState: 'connected', iceGatheringState: 'complete', localDescription: null,
+          createOffer: async () => ({ sdp: 'offer' }), setLocalDescription: async () => {},
+          setRemoteDescription: async () => {},
+          createDataChannel: () => ({ readyState: 'open', send() {}, close() {}, onopen: null, onmessage: null }),
+          addTrack: vi.fn(), close,
+        }),
+      },
+    });
+    await state().toggleCall({ ...dial, model: 'acme/fast', effort: 'xhigh' });
+    expect(state()).toMatchObject({
+      phase: 'live', activeModel: 'acme/fast', activeEffort: null,
+    });
+    expect(bodies).toHaveLength(2);
+    expect(bodies[0]).toMatchObject({ model: 'acme/fast', effort: 'xhigh' });
+    expect(bodies[1]).not.toHaveProperty('effort');
+    await state().hangUp();
+    expect(fetchMock.mock.calls.some(call => call[1].method === 'DELETE')).toBe(true);
+    expect(stop).toHaveBeenCalledOnce();
+    expect(close).toHaveBeenCalledOnce();
+  });
 });

@@ -472,6 +472,8 @@ export interface ChatTurn {
   reconnecting?: boolean;
   streaming: boolean;
   errorText?: string;
+  /** Durable terminal run status retained across history reload and outcome expiry. */
+  runStatus?: 'completed' | 'failed' | 'cancelled';
   /** True once run reconciliation succeeded for this failed turn so Retry can replace Review. */
   runReviewResolved?: boolean;
   /** True pre-delta lifecycle stage before first reply delta or tool start. */

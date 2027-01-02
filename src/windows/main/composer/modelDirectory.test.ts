@@ -64,6 +64,65 @@ it('coalesces reads, restores the last display synchronously after account valid
   expect(api.browseModels).toHaveBeenLastCalledWith('codex', true);
 });
 
+it('issues a forced provider refresh during a background warm-up without duplicating forced reads', async () => {
+  const api = client();
+  const directory = new ModelDirectory(api);
+  const release: Array<() => void> = [];
+  api.browseModels.mockImplementation((async (...args: unknown[]) => {
+    const refresh = args[1] === true;
+    if (refresh) return snapshot();
+    await new Promise<void>(resolve => release.push(resolve));
+    return { ...snapshot(), models: [{ value: 'warm', label: 'Warm' }], current_model: 'warm' };
+  }) as typeof api.browseModels);
+  const warm = directory.load(1, 'codex', 'codex');
+  const redundant = directory.load(1, 'codex', 'codex');
+  await vi.waitFor(() => expect(release).toHaveLength(1));
+  const forced = directory.load(1, 'codex', 'codex', true);
+  const duplicate = directory.load(1, 'codex', 'codex', true);
+  await Promise.all([forced, duplicate]);
+  expect(api.browseModels.mock.calls.map((call: unknown[]) => call[1])).toEqual([false, true]);
+  expect(directory.read(1, 'codex', 'codex')).toMatchObject({ current: 'one' });
+  expect(directory.read(1, 'codex', 'codex')?.error).toBeFalsy();
+  release[0]();
+  await Promise.all([warm, redundant]);
+  // A late background warm-up must never overwrite the user's forced provider read.
+  expect(directory.read(1, 'codex', 'codex')).toMatchObject({ current: 'one' });
+  await directory.load(1, 'codex', 'codex', true);
+  expect(api.browseModels).toHaveBeenLastCalledWith('codex', true);
+  expect(api.browseModels).toHaveBeenCalledTimes(3);
+});
+
+it.each([false, true])('isolates slow background reads by registration (reject: %s)', async reject => {
+  const api = client();
+  const directory = new ModelDirectory(api);
+  let finishWarm!: () => void;
+  let finishOther!: () => void;
+  let finishForce!: () => void;
+  api.browseModels.mockImplementation((agent?: string, refresh?: boolean) => new Promise((resolve, fail) => {
+    if (agent === 'assistant') finishOther = () => resolve({ ...snapshot('assistant'), provider: 'claude-cli' });
+    else if (refresh) finishForce = () => resolve(snapshot());
+    else finishWarm = () => reject ? fail(new Error('late')) :
+      resolve({ ...snapshot(), models: [{ value: 'warm', label: 'Warm' }], current_model: 'warm' });
+  }));
+  const warm = directory.load(1, 'codex', 'codex');
+  const other = directory.load(1, 'assistant', 'claude-code');
+  await vi.waitFor(() => expect(finishWarm && finishOther).toBeTypeOf('function'));
+  const forced = directory.load(1, 'codex', 'codex', true);
+  await vi.waitFor(() => expect(finishForce).toBeTypeOf('function'));
+  finishOther();
+  await other;
+  expect(directory.read(1, 'assistant', 'claude-code')).toMatchObject({ current: 'one' });
+  expect(directory.read(1, 'assistant', 'claude-code')?.pending).toBeUndefined();
+  finishForce();
+  await forced;
+  // Let the task completely settle before the superseded provider replies.
+  await new Promise(resolve => setTimeout(resolve, 10));
+  finishWarm();
+  await warm;
+  expect(directory.read(1, 'codex', 'codex')).toMatchObject({ current: 'one' });
+  expect(directory.read(1, 'codex', 'codex')?.error).toBeUndefined();
+});
+
 it('restores all eligible lists after one account check without waiting for live provider slots', async () => {
   const api = client();
   const saved = new ModelDirectory(api);

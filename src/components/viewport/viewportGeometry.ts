@@ -38,6 +38,18 @@ function loadImageElement(src: string): Promise<HTMLImageElement> {
   });
 }
 
+/** Round both edges once so the readout and canvas select exactly the same pixels. */
+export function viewportCropBounds(roi: NormalizedRegion, width: number, height: number) {
+  const { x1, x2, y1, y2 } = normalizeRegion(roi);
+  if (![x1, x2, y1, y2].every(value => value >= 0 && value <= 1)
+    || !Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return null;
+  const x = Math.round(x1 * width);
+  const y = Math.round(y1 * height);
+  const w = Math.round(x2 * width) - x;
+  const h = Math.round(y2 * height) - y;
+  return w > 0 && h > 0 ? { x, y, width: w, height: h } : null;
+}
+
 /**
  * Crops a normalized `[0..1]` region out of a source frame URL via offscreen Canvas.
  */
@@ -45,13 +57,11 @@ export async function cropFrameToDataUrl(
   srcUrl: string,
   roi: NormalizedRegion,
 ): Promise<{ dataUrl: string; width: number; height: number } | null> {
-  const norm = normalizeRegion(roi);
   try {
     const img = await loadImageElement(srcUrl);
-    const sx = Math.max(0, Math.round(norm.x1 * img.naturalWidth));
-    const sy = Math.max(0, Math.round(norm.y1 * img.naturalHeight));
-    const sw = Math.max(24, Math.min(img.naturalWidth - sx, Math.round((norm.x2 - norm.x1) * img.naturalWidth)));
-    const sh = Math.max(24, Math.min(img.naturalHeight - sy, Math.round((norm.y2 - norm.y1) * img.naturalHeight)));
+    const bounds = viewportCropBounds(roi, img.naturalWidth, img.naturalHeight);
+    if (!bounds) return null;
+    const { x: sx, y: sy, width: sw, height: sh } = bounds;
     const canvas = document.createElement('canvas');
     canvas.width = sw;
     canvas.height = sh;
@@ -174,8 +184,11 @@ export interface ViewportImageAttachment {
  */
 export async function resolveViewportSnapshotToAttachment(
   frameUrl: string,
+  region?: NormalizedRegion | null,
 ): Promise<ViewportImageAttachment | null> {
-  const trimmed = frameUrl.trim();
+  const source = region ? (await cropFrameToDataUrl(frameUrl, region))?.dataUrl : frameUrl;
+  if (!source) return null;
+  const trimmed = source.trim();
   if (trimmed.startsWith('data:') && trimmed.includes(',')) {
     return {
       dataUrl: trimmed,

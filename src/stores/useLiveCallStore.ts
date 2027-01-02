@@ -1365,7 +1365,9 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
         liveModelRevision: started.modelRevision ?? null,
         activeModel: resolvedModel,
         activeModelLabel: resolvedLabel,
-        activeEffort: started.effort ?? effectiveEffort,
+        // An explicit null receipt (e.g. after unsupported_effort fallback)
+        // is authoritative: never restore the rejected requested effort.
+        activeEffort: started.effort !== undefined ? started.effort : effectiveEffort,
         activePermissionMode: owner.policy?.mode ?? started.permissionMode ?? null,
         modelFeedback: startModelFeedback,
       });

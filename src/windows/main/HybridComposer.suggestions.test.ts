@@ -70,6 +70,27 @@ describe('inline composer suggestions', () => {
     expect(view.root.findByProps({ 'data-slot': 'composer-status-tray' })).toBeTruthy();
   });
 
+  it('resets the highlighted SDK command when the query changes', () => {
+    typeDraft('/');
+    press('ArrowDown');
+    typeDraft('/st');
+    expect(view.root.findByProps({ 'data-slash-id': 'status' }).props['aria-selected']).toBe(true);
+    press('Enter');
+    expect(view.root.findByProps({ 'data-slot': 'composer-status-tray' })).toBeTruthy();
+  });
+
+  it('dismisses only the topmost inline palette when status is already open', () => {
+    typeDraft('/status');
+    press('Tab');
+    typeDraft('/st');
+    const event = press('Escape');
+    if (!event.stopPropagation.mock.calls.length) {
+      act(() => { window.dispatchEvent(Object.assign(new Event('keydown'), { key: 'Escape' })); });
+    }
+    expect(view.root.findAllByProps({ 'data-slot': 'slash-palette' })).toHaveLength(0);
+    expect(view.root.findByProps({ 'data-slot': 'composer-status-tray' })).toBeTruthy();
+  });
+
   it('still offers host-specific DCC setup entries and dismisses them locally', () => {
     typeDraft('/setup-maya');
     expect(menu()).toHaveLength(1);

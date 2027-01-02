@@ -1,71 +1,95 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { compactSessionNow, fetchSessionUsage, type SessionUsageResponse } from '../api/contextBudgetClient';
-import { isDraftThreadId } from '../lib/threadLifecycle';
+import { ownerKey, type EngineOwner } from '../stores/engineSelection';
 
 interface ComposerBudgetOptions {
-  sessionId?: string | null;
-  enabled: boolean;
+  owner: EngineOwner;
+  gaugeVisible: boolean;
+  trayOpen: boolean;
   isRunning?: boolean;
   onCompacted: (savedTokens: number) => void;
   onError: (message: string) => void;
 }
 
 type Snapshot = Pick<SessionUsageResponse, 'sessionId' | 'usage' | 'compaction' | 'rateLimits'>;
+interface BudgetRequest {
+  scope: string;
+  revision: number;
+  compacting: boolean;
+  read?: 'pending' | number;
+}
 
-/** The context ring, /status and /compact share one read and one active compaction per composer. */
-export function useComposerBudget({ sessionId, enabled, isRunning, onCompacted, onError }: ComposerBudgetOptions) {
-  const id = sessionId && !isDraftThreadId(sessionId) ? sessionId : undefined;
+// Reuse the gauge read when opening the tray immediately. Later explicit opens refresh idle quotas.
+const GAUGE_REUSE_MS = 1_000;
+
+/** The context ring, /status and /compact share the active connection, agent and thread. */
+export function useComposerBudget({
+  owner, gaugeVisible, trayOpen, isRunning, onCompacted, onError,
+}: ComposerBudgetOptions) {
+  const scope = ownerKey(owner);
+  const id = owner.sessionId;
+  const enabled = gaugeVisible || trayOpen;
+  const active = useRef<BudgetRequest | null>(null);
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const [compacting, setCompacting] = useState(false);
-  const pending = useRef(false);
-  const revision = useRef(0);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    active.current = { scope, revision: 0, compacting: false };
     setSnapshot(undefined);
     setCompacting(false);
-    return () => {
-      pending.current = false;
-      revision.current++;
-    };
-  }, [id]);
+    return () => { active.current = null; };
+  }, [scope]);
+
+  const read = useCallback(async (reuse: boolean) => {
+    const request = active.current;
+    if (!id || request?.scope !== scope || request.compacting) return;
+    if (reuse && (request.read === 'pending' ||
+      (request.read !== undefined && Date.now() - request.read < GAUGE_REUSE_MS))) return;
+    const revision = ++request.revision;
+    request.read = 'pending';
+    const next = await fetchSessionUsage(id);
+    if (active.current !== request || revision !== request.revision) return;
+    request.read = undefined;
+    if (next?.sessionId === id) {
+      request.read = Date.now();
+      setSnapshot(next);
+    }
+  }, [id, scope]);
 
   useEffect(() => {
-    if (!enabled || !id || pending.current) return;
-    const current = ++revision.current;
-    void fetchSessionUsage(id).then(next => {
-      if (current === revision.current && next?.sessionId === id) setSnapshot(next);
-    });
-  }, [enabled, id, isRunning]);
+    if (enabled) void read(false);
+  }, [enabled, read, isRunning]);
+  useEffect(() => {
+    if (trayOpen) void read(true);
+  }, [trayOpen, read]);
 
   const compact = useCallback(async () => {
-    if (!id || pending.current) return;
-    const current = ++revision.current;
-    pending.current = true;
+    const request = active.current;
+    if (!id || request?.scope !== scope || request.compacting) return;
+    request.revision++;
+    request.read = undefined;
+    request.compacting = true;
     setCompacting(true);
     try {
       const receipt = await compactSessionNow(id, { mode: 'managed' });
-      if (current !== revision.current || !receipt.ok || receipt.sessionId !== id) return;
+      if (active.current !== request || !receipt.ok || receipt.sessionId !== id) return;
+      request.read = Date.now();
       setSnapshot(previous => ({
         sessionId: id, usage: receipt.usage, compaction: receipt.compaction,
-        rateLimits: previous?.sessionId === id ? previous.rateLimits : undefined,
+        rateLimits: previous?.rateLimits,
       }));
       onCompacted(receipt.compaction.savedTokens);
     } catch (error) {
-      if (current === revision.current) onError(error instanceof Error ? error.message : String(error));
+      if (active.current === request) onError(error instanceof Error ? error.message : String(error));
     } finally {
-      if (current === revision.current) {
-        pending.current = false;
+      if (active.current === request) {
+        request.compacting = false;
         setCompacting(false);
       }
     }
-  }, [id, onCompacted, onError]);
+  }, [id, scope, onCompacted, onError]);
 
-  return {
-    sessionId: id,
-    snapshot: snapshot?.sessionId === id ? snapshot : undefined,
-    compacting,
-    compact: id ? compact : undefined,
-  };
+  return { scope, sessionId: id ?? undefined, snapshot, compacting, compact: id ? compact : undefined };
 }
 
 export type ComposerBudget = ReturnType<typeof useComposerBudget>;

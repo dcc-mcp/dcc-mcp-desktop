@@ -224,6 +224,7 @@
     "inheritHint": "Use your engine’s permission settings. If none are set, prefer automatic execution in the workspace.",
     "scoped-read": "Read only, no prompts",
     "scoped-readHint": "Read without editing or requesting extra access.",
+    "effectiveReadOnly": "Read only, may ask",
     "continueUnsupported": "This CueMesh version does not support continuous execution.",
     "title": "Permissions",
     "draft": "New chat defaults",
@@ -260,6 +261,8 @@
       "loading": "Checking permissions with CueMesh…",
       "idle": "Preparing this chat…",
       "inherited": "This chat uses its default engine policy.",
+      "effectiveReadOnly": "No saved preference. This chat is currently verified read-only, and the engine may still ask before actions. Choose a mode only if you want to change it.",
+      "effectiveReadOnlyUnverified": "No saved preference. The current native status could not be verified. Choose a mode only if you want to change it.",
       "declared": "Declared, awaiting engine confirmation.",
       "configured": "Saved. The engine will confirm on the next run.",
       "effective": "The engine confirmed permissions for this chat.",
@@ -389,7 +392,11 @@
     "openedWindows": "Windows",
     "takeBack": "Take back",
     "handoffPrompt": "Complete the step on the isolated screen, then return control to the assistant.",
-    "owners": { "agent": "Assistant controls", "paused": "Assistant paused", "human": "You have control" },
+    "owners": {
+      "agent": "Assistant controls",
+      "paused": "Assistant paused",
+      "human": "You have control"
+    },
     "states": {
       "connecting": "Connecting",
       "ready": "Ready",
@@ -407,12 +414,23 @@
       "failed": "Failed",
       "clarify": "Needs clarification"
     },
-    "actions": { "pause": "Pause", "take": "Take over", "resume": "Return to assistant", "front": "Front", "side": "Side", "perspective": "Perspective" }
+    "actions": {
+      "pause": "Pause",
+      "take": "Take over",
+      "resume": "Return to assistant",
+      "front": "Front",
+      "side": "Side",
+      "perspective": "Perspective"
+    }
   },
   "screen": {
     "tabTitle": "Screen",
     "sourceLabel": "Source · {{source}}",
-    "sources": { "virtual": "Virtual display", "local": "Local", "remote": "Remote" }
+    "sources": {
+      "virtual": "Virtual display",
+      "local": "Local",
+      "remote": "Remote"
+    }
   },
   "cueMeshArtifacts": {
     "title": "CueMesh artifacts (MCP)",
@@ -545,7 +563,9 @@
     "more": "More ideas",
     "less": "Show fewer ideas",
     "sessionUnavailable": "The selected session is no longer available in the live roster.",
-    "discover": "Ideas"
+    "discover": "Ideas",
+    "firstTask": "Inspect a sample scene (read-only)",
+    "firstTaskDraft": "Inspect the currently connected sample scene in read-only mode. Report the scene name and object count only. Do not modify, create or delete anything."
   },
   "homeDiscovery": {
     "noAgents": "No available agents yet",
@@ -1004,7 +1024,17 @@
       "cancelledTitle": "Agent run was cancelled",
       "cancelledHint": "The turn was stopped before a tool could be replayed. Nothing was retried automatically.",
       "genericTitle": "Turn could not be completed",
-      "genericHint": "Retry this message or Start Fresh if the session became stale."
+      "genericHint": "Retry this message or Start Fresh if the session became stale.",
+      "runtimeTitle": "Runtime turn could not be verified",
+      "runtimeHiddenHint": "Check the runtime connection, selected model, and permissions, then retry this same turn.",
+      "copyDiagnostics": "Copy diagnostics",
+      "runtimeConfigHint": "Installed or connected status is not enough. Select a configured runtime and valid model for this conversation, then retry this same turn.",
+      "runtimeAuthHint": "Installed or connected status is not enough. Refresh the runtime connection and confirm sign-in, then retry this same turn.",
+      "runtimePermissionHint": "The runtime denied permission for this step. Review the permission setting, then retry this same turn without starting a new context.",
+      "runtimeTransportHint": "The runtime transport disconnected. Refresh the connection and retry this same turn without replacing the conversation.",
+      "runtimeModelHint": "The selected model or quota could not serve this turn. Choose another valid model or wait briefly, then retry this same turn.",
+      "runtimeDiscoveryHint": "Runtime discovery is still pending. Refresh the connection and wait for verification before retrying this same turn.",
+      "runtimeTurnHint": "The runtime failed to produce a verified reply. Inspect the redacted diagnostic and retry this same turn; a new context is not required."
     },
     "fold": {
       "expandAll": "Expand all details in this turn",
@@ -1361,6 +1391,7 @@
     "dismiss": "Dismiss",
     "executionModel": "Execution model",
     "defaultModel": "Agent default",
+    "effort": "Reasoning effort",
     "disconnect": {
       "unavailable": "Microphone or call support is unavailable here. You can continue in text chat.",
       "microphoneDenied": "Microphone access was denied. Allow DCC Buddy to use the microphone before calling again.",
@@ -1717,6 +1748,11 @@
     "selectSource": "Choose a DCC window",
     "noFrame": "No live frame is available from {{dcc}}.",
     "retry": "Retry",
+    "chooseConversation": "Choose a conversation before capturing a frame.",
+    "cropFailed": "Could not crop the image. Select a region and try again.",
+    "captureFailed": "Could not read the frame. Try again.",
+    "draftChanged": "The draft changed. Capture the frame again to attach it.",
+    "regionToChat": "Attached the selected {{dcc}} region to the chat composer.",
     "capturedToChat": "Captured {{dcc}} viewport frame to chat composer",
     "remoteControlOnToast": "{{dcc}} remote pass-through enabled (clicks, drags, scroll, and shortcuts forward directly)",
     "remoteControlOffToast": "Switched back to view & zoom mode",
@@ -1923,27 +1959,27 @@
       "tour": "Complete the workbench tour"
     },
     "wizard": {
-      "step1Title": "How do you want to use DCC Buddy?",
-      "step1Sub": "Choose a work style. Change it later in Settings.",
+      "step1Title": "Start with a creative goal",
+      "step1Sub": "Choose what you want to accomplish. You can change this later anytime.",
       "openModeLabel": "Default Open Mode",
       "openModeDesc": "Choose whether new agent tabs open as structured chat or native CLI terminal.",
       "openModeChat": "Structured Chat",
       "openModeTerminal": "Native CLI Terminal",
-      "step2Title": "Choose your look & chat surface",
-      "step2Sub": "Preview as you choose.",
+      "step2Title": "Find your creative software",
+      "step2Sub": "We detect supported editors on this computer. Continue without one if none is running.",
       "themeSystem": "System",
       "themeDark": "Dark",
       "themeLight": "Light",
       "skinsCount": "{{count}} built-in chat skins",
-      "step3Title": "Auto-discovered agents & DCC stack",
-      "step3Sub": "Find installed agents and DCC apps.",
+      "step3Title": "Choose an assistant",
+      "step3Sub": "Pick an available assistant for your creative goal.",
       "platformReady": "Ready",
       "platformMissing": "Not detected",
       "platformAggregated": "Worktrees & thread history aggregated automatically",
       "dccStackLabel": "Primary DCC Stack (optional)",
       "dccOnlineCount": "online instances",
-      "step4Title": "Execution safety & reasoning defaults",
-      "step4Sub": "Choose the default confirmation mode.",
+      "step4Title": "Try a safe first task",
+      "step4Sub": "Run one safe, read-only scene inspection to see a real result.",
       "permApprovalTitle": "Ask before high-impact actions",
       "permApprovalDesc": "Ask before high-impact actions.",
       "permAutoTitle": "Auto-run inside trusted workspace",
@@ -1951,14 +1987,36 @@
       "reasoningLabel": "Default Reasoning Display",
       "reasoningCalm": "Calm Summary (Default)",
       "reasoningMinimal": "Minimal Compact",
-      "readyNote": "Reopen it anytime from the sidebar ? menu.",
+      "readyNote": "Reopen this setup from the Getting Started checklist or the sidebar ? menu. Nothing is installed or changed without your consent.",
       "skip": "Skip setup",
       "back": "Back",
       "continue": "Continue",
       "finish": "Enter Workbench",
       "dccSetupTip": "Online DCCs connect automatically. Add others in Settings.",
       "dccSetupNowBtn": "Configure Selected DCC →",
-      "dccStudioDiscoveryBtn": "Studio Discovery & Deploy"
+      "dccStudioDiscoveryBtn": "Studio Discovery & Deploy",
+      "goalFirstIntro": "Tell us what you want to create. Your assistant makes a plan, and an app connector reads or edits the creative software you choose.",
+      "goalFirstHint": "Pick a goal to get a clear first result. Technical setup stays optional.",
+      "goal": "What would you like to do first?",
+      "pluginStateDetected": "Detected on this computer",
+      "pluginStateInstalled": "Connector installed",
+      "pluginStateCallable": "Ready to inspect a scene",
+      "pluginStateOffline": "Offline or unsupported",
+      "pluginStateSetup": "Open setup",
+      "pluginStateContinue": "Continue without an editor",
+      "pluginStateNoEditor": "No supported editor detected yet",
+      "pluginStateRecovery": "Retry detection",
+      "firstTaskTitle": "Inspect one disposable scene (read-only)",
+      "firstTaskDesc": "Ask your assistant to read the scene name and object count. Nothing in your project is modified.",
+      "firstTaskButton": "Run read-only inspection",
+      "firstTaskRunning": "Inspecting…",
+      "firstTaskDone": "First result verified",
+      "firstTaskNext": "Next suggested task: plan your first creation step",
+      "firstTaskUnavailable": "Assistant or editor not ready. You can retry, pick another assistant, or continue later.",
+      "firstTaskContinue": "Open Workbench",
+      "firstTaskRecovery": "Check assistant connection",
+      "advanced": "Advanced details (optional)",
+      "advancedHint": "MCP, Skills and Gateway terms are only shown here."
     },
     "tour": {
       "step1Title": "Start a new agent thread here",
@@ -1999,7 +2057,10 @@
       "actCreate": "Create",
       "actTour": "Explore",
       "actConfigure": "Configure",
-      "actView": "View"
+      "actView": "View",
+      "firstTask": "Verify a safe first read-only task",
+      "actFirstTask": "Try it now",
+      "firstTaskResult": "Read-only scene inspection completed without editing the scene."
     },
     "whatsNew": {
       "title": "What's New",
@@ -2190,6 +2251,9 @@
       "remindLater": "Remind later"
     },
     "newDcc": {
+      "contextLabel": "DCC setup suggestion",
+      "contextRunning": "I noticed {{dcc}} is open. Would you like to set up a connection to it?",
+      "contextAvailable": "Would you like to connect {{dcc}} for this task?",
       "badge": "New local DCC detected",
       "promptSingle": "Detected {{dcc}} installed locally without a dccmcp adapter. Would you like me to install and connect it with one click?",
       "promptMultiple": "Detected {{dcc}} (plus {{extra}} more local DCC apps) without adapters. Would you like me to authorize installation and setup now?",

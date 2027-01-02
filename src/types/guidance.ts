@@ -64,7 +64,7 @@ export type GuidanceAction =
   | { type: 'set_workspace_mode'; mode: WorkspaceModeId }
   | { type: 'open_specialist_modal' }
   | { type: 'open_right_pane'; tab?: 'artifacts' | 'browser' | 'diff' }
-  | { type: 'prefill_prompt'; prompt: LocalizedCopy }
+  | { type: 'prefill_prompt'; prompt: LocalizedCopy; send?: boolean }
   | { type: 'open_wizard'; step?: number }
   | { type: 'start_micro_tour' }
   | { type: 'open_whats_new'; version?: string }
@@ -126,6 +126,7 @@ export interface ChecklistFlags {
   completedReply?: boolean;
   connectedDcc?: boolean;
   choseAssistant?: boolean;
+  verifiedFirstTask?: boolean;
 }
 
 export interface PersistedGuidanceState {

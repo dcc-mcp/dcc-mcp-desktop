@@ -206,7 +206,7 @@ interface Operations {
   closeExternal(): void;
   emptyCatalog(): SessionModelCatalog;
   initializePermissions?(agent: string, session: string, revision: number): Promise<void>;
-  models(agent: string, session: string): Promise<SessionModelCatalog>;
+  models(agent: string, session: string, refresh: boolean): Promise<SessionModelCatalog>;
   newTitle(): string;
 }
 
@@ -346,7 +346,7 @@ export function confirmedThreadActions(ops: Operations): Pick<WorkbenchState, 'c
       // concurrently so a slow provider cannot delay permission initialization.
       const permissions = ops.initializePermissions?.(agent, session.id, revision);
       // Navigation has succeeded. A failed model lookup cannot undo it or replay the POST.
-      void ops.models(agent, session.id).then(catalog => {
+      void ops.models(agent, session.id, before.activeAgentId !== agent).then(catalog => {
         update(state => selected(state) && client.isCurrentModelCatalog(catalog, agent, session.id)
           ? { modelCatalog: catalog } : state);
       }).catch(() => {});

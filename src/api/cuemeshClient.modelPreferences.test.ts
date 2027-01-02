@@ -185,6 +185,43 @@ describe('CueMeshClient model catalog recovery', () => {
     expect(discoverHostModelsNative).not.toHaveBeenCalled();
   });
 
+  it('upgrades a concurrent background catalog read when the user requests a forced refresh', async () => {
+    const origin = 'http://127.0.0.1:7474';
+    const client = new CueMeshClient(origin, origin);
+    client.setEndpoint(origin, 'fixture-account');
+    const release: Array<() => void> = [];
+    mockFetch.mockImplementation(async (input: string) => {
+      if (input.endsWith('/accounts/me')) return jsonResponse({ account_id: 'fixture-account' });
+      if (input.endsWith('/runtimes')) return jsonResponse({ runtimes: [
+        { agent_id: 'codebuddy', entrypoints: { acp: { protocol: 'acp', controls: { model: 'session_options' } } } },
+      ] });
+      if (input.includes('/acp-options')) {
+        await new Promise<void>(resolve => release.push(resolve));
+        return jsonResponse(options('high'));
+      }
+      throw new Error('Unexpected route');
+    });
+    await client.listRuntimes();
+    const background = client.discoverModelCatalog('codebuddy', 's1');
+    const redundant = client.discoverModelCatalog('codebuddy', 's1');
+    await vi.waitFor(() => expect(release).toHaveLength(1));
+    const forced = client.discoverModelCatalog('codebuddy', 's1', undefined, true);
+    const duplicate = client.discoverModelCatalog('codebuddy', 's1', undefined, true);
+    await vi.waitFor(() => expect(release).toHaveLength(2));
+    const forcedUrls = mockFetch.mock.calls.filter(([url]) => String(url).includes('/acp-options')).map(([url]) => String(url));
+    expect(forcedUrls).toHaveLength(2);
+    expect(forcedUrls[0]).toContain('/sessions/s1/acp-options');
+    expect(forcedUrls[0]).not.toContain('refresh=true');
+    expect(forcedUrls[1]).toContain('/sessions/s1/acp-options?refresh=true');
+    release.forEach(resolve => resolve());
+    await Promise.all([background, redundant, forced, duplicate]);
+    const later = client.discoverModelCatalog('codebuddy', 's1', undefined, true);
+    await vi.waitFor(() => expect(release).toHaveLength(3));
+    release[2]();
+    await later;
+    expect(release).toHaveLength(3);
+  });
+
   it('bounds a stalled native catalog and ignores its late result without selecting a fake model', async () => {
     vi.useFakeTimers();
     try {

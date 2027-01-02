@@ -2,7 +2,7 @@ import { useEffect } from 'react';
 import i18n from '../i18n';
 import { useGuidanceStore } from '../stores/useGuidanceStore';
 import { useWorkbenchStore } from '../stores/useWorkbenchStore';
-import { completedReply, type FirstUseTopic } from './firstUse';
+import { completedReply, isFirstTaskPrompt, type FirstUseTopic } from './firstUse';
 
 // Observe transitions only. Never replay saved tabs or drafts as first-use events.
 export function useFirstUseLessons() {
@@ -11,6 +11,8 @@ export function useFirstUseLessons() {
       const { checklistFlags: flags, markChecklistFlag: mark } = useGuidanceStore.getState();
       if (!flags.connectedDcc && next.instances.some(instance => instance.online === true)) mark('connectedDcc');
       if (!flags.completedReply && next.threads.some(thread => thread.turns.some(completedReply))) mark('completedReply');
+      if (!flags.verifiedFirstTask && next.threads.some(thread =>
+        thread.turns.some(turn => isFirstTaskPrompt(turn.userText) && completedReply(turn)))) mark('verifiedFirstTask');
       if (!flags.choseAssistant && next.preferredAssistantId && next.cuemeshOnline &&
         next.cuemeshAgents.some(a => a.id === next.preferredAssistantId && a.can_chat && a.available && !a.available_pending)) {
         mark('choseAssistant');

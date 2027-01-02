@@ -72,7 +72,7 @@ describe('assistant switch and session model regressions', () => {
       updatedAt: '2026-12-30T00:00:00Z',
     };
     vi.spyOn(cuemeshClient, 'getSessionMessages').mockResolvedValue({ messages: [], event_cursor: 0 } as never);
-    vi.spyOn(cuemeshClient, 'discoverModelCatalog').mockResolvedValue(unavailableSessionModels());
+    const discover = vi.spyOn(cuemeshClient, 'discoverModelCatalog').mockResolvedValue(unavailableSessionModels());
     vi.spyOn(cuemeshClient, 'listSessionApprovals').mockResolvedValue([]);
 
     useWorkbenchStore.setState({
@@ -98,6 +98,7 @@ describe('assistant switch and session model regressions', () => {
     if (route === 'selectThread') await before.selectThread('session-1', { focusComposer: true });
     else await before.selectAgent('codex');
 
+    expect(discover).toHaveBeenCalledWith('codex', 'session-1', 'codex', true);
     const after = useWorkbenchStore.getState();
     const savedDraft = after.threads.find(t => t.isDraft);
     expect(after.activeThreadId).toBe('session-1');
@@ -112,6 +113,29 @@ describe('assistant switch and session model regressions', () => {
     expect(useWorkbenchStore.getState().activeThreadId).toBe(savedDraft!.id);
     expect(useWorkbenchStore.getState().composerText).toBe('unsent anonymous draft');
     expect(useWorkbenchStore.getState().pendingFiles.map(file => file.id)).toEqual(['f1']);
+  });
+
+  it('settles an overlapping failed refresh without stranding a verified model list', async () => {
+    const known = { ...unavailableSessionModels(), unconfirmed: false, models: [
+      { value: 'confirmed', label: 'Confirmed' },
+    ], currentModel: 'confirmed', refreshing: false };
+    useWorkbenchStore.setState({ modelCatalog: known, activeAgentId: 'codex' });
+    vi.spyOn(cuemeshClient, 'isCurrentModelCatalog').mockReturnValue(true);
+    let finish!: (catalog: SessionModelCatalog) => void;
+    let fail!: (error: Error) => void;
+    vi.spyOn(cuemeshClient, 'discoverModelCatalog')
+      .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+      .mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }));
+    const before = useWorkbenchStore.getState();
+    const first = before.reloadActiveModels(true);
+    expect(useWorkbenchStore.getState().modelCatalog.refreshing).toBe(true);
+    const second = before.reloadActiveModels(true);
+    fail(new Error('Provider unavailable'));
+    await second;
+    finish(known);
+    await first;
+    const catalog = useWorkbenchStore.getState().modelCatalog;
+    expect(catalog).toMatchObject({ currentModel: 'confirmed', unconfirmed: true, refreshing: false });
   });
 
   it.each(['voxy-lead', 'codex'])('keeps the unassigned composer separate from a blank chat for %s', async target => {

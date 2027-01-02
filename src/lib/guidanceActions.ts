@@ -53,6 +53,13 @@ export function executeGuidanceAction(action: GuidanceAction): void {
     case 'prefill_prompt': {
       const text = pickLocalizedText(action.prompt, i18n.language);
       wb.setRailView('home');
+      if (action.send) {
+        const prompt = text.trim();
+        if (prompt) {
+          void wb.sendPrompt(prompt, undefined, { preservePendingInputs: true });
+        }
+        return;
+      }
       wb.setComposerText(text);
       return;
     }
