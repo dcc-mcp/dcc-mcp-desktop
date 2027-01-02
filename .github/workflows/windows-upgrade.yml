@@ -44,6 +44,7 @@ jobs:
           name: desktop-x86_64-pc-windows-msvc
           path: to
       - name: Verify public feed, checksums and Tauri signatures before installing
+        id: prepare
         env:
           GH_TOKEN: ${{ github.token }}
           MODE: ${{ inputs.mode }}
@@ -54,9 +55,45 @@ jobs:
           DCC_BUDDY_RUNNER_KIND: ${{ runner.environment }}
           DCC_BUDDY_SOURCE_COMMIT: ${{ inputs.source_commit }}
         run: ./release-tools/scripts/ci/windows-upgrade.ps1
+      - name: Retain preflight diagnostics if qualification did not start
+        if: failure()
+        env:
+          MODE: ${{ inputs.mode }}
+          SOURCE_COMMIT: ${{ inputs.source_commit }}
+          PREPARE_OUTCOME: ${{ steps.prepare.outcome }}
+        run: |
+          if (Test-Path -LiteralPath 'installed-upgrade-diagnostics.json') { return }
+          $helper = 'release-tools/scripts/ci/windows-upgrade-diagnostics.ps1'
+          if (!(Test-Path -LiteralPath $helper)) {
+              # The checkout itself failed; no verified package identity is available.
+              [ordered]@{
+                  schemaVersion = 1
+                  outcome = 'failed'
+                  phase = 'checkout'
+                  errorKind = 'qualification-not-started'
+                  mode = $null
+                  sourceCommit = $null
+                  from = $null
+                  to = $null
+                  completedAtUtc = [DateTime]::UtcNow.ToString('o')
+              } | ConvertTo-Json | Set-Content -LiteralPath 'installed-upgrade-diagnostics.json' -Encoding utf8NoBOM
+              return
+          }
+          . $helper
+          $spec = [pscustomobject]@{ mode = $env:MODE; from = $null; to = $null }
+          if ($env:PREPARE_OUTCOME -eq 'success') {
+              $spec = Get-Content -Raw -LiteralPath 'upgrade-inputs.json' | ConvertFrom-Json
+          }
+          $diagnostic = New-UpgradeDiagnosticReceipt $spec $env:SOURCE_COMMIT
+          $diagnostic.phase = if ($env:PREPARE_OUTCOME -eq 'success') { 'preflight' } else { 'prepare' }
+          $diagnostic.errorKind = 'qualification-not-started'
+          Write-UpgradeDiagnosticReceipt $diagnostic 'installed-upgrade-diagnostics.json'
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: installed-windows-${{ inputs.mode }}-${{ github.run_attempt }}
           retention-days: 14
-          path: installed-upgrade.json
+          path: |
+            installed-upgrade.json
+            installed-upgrade-diagnostics.json
           if-no-files-found: error
