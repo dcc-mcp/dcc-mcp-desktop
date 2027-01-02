@@ -26,6 +26,22 @@ pub const STABLE_UPDATER_ENDPOINT: &str =
 pub const NIGHTLY_UPDATER_ENDPOINT: &str =
     "https://github.com/dcc-mcp/dcc-mcp-desktop/releases/download/nightly/latest-nightly.json";
 pub const UPDATER_PROGRESS_EVENT: &str = "desktop://updater-progress";
+const MANAGED_PREVIEW_UPDATE_ERROR: &str =
+    "Portable Preview updates are managed by the preview distribution. Obtain a new verified preview archive.";
+
+/// Match the identifier embedded by the portable build, not mutable environment
+/// or user-selected channel. The installed client retains its existing updater.
+pub fn is_managed_preview(identifier: &str) -> bool {
+    identifier == "dev.dcc-mcp.desktop.preview-managed"
+}
+
+fn require_installed_updater(identifier: &str) -> Result<(), String> {
+    if is_managed_preview(identifier) {
+        Err(MANAGED_PREVIEW_UPDATE_ERROR.to_owned())
+    } else {
+        Ok(())
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -175,6 +191,9 @@ fn write_update_handoff_marker(
 pub fn consume_post_update_handoff(
     app: AppHandle<Wry>,
 ) -> Result<Option<PostUpdateHandoff>, String> {
+    if is_managed_preview(&app.config().identifier) {
+        return Ok(None);
+    }
     read_update_handoff(
         &update_handoff_path(),
         &app.package_info().version.to_string(),
@@ -343,14 +362,42 @@ async fn check_channel(
     }
 }
 
+fn managed_preview_update_check(
+    channel: ReleaseChannel,
+    current_version: String,
+) -> DesktopUpdateCheckResult {
+    DesktopUpdateCheckResult {
+        channel,
+        endpoint: String::new(),
+        current_version,
+        available: false,
+        available_version: None,
+        notes: None,
+        notes_i18n: None,
+        pub_date: None,
+        download_url: None,
+        target: None,
+        no_release_published: false,
+        error: Some(MANAGED_PREVIEW_UPDATE_ERROR.to_owned()),
+        is_multi_version_jump: false,
+        direct_upgrade_supported: false,
+        bridge_required_version: None,
+        bridge_download_url: None,
+        compare_changelog_url: None,
+    }
+}
+
 #[tauri::command]
 pub async fn check_desktop_app_update(
     app: AppHandle<Wry>,
     channel: Option<String>,
 ) -> DesktopUpdateCheckResult {
     let parsed_channel = ReleaseChannel::parse(channel.as_deref());
-    let endpoint = parsed_channel.endpoint_url().to_string();
     let current_version = app.package_info().version.to_string();
+    if is_managed_preview(&app.config().identifier) {
+        return managed_preview_update_check(parsed_channel, current_version);
+    }
+    let endpoint = parsed_channel.endpoint_url().to_string();
 
     let updater = match build_channel_updater(
         &app,
@@ -473,6 +520,7 @@ pub async fn install_desktop_app_update(
     expected_version: String,
     restart_after_install: Option<bool>,
 ) -> Result<DesktopUpdateInstallResult, String> {
+    require_installed_updater(&app.config().identifier)?;
     let parsed_channel = ReleaseChannel::parse(channel.as_deref());
     let should_restart = restart_after_install.unwrap_or(true);
     #[cfg(windows)]
@@ -641,6 +689,7 @@ pub async fn install_desktop_app_update(
 
 #[tauri::command]
 pub fn prepare_for_desktop_update(app: AppHandle<Wry>) -> Result<(), String> {
+    require_installed_updater(&app.config().identifier)?;
     #[cfg(windows)]
     resident::check_bundled_cua()?;
     shutdown_managed_subsystems(&app);
@@ -650,6 +699,52 @@ pub fn prepare_for_desktop_update(app: AppHandle<Wry>) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn managed_preview_has_no_public_updater_target_for_any_requested_channel() {
+        let identifier = "dev.dcc-mcp.desktop.preview-managed";
+        assert!(is_managed_preview(identifier));
+        assert_eq!(
+            require_installed_updater(identifier).unwrap_err(),
+            MANAGED_PREVIEW_UPDATE_ERROR
+        );
+        for raw in [
+            None,
+            Some("stable"),
+            Some("nightly"),
+            Some("preview"),
+            Some("canary"),
+        ] {
+            let response =
+                managed_preview_update_check(ReleaseChannel::parse(raw), "0.1.20".into());
+            assert_eq!(response.current_version, "0.1.20");
+            assert!(response.endpoint.is_empty());
+            assert!(!response.available);
+            assert!(!response.direct_upgrade_supported);
+            assert!(!response.no_release_published);
+            assert!(response.available_version.is_none());
+            assert!(response.download_url.is_none());
+            assert!(response.bridge_download_url.is_none());
+            assert!(response.compare_changelog_url.is_none());
+            assert_eq!(
+                response.error.as_deref(),
+                Some(MANAGED_PREVIEW_UPDATE_ERROR)
+            );
+        }
+        let installed: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let installed_identifier = installed["identifier"].as_str().unwrap();
+        assert!(!is_managed_preview(installed_identifier));
+        assert!(require_installed_updater(installed_identifier).is_ok());
+        assert_eq!(
+            ReleaseChannel::Stable.endpoint_url().as_str(),
+            STABLE_UPDATER_ENDPOINT
+        );
+        assert_eq!(
+            ReleaseChannel::Nightly.endpoint_url().as_str(),
+            NIGHTLY_UPDATER_ENDPOINT
+        );
+    }
 
     #[test]
     fn unconfirmed_handoff_survives_until_the_new_binary_starts() {
