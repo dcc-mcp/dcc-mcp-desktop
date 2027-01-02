@@ -15,7 +15,7 @@ required-features = ["assistant-service"]
 members = [".", "crates/dcc-voice-bridge"]
 
 [workspace.dependencies]
-personal-agent-core = { git = "https://github.com/dcc-mcp/personal-agent.git", rev = "7c1e2d4181be4139f2e1b6c78b5182dbac7633ec", default-features = false }
+personal-agent-core = { git = "https://github.com/dcc-mcp/personal-agent.git", rev = "f586a4ed6c1c7b3e37e540136a5eff0dbb9340f6", default-features = false }
 
 [build-dependencies]
 tauri-build = { version = "2.5.1", features = [] }

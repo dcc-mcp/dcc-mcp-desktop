@@ -11,6 +11,7 @@ use personal_agent_core::{
         UserTaskIntent,
     },
     policy::{Goal, RevisionedGoal, RevisionedTrigger, Trigger},
+    readiness::ReadinessState,
     service::{PersonalAgentService, ServiceError, TriggerResult},
 };
 use serde_json::json;
@@ -67,6 +68,12 @@ async fn independent_clients_share_one_render_follow_up_and_reject_stale_goals()
         ));
         let mut desktop = PersonalAgentService::new(client(&token));
         let other = client(&token);
+        // The current embedded authority predates automatic first-run discovery.
+        // Never claim a 0.20.0 discovery result from the newer SDK pin alone.
+        assert_eq!(
+            other.first_run_readiness(false).unwrap().state,
+            ReadinessState::UnsupportedSnapshot
+        );
         let mut request = ScheduleRequest {
             id: "daily-report".into(),
             name: "Daily report".into(),
@@ -79,6 +86,7 @@ async fn independent_clients_share_one_render_follow_up_and_reject_stale_goals()
             .save_schedule_checked(&request, None)
             .unwrap();
         assert_eq!(first.revision, Some(1));
+        assert_eq!(first.prompt, request.prompt);
         assert_eq!(
             other.list_schedules().unwrap(),
             std::slice::from_ref(&first)
@@ -138,6 +146,8 @@ async fn independent_clients_share_one_render_follow_up_and_reject_stale_goals()
             .unwrap();
         assert_eq!(paused.revision, Some(2));
         assert!(!paused.enabled);
+        assert_eq!(paused.prompt, request.prompt);
+        assert_ne!(paused.prompt, first.prompt);
         assert!(matches!(
             desktop
                 .authority()

@@ -67,6 +67,8 @@ export type CallConnectionState = 'connecting' | 'connected' | 'disconnected' | 
 
 export interface DialOptions {
   signal?: AbortSignal;
+  /** Preserve the user's mute intent before attaching any outbound microphone track. */
+  inputMuted?: () => boolean;
   iceGatheringTimeoutMs?: number;
   onMediaEnded?: () => void;
   onEventsChannelClosed?: () => void;
@@ -201,6 +203,7 @@ export async function dialVoiceCall(
       if (!closed && mapped) options.onConnectionState?.(mapped);
     };
     for (const track of tracks) {
+      if (options.inputMuted) track.enabled = !options.inputMuted();
       track.addEventListener?.('ended', ended);
       peer.addTrack(track, stream);
     }
