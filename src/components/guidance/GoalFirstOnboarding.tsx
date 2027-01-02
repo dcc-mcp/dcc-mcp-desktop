@@ -4,6 +4,7 @@ import { Check, ChevronDown, RefreshCw } from 'lucide-react';
 import { DccBrandLogo } from '../DccBrandLogo';
 import {
   CREATIVE_GOALS,
+  FIRST_TASK_STATUS_COPY,
   creativeGoalById,
   deriveDetectedApps,
   firstTaskPrompt,
@@ -11,6 +12,7 @@ import {
   type CreativeGoalId,
 } from '../../lib/goalFirstOnboarding';
 import { useAssistantReadiness } from '../../lib/useAssistantReadiness';
+import { firstTaskAdmission, firstTaskReplyReceived } from '../../lib/firstUse';
 import { useGuidanceStore } from '../../stores/useGuidanceStore';
 import { useProactiveAgentStore } from '../../stores/useProactiveAgentStore';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
@@ -163,10 +165,15 @@ export function FirstTaskPanel({
   const { t, i18n } = useTranslation();
   const readiness = useAssistantReadiness(true);
   const instances = useWorkbenchStore(s => s.instances);
-  const verified = useGuidanceStore(s => Boolean(s.checklistFlags.verifiedFirstTask));
+  const priorReply = useGuidanceStore(s => Boolean(s.checklistFlags.verifiedFirstTask));
+  const replied = useWorkbenchStore(s => firstTaskReplyReceived(s.threads)) || priorReply;
+  const admission = firstTaskAdmission(useWorkbenchStore());
+  const targetId = admission.ready && admission.intent.target?.kind === 'instance'
+    ? admission.intent.target.binding.id : undefined;
+  const target = instances.find(row => row.id === targetId);
   const [running, setRunning] = useState(false);
   const [launched, setLaunched] = useState(false);
-  const available = !readiness.checking && !readiness.failed && (readiness.choices.length > 0 || readiness.hasLocal);
+  const available = !readiness.checking && !readiness.failed && admission.ready;
 
   const runFirstTask = () => {
     if (running || !available) return;
@@ -197,21 +204,20 @@ export function FirstTaskPanel({
           {running ? t('guidance.wizard.firstTaskRunning') : t('guidance.wizard.firstTaskButton')}
         </button>
         <button type="button" data-testid="onboarding-first-task-recovery" className={pill}
-          onClick={() => executeGuidanceAction({ type: 'open_wizard', step: 3 })}>
-          {t('guidance.wizard.firstTaskRecovery')}
+          onClick={() => executeGuidanceAction({ type: 'open_wizard', step: admission.ready === false ? admission.step : 3 })}>
+          {pickLocalized(FIRST_TASK_STATUS_COPY.recovery, i18n.language)}
         </button>
       </div>
-      {verified && (
-        <div data-testid="onboarding-first-task-verified"
+      {replied && (
+        <div data-testid="onboarding-first-task-unverified" role="status"
           className="rounded-[10px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-3.5 py-2.5 text-[12px] leading-[1.5] text-[var(--dcc-secondary)]">
-          <div className="font-medium text-[var(--dcc-text)]">{t('guidance.wizard.firstTaskDone')}</div>
-          <div className="mt-0.5">{t('guidance.checklist.firstTaskResult')}</div>
-          <div className="mt-0.5">{t('guidance.wizard.firstTaskNext')}</div>
+          <div className="font-medium text-[var(--dcc-text)]">{pickLocalized(FIRST_TASK_STATUS_COPY.replied, i18n.language)}</div>
+          <div className="mt-0.5">{pickLocalized(FIRST_TASK_STATUS_COPY.unverified, i18n.language)}</div>
         </div>
       )}
-      {!verified && launched && (
+      {!replied && launched && (
         <p role="status" className="text-[11.5px] text-[var(--dcc-muted)]">
-          {t('guidance.wizard.firstTaskNext')}
+          {pickLocalized(FIRST_TASK_STATUS_COPY.pending, i18n.language)}
         </p>
       )}
       {!available && (
@@ -221,7 +227,7 @@ export function FirstTaskPanel({
       )}
       <p className="text-[11.5px] leading-[1.5] text-[var(--dcc-muted)]">
         {instances.filter(i => i.online === true).length > 0
-          ? t('guidance.wizard.pluginStateCallable')
+          ? [t('guidance.wizard.pluginStateCallable'), target?.name].filter(Boolean).join(' · ')
           : t('guidance.wizard.pluginStateContinue')}
       </p>
     </section>

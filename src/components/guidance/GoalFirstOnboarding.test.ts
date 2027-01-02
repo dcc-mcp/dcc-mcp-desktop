@@ -81,21 +81,32 @@ describe('goal-first onboarding surfaces', () => {
     expect(useWorkbenchStore.getState().dccSetupTargetId).toBeNull();
   });
 
-  it('sends a read-only first task and reports verified progress only from real completion', () => {
+  it('requires the selected ready assistant and connected target, without treating a reply as verified', () => {
+    useWorkbenchStore.setState({
+      preferredAssistantId: 'lead', activeAgentId: 'lead', activeThreadId: null, threads: [],
+      cuemeshOnline: true,
+      cuemeshAgents: [{ id: 'lead', name: 'Lead', available: true, can_chat: true }],
+      cuemeshRuntimes: [{ agent_id: 'lead', entrypoints: { model: { available: true, configured: true, transport: 'model-api' } } }],
+      instances: [],
+    } as unknown as Partial<typeof wbInitial>);
     const rendered = render(h(FirstTaskPanel, { goal: 'model' }));
     const button = rendered.root.findByProps({ 'data-testid': 'onboarding-first-task-btn' });
+    expect(button.props.disabled).toBe(true);
+    act(() => rendered.root.findByProps({ 'data-testid': 'onboarding-first-task-recovery' }).props.onClick());
+    expect(executeGuidanceAction).toHaveBeenCalledWith({ type: 'open_wizard', step: 2 });
+    act(() => useWorkbenchStore.setState({
+      instances: [{ id: 'fixture', dccApp: 'maya', name: 'Fixture', pid: 42, online: true }],
+    } as unknown as Partial<typeof wbInitial>));
     expect(button.props.disabled).toBe(false);
     act(() => button.props.onClick());
-    expect(executeGuidanceAction).toHaveBeenCalledWith(expect.objectContaining({
-      type: 'prefill_prompt',
-      send: true,
-    }));
-    const prompt = vi.mocked(executeGuidanceAction).mock.calls[0][0];
+    expect(executeGuidanceAction).toHaveBeenCalledWith(expect.objectContaining({ type: 'prefill_prompt', send: true }));
+    const prompt = vi.mocked(executeGuidanceAction).mock.calls.at(-1)![0];
     expect(prompt.type === 'prefill_prompt' && prompt.prompt['en-US']).toContain('[dcc-buddy-first-task]');
     expect(rendered.root.findAllByProps({ 'data-testid': 'onboarding-first-task-verified' })).toHaveLength(0);
     act(() => {
       useGuidanceStore.setState({ checklistFlags: { ...gdInitial.checklistFlags, verifiedFirstTask: true } });
     });
-    expect(rendered.root.findAllByProps({ 'data-testid': 'onboarding-first-task-verified' })).toHaveLength(1);
+    expect(rendered.root.findAllByProps({ 'data-testid': 'onboarding-first-task-verified' })).toHaveLength(0);
+    expect(rendered.root.findAllByProps({ 'data-testid': 'onboarding-first-task-unverified' })).toHaveLength(1);
   });
 });

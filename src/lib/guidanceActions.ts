@@ -4,6 +4,7 @@ import i18n from '../i18n';
 import { useGuidanceStore } from '../stores/useGuidanceStore';
 import { useWorkbenchStore } from '../stores/useWorkbenchStore';
 import type { GuidanceAction } from '../types/guidance';
+import { firstTaskAdmission, isFirstTaskPrompt } from './firstUse';
 
 /**
  * Single declarative action dispatcher shared by Onboarding Wizard starters,
@@ -52,14 +53,24 @@ export function executeGuidanceAction(action: GuidanceAction): void {
 
     case 'prefill_prompt': {
       const text = pickLocalizedText(action.prompt, i18n.language);
-      wb.setRailView('home');
       if (action.send) {
         const prompt = text.trim();
-        if (prompt) {
-          void wb.sendPrompt(prompt, undefined, { preservePendingInputs: true });
+        if (!prompt) return;
+        if (isFirstTaskPrompt(prompt)) {
+          const admission = firstTaskAdmission(wb);
+          if (admission.ready === false) {
+            gd.openWizard(admission.step);
+            return;
+          }
+          wb.setRailView('home');
+          void wb.sendPrompt(prompt, undefined, { preservePendingInputs: true, queuedDccRun: admission.intent });
+          return;
         }
+        wb.setRailView('home');
+        void wb.sendPrompt(prompt, undefined, { preservePendingInputs: true });
         return;
       }
+      wb.setRailView('home');
       wb.setComposerText(text);
       return;
     }

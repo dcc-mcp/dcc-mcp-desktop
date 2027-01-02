@@ -128,6 +128,11 @@ describe('goal-first onboarding evidence', () => {
     const sendPrompt = vi.fn();
     vi.spyOn(useWorkbenchStore, 'getState').mockReturnValue({
       ...useWorkbenchStore.getState(),
+      preferredAssistantId: 'ready', activeAgentId: 'ready', activeThreadId: null, threads: [],
+      cuemeshOnline: true, activeBoundDccId: null, activeDccBinding: undefined,
+      cuemeshAgents: [{ id: 'ready', name: 'Ready', provider: null, avatar: null, description: '', instructions: '', model: null, available: true, can_chat: true }],
+      cuemeshRuntimes: [{ agent_id: 'ready', entrypoints: { model: { available: true, configured: true, transport: 'model-api' } } }],
+      instances: [{ id: 'fixture', name: 'Fixture', dccApp: 'maya', version: '2027', scene: '', protocol: 'gateway', port: '7474', pid: 42, online: true, nodes: [], loadedSkills: [] }],
       composerText: 'existing draft',
       setRailView,
       setComposerText,
@@ -141,7 +146,7 @@ describe('goal-first onboarding evidence', () => {
     });
     expect(setRailView).toHaveBeenCalledWith('home');
     expect(setComposerText).not.toHaveBeenCalled();
-    expect(sendPrompt).toHaveBeenCalledWith(prompt['en-US'], undefined, { preservePendingInputs: true });
+    expect(sendPrompt).toHaveBeenCalledWith(prompt['en-US'], undefined, { preservePendingInputs: true, queuedDccRun: { refs: [], target: { kind: 'instance', binding: { id: 'fixture', app: 'maya', pid: 42, launchId: undefined } } } });
     expect(sendPrompt.mock.calls[0][0].match(/\[dcc-buddy-first-task\]/g)).toHaveLength(1);
     vi.restoreAllMocks();
   });
